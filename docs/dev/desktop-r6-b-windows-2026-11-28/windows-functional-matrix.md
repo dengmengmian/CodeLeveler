@@ -26,7 +26,7 @@
 | W18 | Slash Commands | 内置命令、别名、Thinking、/goal | **PASS**（`evidence/desktop-slash`） |
 | W19 | 文件修改 | 新建、修改、删除、重命名 | **PASS**（`files-agent`：write/create/rename/delete；Dogfood 真实修改） |
 | W20 | Diff | 增删行与代码展示 | **PASS**（`files-agent` Diff + `dogfood/diff.png`：+5/−1） |
-| W21 | 图片 | 选择器粘贴、多图、工具图片、历史、缺失降级 | **PASS（选择器/拖放/历史）**；**剪贴板图片粘贴 NOT VERIFIED**（Electron 44 在此主机 `clipboard.write/read` 不暴露图片类型） |
+| W21 | 图片 | 选择器粘贴、多图、工具图片、历史、缺失降级 | **PASS（选择器/历史）**；**剪贴板图片粘贴 NOT VERIFIED**（Electron 44 在此主机 `clipboard.write/read` 不暴露图片类型）；拖放为 renderer `DragEvent`，OS 级 Explorer 拖放未验证 |
 | W22 | Artifact | 完整大输出、安全分页 | **PASS**（Rust `tool_output_query` Windows；GUI `r2c-tool-output` 30,002 行/165 KB） |
 | W23 | 历史 | Session、工具、图片、任务恢复 | **PASS**（Dogfood 重启、`files-and-tabs` 重启、图片历史诊断） |
 | W24 | 重启 | 配置与历史恢复、Runtime identity；Runtime/bridge 强杀恢复 | **PASS**（Dogfood 同一 runtime_id/pid；`recovery.mjs` daemon/bridge SIGKILL 后自动恢复） |

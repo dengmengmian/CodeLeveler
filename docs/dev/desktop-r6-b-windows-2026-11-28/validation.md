@@ -53,6 +53,8 @@
 | `model-picker.mjs` | **PARTIAL**：真实模型显示/选择器打开通过；完整脚本在真实 Provider 等待阶段超时 |
 | `provider-onboarding.mjs` | **NOT VERIFIED**：要求 bigmodel 真实配置 |
 | `r6a-duplicates.mjs` | 未运行：synthetic peer 使用 shebang 包装器，Windows 无法 spawn；重复输出由 Dogfood/单元测试覆盖 |
+| `ime-real-harness.mjs` | **NOT VERIFIED**：harness 驱动 macOS 输入法；Windows IME 未实测 |
+| OS 级文件拖放 | **NOT VERIFIED**：`image-input.mjs` 使用 renderer `DragEvent`，未从 Explorer 发起真实拖放 |
 
 ## 4. 安装与真实 Dogfood
 

@@ -23,6 +23,8 @@
 | R6B-E5 | Model Picker 完整脚本部分失败 | 真实模型显示/选择器打开成功；脚本在真实 Provider 等待阶段超时 | 复跑并定位等待条件（勿把超时当产品失败） |
 | R6B-E6 | r6a-duplicates 未在 Windows 运行 | synthetic peer 使用 shebang 包装器；真实重复输出由 Dogfood/单测覆盖 | 原生 Windows peer 夹具 |
 | R6B-E7 | Desktop 主进程强制终止未注入 | Runtime daemon 与 bridge 的 SIGKILL 恢复已通过；正常关闭/重启已覆盖，但 Electron 主进程崩溃后的 Host 处置未单独实测 | 强杀 Desktop 并证明 Host/会话恢复或安全退出 |
+| R6B-E8 | Windows IME 组合输入未验证 | 现有 `ime-real-harness.mjs` 依赖 macOS 输入法；本轮未在 Windows 上驱动真实 IME（候选窗、组合中 Enter、Esc） | Windows IME 真机 harness |
+| R6B-E9 | OS 级文件拖放未验证 | `image-input.mjs` 的拖放是 renderer 内 `DragEvent`；未从 Windows Explorer 发起真实 OLE 拖放 | Explorer 真拖放或等价 OS 级自动化 |
 
 ## 产品边界 / 已知缺口
 

@@ -4,7 +4,7 @@
 代码基线：`main` @ `79a57da6` + 本轮 Windows 修复（`237229ee`）；最终干净 Runtime 构建自 `86dbc6ee`，报告提交至 `20ab70c4`  
 最终结论：**BLOCKED（完整 PASS 未达成；已完成项见下）**
 
-> 说明：Windows 真机、真实 Provider、安装版和主要功能已完成实测并通过；但 W03 Provider 新增 GUI、W04 Model Picker 完整脚本、W21 剪贴板图片粘贴、纯标准用户令牌和远端 GitHub Actions 仍未验证。按“全部条件满足才 PASS”的标准，本轮不能写 PASS。正式发布仍受签名/更新链路（R6-C）阻断。
+> 说明：Windows 真机、真实 Provider、安装版和主要功能已完成实测并通过；但 W03 Provider 新增 GUI、W04 Model Picker 完整脚本、W21 剪贴板图片粘贴、Windows IME 与 OS 级拖放、纯标准用户令牌和远端 GitHub Actions 仍未验证。按“全部条件满足才 PASS”的标准，本轮不能写 PASS。正式发布仍受签名/更新链路（R6-C）阻断。
 
 ## 1. 环境
 
@@ -36,6 +36,7 @@
 | Scheduler | **PASS** |
 | Windows CI | 配置完成；远端未运行 |
 | 剪贴板图片粘贴 | **NOT VERIFIED** |
+| Windows IME / OS 级拖放 | **NOT VERIFIED**（harness 为 macOS IME；拖放为 renderer DragEvent） |
 | Provider 新增 GUI / Model Picker 完整脚本 | **PARTIAL / NOT VERIFIED** |
 | 签名/自动更新/ARM64 | R6-C / 范围外，正式发布 NO-GO |
 
