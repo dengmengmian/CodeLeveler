@@ -38,6 +38,8 @@ Agent 完成：
 
 ## 5. 真实 MCP / Skills / Memory / Review
 
+这些专项为 source-mode Desktop + 本轮 Windows 修复 runtime 构建（非最终安装副本），真实 Provider：
+
 - MCP：`evidence/dogfood-mcp`（真实 Server 添加、Agent 调用 echo/add/env_probe、完整输出、失败、Plan 拒绝、重启）
 - Skills：`evidence/dogfood-skills`（真实 Provider 使用/拒绝/内容变更/Full/重启）
 - Memory：`evidence/dogfood-memory`（真实 remember/memory/dream/flush/forget，config 前后哈希一致）

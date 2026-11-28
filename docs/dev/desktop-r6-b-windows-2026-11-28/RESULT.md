@@ -30,7 +30,7 @@
 | 安装版真实 Chat + Steer + 文件 + Diff + 重启 | **PASS** |
 | 安装版真实 Goal | **PASS** |
 | Runtime/bridge 强杀恢复 | **PASS**（daemon 强杀后同 Session；bridge 强杀自动重连） |
-| 真实 MCP / Skills / Memory / Review | **PASS**（source Desktop + 干净 release Runtime） |
+| 真实 MCP / Skills / Memory / Review | **PASS**（source Desktop + 本轮 Windows 修复 runtime 构建；非最终打包副本） |
 | Windows 安全（路径/ACL/Reparse/Artifact/媒体） | **PASS**（纯标准用户跨账户为环境限制） |
 | 进程/多 Desktop/空闲退出 | **PASS** |
 | Scheduler | **PASS** |
@@ -45,7 +45,7 @@
    **能（本地未签名 RC）**：安装器为 per-user NSIS，内置 Runtime、`leveler-confine.exe` 与 `vcruntime140.dll`；非提升 Medium 用户安装/启动/卸载通过。正式分发仍需 Authenticode 签名（R6-C）。
 
 2. **Windows 上的真实 Provider、Agent、MCP、Skills、Memory、Review、Goal 是否全部完成真实 GUI 验收？**  
-   **主要项完成**：安装版真实 Chat/Steer/文件/Diff/重启、真实 Goal、真实 MCP/Skills/Memory/Review 均通过（MCP/Skills/Memory/Review 为 source Desktop + 干净 release Runtime）。Provider 新增 GUI 与 Model Picker 完整脚本未完成，故不能写“全部”。
+   **主要项完成**：安装版真实 Chat/Steer/文件/Diff/重启、真实 Goal、真实 MCP/Skills/Memory/Review 均通过（MCP/Skills/Memory/Review 为 source Desktop + 本轮 Windows 修复 runtime 构建，非最终打包副本）。Provider 新增 GUI 与 Model Picker 完整脚本未完成，故不能写“全部”。
 
 3. **路径、ACL、Reparse、Artifact、图片、记忆和密钥是否具备可证明安全性？**  
    **是（本机可证明材料）**：Windows 路径别名拒绝、junction/reparse 拒绝、Permission V2 真机矩阵、Secret Broker DACL、Shell canary、Artifact 绑定/分页、媒体 junction 测试通过。跨纯标准用户读取因缺少第二账户只能以 ACL 结构证明。

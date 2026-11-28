@@ -62,7 +62,7 @@
 | `installed-dogfood.mjs`（安装版真实 Provider，多文件任务 + Steer + Diff + 重启） | **PASS**：5 tests OK；543 ms 连接；回合计 40.6 s；重启同一 Runtime |
 | `installed-goal.mjs`（安装版真实 Goal） | **PASS**：20.5 s，`goal-proof.txt` + `update_goal` |
 | `recovery.mjs`（干净 Runtime + 测试 Provider） | **PASS**：Runtime daemon SIGKILL 后同 Session 恢复；bridge SIGKILL 后自动重连；Provider/工作区失败 |
-| MCP / Skills / Memory / Review real dogfood | **PASS**（source Desktop + 干净 release Runtime；证据见 `evidence/dogfood-*`） |
+| MCP / Skills / Memory / Review real dogfood | **PASS**（source Desktop + 本轮 Windows 修复 runtime 构建；非最终打包副本；证据见 `evidence/dogfood-*`） |
 
 ## 5. CI
 

@@ -67,7 +67,7 @@ a{color:var(--accent)}img{max-width:100%}
 </tr>
 <tr>
 <td>真实 MCP / Skills / Memory / Review</td>
-<td><strong>PASS</strong>（source Desktop + 干净 release Runtime）</td>
+<td><strong>PASS</strong>（source Desktop + 本轮 Windows 修复 runtime 构建；非最终打包副本）</td>
 </tr>
 <tr>
 <td>Windows 安全（路径/ACL/Reparse/Artifact/媒体）</td>
@@ -102,7 +102,7 @@ a{color:var(--accent)}img{max-width:100%}
 <ol>
 <li><p><strong>普通 Windows 用户能否下载并安装、不依赖 Rust/Node？</strong><br><strong>能（本地未签名 RC）</strong>：安装器为 per-user NSIS，内置 Runtime、<code>leveler-confine.exe</code> 与 <code>vcruntime140.dll</code>；非提升 Medium 用户安装/启动/卸载通过。正式分发仍需 Authenticode 签名（R6-C）。</p>
 </li>
-<li><p><strong>Windows 上的真实 Provider、Agent、MCP、Skills、Memory、Review、Goal 是否全部完成真实 GUI 验收？</strong><br><strong>主要项完成</strong>：安装版真实 Chat/Steer/文件/Diff/重启、真实 Goal、真实 MCP/Skills/Memory/Review 均通过（MCP/Skills/Memory/Review 为 source Desktop + 干净 release Runtime）。Provider 新增 GUI 与 Model Picker 完整脚本未完成，故不能写“全部”。</p>
+<li><p><strong>Windows 上的真实 Provider、Agent、MCP、Skills、Memory、Review、Goal 是否全部完成真实 GUI 验收？</strong><br><strong>主要项完成</strong>：安装版真实 Chat/Steer/文件/Diff/重启、真实 Goal、真实 MCP/Skills/Memory/Review 均通过（MCP/Skills/Memory/Review 为 source Desktop + 本轮 Windows 修复 runtime 构建，非最终打包副本）。Provider 新增 GUI 与 Model Picker 完整脚本未完成，故不能写“全部”。</p>
 </li>
 <li><p><strong>路径、ACL、Reparse、Artifact、图片、记忆和密钥是否具备可证明安全性？</strong><br><strong>是（本机可证明材料）</strong>：Windows 路径别名拒绝、junction/reparse 拒绝、Permission V2 真机矩阵、Secret Broker DACL、Shell canary、Artifact 绑定/分页、媒体 junction 测试通过。跨纯标准用户读取因缺少第二账户只能以 ACL 结构证明。</p>
 </li>
@@ -604,7 +604,7 @@ a{color:var(--accent)}img{max-width:100%}
 </ul>
 </section>
 <section id="s6"><h2>功能矩阵</h2><h1>R6-B Windows 功能矩阵（W01–W25）</h1>
-<p>日期：2026-11-28<br>基线：<code>main</code> @ <code>79a57da6</code> + 本轮 Windows 修复（本地提交 <code>237229ee</code>）<br>结果：真实 Windows 11 真机、真实安装产物；测试 Provider 用于确定性 GUI 场景，真实 Provider 用于安装版 Dogfood 与 MCP/Skills/Memory/Review/Goal。</p>
+<p>日期：2026-11-28<br>基线：<code>main</code> @ <code>79a57da6</code> + 本轮 Windows 修复（本地提交 <code>237229ee</code>）<br>结果：真实 Windows 11 真机、真实安装产物；测试 Provider 用于确定性 GUI 场景，真实 Provider 用于安装版 Dogfood/Goal 与 MCP/Skills/Memory/Review 专项（后者为 source Desktop + 本轮 Windows 修复 runtime 构建，非最终安装副本）。</p>
 <table>
 <thead>
 <tr>
@@ -978,6 +978,7 @@ cargo test -p leveler-schedule --test task_scheduler_acceptance -- --nocapture -
 <h2>4. 崩溃恢复（同一干净 Runtime）</h2>
 <p><code>recovery.mjs</code>（source-mode Electron + 最终干净 release Runtime + 测试 Provider）：SIGKILL Runtime daemon 后自动拉起新 pid 并保持同一 Session；SIGKILL Desktop bridge 后连接横幅出现并自动恢复；Provider 401、缺失/恢复工作区、删除/恢复预览文件均按真实状态处理。证据：<code>evidence/recovery/recovery-evidence.json</code>。Desktop 主进程强制终止未单独注入。</p>
 <h2>5. 真实 MCP / Skills / Memory / Review</h2>
+<p>这些专项为 source-mode Desktop + 本轮 Windows 修复 runtime 构建（非最终安装副本），真实 Provider：</p>
 <ul>
 <li>MCP：<code>evidence/dogfood-mcp</code>（真实 Server 添加、Agent 调用 echo/add/env_probe、完整输出、失败、Plan 拒绝、重启）</li>
 <li>Skills：<code>evidence/dogfood-skills</code>（真实 Provider 使用/拒绝/内容变更/Full/重启）</li>
@@ -1255,7 +1256,7 @@ cargo test -p leveler-schedule --test task_scheduler_acceptance -- --nocapture -
 </tr>
 <tr>
 <td>MCP / Skills / Memory / Review real dogfood</td>
-<td><strong>PASS</strong>（source Desktop + 干净 release Runtime；证据见 <code>evidence/dogfood-*</code>）</td>
+<td><strong>PASS</strong>（source Desktop + 本轮 Windows 修复 runtime 构建；非最终打包副本；证据见 <code>evidence/dogfood-*</code>）</td>
 </tr>
 </tbody></table>
 <h2>5. CI</h2>

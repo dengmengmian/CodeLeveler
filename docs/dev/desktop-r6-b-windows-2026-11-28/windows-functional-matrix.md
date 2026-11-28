@@ -2,7 +2,7 @@
 
 日期：2026-11-28  
 基线：`main` @ `79a57da6` + 本轮 Windows 修复（本地提交 `237229ee`）  
-结果：真实 Windows 11 真机、真实安装产物；测试 Provider 用于确定性 GUI 场景，真实 Provider 用于安装版 Dogfood 与 MCP/Skills/Memory/Review/Goal。
+结果：真实 Windows 11 真机、真实安装产物；测试 Provider 用于确定性 GUI 场景，真实 Provider 用于安装版 Dogfood/Goal 与 MCP/Skills/Memory/Review 专项（后者为 source Desktop + 本轮 Windows 修复 runtime 构建，非最终安装副本）。
 
 | 编号 | 功能 | 验证方式 | 结果 |
 | --- | --- | --- | --- |
