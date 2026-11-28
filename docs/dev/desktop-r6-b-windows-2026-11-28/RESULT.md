@@ -81,5 +81,5 @@
 ## 6. Git / 发布状态
 
 - 分支 `main`，未 push、未 tag、未 release。
-- 本轮源码提交：`237229ee`（Windows 适配）、`86dbc6ee`/`96c17098`（验收记录）、`fc1e3201`/`78389f43`（安装验收与 manifest 修订）、`20ab70c4`（报告定稿）。
+- 本轮源码提交：`237229ee`（Windows 适配）、`86dbc6ee`/`96c17098`（验收记录）、`fc1e3201`/`78389f43`（安装验收与 manifest 修订）、`20ab70c4`/`70a2c50a`（报告定稿与干净产物记录）。
 - 安装产物来自干净构建的 Runtime；manifest 同时记录 `source.head` 与 Runtime 实际 `source.build_commit`（后者为 `86dbc6ee`，之后的提交只改文档/脚本）。
