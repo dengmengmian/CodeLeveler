@@ -21,7 +21,7 @@ a{color:var(--accent)}img{max-width:100%}
 <body><header><h1>CodeLeveler R6-B · Windows Desktop 验收</h1>
 <p>2026-11-28 · 真机安装、真实 Provider、安全与证据 · 不 push / 不 tag / 不 release</p></header>
 <main><nav><a href="#s0">结论</a><a href="#s1">架构</a><a href="#s2">安装器</a><a href="#s3">Runtime</a><a href="#s4">安全</a><a href="#s5">Artifact/媒体</a><a href="#s6">功能矩阵</a><a href="#s7">对话专项</a><a href="#s8">Scheduler</a><a href="#s9">CI</a><a href="#s10">安装版 Dogfood</a><a href="#s11">性能</a><a href="#s12">验证记录</a><a href="#s13">剩余问题</a></nav><div><section id="s0"><h2>结论</h2><h1>R6-B Windows 正式产品适配、安装器与真机验收</h1>
-<p>日期：2026-11-28<br>代码基线：<code>main</code> @ <code>79a57da6</code> + 本轮 Windows 修复（<code>237229ee</code>）；最终干净 Runtime 构建自 <code>86dbc6ee</code>，报告提交至 <code>20ab70c4</code><br>最终结论：<strong>BLOCKED（完整 PASS 未达成；已完成项见下）</strong></p>
+<p>日期：2026-11-28<br>代码基线：<code>main</code> @ <code>79a57da6</code> + 本轮 Windows 修复（<code>237229ee</code>）；最终干净 Runtime 构建自 <code>86dbc6ee</code>，报告定稿见 <code>git log</code><br>最终结论：<strong>BLOCKED（完整 PASS 未达成；已完成项见下）</strong></p>
 <blockquote>
 <p>说明：Windows 真机、真实 Provider、安装版和主要功能已完成实测并通过；但 W03 Provider 新增 GUI、W04 Model Picker 完整脚本、W21 剪贴板图片粘贴、Windows IME 与 OS 级拖放、纯标准用户令牌和远端 GitHub Actions 仍未验证。按“全部条件满足才 PASS”的标准，本轮不能写 PASS。正式发布仍受签名/更新链路（R6-C）阻断。</p>
 </blockquote>
@@ -139,7 +139,7 @@ a{color:var(--accent)}img{max-width:100%}
 <h2>6. Git / 发布状态</h2>
 <ul>
 <li>分支 <code>main</code>，未 push、未 tag、未 release。</li>
-<li>本轮源码提交：<code>237229ee</code>（Windows 适配）、<code>86dbc6ee</code>/<code>96c17098</code>（验收记录）、<code>fc1e3201</code>/<code>78389f43</code>（安装验收与 manifest 修订）、<code>20ab70c4</code>/<code>70a2c50a</code>（报告定稿与干净产物记录）。</li>
+<li>本轮源码提交：<code>237229ee</code>（Windows 适配）、<code>86dbc6ee</code>/<code>96c17098</code>（验收记录）、<code>fc1e3201</code>/<code>78389f43</code>（安装验收与 manifest 修订）、<code>20ab70c4</code>/<code>70a2c50a</code>（干净产物记录；后续报告修订见 <code>git log</code>）。</li>
 <li>安装产物来自干净构建的 Runtime；manifest 同时记录 <code>source.head</code> 与 Runtime 实际 <code>source.build_commit</code>（后者为 <code>86dbc6ee</code>，之后的提交只改文档/脚本）。</li>
 </ul>
 </section>

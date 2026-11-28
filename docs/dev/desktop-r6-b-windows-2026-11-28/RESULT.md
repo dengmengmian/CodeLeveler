@@ -1,7 +1,7 @@
 # R6-B Windows 正式产品适配、安装器与真机验收
 
 日期：2026-11-28  
-代码基线：`main` @ `79a57da6` + 本轮 Windows 修复（`237229ee`）；最终干净 Runtime 构建自 `86dbc6ee`，报告提交至 `20ab70c4`  
+代码基线：`main` @ `79a57da6` + 本轮 Windows 修复（`237229ee`）；最终干净 Runtime 构建自 `86dbc6ee`，报告定稿见 `git log`  
 最终结论：**BLOCKED（完整 PASS 未达成；已完成项见下）**
 
 > 说明：Windows 真机、真实 Provider、安装版和主要功能已完成实测并通过；但 W03 Provider 新增 GUI、W04 Model Picker 完整脚本、W21 剪贴板图片粘贴、Windows IME 与 OS 级拖放、纯标准用户令牌和远端 GitHub Actions 仍未验证。按“全部条件满足才 PASS”的标准，本轮不能写 PASS。正式发布仍受签名/更新链路（R6-C）阻断。
@@ -82,5 +82,5 @@
 ## 6. Git / 发布状态
 
 - 分支 `main`，未 push、未 tag、未 release。
-- 本轮源码提交：`237229ee`（Windows 适配）、`86dbc6ee`/`96c17098`（验收记录）、`fc1e3201`/`78389f43`（安装验收与 manifest 修订）、`20ab70c4`/`70a2c50a`（报告定稿与干净产物记录）。
+- 本轮源码提交：`237229ee`（Windows 适配）、`86dbc6ee`/`96c17098`（验收记录）、`fc1e3201`/`78389f43`（安装验收与 manifest 修订）、`20ab70c4`/`70a2c50a`（干净产物记录；后续报告修订见 `git log`）。
 - 安装产物来自干净构建的 Runtime；manifest 同时记录 `source.head` 与 Runtime 实际 `source.build_commit`（后者为 `86dbc6ee`，之后的提交只改文档/脚本）。
