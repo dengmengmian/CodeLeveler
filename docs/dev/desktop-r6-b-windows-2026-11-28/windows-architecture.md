@@ -1,8 +1,8 @@
 # R6-B Windows 架构与能力矩阵
 
 日期：2026-11-28  
-基线：`main` @ `79a57da6`（工作树含本轮 Windows 适配改动）  
-结论：Windows x64 是正式 CLI 平台；Desktop 在 R6-B 前只有源码运行路径。本轮新增 Windows Desktop 打包/安装与真机验收。
+基线：`main` @ `79a57da6` + 本轮 Windows 修复（代码提交 `237229ee`）  
+结论：Windows x64 是正式 CLI 平台；R6-B 新增 Windows Desktop 打包/安装与真机验收，核心路径已实测通过。
 
 ## 1. 测试环境
 
