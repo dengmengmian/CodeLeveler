@@ -3,6 +3,7 @@
 // cross-pane tab drag, and draft survive-restart. Test-only provider; real
 // Electron, Runtime, filesystem and native browser.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
@@ -10,10 +11,11 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const temporary = await mkdtemp('/tmp/leveler-desktop-functional-');
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-functional-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 await mkdir(home); await mkdir(workspace);
@@ -80,7 +82,7 @@ const evidence = { scope: 'permanent functional regressions on real Electron/Run
 const cases = {};
 let app, page;
 async function launch() {
-  app = await electron.launch({ args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
   page = await app.firstWindow(); page.setDefaultTimeout(30000);
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 0 }); });
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));
@@ -153,12 +155,12 @@ try {
   cases.single_question_clarification = true;
 
   // 5. Cross-pane tab drag moves the tab; it must not become a floating window.
-  await page.keyboard.press('Meta+T');
+  await page.keyboard.press(shortcut('T'));
   await page.waitForFunction(() => window.desktop.browserState().then(state => state.tabs.length === 1));
   const address = page.locator('.browser-address-wrap input');
   await address.fill(`${pageBase}/a`); await address.press('Enter');
   await page.waitForTimeout(700);
-  await page.keyboard.press('Meta+T');
+  await page.keyboard.press(shortcut('T'));
   await page.waitForFunction(() => window.desktop.browserState().then(state => state.tabs.length === 2));
   await address.fill(`${pageBase}/b`); await address.press('Enter');
   await page.waitForTimeout(700);

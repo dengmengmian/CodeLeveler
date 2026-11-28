@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-real-provider-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-real-provider-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = path.join(root, '../../test-output/desktop/round5-real-provider');
@@ -31,7 +31,7 @@ const errors = [];
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'electron')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);

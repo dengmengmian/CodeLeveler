@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 // Not a system temp directory: a temp workspace has no workspace memory scope
 // (by contract), and a path inside the CodeLeveler repository would borrow its
 // git identity. These projects are plain directories under the real HOME and
@@ -137,7 +137,7 @@ const restart = async () => {
 async function launch() {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '15' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '15' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);

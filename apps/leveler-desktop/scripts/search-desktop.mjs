@@ -3,14 +3,16 @@
 // endpoint. The model and search upstreams are local test servers; Electron,
 // the bridge, the runtime, config locking and the tool surface are real.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-search-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-search-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -76,7 +78,7 @@ let page;
 async function launch() {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
@@ -92,7 +94,7 @@ async function launch() {
   await page.waitForFunction(async () => { try { return (await window.desktop.connectionStatus()).state === 'connected'; } catch { return false; } });
 }
 async function openSearchSettings() {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
   await page.locator('#settings-nav-list button').filter({ hasText: '搜索' }).click();
   await page.waitForSelector('input[aria-label="搜索 API Key"]');

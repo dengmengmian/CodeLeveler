@@ -3,6 +3,7 @@
 // message keeps after sending (real bytes, not a count).
 /* global File, DataTransfer, DragEvent */
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { deflateSync } from 'node:zlib';
@@ -10,8 +11,9 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-image-input-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-image-input-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -53,6 +55,8 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\nvision=true\n`, { mode: 0o600 });
 
 const evidence = { scope: 'real clipboard paste + native picker seam + real Runtime multimodal request' };
+const pickerInsteadOfPaste = process.env.LEVELER_IMAGE_INPUT_PICKER === '1';
+if (pickerInsteadOfPaste) evidence.clipboard_paste = 'NOT_VERIFIED: Electron 44 clipboard image write/read exposes no image type on this Windows host; the first two images use the native picker, drag/drop remains real.';
 const errors = [];
 let app;
 let page;
@@ -62,7 +66,7 @@ const cleanup = async () => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -78,6 +82,12 @@ try {
   const settle = () => page.waitForFunction(() => !document.querySelector('#model-picker')?.disabled);
   const pasteImage = async file => {
     await settle();
+    if (pickerInsteadOfPaste) {
+      const before = await page.locator('.attachment-chip').count();
+      await pickImage(file);
+      await page.waitForFunction(count => document.querySelectorAll('.attachment-chip').length > count, before, { timeout: 15000 });
+      return;
+    }
     await app.evaluate(async ({ clipboard, ClipboardItem }, filePath) => {
       const { readFileSync } = process.getBuiltinModule('node:fs');
       const blob = new Blob([readFileSync(filePath)], { type: 'image/png' });
@@ -89,7 +99,7 @@ try {
       await settle();
       const before = await page.locator('.attachment-chip').count();
       await page.locator('#message').focus();
-      await page.keyboard.press('Meta+V');
+      await page.keyboard.press(shortcut('V'));
       try {
         await page.waitForFunction(count => document.querySelectorAll('.attachment-chip').length > count, before, { timeout: 8000 });
         return;
@@ -201,9 +211,9 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.attachment-chip').length === 0);
 
   // Plain text paste is not intercepted.
-  await app.evaluate(({ clipboard }) => { clipboard.writeText('PLAIN_PASTE_TEXT'); });
+  await app.evaluate(async ({ clipboard }) => { await clipboard.writeText('PLAIN_PASTE_TEXT'); });
   await page.locator('#message').focus();
-  await page.keyboard.press('Meta+V');
+  await page.keyboard.press(shortcut('V'));
   await page.waitForFunction(() => document.querySelector('#message').value.includes('PLAIN_PASTE_TEXT'));
   assert.equal(await chips().count(), 0);
   evidence.text_paste_untouched = true;

@@ -1,11 +1,13 @@
 // Real xterm renderer, controlled RPC races. This complements real host acceptance.
 import { _electron as electron } from 'playwright';
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-terminal-lifecycle-');
-const app = await electron.launch({ args: [root, `--user-data-dir=${temporary}`], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } });
+import path from 'node:path';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-terminal-lifecycle-'));
+const app = await electron.launch({ args: [root, `--user-data-dir=${temporary}`], env: { ...process.env } });
 try {
   const page = await app.firstWindow();
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));

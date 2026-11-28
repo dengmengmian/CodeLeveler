@@ -2,6 +2,7 @@
 // Desktop + TUI acceptance. The Python driver owns the shared LEVELER_HOME and
 // workspace; this process only exercises the real Desktop UI.
 import { _electron as electron } from 'playwright';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
@@ -9,7 +10,7 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const exec = promisify(execFile);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const binary = process.env.LEVELER_BINARY;
 const home = process.env.LEVELER_HOME;
 const workspace = process.env.LEVELER_WORKSPACE;
@@ -133,9 +134,7 @@ const launch = async () => {
     args: [root, `--user-data-dir=${home}/electron-profile`],
     env: {
       ...process.env,
-      ELECTRON_RUN_AS_NODE: undefined,
       LEVELER_HOME: home,
-      LEVELER_CONFIG_DIR: undefined,
       LEVELER_BINARY: binary,
       LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
     },

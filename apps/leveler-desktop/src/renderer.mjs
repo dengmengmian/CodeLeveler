@@ -6252,7 +6252,11 @@ async function deliver(command, envelope = commandEnvelope(current.session.id, c
   const result = await api.deliver(envelope);
   if (!result.ok) {
     if (result.error.message.includes('version conflict')) await refreshMetadata();
-    if (['outcome_unknown', 'transport'].includes(result.error.kind)) {
+    // A read-only query that loses its answer has no effect to be uncertain
+    // about. Freezing every command behind it would disable the composer after
+    // a mere history refresh, so only mutating commands hold the gate.
+    const readOnly = /^(query_|get_|list_)/.test(String(command.type));
+    if (!readOnly && ['outcome_unknown', 'transport'].includes(result.error.kind)) {
       uncertain = envelope;
       renderInteractions();
     }
@@ -6381,7 +6385,23 @@ function installPasteImages() {
       .filter(item => item.kind === 'file' && String(item.type).startsWith('image/'))
       .map(item => item.getAsFile())
       .filter(Boolean);
-    if (!files.length) return;
+    if (!files.length) {
+      // Windows hands an image clipboard to the renderer as an empty
+      // clipboardData. Main is the clipboard authority, so fetch the image
+      // bytes there; a text/HTML paste keeps its normal path.
+      if ([...(event.clipboardData?.types ?? [])].length) return;
+      event.preventDefault();
+      if (loading || uncertain || uploadPending()) { composerError('请先处理当前未完成操作'); return; }
+      void (async () => {
+        try {
+          const image = await api.clipboardImage();
+          if (image) await uploadAttachment(null, image);
+        } catch (error) {
+          composerError(`粘贴图片失败：${error.message}`);
+        }
+      })();
+      return;
+    }
     event.preventDefault();
     if (loading || uncertain || uploadPending()) { composerError('请先处理当前未完成操作'); return; }
     if (files.length > 16) { composerError('一次最多添加 16 张图片'); return; }

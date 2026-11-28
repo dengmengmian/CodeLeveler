@@ -5,13 +5,13 @@ import { mkdir,writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-const root=fileURLToPath(new URL('..',import.meta.url));
+const root=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 if(!process.env.LEVELER_HOME)throw new Error('Set LEVELER_HOME to an isolated home with a working real provider configuration.');
 const output=process.env.LEVELER_ACCEPTANCE_OUTPUT||path.join(root, '../../test-output/desktop');
 await mkdir(output,{recursive:true});
 const marker=`desktop-acceptance-${Date.now()}`;
 let application,page;
-async function launch(){application=await electron.launch({args:[root,`--user-data-dir=${path.join(output,'electron-profile')}`],env:{...process.env,ELECTRON_RUN_AS_NODE:undefined}});page=await application.firstWindow();page.setDefaultTimeout(60000);await page.waitForFunction(()=>window.desktop&&document.querySelector('#new-session')&&!document.querySelector('#new-session').disabled&&document.querySelector('#brand-version')?.textContent.startsWith('v'));}
+async function launch(){application=await electron.launch({args:[root,`--user-data-dir=${path.join(output,'electron-profile')}`],env:{...process.env}});page=await application.firstWindow();page.setDefaultTimeout(60000);await page.waitForFunction(()=>window.desktop&&document.querySelector('#new-session')&&!document.querySelector('#new-session').disabled&&document.querySelector('#brand-version')?.textContent.startsWith('v'));}
 async function runtimeInfo(){return page.evaluate(()=>window.desktop.runtimeInfo());}
 async function closeWindow(){const processExit=application.process();await page.evaluate(()=>window.close());await new Promise((resolve,reject)=>{if(processExit.exitCode!==null)return resolve();const timer=setTimeout(()=>reject(new Error('Desktop did not exit after its window closed')),10000);processExit.once('exit',()=>{clearTimeout(timer);resolve();});});application=null;}
 function ownerEpoch(dbPath,sessionId){const db=new DatabaseSync(dbPath,{readOnly:true});try{return db.prepare('SELECT id, owner_epoch, owner_boot_id FROM tasks WHERE session_id = ? ORDER BY id').all(sessionId).map(row=>({...row}));}finally{db.close();}}

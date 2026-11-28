@@ -20,14 +20,15 @@ import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+import os from 'node:os';
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
-const workspace = await mkdtemp('/tmp/leveler-r3c-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3c-dogfood-'));
 const suffix = createHash('sha256').update(workspace).digest('hex').slice(0, 10);
 const realHome = process.env.HOME;
 const configPath = path.join(realHome, '.leveler', 'config.toml');
@@ -98,7 +99,7 @@ let stage = 'launch';
 const createdSessions = [];
 const errors = [];
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   delete env.LEVELER_DAEMON_IDLE_TIMEOUT_SECS;

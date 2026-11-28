@@ -5,6 +5,7 @@
 // Every mode/terminal fact is read from the Runtime snapshot or the durable
 // filesystem. The model's own prose is never taken as a completion claim.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -13,13 +14,13 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
-const workspace = await mkdtemp('/tmp/leveler-r2b-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2b-dogfood-'));
 const configPath = path.join(os.homedir(), '.leveler', 'config.toml');
 const configHash = () => createHash('sha256').update(readFileSync(configPath)).digest('hex');
 const configBefore = configHash();
@@ -38,7 +39,7 @@ const errors = [];
 const createdSessions = [];
 
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   app = await electron.launch({ args: [root], env });
@@ -219,7 +220,7 @@ try {
   let steered = false;
   if (await waitRunning()) {
     await page.locator('#message').fill('补充要求：请在最终回复中原样写下 R2B_STEER_SEEN 这个词，然后再结束。');
-    await page.locator('#message').press('Meta+Enter');
+    await page.locator('#message').press(shortcut('Enter'));
     steered = true;
   }
   await settleTurn(beforeSteer, 600000);
@@ -310,7 +311,7 @@ try {
   let goalSteerSent = false;
   if (await waitRunning()) {
     await page.locator('#message').fill('补充要求：完成目标时也创建 r2b-g2.txt，内容为 two。');
-    await page.locator('#message').press('Meta+Enter');
+    await page.locator('#message').press(shortcut('Enter'));
     goalSteerSent = true;
   }
   await settleTurn(beforeGoalSteer, 900000);

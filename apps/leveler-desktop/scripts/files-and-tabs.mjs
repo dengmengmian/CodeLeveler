@@ -8,8 +8,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-files-acceptance-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-files-acceptance-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = path.join(root, '../../test-output/desktop/round4-files');
@@ -28,9 +29,12 @@ await writeFile(path.join(workspace, 'pixel.png'), Buffer.from('iVBORw0KGgoAAAAN
 await writeFile(path.join(workspace, 'broken.png'), 'not-a-png');
 await writeFile(path.join(workspace, 'doc.pdf'), '%PDF-1.4\n%%EOF\n');
 await writeFile(path.join(workspace, 'sample.docx'), 'not-a-real-docx');
-const outside = path.join(temporary, 'outside.txt');
-await writeFile(outside, 'OUTSIDE_SECRET\n');
-await symlink(outside, path.join(workspace, 'escape-link'));
+const outside = path.join(temporary, 'outside');
+await mkdir(outside);
+await writeFile(path.join(outside, 'outside.txt'), 'OUTSIDE_SECRET\n');
+// Junction on Windows (no SeCreateSymbolicLinkPrivilege needed); directory
+// symlink elsewhere.
+await symlink(outside, path.join(workspace, 'escape-link'), process.platform === 'win32' ? 'junction' : 'dir');
 await mkdir(output, { recursive: true });
 const server = createServer(async (request, response) => {
   if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'text/plain' }); response.end('fixture'); return; }
@@ -66,7 +70,7 @@ const mouseClick = async locator => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'electron')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
@@ -341,18 +345,24 @@ try {
     }
   }
   evidence.responsive = true;
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 820));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 820));
   await page.waitForFunction(() => innerWidth === 1280);
 
   await app.close();
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'electron')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => errors.push(error.message));
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session'));
+  // The narrow responsive pass can leave the workspace group folded; that
+  // state is persisted. Expand it before looking for the session row.
+  if (!(await page.locator(`.session-row[data-session-id="${created.sessionId}"]`).count())) {
+    const group = page.locator('.workspace-group').filter({ hasText: path.basename(workspace) }).first();
+    if (await group.count()) await group.locator('.workspace-group-head').first().click();
+  }
   await page.waitForFunction(id => !!document.querySelector(`.session-row[data-session-id="${id}"]`), created.sessionId);
   await page.locator(`.session-row[data-session-id="${created.sessionId}"]`).click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');

@@ -5,6 +5,7 @@
 // surface and CLI↔Desktop configuration consistency. The real-provider Agent
 // call is covered by scripts/mcp-dogfood.mjs on the actual HOME.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -17,11 +18,11 @@ import path from 'node:path';
 import os from 'node:os';
 
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const binary = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const temporary = await mkdtemp('/tmp/leveler-r3a-mcp-');
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3a-mcp-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 await mkdir(home, { recursive: true });
@@ -30,7 +31,7 @@ const canonicalWorkspace = await realpath(workspace);
 const callsPath = path.join(workspace, 'mcp-calls.jsonl');
 const providerLogPath = path.join(workspace, 'provider-requests.jsonl');
 const configPath = path.join(home, 'config.toml');
-const nodeBin = process.env.LEVELER_TEST_NODE ?? '/opt/homebrew/bin/node';
+const nodeBin = process.env.LEVELER_TEST_NODE ?? process.execPath;
 const stdioServer = path.join(root, 'scripts/mcp-test-server.mjs');
 const httpServerScript = path.join(root, 'scripts/mcp-http-test-server.mjs');
 const SECRET = 'r3a-secret-must-never-appear';
@@ -121,9 +122,7 @@ const launch = async () => {
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
     env: {
       ...process.env,
-      ELECTRON_RUN_AS_NODE: undefined,
       LEVELER_HOME: home,
-      LEVELER_CONFIG_DIR: undefined,
       LEVELER_BINARY: binary,
       MCP_TEST_TOKEN: SECRET,
       MCP_TEST_LOG: callsPath,
@@ -146,7 +145,7 @@ const capture = async name => {
 };
 
 const openSettings = async () => {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
 };
 
@@ -333,7 +332,10 @@ try {
   });
 
   await step('D05_broken_server_is_not_success', async () => {
-    await addStdio('r3a-broken', { command: '/usr/bin/false', argsText: '', envText: '' });
+    const broken = process.platform === 'win32'
+      ? { command: 'cmd.exe', argsText: '/c exit 1', envText: '' }
+      : { command: '/usr/bin/false', argsText: '', envText: '' };
+    await addStdio('r3a-broken', broken);
     await card('r3a-broken').getByRole('button', { name: /连接测试|重新连接/ }).click();
     await waitState('r3a-broken', '连接失败');
     const text = await card('r3a-broken').innerText();
@@ -474,8 +476,15 @@ try {
     await page.locator('#settings-close').click();
     const first = createdSessions[0];
     // The workspace group's own "new session" action creates the second
-    // session in the SAME workspace (never a no-workspace session).
-    await page.locator(`.workspace-group[data-workspace-path="${canonicalWorkspace}"] .group-new`).click();
+    // session in the SAME workspace (never a no-workspace session). The path
+    // is matched by value: Windows backslashes are CSS escapes in an attribute
+    // selector, so a selector built from the path cannot match.
+    await page.evaluate(path => {
+      const group = [...document.querySelectorAll('.workspace-group')]
+        .find(node => node.dataset.workspacePath === path);
+      if (!group) throw new Error(`workspace group not found: ${path}`);
+      group.querySelector('.group-new').click();
+    }, canonicalWorkspace);
     await page.waitForFunction(
       previous => {
         const row = document.querySelector('.session-row[aria-selected="true"]');

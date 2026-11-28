@@ -4,13 +4,14 @@ import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import os from 'node:os';
 const require=createRequire(import.meta.url);
 const {Bridge}=require('../src/bridge.cjs');
-const temporary=await mkdtemp('/tmp/leveler-terminal-routing-');
+const temporary=await mkdtemp(path.join(os.tmpdir(), 'leveler-terminal-routing-'));
 const home=path.join(temporary,'home'); await mkdir(home);
 await writeFile(path.join(home,'config.toml'),'default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:9"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="fixture"\ncontext_window=131072\n');
 const binary=process.env.LEVELER_BINARY??path.resolve(import.meta.dirname,'../../../target/debug/leveler');
-const options={env:{...process.env,LEVELER_HOME:home,LEVELER_CONFIG_DIR:undefined}};
+const options={env:{...process.env,LEVELER_HOME:home}};
 let bridge=new Bridge(binary,options);
 const terminals=[];
 try {

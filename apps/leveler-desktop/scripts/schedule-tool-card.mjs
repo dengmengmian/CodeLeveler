@@ -10,9 +10,10 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+import os from 'node:os';
 const exec = promisify(execFile);
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-schedule-card-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-schedule-card-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -60,7 +61,7 @@ await writeFile(path.join(home, 'config.toml'), `default_model = "fixture/m"\n[p
 
 const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
 const cli = async args => exec(leveler, args, {
-  env: { ...process.env, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined },
+  env: { ...process.env, LEVELER_HOME: home },
 });
 const evidence = { scope: 'real Electron/Runtime tool execution, schedule store and automation page; isolated home/workspace; test-only SSE provider and native-folder seam' };
 let app;
@@ -69,7 +70,7 @@ const errors = [];
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);

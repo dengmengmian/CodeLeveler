@@ -15,11 +15,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
+import os, { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
@@ -34,8 +34,8 @@ const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
 const rendererSha = createHash('sha256').update(readFileSync(path.join(root, 'src/renderer.mjs'))).digest('hex');
 const providerUiSha = createHash('sha256').update(readFileSync(path.join(root, 'src/provider-settings.mjs'))).digest('hex');
-const home = await mkdtemp('/tmp/leveler-r2a-first-run-home-');
-const workspace = await mkdtemp('/tmp/leveler-r2a-first-run-ws-');
+const home = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-first-run-home-'));
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-first-run-ws-'));
 const realConfigPath = path.join(homedir(), '.leveler', 'config.toml');
 const realConfigBefore = createHash('sha256').update(readFileSync(realConfigPath)).digest('hex');
 
@@ -81,7 +81,7 @@ const KEY_STORED = realKey;
 const keyLeak = () => consoleText.some(text => text.includes(KEY_STORED));
 
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler, LEVELER_HOME: home };
+  const env = { ...process.env, LEVELER_BINARY: leveler, LEVELER_HOME: home };
   delete env.LEVELER_CONFIG_DIR;
   delete env.LEVELER_LANG;
   app = await electron.launch({ args: [root], env });

@@ -124,7 +124,9 @@ pub async fn query_global_tasks(home: &LevelerHome, include_archived: bool) -> U
                     .repository
                     .as_deref()
                     .map(|workspace| Path::new(workspace).is_dir()),
-                primary_workspace: facts.session.repository,
+                primary_workspace: crate::session_projection::project_workspace_path(
+                    facts.session.repository.as_deref(),
+                ),
                 last_activity_at: facts.last_activity_at,
                 archived_at: facts.archived_at,
                 status,

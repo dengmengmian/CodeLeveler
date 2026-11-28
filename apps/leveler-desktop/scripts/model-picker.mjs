@@ -9,7 +9,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
@@ -23,7 +23,7 @@ let page;
 const errors = [];
 
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   app = await electron.launch({ args: [root], env });
@@ -44,7 +44,9 @@ const openPicker = async () => {
 const closePicker = async () => { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('.menu')); };
 const selectFirstModel = async () => {
   const item = page.locator('.menu .menu-item').filter({ has: page.locator('.menu-label') }).first();
-  const label = (await item.innerText()).trim().split('\n')[0];
+  // The first text line can be the selected-state glyph; the label is the
+  // stable, user-visible part of the row.
+  const label = (await item.locator('.menu-label').first().innerText()).trim();
   await item.click();
   await page.waitForFunction(() => !document.querySelector('.menu'));
   return label;
@@ -54,8 +56,11 @@ const sessionId = () => page.locator('.session-row[aria-selected="true"]').getAt
 try {
   await launch();
   // The real bridge must be the binary this run named, not a shared target copy.
-  const ps = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
-  const bridge = ps.split('\n').find(line => line.includes(`${leveler} desktop-bridge`));
+  const ps = process.platform === 'win32'
+    ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*desktop-bridge*' } | Select-Object -ExpandProperty CommandLine`], { encoding: 'utf8' })
+    : execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
+  const bridge = ps.split(/\r?\n/).find(line => line.includes(`${leveler} desktop-bridge`));
   assert.ok(bridge, `the running bridge must be ${leveler}`);
   evidence.binary.bridge_process = bridge.trim();
   assert.equal(await page.evaluate(() => document.body.classList.contains('home')), true, 'the real profile must start at the home surface for the no-session scenarios');

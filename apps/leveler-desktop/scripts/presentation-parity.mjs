@@ -9,10 +9,11 @@ import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const temporary = await mkdtemp('/tmp/leveler-desktop-parity-');
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-parity-'));
 const wrapper = path.join(temporary, 'bridge');
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(root, 'test/fixtures/presentation-turn.cjs'))}\n`);
@@ -25,7 +26,7 @@ const evidence = { scope: 'test-only synthetic JSONL bridge; real Electron rende
 try {
   application = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: wrapper },
+    env: { ...process.env, LEVELER_BINARY: wrapper },
   });
   page = await application.firstWindow();
   page.setDefaultTimeout(15000);

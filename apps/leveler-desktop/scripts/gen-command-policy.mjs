@@ -9,7 +9,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const schemaPath = path.join(root, '../../schemas/client_command.schema.json');
 const schema = JSON.parse(readFileSync(schemaPath, 'utf8'));
 const commands = schema['x-snapshot-versioned-commands'];
