@@ -325,6 +325,9 @@ const manifest = {
   runtime_version: runtimeVersion,
   source: {
     head: run('git', ['rev-parse', 'HEAD'], { cwd: ROOT }),
+    // The runtime may have been built before later docs/script commits. Keep
+    // the revision it actually reports so the artifact is verifiable.
+    build_commit: /\(([0-9a-f]{12})(?:-dirty)?\)/.exec(runtimeVersion)?.[1] ?? null,
     dirty: run('git', ['status', '--porcelain'], { cwd: ROOT }).split('\n').filter(Boolean).length,
   },
   built_at: new Date().toISOString(),

@@ -84,7 +84,10 @@ try {
   };
   const manifestPath = option('--manifest');
   const sourceHead = manifestPath
-    ? JSON.parse(readFileSync(manifestPath, 'utf8')).source.head
+    ? (() => {
+      const source = JSON.parse(readFileSync(manifestPath, 'utf8')).source;
+      return source.build_commit ?? source.head;
+    })()
     : execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(import.meta.dirname, '../../..'), encoding: 'utf8' }).trim();
   assert.match(evidence.steps.installed.runtime_version, new RegExp(`\\(${sourceHead.slice(0, 12)}(-dirty)?\\)`), 'installed Runtime is not the source revision that produced this build');
   const desktopDir = ps("[Environment]::GetFolderPath('Desktop')");
