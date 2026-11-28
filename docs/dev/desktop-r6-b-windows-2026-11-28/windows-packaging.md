@@ -44,11 +44,11 @@ target/desktop-rc-windows/
 
 ## 4. 真机安装验收
 
-`windows-install-acceptance.mjs`（非提升、隔离目录）：
+`windows-install-acceptance.mjs`（非提升、隔离目录，最终干净安装器）：
 
-- 静默安装约 19 s；
+- 静默安装 19.0 s；
 - 安装目录含 app/runtime/confine/vcruntime/packages；
-- 安装后 Runtime `--version` 与安装前一致，`runtime_info.build.revision` 与 manifest 的 `source.build_commit` 一致；
+- 安装后 Runtime `--version` 为 `1.0.29 (86dbc6ee368d)`，`runtime_info.build.revision` 与 manifest 的 `source.build_commit` 一致，`dirty=false`；
 - 进程表中 Runtime 的可执行路径来自安装目录，CommandLine 为 `desktop-bridge`；
 - 开始菜单/桌面快捷方式存在，卸载后移除；
 - 一个真实 SSE 测试回合、窗口关闭、Runtime 10 s 空闲退出；
@@ -58,4 +58,12 @@ target/desktop-rc-windows/
 
 ## 5. 最终产物身份
 
-最终干净构建的 SHA-256 见 `artifacts-manifest.json`；安装器与 app 均为 **NotSigned**。正式签名/公证/更新属于 R6-C。
+| 产物 | SHA-256 | 身份 |
+| --- | --- | --- |
+| Installer | `86c0466dc09444f38f798669ba6c503a365eb42d226db595c09d877b341b0318` | `1.0.30-r6b.1`；131,592,016 bytes；NotSigned |
+| App | `892548b448e6a968ca104c41aefc9356374e74f146743a7804989b7b79057f85` | FileVersion `1.0.30.6`；NotSigned |
+| Runtime | `538d024a89625c8c7e9a03a924d90509c5bdb073ce3c25ed7cb54efd533d045c` | `1.0.29 (86dbc6ee368d)`；dirty=false |
+| confine | `1001f823d961e0eab3d95eef4044443511f2d60f0b88b3ff5d2e97972a02faad` | `leveler-confine.exe` |
+| vcruntime | `d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066` | 14.44.35211.0 |
+
+完整 manifest 与验证状态见 `artifacts-manifest.json`。安装器与 app 均为 **NotSigned**。正式签名/公证/更新属于 R6-C。

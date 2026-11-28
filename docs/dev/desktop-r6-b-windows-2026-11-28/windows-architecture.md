@@ -58,15 +58,15 @@ Electron Main (CodeLeveler.exe)
 
 | 能力 | Windows 实现 | R6-B 前状态 | R6-B 验证 |
 | --- | --- | --- | --- |
-| CLI/Runtime | windows-msvc release | 正式支持 | 本轮 release 构建 + 安装版启动 |
-| Execution Host / Job | Job Object、kill-on-close | 代码存在，CI canary | 待本轮进程/崩溃验收 |
-| 写围栏 | Low IL + mandatory label | CI Windows canary | 待本轮真机 canary |
-| 路径/ACL/reparse | canonicalize + 本轮 alias 拒绝 | 部分测试 | 待本轮专项测试 |
-| Media store | content-addressed + 本轮 junction 测试 | 22 tests（Unix 权限分支） | 待本轮 |
-| Desktop 运行 | Electron 主进程已含 win32 分支 | 未验证 | 待本轮 |
-| Desktop 安装器 | R6-B 新增 | 无 | 待本轮 |
+| CLI/Runtime | windows-msvc release | 正式支持 | release 构建 `1.0.29 (86dbc6ee368d)`，安装版启动通过 |
+| Execution Host / Job | Job Object、kill-on-close | 代码存在，CI canary | 单测 + daemon/bridge 强杀恢复通过 |
+| 写围栏 | Low IL + mandatory label | CI Windows canary | 真机 canary 5 passed |
+| 路径/ACL/reparse | canonicalize + 本轮 alias 拒绝 | 部分测试 | 别名/junction 专项测试通过 |
+| Media store | content-addressed + 本轮 junction 测试 | 22 tests（Unix 权限分支） | Windows junction 用例通过（21 tests） |
+| Desktop 运行 | Electron 主进程已含 win32 分支 | 未验证 | 安装版真实 GUI/Dogfood 通过 |
+| Desktop 安装器 | R6-B 新增 | 无 | NSIS per-user 构建、安装、卸载通过 |
 | 内置终端 | 不支持（README 声明） | 明确限制 | 不纳入 R6-B PASS |
-| Task Scheduler | 已有实现与历史验收 | 需回归 | 待本轮 |
+| Task Scheduler | 已有实现与历史验收 | 需回归 | trigger/execution/dedup 回归通过 |
 
 ## 5. 缺口与边界
 

@@ -14,16 +14,16 @@
 
 | 项 | 值 |
 | --- | --- |
-| UI connected | 677 ms（首次）/ 819 ms（重启） |
-| First assistant text | 4,674 ms |
-| First tool | 10,667 ms |
-| Settle | 34.5 s（含 Steer） |
+| UI connected | 543 ms（首次）/ 576 ms（重启） |
+| First assistant text | 6,561 ms |
+| First tool | 10,977 ms |
+| Settle | 40.6 s（含 Steer） |
 | User messages | 2 |
-| Assistant messages | 6 |
+| Assistant messages | 7 |
 | Receipts | 1 |
-| Tool rows | 2，`data-tool-id` 唯一 |
+| Tool rows | 3，`data-tool-id` 唯一 |
 | Running rows / stop 残留 | 0 / false |
-| 重启恢复 | 2 user / 6 assistant / 1 receipt / 0 running |
+| 重启恢复 | 2 user / 7 assistant / 1 receipt / 0 running |
 | Diff | `src/calculator.py` +5/−1 |
 | Page errors | 0 |
 

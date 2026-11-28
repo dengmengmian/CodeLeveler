@@ -22,6 +22,7 @@
 | R6B-E4 | Provider 新增 GUI 未验证 | `provider-onboarding` 绑定 bigmodel 配置，本机为 taotoken；读取真实 Provider 已通过 | 用 taotoken 的可配置夹具或真实 GUI 操作补测 |
 | R6B-E5 | Model Picker 完整脚本部分失败 | 真实模型显示/选择器打开成功；脚本在真实 Provider 等待阶段超时 | 复跑并定位等待条件（勿把超时当产品失败） |
 | R6B-E6 | r6a-duplicates 未在 Windows 运行 | synthetic peer 使用 shebang 包装器；真实重复输出由 Dogfood/单测覆盖 | 原生 Windows peer 夹具 |
+| R6B-E7 | Desktop 主进程强制终止未注入 | Runtime daemon 与 bridge 的 SIGKILL 恢复已通过；正常关闭/重启已覆盖，但 Electron 主进程崩溃后的 Host 处置未单独实测 | 强杀 Desktop 并证明 Host/会话恢复或安全退出 |
 
 ## 产品边界 / 已知缺口
 

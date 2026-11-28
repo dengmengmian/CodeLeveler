@@ -172,11 +172,23 @@ try {
   evidence.daemon_loss_recovered_same_session = true;
 
   const mainPid = app.process().pid;
-  const childIds = execFileSync('pgrep', ['-P', String(mainPid)], { encoding: 'utf8' }).trim().split(/\s+/).filter(Boolean);
-  const children = childIds.length ? execFileSync('ps', ['-o', 'pid=,command=', '-p', childIds.join(',')], { encoding: 'utf8' }) : '';
-  const bridgeLine = String(children).split('\n').find(line => line.includes('desktop-bridge'));
-  assert.ok(bridgeLine, 'desktop bridge child');
-  process.kill(Number(bridgeLine.trim().split(/\s+/)[0]), 'SIGKILL');
+  let bridgePid;
+  if (process.platform === 'win32') {
+    // Windows has no pgrep/ps. The bridge is the leveler process serving
+    // `desktop-bridge` for this isolated run; Electron may parent it through a
+    // helper process, so do not rely on a direct child relationship.
+    const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'leveler.exe' -and $_.CommandLine -like '*desktop-bridge*' } | Select-Object -ExpandProperty ProcessId) | ConvertTo-Json -Compress`], { encoding: 'utf8' }).trim();
+    const parsed = raw ? JSON.parse(raw) : [];
+    bridgePid = Array.isArray(parsed) ? parsed[0] : parsed;
+  } else {
+    const childIds = execFileSync('pgrep', ['-P', String(mainPid)], { encoding: 'utf8' }).trim().split(/\s+/).filter(Boolean);
+    const children = childIds.length ? execFileSync('ps', ['-o', 'pid=,command=', '-p', childIds.join(',')], { encoding: 'utf8' }) : '';
+    const bridgeLine = String(children).split('\n').find(line => line.includes('desktop-bridge'));
+    bridgePid = bridgeLine?.trim().split(/\s+/)[0];
+  }
+  assert.ok(bridgePid, 'desktop bridge child');
+  process.kill(Number(bridgePid), 'SIGKILL');
   await page.waitForFunction(() => !document.querySelector('#connection-banner').hidden, null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#connection-banner').hidden, null, { timeout: 30000 });
   await send('AFTER_BRIDGE_LOSS');

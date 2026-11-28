@@ -29,13 +29,15 @@
 | W21 | 图片 | 选择器粘贴、多图、工具图片、历史、缺失降级 | **PASS（选择器/拖放/历史）**；**剪贴板图片粘贴 NOT VERIFIED**（Electron 44 在此主机 `clipboard.write/read` 不暴露图片类型） |
 | W22 | Artifact | 完整大输出、安全分页 | **PASS**（Rust `tool_output_query` Windows；GUI `r2c-tool-output` 30,002 行/165 KB） |
 | W23 | 历史 | Session、工具、图片、任务恢复 | **PASS**（Dogfood 重启、`files-and-tabs` 重启、图片历史诊断） |
-| W24 | 重启 | 配置与历史恢复、Runtime identity | **PASS**（Dogfood 同一 runtime_id/pid；历史计数一致） |
+| W24 | 重启 | 配置与历史恢复、Runtime identity；Runtime/bridge 强杀恢复 | **PASS**（Dogfood 同一 runtime_id/pid；`recovery.mjs` daemon/bridge SIGKILL 后自动恢复） |
 | W25 | 卸载 | 程序移除、用户数据保留 | **PASS**（安装验收：快捷方式/程序移除，HOME/profile 保留） |
 
 ## 关键证据
 
+- 最终产物身份：`artifacts-manifest.json`（installer `86c0466d…0318`，app `892548b4…7f85`，Runtime `538d024a…045c`）
 - 安装版真实 Provider Dogfood：`evidence/dogfood/dogfood-evidence.json`（5 个测试通过、Steer、Diff、重启）
 - 真实 Goal：`evidence/desktop-goal/goal-evidence.json`
+- 崩溃恢复：`evidence/recovery/recovery-evidence.json`
 - 真实 MCP/Skills/Memory/Review：`evidence/dogfood-{mcp,skills,memory,review}/`
 - Windows 安全：`evidence/security/`（Permission V2 4/4、Junction、Secret Broker、受限 Shell canary）
 - 调度器：`evidence/scheduler/task-scheduler-*.json`

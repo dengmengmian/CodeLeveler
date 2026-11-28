@@ -58,10 +58,11 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| `windows-install-acceptance.mjs` | **PASS**：安装/启动/身份/测试回合/空闲退出/卸载/数据保留/快捷方式 |
-| `installed-dogfood.mjs`（真实 Provider，多文件任务 + Steer + Diff + 重启） | **PASS** |
-| `installed-goal.mjs`（真实 Goal） | **PASS** |
-| MCP / Skills / Memory / Review real dogfood | **PASS** |
+| `windows-install-acceptance.mjs`（干净安装器） | **PASS**：SHA-256 `86c0466d…0318`；安装 19.0 s；Runtime `1.0.29 (86dbc6ee368d)`；测试回合、空闲退出、卸载、数据保留、快捷方式 |
+| `installed-dogfood.mjs`（安装版真实 Provider，多文件任务 + Steer + Diff + 重启） | **PASS**：5 tests OK；543 ms 连接；回合计 40.6 s；重启同一 Runtime |
+| `installed-goal.mjs`（安装版真实 Goal） | **PASS**：20.5 s，`goal-proof.txt` + `update_goal` |
+| `recovery.mjs`（干净 Runtime + 测试 Provider） | **PASS**：Runtime daemon SIGKILL 后同 Session 恢复；bridge SIGKILL 后自动重连；Provider/工作区失败 |
+| MCP / Skills / Memory / Review real dogfood | **PASS**（source Desktop + 干净 release Runtime；证据见 `evidence/dogfood-*`） |
 
 ## 5. CI
 

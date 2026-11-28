@@ -7,12 +7,12 @@
 
 | 指标 | 值 | 来源 |
 | --- | --- | --- |
-| 安装（静默 per-user） | 19.3 s | 安装验收 |
-| 安装版启动 → UI connected | 677 ms（首次）/ 819 ms（重启） | Dogfood |
-| 首次 assistant 文本 | 4,674 ms | Dogfood |
-| 首个工具调用 | 10,667 ms | Dogfood |
-| 真实多文件 Chat 回合（含 Steer） | 34.5 s | Dogfood |
-| 真实 Goal（文件 + update_goal） | 19.7 s | 安装版 Goal |
+| 安装（静默 per-user） | 19.0 s | 安装验收 |
+| 安装版启动 → UI connected | 543 ms（首次）/ 576 ms（重启） | Dogfood |
+| 首次 assistant 文本 | 6,561 ms | Dogfood |
+| 首个工具调用 | 10,977 ms | Dogfood |
+| 真实多文件 Chat 回合（含 Steer） | 40.6 s | Dogfood |
+| 真实 Goal（文件 + update_goal） | 20.5 s | 安装版 Goal |
 | 卸载 | 程序与快捷方式移除，数据保留 | 安装验收 |
 | Runtime 空闲退出 | 10 s 超时后 `remaining_runtime_processes=[]` | 安装验收 |
 | 工具大输出展开 | 30,002 行 / 165 KB，无丢失 | Artifact GUI |
