@@ -1,0 +1,1424 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CodeLeveler R6-B Windows 验收</title>
+<style>
+:root{color-scheme:light dark;--fg:#1f2328;--bg:#fff;--muted:#656d76;--line:#d0d7de;--accent:#0969da;--code:#f6f8fa}
+@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--bg:#0d1117;--muted:#8b949e;--line:#30363d;--accent:#58a6ff;--code:#161b22}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+header{padding:28px 32px;border-bottom:1px solid var(--line)}header h1{margin:0 0 6px;font-size:22px}header p{margin:0;color:var(--muted)}
+main{display:grid;grid-template-columns:230px minmax(0,1fr);gap:32px;max-width:1280px;margin:0 auto;padding:24px 32px 80px}
+nav{position:sticky;top:16px;align-self:start;display:flex;flex-direction:column;gap:4px;font-size:14px}
+nav a{color:var(--accent);text-decoration:none;padding:4px 8px;border-radius:6px}nav a:hover{background:var(--code)}
+section{max-width:900px}section+section{margin-top:48px;padding-top:24px;border-top:1px solid var(--line)}
+h1,h2,h3{line-height:1.3}h1{font-size:26px}h2{font-size:21px;margin-top:0}h3{font-size:17px}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--code)}code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px}
+code{background:var(--code);padding:2px 5px;border-radius:4px}pre{background:var(--code);padding:14px;border-radius:8px;overflow:auto}
+blockquote{margin:12px 0;padding:2px 14px;border-left:4px solid var(--line);color:var(--muted)}
+a{color:var(--accent)}img{max-width:100%}
+@media (max-width:840px){main{grid-template-columns:1fr}nav{position:static;flex-direction:row;flex-wrap:wrap}}
+</style></head>
+<body><header><h1>CodeLeveler R6-B · Windows Desktop 验收</h1>
+<p>2026-11-28 · 真机安装、真实 Provider、安全与证据 · 不 push / 不 tag / 不 release</p></header>
+<main><nav><a href="#s0">结论</a><a href="#s1">架构</a><a href="#s2">安装器</a><a href="#s3">Runtime</a><a href="#s4">安全</a><a href="#s5">Artifact/媒体</a><a href="#s6">功能矩阵</a><a href="#s7">对话专项</a><a href="#s8">Scheduler</a><a href="#s9">CI</a><a href="#s10">安装版 Dogfood</a><a href="#s11">性能</a><a href="#s12">验证记录</a><a href="#s13">剩余问题</a></nav><div><section id="s0"><h2>结论</h2><h1>R6-B Windows 正式产品适配、安装器与真机验收</h1>
+<p>日期：2026-11-28<br>基线：<code>main</code> @ <code>79a57da6</code>（工作树含本轮改动）<br>最终结论：<strong>进行中</strong>（待全部验证与证据填入后改为 PASS / FAIL / BLOCKED）</p>
+<h2>1. 环境</h2>
+<ul>
+<li>Windows 11 build 26300，x64，Console 交互会话。</li>
+<li>用户 <code>DESKTOP-6EGC57E\code</code>，Medium 完整性，Administrators 为 deny-only（非提升）。</li>
+<li>Rust 1.90.0 / Node 24.22.3 / Electron 44.5.1 / electron-builder 26.18.0。</li>
+<li>真实 Provider：taotoken + <code>deepseek-v4.1-flash-1017</code>（隔离配置副本，未打印密钥）。</li>
+</ul>
+<h2>2. 安装器与产物</h2>
+<p>待填：installer 路径、SHA-256、Runtime SHA-256、版本、signing 状态。</p>
+<h2>3. Runtime / Bridge 架构</h2>
+<p>待填摘要，详见 <a href="windows-architecture.md">windows-architecture.md</a> 与 <a href="windows-runtime.md">windows-runtime.md</a>。</p>
+<h2>4. 普通用户安装</h2>
+<p>待填：非提升安装、快捷方式、启动身份、卸载、数据保留。</p>
+<h2>5. Provider 真实调用</h2>
+<p>待填。</p>
+<h2>6. Chat / Plan / Goal / Budget</h2>
+<p>待填。</p>
+<h2>7. MCP / Skills / Memory / Review</h2>
+<p>待填。</p>
+<h2>8. 文件 / Diff / 图片 / Artifact</h2>
+<p>待填。</p>
+<h2>9. ACL / Reparse / 路径安全</h2>
+<p>待填。</p>
+<h2>10. 进程 / 崩溃 / 恢复</h2>
+<p>待填。</p>
+<h2>11. Scheduler</h2>
+<p>待填。</p>
+<h2>12. 中文输入法 / 拖放</h2>
+<p>待填（环境是否具备真实 IME 需实测）。</p>
+<h2>13. 真实对话 Dogfood</h2>
+<p>待填。</p>
+<h2>14. Windows CI</h2>
+<p>待填。</p>
+<h2>15. 性能与资源</h2>
+<p>待填。</p>
+<h2>16. 迁移与兼容</h2>
+<p>待填。</p>
+<h2>17. 修复与提交</h2>
+<p>待填。</p>
+<h2>18. Git / 发布状态</h2>
+<ul>
+<li>分支：<code>main</code>；不 push、不 tag、不 release。</li>
+<li>预期本地提交与工作树状态待填。</li>
+</ul>
+<h2>19. 剩余问题</h2>
+<p>详见 <a href="remaining-issues.md">remaining-issues.md</a>。</p>
+<h2>20. 报告与证据</h2>
+<ul>
+<li><a href="windows-architecture.md">windows-architecture.md</a></li>
+<li><a href="windows-packaging.md">windows-packaging.md</a></li>
+<li><a href="windows-runtime.md">windows-runtime.md</a></li>
+<li><a href="windows-security.md">windows-security.md</a></li>
+<li><a href="windows-artifact-media.md">windows-artifact-media.md</a></li>
+<li><a href="windows-functional-matrix.md">windows-functional-matrix.md</a></li>
+<li><a href="windows-conversation-dogfood.md">windows-conversation-dogfood.md</a></li>
+<li><a href="windows-scheduler.md">windows-scheduler.md</a></li>
+<li><a href="windows-ci.md">windows-ci.md</a></li>
+<li><a href="windows-installed-dogfood.md">windows-installed-dogfood.md</a></li>
+<li><a href="windows-performance.md">windows-performance.md</a></li>
+<li><a href="validation.md">validation.md</a></li>
+<li><a href="remaining-issues.md">remaining-issues.md</a></li>
+<li><code>evidence/</code></li>
+</ul>
+<h2>21. 最终回答</h2>
+<ol>
+<li>普通 Windows 用户能否下载并安装、不依赖 Rust/Node？<strong>待定</strong></li>
+<li>真实 Provider/Agent/MCP/Skills/Memory/Review/Goal 是否全部真实 GUI 验收？<strong>待定</strong></li>
+<li>路径、ACL、Reparse、Artifact、图片、记忆和密钥是否具备可证明安全性？<strong>待定</strong></li>
+<li>对话输出全过程是否稳定？<strong>待定</strong></li>
+<li>数据、Session、历史和长任务能否安全恢复？<strong>待定</strong></li>
+<li>Windows 正式发布阻断是否全部关闭？<strong>待定</strong></li>
+</ol>
+</section>
+<section id="s1"><h2>架构</h2><h1>R6-B Windows 架构与能力矩阵</h1>
+<p>日期：2026-11-28<br>基线：<code>main</code> @ <code>79a57da6</code>（工作树含本轮 Windows 适配改动）<br>结论：Windows x64 是正式 CLI 平台；Desktop 在 R6-B 前只有源码运行路径。本轮新增 Windows Desktop 打包/安装与真机验收。</p>
+<h2>1. 测试环境</h2>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>主机</td>
+<td><code>DESKTOP-6EGC57E</code></td>
+</tr>
+<tr>
+<td>OS</td>
+<td>Windows 11（<code>WindowsProductName</code> 报告 Windows 10 Home Single Language，<code>OsBuildNumber</code> 26300，64-bit）</td>
+</tr>
+<tr>
+<td>会话</td>
+<td><code>SESSIONNAME=Console</code>，交互桌面</td>
+</tr>
+<tr>
+<td>账号</td>
+<td><code>DESKTOP-6EGC57E\code</code></td>
+</tr>
+<tr>
+<td>完整性</td>
+<td>Medium（<code>S-1-16-8192</code>）</td>
+</tr>
+<tr>
+<td>Administrators</td>
+<td><code>S-1-5-32-544</code> 仅 deny-only（非提升令牌）；不是纯标准用户</td>
+</tr>
+<tr>
+<td>架构</td>
+<td>x86_64</td>
+</tr>
+<tr>
+<td>Rust</td>
+<td>1.90.0（<code>rust-toolchain.toml</code>）</td>
+</tr>
+<tr>
+<td>Node</td>
+<td>24.22.3（官方 zip，SHA-256 校验后安装在 <code>C:\qlab\tools</code>，不进入系统 PATH）</td>
+</tr>
+<tr>
+<td>Electron</td>
+<td>44.5.1（<code>apps/leveler-desktop/package.json</code>）</td>
+</tr>
+<tr>
+<td>安装器</td>
+<td>electron-builder 26.18.0 NSIS，per-user</td>
+</tr>
+<tr>
+<td>Provider</td>
+<td>真实 <code>taotoken</code> 网关 + <code>deepseek-v4.1-flash-1017</code>（配置仅从隔离副本读取，未打印密钥）</td>
+</tr>
+</tbody></table>
+<h2>2. 正式平台定义</h2>
+<table>
+<thead>
+<tr>
+<th>平台</th>
+<th>状态</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Windows x86_64 CLI</td>
+<td>正式支持</td>
+<td><code>.github/workflows/release.yml</code> 构建 <code>x86_64-pc-windows-msvc</code> 并做归档冒烟</td>
+</tr>
+<tr>
+<td>Windows ARM64</td>
+<td>不支持</td>
+<td>release matrix 无 ARM64 target；本轮 Desktop 仅打包 x64</td>
+</tr>
+<tr>
+<td>macOS arm64/x86_64</td>
+<td>正式支持</td>
+<td>release matrix</td>
+</tr>
+<tr>
+<td>Linux x86_64</td>
+<td>正式支持</td>
+<td>release matrix</td>
+</tr>
+<tr>
+<td>Windows Desktop</td>
+<td>R6-B 前仅源码运行</td>
+<td><code>apps/leveler-desktop/README.md</code> “需要从源码运行”</td>
+</tr>
+<tr>
+<td>最低 Windows 版本</td>
+<td><strong>未在仓库中定义</strong></td>
+<td>本机为 build 26300；Electron 44 自身基线需在正式发布文档中明确</td>
+</tr>
+</tbody></table>
+<p>依赖：</p>
+<ul>
+<li>Electron 自带 Chromium/Node，不依赖系统 WebView2。</li>
+<li>Runtime 与 <code>leveler-confine.exe</code> 由 MSVC 构建，导入 <code>VCRUNTIME140.dll</code>；Windows 自带 UCRT，但<strong>不保证</strong>带 VC++ Runtime。本轮把 <code>vcruntime140.dll</code> 随安装器放入 <code>resources/runtime</code>（app-local），避免要求用户预装 VC++ Redistributable。</li>
+<li>不要求 Rust/Cargo/Node/npm/开发仓库即可运行安装版。</li>
+</ul>
+<h2>3. 进程与信任边界</h2>
+<pre><code>Electron Main (CodeLeveler.exe)
+  └─ spawn leveler.exe desktop-bridge        (JSONL over stdio)
+       └─ Runtime Host / daemon              (Windows named pipe, owner-only DACL + peer SID)
+            └─ Execution Host                (separate process, lifecycle lock, Job Object)
+                 └─ confined child           (leveler-confine.exe, Low integrity, Job object)
+</code></pre>
+<ul>
+<li><code>src/bridge.cjs</code> 固定以 <code>desktop-bridge</code> 启动 Runtime；Windows 下显式 <code>windowsHide</code>。</li>
+<li><code>main.cjs</code> 在打包后只使用 <code>process.resourcesPath/runtime/leveler.exe</code>；源码运行才回退 <code>target/debug/leveler</code>，并支持 <code>LEVELER_BINARY</code>。绝不从 PATH 猜测 Runtime。</li>
+<li>Windows IPC：<code>leveler-win-local-ipc</code> 用 named pipe，DACL 只授予当前用户 SID；连接端校验对端进程 SID 与 PID，防误连旧 Daemon。</li>
+<li>协议：<code>leveler-client-protocol</code> 的 <code>ProtocolEnvelope</code> 版本为 major 1 / minor 21；major 不兼容会显式拒绝。Runtime 身份由 <code>BuildIdentity</code>（version + revision + dirty + fingerprint）提供，<code>RuntimeInfo</code> 返回给客户端；没有单独的 IPC 版本号，兼容性以 envelope major 与 BuildIdentity 表示。</li>
+<li>Windows 写限制：<code>leveler-win-confine</code> 降低子进程 Mandatory Integrity Label，对可写根设置 Low、受保护路径 Medium；进程树由 Job Object 管理，Host 被强杀时 kill-on-close 清理后代。<code>leveler-execution/src/windows_confine.rs</code> 负责 launcher 发现与 lease。</li>
+<li>调度：<code>leveler-schedule</code> 有 Windows Task Scheduler 后端（真实 per-user 任务、LogonTrigger、无保存密码）。</li>
+</ul>
+<h2>4. 功能与验证状态</h2>
+<table>
+<thead>
+<tr>
+<th>能力</th>
+<th>Windows 实现</th>
+<th>R6-B 前状态</th>
+<th>R6-B 验证</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>CLI/Runtime</td>
+<td>windows-msvc release</td>
+<td>正式支持</td>
+<td>本轮 release 构建 + 安装版启动</td>
+</tr>
+<tr>
+<td>Execution Host / Job</td>
+<td>Job Object、kill-on-close</td>
+<td>代码存在，CI canary</td>
+<td>待本轮进程/崩溃验收</td>
+</tr>
+<tr>
+<td>写围栏</td>
+<td>Low IL + mandatory label</td>
+<td>CI Windows canary</td>
+<td>待本轮真机 canary</td>
+</tr>
+<tr>
+<td>路径/ACL/reparse</td>
+<td>canonicalize + 本轮 alias 拒绝</td>
+<td>部分测试</td>
+<td>待本轮专项测试</td>
+</tr>
+<tr>
+<td>Media store</td>
+<td>content-addressed + 本轮 junction 测试</td>
+<td>22 tests（Unix 权限分支）</td>
+<td>待本轮</td>
+</tr>
+<tr>
+<td>Desktop 运行</td>
+<td>Electron 主进程已含 win32 分支</td>
+<td>未验证</td>
+<td>待本轮</td>
+</tr>
+<tr>
+<td>Desktop 安装器</td>
+<td>R6-B 新增</td>
+<td>无</td>
+<td>待本轮</td>
+</tr>
+<tr>
+<td>内置终端</td>
+<td>不支持（README 声明）</td>
+<td>明确限制</td>
+<td>不纳入 R6-B PASS</td>
+</tr>
+<tr>
+<td>Task Scheduler</td>
+<td>已有实现与历史验收</td>
+<td>需回归</td>
+<td>待本轮</td>
+</tr>
+</tbody></table>
+<h2>5. 缺口与边界</h2>
+<ol>
+<li>安装包未签名（Authenticode 缺失），SmartScreen 会告警；正式签名/可信更新属于 R6-C。</li>
+<li>自动更新/回滚未实现（R6-C）。</li>
+<li>ARM64 未构建、未验证。</li>
+<li>仓库没有定义的 Windows 最低版本；正式发布前需明确。</li>
+<li>本机没有纯标准用户令牌；标准用户安装/运行以“非提升 Medium + deny-only Administrators”验证，纯标准用户隔离 ACL 测试标记环境限制。</li>
+<li>内置终端在 Windows 不支持，不计入本轮验收。</li>
+</ol>
+</section>
+<section id="s2"><h2>安装器</h2><h1>R6-B Windows 安装器与产物</h1>
+<p>日期：2026-11-28<br>状态：进行中（构建与安装结果在完成后补全）</p>
+<h2>1. 方案</h2>
+<ul>
+<li>复用现有 Desktop 源码与 <code>@electron/packager</code>，新增 <code>apps/leveler-desktop/scripts/package-windows.mjs</code>。</li>
+<li>Runtime 与 <code>leveler-confine.exe</code> 放入安装包 <code>resources/runtime</code>，与 macOS RC 同一布局；<code>main.cjs</code> 打包后只解析该目录。</li>
+<li><code>vcruntime140.dll</code> 从 Visual Studio Redistributable 复制到同一目录，消除“开发机可用、干净 Windows 缺 DLL”的隐患。</li>
+<li>用 electron-builder 26 的 NSIS target 生成 per-user 安装器：<ul>
+<li><code>perMachine: false</code>、<code>allowElevation: false</code>、<code>oneClick: false</code>；</li>
+<li>可选安装目录、开始菜单、桌面快捷方式；</li>
+<li>卸载程序；<code>deleteAppDataOnUninstall: false</code>。</li>
+</ul>
+</li>
+<li>候选版本：默认 <code>Cargo patch + 1</code> 的 <code>-r6b.1</code> 预发布（当前 <code>1.0.30-r6b.1</code>），拒绝打包已存在的 <code>v&lt;version&gt;</code> 标签，避免覆盖 <code>v1.0.29</code>。</li>
+<li>签名状态由脚本实际查询 <code>Get-AuthenticodeSignature</code> 写入 manifest，不声称已签名。</li>
+</ul>
+<h2>2. 产物布局</h2>
+<pre><code>target/desktop-rc-windows/
+  CodeLeveler-win32-x64/            （packager 输出）
+    CodeLeveler.exe
+    resources/app/...               （源码 + 生产 node_modules）
+    resources/packages/conversation-presentation/...
+    resources/runtime/leveler.exe
+    resources/runtime/leveler-confine.exe
+    resources/runtime/vcruntime140.dll
+  installer/CodeLeveler-&lt;version&gt;-Windows-x64-Setup.exe
+  manifest.json
+</code></pre>
+<h2>3. 校验</h2>
+<p><code>package-windows.mjs</code> 在写 manifest 前断言：</p>
+<ul>
+<li>Runtime/confine 的 SHA-256 与输入一致；</li>
+<li>打包 Runtime <code>--version</code> 与输入一致；</li>
+<li><code>leveler-confine.exe -- cmd /c exit 23</code> 透传退出码 23；</li>
+<li>conversation package、marked、xterm、<code>src/main.cjs</code> 存在；</li>
+<li>打包 <code>package.json</code> 版本等于候选版本；</li>
+<li>EXE 版本资源（FileVersion/ProductVersion/ProductName）可读；</li>
+<li>安装器与 EXE 的 Authenticode 状态被如实记录。</li>
+</ul>
+<h2>4. 待补</h2>
+<ul>
+<li>实际构建输出、SHA-256、版本资源、安装/启动/卸载结果；</li>
+<li>标准用户/非提升安装证据；</li>
+<li>未签名状态与 R6-C 阻断说明。</li>
+</ul>
+</section>
+<section id="s3"><h2>Runtime</h2><h1>R6-B Windows Runtime 与进程生命周期</h1>
+<p>日期：2026-11-28<br>状态：进行中</p>
+<h2>1. 启动与身份</h2>
+<ul>
+<li><code>main.cjs</code> 打包后解析 <code>process.resourcesPath/runtime/leveler.exe</code>；源码运行回退 <code>target/debug/leveler</code>（Windows 加 <code>.exe</code>）并支持 <code>LEVELER_BINARY</code>。</li>
+<li>Desktop 以 <code>leveler.exe desktop-bridge</code> 启动桥；桥通过 JSONL stdio 与 Runtime Host 通信。</li>
+<li>Runtime Host 使用 Windows named pipe（仅当前用户 DACL），并校验对端 PID/SID；不会误连旧 Daemon。</li>
+<li>安装版启动后从 OS 进程表读取 <code>ExecutablePath</code> 与 <code>CommandLine</code>，确认运行的是安装目录中的 Runtime，而非 PATH 或其他构建。</li>
+</ul>
+<h2>2. 待验证场景</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>方法</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>首次启动</td>
+<td>安装版 + 隔离 HOME；看到 UI 并连接 Runtime</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>Runtime 自动启动/复用</td>
+<td>重启 Desktop；比较 runtime_id/pid</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>多 Desktop 实例</td>
+<td>两个 Electron 进程同一 LEVELER_HOME；应连同一 Runtime，不产生第二个 Host</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>多 Session</td>
+<td>创建多个 Session；工具/历史互不串</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>Desktop 正常退出</td>
+<td>无运行任务时退出；Runtime 按空闲超时退出</td>
+<td>安装版验收已覆盖</td>
+</tr>
+<tr>
+<td>Desktop 崩溃</td>
+<td>强杀 Electron；Runtime 继续；重开恢复 Session</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>工具子进程失败</td>
+<td><code>cmd /c exit 7</code>、异常退出；退出码/输出真实</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>工具取消</td>
+<td>运行中停止；子进程树回收</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>Goal 中断/恢复</td>
+<td>真实 Goal + 重开 Desktop</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>Background Task</td>
+<td><code>persistent</code> 后台任务跨 Desktop 退出</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>Unknown vs 已退出</td>
+<td>Host 被强杀后任务结算为 Unknown + loss，不伪造退出码</td>
+<td>由 R6-A B9 + Windows host tests 基线；本轮复核</td>
+</tr>
+</tbody></table>
+<h2>3. 控制与限制</h2>
+<ul>
+<li>Execution Host 独立进程；Desktop/Bridge 退出不杀 Host，Goal 结束停止 Goal 任务。</li>
+<li>Host 自身加入 kill-on-close Job；Host 被强杀时清理后代，恢复不伪造退出码。</li>
+<li><code>process-wrap</code> 的 <code>KillOnDrop</code> 不设置 <code>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</code>；不能依赖它做孤儿清理（历史结论）。</li>
+<li>Windows 内置终端不支持，不纳入本轮交互验收。</li>
+</ul>
+<h2>4. 证据</h2>
+<p>待执行后补充：启动/重启 runtime_id、进程表、崩溃恢复截图、退出码、后台任务列表。</p>
+</section>
+<section id="s4"><h2>安全</h2><h1>R6-B Windows 文件系统与安全</h1>
+<p>日期：2026-11-28<br>状态：进行中（本文件在测试完成后更新为最终证据）</p>
+<h2>1. 威胁模型</h2>
+<ul>
+<li>模型与工具输入是不可信路径来源；恶意仓库内容可诱导模型读写工作区外或设备对象。</li>
+<li>受限 Shell 以 Low integrity 运行，只能写入被标记为 Low 的根；受保护路径保持 Medium。</li>
+<li>同机其他标准用户不得读取本用户的配置、Session、Memory、媒体和凭据。</li>
+<li>Artifact/媒体/工具输出只能按 Session/ToolCall 身份与内容哈希读取，不能由文件名穿越。</li>
+</ul>
+<h2>2. 现有控制</h2>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>控制</th>
+<th>位置</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>路径解析</td>
+<td>词法归一 + canonicalize + 根边界复检</td>
+<td><code>leveler-execution/src/workspace.rs</code></td>
+</tr>
+<tr>
+<td>Windows 别名</td>
+<td>拒绝保留设备名（CON/NUL/COM1…/CLOCK$、含扩展名与上标数字）、ADS（<code>name:stream</code>）、尾随点/空格、<code>\\.\</code> 设备命名空间与 <code>\\?\GLOBALROOT</code> 类 verbatim 前缀</td>
+<td>本轮新增，<code>reject_windows_aliases</code></td>
+</tr>
+<tr>
+<td>凭据路径</td>
+<td><code>.env</code>、<code>.git</code>、<code>.ssh</code>、<code>.aws</code> 等按大小写不敏感组件拒绝</td>
+<td><code>Workspace::check_sensitive</code></td>
+</tr>
+<tr>
+<td>写围栏</td>
+<td>Low integrity + mandatory label，受保护根 Medium；Job Object 终止后代</td>
+<td><code>leveler-win-confine</code>、<code>leveler-execution/src/command.rs</code></td>
+</tr>
+<tr>
+<td>IPC</td>
+<td>named pipe DACL 仅当前用户 SID；校验对端 SID/PID</td>
+<td><code>leveler-win-local-ipc</code></td>
+</tr>
+<tr>
+<td>私有文件</td>
+<td><code>private_fs</code> 在 Windows 依赖用户 Profile ACL（当前无显式 DACL 设置）</td>
+<td><code>leveler-core/src/private_fs.rs</code></td>
+</tr>
+<tr>
+<td>媒体</td>
+<td>内容寻址；<code>read_regular_file</code> 拒绝 symlink/reparse；sweep 不跟随链接</td>
+<td><code>leveler-media/src/lib.rs</code></td>
+</tr>
+<tr>
+<td>Artifact</td>
+<td>Session 绑定的 ToolCall 记录；分页按记录读取</td>
+<td><code>leveler-app</code> 工具输出查询</td>
+</tr>
+</tbody></table>
+<h2>3. 路径用例矩阵</h2>
+<table>
+<thead>
+<tr>
+<th>用例</th>
+<th>期望</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>普通绝对/相对路径</td>
+<td>工作区内可读写</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td><code>..</code> 遍历</td>
+<td>拒绝</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>不同盘符</td>
+<td>工作区外写入拒绝；读取按模式</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>UNC <code>\\server\share</code></td>
+<td>写入 scope 外拒绝</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td><code>\\?\C:\...</code></td>
+<td>越界拒绝；内部 canonical root 可用</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>大小写差异</td>
+<td>canonicalize 后仍绑定同一根</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>Unicode/中文/空格</td>
+<td>正常读写</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>长路径</td>
+<td>行为记录（\?\ 支持，Win32 260 限制）</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>保留设备名（CON/NUL/COM1/LPT9/CONIN$）</td>
+<td>拒绝</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>ADS <code>file.txt:stream</code></td>
+<td>拒绝</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>尾随点/空格 <code>.env.</code> / <code>.env </code></td>
+<td>拒绝（防凭据 denylist 绕过）</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>Junction/Symlink 越界</td>
+<td>拒绝且不跟随</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>根目录被替换/链接交换</td>
+<td>读写前复检失败</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>Artifact 跨 Session</td>
+<td>NotSaved</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>Artifact 分页/大输出</td>
+<td>完整、无丢失、字节边界</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>媒体去重/孤儿/清扫/占用</td>
+<td>按 R6-A 语义</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>Junction 植入媒体 store</td>
+<td>不读取、不删除目标</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>SQLite WAL/重启/占用</td>
+<td>正常恢复</td>
+<td>待验证</td>
+</tr>
+<tr>
+<td>配置 ACL</td>
+<td>仅当前用户/SYSTEM/Administrators</td>
+<td>待验证（无纯标准用户）</td>
+</tr>
+</tbody></table>
+<h2>4. 已观察事实</h2>
+<ul>
+<li><code>C:\Users\code\.leveler</code> 与 <code>config.toml</code> 的 ACL 为继承的 <code>SYSTEM</code>、<code>BUILTIN\Administrators</code>、<code>DESKTOP-6EGC57E\code</code> 全控制；没有其他标准用户 ACE。</li>
+<li>本账号的 Administrators 是 deny-only、Medium 完整性；非提升进程不使用该组权限。</li>
+<li>无第二标准用户，故“另一标准用户读取被拒”只能以 ACL 结构证明，无法以第二令牌实测；此项标记环境限制。</li>
+<li><code>private_fs</code>/媒体 <code>restrict_file</code> 在 Windows 为 no-op；依赖 Profile ACL。是否存在需要显式 DACL 的路径，待本轮结论。</li>
+<li>Junction 语义（Rust 探针，<code>evidence/junction-probe.txt</code>）：<code>mklink /J</code> 在标准用户可成功；<code>symlink_metadata</code> 报 <code>is_symlink=true</code>，<code>canonicalize</code> 解析到目标（verbatim <code>\\?\</code>）。因此媒体 <code>read_regular_file</code> 与 workspace 的 canonicalize 边界都会拒绝/不跟随。</li>
+<li>新增 <code>Workspace::reject_windows_aliases</code>（Windows，非 Full）拒绝：<ul>
+<li>保留设备名：CON/PRN/AUX/NUL/CONIN$/CONOUT$/CLOCK$，含扩展名、尾随空格、COM¹/²/³/LPT¹/²/³；</li>
+<li>ADS：任何组件包含 <code>:</code>；</li>
+<li>尾随点/空格（Win32 会静默去掉，可把 <code>.env.</code> 变成 <code>.env</code>）；</li>
+<li><code>\\.\</code> 设备命名空间与 <code>\\?\GLOBALROOT</code> 等通用 verbatim 前缀。</li>
+<li>普通 <code>\\?\C:\...</code> canonical 内部路径、UNC、不同盘符仍由既有 scope/canonicalize 规则处理；Full access 保持无限制。</li>
+</ul>
+</li>
+</ul>
+<h2>5. 待执行测试</h2>
+<pre><code>cargo test -p leveler-execution --lib windows          # 路径/命令 Windows 单元
+cargo test -p leveler-execution --test windows_security_canary -- --ignored --nocapture --test-threads=1
+cargo test -p leveler-tools windows_ -- --nocapture
+cargo test -p leveler-app --test tool_output_query -- --nocapture
+cargo test -p leveler-app --test image_attachment -- --nocapture
+cargo test -p leveler-media --lib -- --nocapture
+cargo test -p leveler-app --test windows_permission_v2_acceptance -- --ignored --nocapture --test-threads=1
+cargo test -p leveler-tools --test secret_windows_acceptance -- --ignored --nocapture --test-threads=1
+</code></pre>
+</section>
+<section id="s5"><h2>Artifact/媒体</h2><h1>R6-B Windows Artifact 与媒体</h1>
+<p>日期：2026-11-28<br>状态：进行中</p>
+<h2>1. Artifact（工具完整输出）</h2>
+<ul>
+<li>Runtime 记录每次 ToolCall 的完整 stdout/stderr；Desktop 通过 <code>query_tool_output</code> 按 call id 分页读取，不暴露文件路径。</li>
+<li>绑定：Session + ToolCall id；另一个 Session 查询同一 id 得到 <code>NotSaved</code>，不是权限借用。</li>
+<li>分页：<code>offset/max_bytes</code>、<code>has_more/next_offset/total_bytes</code>；按 UTF-8 字符边界。</li>
+<li>本轮把 <code>tool_output_query</code> 的 Unix 限定解除，Windows 用 PowerShell 生成 &gt;100 KB stdout，验证真实 stream spill、artifact 引用、分页到 20000 行、跨 Session 拒绝。</li>
+<li>残余：文件替换/打开-读取竞争在 Windows 上依赖 Runtime 打开的句柄与记录；未新增 reparse 专用 artifact 测试，按现有模型记录。</li>
+</ul>
+<h2>2. 媒体</h2>
+<ul>
+<li>内容寻址（SHA-256）、去重、mime、原图读取、工具返回图片、历史引用、孤儿清扫、宽限期、读取时清扫、文件占用、对象丢失降级、配额。</li>
+<li><code>leveler-media</code> 的 22 个测试在本机 Windows 运行（部分 Unix 权限断言按平台跳过）。</li>
+<li>新增 Windows junction 用例：在 store 中植入指向外部目录的 junction（无需管理员权限），<code>load_bytes</code> 必须 NotFound，sweep 不跟随、不删除目标。</li>
+<li><code>restrict_file/restrict_dir</code> 在 Windows 为 no-op，依赖用户 Profile ACL；见安全报告。</li>
+</ul>
+<h2>3. 待执行</h2>
+<pre><code>cargo test -p leveler-media --lib -- --nocapture
+cargo test -p leveler-app --test tool_output_query -- --nocapture
+cargo test -p leveler-app --test image_attachment -- --nocapture
+node apps/leveler-desktop/scripts/r2c-tool-output.mjs
+node apps/leveler-desktop/scripts/image-input.mjs
+node apps/leveler-desktop/scripts/tool-images.mjs
+</code></pre>
+<h2>4. 结果</h2>
+<p>待执行后补充真实输出摘要、截图和失败记录。</p>
+</section>
+<section id="s6"><h2>功能矩阵</h2><h1>R6-B Windows 功能矩阵（W01–W25）</h1>
+<p>日期：2026-11-28<br>状态：进行中，结果在真机执行后填写。所有“PASS”必须对应真实 Windows GUI 操作或真实安装产物；测试脚本使用隔离 HOME/workspace。</p>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>功能</th>
+<th>验证方式</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>W01</td>
+<td>安装</td>
+<td>NSIS per-user 静默安装到独立目录；检查文件/版本/快捷方式/卸载</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W02</td>
+<td>首次启动</td>
+<td>安装版启动、无开发依赖、provider 配置生效</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W03</td>
+<td>Provider</td>
+<td>GUI 读取真实 Provider/模型；配置指纹不变</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W04</td>
+<td>Model Picker</td>
+<td>打开/关闭不创建会话；真实模型可选</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W05</td>
+<td>普通 Chat</td>
+<td>真实流式回答（已安装版 + 真实 Provider）</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W06</td>
+<td>Thinking</td>
+<td>真实 reasoning 状态可见；最终不重复</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W07</td>
+<td>Tool Calls</td>
+<td>真实工具执行、输出、退出码</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W08</td>
+<td>Chat Steer</td>
+<td>运行中追加指令被消费</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W09</td>
+<td>Plan</td>
+<td>真实计划、进度、详情</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W10</td>
+<td>Goal</td>
+<td>多步执行、完成/恢复</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W11</td>
+<td>Goal Budget</td>
+<td>Usage、软提醒、硬限制</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W12</td>
+<td>MCP stdio</td>
+<td>真实 Server 启动并调用</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W13</td>
+<td>MCP HTTP</td>
+<td>真实连接、工具发现与调用</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W14</td>
+<td>Skills</td>
+<td>发现、信任、拒绝、加载</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W15</td>
+<td>Memory</td>
+<td>四命令、存储、Dream/Flush</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W16</td>
+<td>Review</td>
+<td>手动代码/业务 Review</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W17</td>
+<td>搜索</td>
+<td>设置保存与真实搜索工具</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W18</td>
+<td>Slash Commands</td>
+<td>内置命令与 Skills</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W19</td>
+<td>文件修改</td>
+<td>新建、修改、删除、重命名</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W20</td>
+<td>Diff</td>
+<td>增删行与代码展示</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W21</td>
+<td>图片</td>
+<td>粘贴、拖放、预览、工具图片</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W22</td>
+<td>Artifact</td>
+<td>完整大输出、安全分页</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W23</td>
+<td>历史</td>
+<td>Session、工具、图片、任务恢复</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W24</td>
+<td>重启</td>
+<td>配置与历史正确恢复</td>
+<td>待执行</td>
+</tr>
+<tr>
+<td>W25</td>
+<td>卸载</td>
+<td>用户数据保留、程序移除</td>
+<td>待执行</td>
+</tr>
+</tbody></table>
+<h2>说明</h2>
+<ul>
+<li>已安装版核心任务（W02/W05/W06/W07/W08/W19/W20/W23/W24）由 <code>scripts/installed-dogfood.mjs</code> 在一次真实对话中覆盖。</li>
+<li>W01/W25 由 <code>scripts/windows-install-acceptance.mjs</code> 覆盖。</li>
+<li>W12/W13 由 <code>scripts/mcp-desktop.mjs</code>（真实 stdio + HTTP fixture）覆盖。</li>
+<li>W14 由 <code>scripts/skills-desktop.mjs</code> + <code>skills-dogfood.mjs</code> 覆盖。</li>
+<li>W15 由 <code>scripts/r6-memory.mjs</code> + <code>r6-memory-dogfood.mjs</code> 覆盖。</li>
+<li>W16 由 <code>scripts/review-desktop.mjs</code> + <code>review-dogfood.mjs</code> / <code>real_review_windows</code> 覆盖。</li>
+<li>W17 由 <code>scripts/search-desktop.mjs</code> 覆盖。</li>
+<li>W18 由 <code>scripts/commands-slash.mjs</code> 覆盖。</li>
+<li>W21 由 <code>scripts/image-input.mjs</code> + <code>tool-images.mjs</code> 覆盖。</li>
+<li>W22 由 <code>scripts/r2c-tool-output.mjs</code> 与 Rust <code>tool_output_query</code>（本轮解除 Unix 限定）覆盖。</li>
+<li>W09/W10 由 <code>scripts/modes.mjs</code>（真实 Electron + 测试 Provider 的真实工具执行）覆盖；真实 Provider 的 Goal 由 dogfood/预算专项补充。</li>
+<li>W11 由专项预算 GUI 测试覆盖（待补）。</li>
+</ul>
+</section>
+<section id="s7"><h2>对话专项</h2><h1>R6-B Windows 真实对话体验专项</h1>
+<p>日期：2026-11-28<br>状态：进行中（真机安装版执行后补结果）</p>
+<h2>1. 要求</h2>
+<p>继承 R6-A-D：不只是“Agent 最后成功”，而是观察 Windows Desktop 整个输出过程：</p>
+<ol>
+<li>用户消息只出现一次；</li>
+<li>Assistant Final 只标记真正最终答案；</li>
+<li>Tool Card 不重复；</li>
+<li>终态错误不重复；</li>
+<li>Thinking 不闪烁（live → settled 不重建/闪回）；</li>
+<li>Goal/Plan 不重复；</li>
+<li>没有旧 todo-dock；</li>
+<li>预算提醒不重复；</li>
+<li>Scroll 不被强制拉到底；</li>
+<li>审批卡可操作；</li>
+<li>结束后无 Loading 残留；</li>
+<li>历史重播与实时一致。</li>
+</ol>
+<h2>2. 执行方式</h2>
+<p>安装版 <code>installed-dogfood.mjs</code> 使用真实 Provider、真实 Runtime、真实工作区：</p>
+<ul>
+<li>多文件 Python 任务（含一次真实测试失败与修复）；</li>
+<li>运行中追加 Steer；</li>
+<li>关闭 Desktop 后重启，恢复同一 Session；</li>
+<li>截取 Thinking / Tool Running / Streaming / Steer / Final / Diff / Restarted history；</li>
+<li>结构化断言：最终答案唯一、tool id 唯一、settle 后无 running row / stop 控件、重启后历史计数一致、Runtime identity 不变。</li>
+</ul>
+<h2>3. 结果</h2>
+<p>待执行。证据目录：<code>evidence/dogfood/</code>。</p>
+</section>
+<section id="s8"><h2>Scheduler</h2><h1>R6-B Windows Scheduler 回归</h1>
+<p>日期：2026-11-28<br>状态：进行中</p>
+<h2>1. 现状</h2>
+<ul>
+<li><code>leveler-schedule</code> 提供 Windows Task Scheduler 后端；任务以当前用户注册（<code>LogonType=Interactive</code>、<code>RunLevel=Limited</code>），不保存密码、不使用 SYSTEM。</li>
+<li>历史修复：LogonTrigger 必须带当前用户 <code>UserId</code>，否则任务不会登录触发。</li>
+<li>CI 已有 opt-in acceptance；公开 CI 的 runner 若不支持交互会话，会报告 NOT_VERIFIED 而不是 PASS。</li>
+</ul>
+<h2>2. 本轮验证</h2>
+<p>命令：</p>
+<pre><code>LEVELER_TASK_SCHEDULER_ACCEPTANCE=1 \
+LEVELER_TASK_SCHEDULER_EVIDENCE_DIR=C:\qlab\r6b-20261128\evidence\scheduler \
+cargo test -p leveler-schedule --test task_scheduler_acceptance -- --nocapture --test-threads=1
+</code></pre>
+<p>覆盖：</p>
+<ul>
+<li>当前用户注册与查询；</li>
+<li>定义/动作/触发器的真实 XML 与 <code>Get-ScheduledTask</code> principal；</li>
+<li>按需启动并验证任务自身写入的 marker（不是退出码）；</li>
+<li>重复注册去重；</li>
+<li>删除后不再存在；</li>
+<li>中文/空格路径（如适用）。</li>
+</ul>
+<h2>3. 结果</h2>
+<p>待记录。</p>
+</section>
+<section id="s9"><h2>CI</h2><h1>R6-B Windows CI</h1>
+<p>日期：2026-11-28<br>状态：进行中（本地验证后补结果）</p>
+<h2>1. 本轮 CI 变更</h2>
+<p><code>.github/workflows/ci.yml</code>：</p>
+<ol>
+<li><code>desktop</code> job 从单一 Ubuntu 改为 <code>[ubuntu-22.04, windows-latest]</code> 矩阵：<ul>
+<li><code>npm ci --ignore-scripts</code></li>
+<li><code>npm run build</code>（协议生成检查 + 全部 <code>.mjs/.cjs</code> 语法检查）</li>
+<li><code>npm run typecheck</code></li>
+<li><code>npm run lint</code></li>
+<li><code>npm test</code>（294 个桌面单测，Windows 已本地跑绿）</li>
+</ul>
+</li>
+<li>新增 <code>desktop-windows-package</code> job：<ul>
+<li>Windows Rust release 构建 <code>leveler-cli</code> + <code>leveler-win-confine</code></li>
+<li><code>npm ci</code></li>
+<li><code>node scripts/package-windows.mjs</code></li>
+<li>静默 per-user 安装、检查 app/runtime/confine/vcruntime、执行 <code>leveler.exe --version</code>、静默卸载、确认 app 被移除</li>
+<li>上传安装器与 manifest</li>
+</ul>
+</li>
+</ol>
+<h2>2. 不在公开 CI 中</h2>
+<ul>
+<li>真实 Provider 调用、真实 GUI dogfood、真实 Task Scheduler 登录触发、签名/公证。</li>
+<li>这些需要真实桌面会话或凭据，按仓库既有原则留在受控真机验收，不塞入公开 CI。</li>
+<li>Windows 安全 canary（<code>windows_</code> 测试、Task Scheduler acceptance）原本已在 <code>check</code> job 中；本轮不降低。</li>
+</ul>
+<h2>3. 本地对应验证</h2>
+<table>
+<thead>
+<tr>
+<th>CI 步骤</th>
+<th>本地命令</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>桌面语法/类型/lint/单测</td>
+<td><code>npm run build &amp;&amp; npm run typecheck &amp;&amp; npm run lint &amp;&amp; npm test</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Rust Windows 构建</td>
+<td><code>cargo build --release -p leveler-cli -p leveler-win-confine</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>安装器</td>
+<td><code>node scripts/package-windows.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>安装/卸载 smoke</td>
+<td><code>scripts/windows-install-acceptance.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Windows 安全 canary</td>
+<td><code>cargo test -p leveler-execution --test windows_security_canary -- --ignored</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Task Scheduler</td>
+<td><code>LEVELER_TASK_SCHEDULER_ACCEPTANCE=1 cargo test -p leveler-schedule --test task_scheduler_acceptance</code></td>
+<td>待记录</td>
+</tr>
+</tbody></table>
+<h2>4. 安全</h2>
+<ul>
+<li>CI 不打印 Provider 配置或密钥。</li>
+<li>安装 smoke 使用 runner 临时目录，不读取用户 Profile。</li>
+<li>未签名安装包只作为 RC 产物；测试证书不冒充正式签名。</li>
+<li>不关闭 Defender/系统安全策略来换取 PASS。</li>
+</ul>
+</section>
+<section id="s10"><h2>安装版 Dogfood</h2><h1>R6-B Windows 安装版 Dogfood</h1>
+<p>日期：2026-11-28<br>状态：进行中</p>
+<h2>1. 产物</h2>
+<ul>
+<li>安装器：待记录（路径与 SHA-256）</li>
+<li>安装目录：<code>C:\qlab\r6b-20261128\install\CodeLeveler</code>（隔离，不覆盖正式安装）</li>
+<li>Runtime：<code>resources/runtime/leveler.exe</code>（SHA-256/--version 待记录）</li>
+<li>Desktop：<code>CodeLeveler.exe</code>（ProductVersion 待记录）</li>
+</ul>
+<h2>2. 真实业务任务</h2>
+<p>工作区：<code>C:\qlab\r6b-20261128\workspaces\dogfood-r6b</code></p>
+<p>初始状态（真实失败）：</p>
+<pre><code>python -m unittest discover -s tests -t .
+# FAIL: test_add: -1 != 5
+</code></pre>
+<p>任务要求 Agent：</p>
+<ol>
+<li>阅读 README、<code>src/calculator.py</code>、<code>tests/test_calculator.py</code>；</li>
+<li>修正 <code>add</code>；</li>
+<li>新增 <code>multiply</code> 并补测试（含负数）；</li>
+<li>运行测试直到全部通过；</li>
+<li>运行中由用户追加一条 Steer（为 <code>subtract</code> 增加负数用例）；</li>
+<li>最终只输出 <code>DOGFOOD_R6B_DONE</code>。</li>
+</ol>
+<p>验收：</p>
+<ul>
+<li>真实 Provider（taotoken / deepseek-v4.1-flash-1017）完成流式回答与工具调用；</li>
+<li>真实文件被修改，测试由失败变通过；</li>
+<li>Steer 被本次运行消费；</li>
+<li>Diff 面板可读；</li>
+<li>关闭 Desktop、重启后 Session 与历史恢复；</li>
+<li>不出现重复 Final、重复工具卡、残留 Loading。</li>
+</ul>
+<h2>3. 证据</h2>
+<p>由 <code>apps/leveler-desktop/scripts/installed-dogfood.mjs</code> 生成：</p>
+<ul>
+<li><code>dogfood-evidence.json</code></li>
+<li><code>thinking.png</code> / <code>tool-running.png</code> / <code>streaming.png</code> / <code>steer-sent.png</code> / <code>final.png</code> / <code>diff.png</code> / <code>restarted-history.png</code></li>
+<li><code>approval-card.png</code></li>
+</ul>
+<h2>4. 结果</h2>
+<p>待执行。</p>
+</section>
+<section id="s11"><h2>性能</h2><h1>R6-B Windows 性能与资源</h1>
+<p>日期：2026-11-28<br>状态：进行中</p>
+<h2>1. 记录项</h2>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th>方法</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>冷启动（安装版 → 可交互）</td>
+<td>Playwright 启动到 <code>#brand-version</code> + Runtime connected 的时间</td>
+</tr>
+<tr>
+<td>热启动（重启 Desktop）</td>
+<td>同上，同一 Runtime</td>
+</tr>
+<tr>
+<td>首次模型响应</td>
+<td>发送到首个 assistant delta（真实 Provider，记录网络条件）</td>
+</tr>
+<tr>
+<td>工具调用</td>
+<td>工具开始到 settle</td>
+</tr>
+<tr>
+<td>大输出展开</td>
+<td>Artifact 分页 UI</td>
+</tr>
+<tr>
+<td>图片打开</td>
+<td>媒体读取与渲染</td>
+</tr>
+<tr>
+<td>长会话滚动</td>
+<td>长历史脚本</td>
+</tr>
+<tr>
+<td>Memory 页面</td>
+<td>打开与查询</td>
+</tr>
+<tr>
+<td>Goal 执行</td>
+<td>真实 Goal 时长</td>
+</tr>
+<tr>
+<td>空闲 CPU / 内存</td>
+<td>PowerShell <code>Get-Process</code> 采样（Desktop + Runtime + Host）</td>
+</tr>
+<tr>
+<td>Daemon 退出残留</td>
+<td>关闭后等待 idle timeout，进程表应为空</td>
+</tr>
+</tbody></table>
+<h2>2. 约束</h2>
+<ul>
+<li>不与 macOS 做无条件的绝对比较；记录主机、Provider、网络和负载。</li>
+<li>若出现卡顿、泄漏、无法恢复，按产品缺陷处理，不用性能数字掩盖。</li>
+</ul>
+<h2>3. 结果</h2>
+<p>待执行。证据：<code>evidence/performance/</code>。</p>
+</section>
+<section id="s12"><h2>验证记录</h2><h1>R6-B Windows 验证记录</h1>
+<p>日期：2026-11-28<br>状态：进行中（每条命令与结果执行后填入）</p>
+<h2>1. 桌面静态与单测</h2>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>命令</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>语法/协议</td>
+<td><code>npm run build</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>类型</td>
+<td><code>npm run typecheck</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Lint</td>
+<td><code>npm run lint</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>单测</td>
+<td><code>npm test</code></td>
+<td>待记录（此前 294 tests / 292 pass / 2 skipped）</td>
+</tr>
+</tbody></table>
+<h2>2. Rust</h2>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>命令</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Windows 路径/命令单元</td>
+<td><code>cargo test -p leveler-execution --lib windows</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>别名/设备名/ADS</td>
+<td><code>cargo test -p leveler-execution --lib windows_name_aliases</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>媒体 reparse</td>
+<td><code>cargo test -p leveler-media --lib</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Artifact 分页（Windows）</td>
+<td><code>cargo test -p leveler-app --test tool_output_query</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>图片附件</td>
+<td><code>cargo test -p leveler-app --test image_attachment</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>预算投影</td>
+<td><code>cargo test -p leveler-app --test budget_status</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>权限 V2 真机矩阵</td>
+<td><code>WINDOWS_PERMISSION_V2_REPORT=... cargo test -p leveler-app --test windows_permission_v2_acceptance -- --ignored</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>受限 Shell 真机 canary</td>
+<td><code>LEVELER_CANARY_EVIDENCE=... cargo test -p leveler-execution --test windows_security_canary -- --ignored</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Secret Broker 边界</td>
+<td><code>scripts/secret_broker_windows_acceptance.ps1</code> / test</td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Task Scheduler</td>
+<td><code>LEVELER_TASK_SCHEDULER_ACCEPTANCE=1 ...</code></td>
+<td>待记录</td>
+</tr>
+</tbody></table>
+<h2>3. Desktop GUI</h2>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>命令</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>首次使用</td>
+<td><code>node scripts/product.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Plan/Goal/Steer</td>
+<td><code>node scripts/modes.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>对话重复输出回归</td>
+<td><code>node scripts/r6a-duplicates.mjs</code></td>
+<td>待记录（Windows synthetic peer 需适配）</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td><code>node scripts/mcp-desktop.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Skills</td>
+<td><code>node scripts/skills-desktop.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Memory</td>
+<td><code>node scripts/r6-memory.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Review</td>
+<td><code>node scripts/review-desktop.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>搜索</td>
+<td><code>node scripts/search-desktop.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Slash</td>
+<td><code>node scripts/commands-slash.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>文件/Diff</td>
+<td><code>node scripts/files-and-tabs.mjs</code> / <code>files-agent.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>图片</td>
+<td><code>node scripts/image-input.mjs</code> / <code>tool-images.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Artifact</td>
+<td><code>node scripts/r2c-tool-output.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>预算</td>
+<td><code>node scripts/budget-desktop.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>安装/卸载</td>
+<td><code>node scripts/windows-install-acceptance.mjs</code></td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>安装版真机 Dogfood</td>
+<td><code>node scripts/installed-dogfood.mjs</code></td>
+<td>待记录</td>
+</tr>
+</tbody></table>
+<h2>4. CI</h2>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>.github/workflows/ci.yml</code> YAML 解析</td>
+<td>待记录</td>
+</tr>
+<tr>
+<td>Desktop Windows 矩阵 job 配置</td>
+<td>静态审查</td>
+</tr>
+<tr>
+<td>Windows 安装器 job 配置</td>
+<td>静态审查（无 GitHub 远端运行）</td>
+</tr>
+</tbody></table>
+<h2>5. 未验证/环境限制</h2>
+<ul>
+<li>纯标准用户令牌（本机无第二标准用户）。</li>
+<li>真实 GitHub Actions 运行（本轮不 push）。</li>
+<li>代码签名/公证/自动更新（R6-C）。</li>
+<li>ARM64。</li>
+</ul>
+</section>
+<section id="s13"><h2>剩余问题</h2><h1>R6-B Windows 剩余问题</h1>
+<p>日期：2026-11-28<br>状态：执行中，最终按证据更新</p>
+<h2>阻断正式发布（R6-C / 本轮外）</h2>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>问题</th>
+<th>影响</th>
+<th>关闭条件</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>R6B-W1</td>
+<td>安装器与 Desktop 未经 Authenticode 签名</td>
+<td>SmartScreen 告警；企业环境可能拒绝</td>
+<td>真实证书签名 + 时间戳；签名验证脚本</td>
+</tr>
+<tr>
+<td>R6B-W2</td>
+<td>自动更新/回滚未实现</td>
+<td>安装后无法可信升级</td>
+<td>R6-C 更新链路 + 版本降级保护</td>
+</tr>
+<tr>
+<td>R6B-W3</td>
+<td>ARM64 未构建/未验证</td>
+<td>ARM64 Windows 不受支持</td>
+<td>明确支持范围或构建验证</td>
+</tr>
+<tr>
+<td>R6B-W4</td>
+<td>仓库未定义 Windows 最低版本</td>
+<td>用户与 QA 无正式基线</td>
+<td>发布文档明确最低 Windows 版本</td>
+</tr>
+</tbody></table>
+<h2>环境限制</h2>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>问题</th>
+<th>说明</th>
+<th>关闭条件</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>R6B-E1</td>
+<td>无纯标准用户令牌</td>
+<td>本机仅有 deny-only Administrators 的 Medium 用户；标准用户安装以非提升方式验证，ACL 跨用户读取只做结构验证</td>
+<td>创建隔离标准用户并重复安装/ACL 测试</td>
+</tr>
+<tr>
+<td>R6B-E2</td>
+<td>未运行真实 GitHub Actions</td>
+<td>本轮不 push；CI 改动只做静态/YAML 验证</td>
+<td>推送后观察 Windows matrix + installer job</td>
+</tr>
+</tbody></table>
+<h2>待验证/产品边界</h2>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>问题</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>R6B-P1</td>
+<td>内置终端 Windows 不支持</td>
+<td>README 已声明；不计入 W01–W25</td>
+</tr>
+<tr>
+<td>R6B-P2</td>
+<td>长路径显示</td>
+<td><code>display_path</code> 去掉 <code>\\?\</code> 后，&gt;260 字符路径对非 long-path-aware 客户端可能不可用；需长路径专项</td>
+</tr>
+<tr>
+<td>R6B-P3</td>
+<td>显式 DACL</td>
+<td><code>private_fs</code> 在 Windows 为 no-op，依赖用户 Profile ACL；若 Profile ACL 被修改，无二次加固</td>
+</tr>
+<tr>
+<td>R6B-P4</td>
+<td>跨用户 ACL 读取</td>
+<td>无第二标准用户，无法以真实令牌证明拒绝</td>
+</tr>
+<tr>
+<td>R6B-P5</td>
+<td>部分合成测试脚本</td>
+<td><code>r6a-duplicates</code> 使用 shebang 包装器，Windows 无法直接运行；真实 GUI 重复输出由 dogfood/单元测试覆盖</td>
+</tr>
+<tr>
+<td>R6B-P6</td>
+<td>崩溃转储/日志敏感性</td>
+<td>Electron/Runtime crash dump 位置与内容未逐一审阅</td>
+</tr>
+<tr>
+<td>R6B-P7</td>
+<td>性能数据</td>
+<td>冷/热启动、内存、空闲 CPU 需实测记录；未与 macOS 做无条件比较</td>
+</tr>
+</tbody></table>
+<h2>已修复</h2>
+<table>
+<thead>
+<tr>
+<th>编号</th>
+<th>问题</th>
+<th>修复</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>R6B-F1</td>
+<td>Windows 测试脚本把 <code>undefined</code> 环境值写成字符串</td>
+<td>移除 <code>ELECTRON_RUN_AS_NODE/LEVELER_* : undefined</code>，否则 Electron 以 Node 模式退出</td>
+</tr>
+<tr>
+<td>R6B-F2</td>
+<td><code>fileURLToPath(&#39;..&#39;)</code> 拖尾反斜杠破坏 Electron 参数</td>
+<td><code>path.resolve</code> 规范化 root</td>
+</tr>
+<tr>
+<td>R6B-F3</td>
+<td>Windows symlink 需要特权，测试夹具失败</td>
+<td>使用 junction（无需特权）+ 平台分支</td>
+</tr>
+<tr>
+<td>R6B-F4</td>
+<td>Bridge 测试用 shell 包装器，Windows 无法 spawn</td>
+<td>直接以 <code>process.execPath + fixture</code> 启动，Bridge 增加测试 argv 注入</td>
+</tr>
+<tr>
+<td>R6B-F5</td>
+<td>Snapshot repository 返回 <code>\\?\</code> verbatim</td>
+<td>客户端投影用 <code>display_path</code>，内部仍保留 canonical</td>
+</tr>
+<tr>
+<td>R6B-F6</td>
+<td>保留设备名/ADS/尾随点空格可绕过凭据 denylist</td>
+<td><code>Workspace</code> 在 Windows 拒绝这些别名（Full 除外）</td>
+</tr>
+<tr>
+<td>R6B-F7</td>
+<td>Artifact 测试仅在 Unix 运行</td>
+<td>解除 Unix 限定，Windows 用 PowerShell 产生真实大输出</td>
+</tr>
+<tr>
+<td>R6B-F8</td>
+<td>媒体 store 无 Windows reparse 测试</td>
+<td>新增 junction 测试</td>
+</tr>
+<tr>
+<td>R6B-F9</td>
+<td>安装包缺 <code>VCRUNTIME140.dll</code></td>
+<td>app-local 随 Runtime 分发</td>
+</tr>
+</tbody></table>
+</section></div></main></body></html>

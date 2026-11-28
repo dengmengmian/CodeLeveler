@@ -1,0 +1,41 @@
+# Environment
+date: 2026-11-28T17:16:02+08:00
+head: 79a57da62d22a36902a0af3414cab3613fd0fcb0
+branch: main
+dirty: 95
+
+## OS
+
+Microsoft Windows [版本 10.0.26300.9711]
+Microsoft Windows NT 10.0.26300.0
+Caption        : Microsoft Windows 11 家庭版 单语言版
+Version        : 10.0.26300
+BuildNumber    : 26300
+OSArchitecture : 64 位
+
+## Identity
+whoami: extra operand '/user'
+Try 'whoami --help' for more information.
+whoami: extra operand '/groups'
+Try 'whoami --help' for more information.
+
+## Toolchain
+cargo 1.90.0 (840b83a10 2025-07-30)
+rustc 1.90.0 (1159e78c4 2025-09-14)
+node: v24.22.3
+npm: 11.19.1
+electron: 44.5.1
+electron-builder: 26.18.0
+
+## Session
+SESSIONNAME=Console
+# Identity (native)
+
+用户信息
+----------------
+
+用户名               SID                                           
+==================== ==============================================
+desktop-6egc57e\code S-1-5-21-3985448448-3491830538-3645417405-1001
+BUILTIN\Administrators                 别名   S-1-5-32-544 只用于拒绝的组                
+Mandatory Label\Medium Mandatory Level 标签   S-1-16-8192                                

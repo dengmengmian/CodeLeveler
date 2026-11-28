@@ -1,0 +1,8 @@
+Host: DESKTOP-6EGC57E
+Session: Console (interactive)
+User: code
+User SID: S-1-5-21-3985448448-3491830538-3645417405-1001
+Administrators SID S-1-5-32-544: present, deny-only (filtered token)
+Integrity SID S-1-16-8192: Medium (not elevated)
+Secondary standard user: none (net user lists Administrator, code, DefaultAccount, Guest, WDAGUtilityAccount)
+Raw capture: identity.txt (console encoding preserved; SIDs are authoritative)

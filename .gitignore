@@ -85,6 +85,18 @@ leveler-chat-*.md
 !/docs/dev/desktop-r6-rc-2026-11-28/evidence/*.json
 /docs/dev/desktop-r6-rc-2026-11-28/evidence/*.png
 /docs/dev/desktop-r6-rc-2026-11-28/evidence/*.mjs
+# The R6-B Windows qualification is the durable record of the Windows
+# installer, install acceptance and real-machine evidence. Keep reports and
+# structured evidence; screenshots, raw logs and installed binaries stay local.
+!/docs/dev/desktop-r6-b-windows-2026-11-28/
+!/docs/dev/desktop-r6-b-windows-2026-11-28/*.md
+!/docs/dev/desktop-r6-b-windows-2026-11-28/*.html
+!/docs/dev/desktop-r6-b-windows-2026-11-28/*.json
+!/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/
+!/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.json
+!/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.txt
+/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.png
+/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.log
 /docs/ARCHITECTURE.md
 /docs/ARCHITECTURE.zh-CN.md
 /docs/CUA_IMPLEMENTATION.md
