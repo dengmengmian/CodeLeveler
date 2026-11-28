@@ -95,6 +95,9 @@ leveler-chat-*.md
 !/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/
 !/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.json
 !/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.txt
+# Screenshots, raw logs and per-scenario directories stay local; the reports
+# record their paths and structured results.
+/docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*/
 /docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.png
 /docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.log
 /docs/ARCHITECTURE.md

@@ -82,7 +82,10 @@ try {
     app_signature: ps(`(Get-AuthenticodeSignature -LiteralPath '${psQuote(appExe)}').Status.ToString()`),
     runtime_version: execFileSync(runtime, ['--version'], { encoding: 'utf8' }).trim(),
   };
-  const sourceHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(import.meta.dirname, '../../..'), encoding: 'utf8' }).trim();
+  const manifestPath = option('--manifest');
+  const sourceHead = manifestPath
+    ? JSON.parse(readFileSync(manifestPath, 'utf8')).source.head
+    : execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path.resolve(import.meta.dirname, '../../..'), encoding: 'utf8' }).trim();
   assert.match(evidence.steps.installed.runtime_version, new RegExp(`\\(${sourceHead.slice(0, 12)}(-dirty)?\\)`), 'installed Runtime is not the source revision that produced this build');
   const desktopDir = ps("[Environment]::GetFolderPath('Desktop')");
   const programsDir = ps("[Environment]::GetFolderPath('Programs')");
