@@ -1,35 +1,47 @@
 # R6-B Windows 真实对话体验专项
 
 日期：2026-11-28  
-状态：进行中（真机安装版执行后补结果）
+结果：**PASS**（安装版 + 真实 Provider，单次多文件任务）
 
-## 1. 要求
+## 1. 实测
 
-继承 R6-A-D：不只是“Agent 最后成功”，而是观察 Windows Desktop 整个输出过程：
+- 安装版 `CodeLeveler.exe`，真实 `taotoken / deepseek-v4.1-flash-1017`，隔离 HOME。
+- 工作区初始测试失败（`add` 返回差），Agent 阅读、修改、运行测试、新增测试；运行中追加 Steer（subtract 负数用例）。
+- 最终 5 个测试全部通过；`src/calculator.py` 包含 `multiply`，最终回答含 `DOGFOOD_R6B_DONE`。
+- 关闭 Desktop 后重启，恢复同一 Session 与同一 Runtime；历史计数一致。
 
-1. 用户消息只出现一次；
-2. Assistant Final 只标记真正最终答案；
-3. Tool Card 不重复；
-4. 终态错误不重复；
-5. Thinking 不闪烁（live → settled 不重建/闪回）；
-6. Goal/Plan 不重复；
-7. 没有旧 todo-dock；
-8. 预算提醒不重复；
-9. Scroll 不被强制拉到底；
-10. 审批卡可操作；
-11. 结束后无 Loading 残留；
-12. 历史重播与实时一致。
+## 2. 结构化事实
 
-## 2. 执行方式
+| 项 | 值 |
+| --- | --- |
+| UI connected | 677 ms（首次）/ 819 ms（重启） |
+| First assistant text | 4,674 ms |
+| First tool | 10,667 ms |
+| Settle | 34.5 s（含 Steer） |
+| User messages | 2 |
+| Assistant messages | 6 |
+| Receipts | 1 |
+| Tool rows | 2，`data-tool-id` 唯一 |
+| Running rows / stop 残留 | 0 / false |
+| 重启恢复 | 2 user / 6 assistant / 1 receipt / 0 running |
+| Diff | `src/calculator.py` +5/−1 |
+| Page errors | 0 |
 
-安装版 `installed-dogfood.mjs` 使用真实 Provider、真实 Runtime、真实工作区：
+## 3. 截图（本地证据）
 
-- 多文件 Python 任务（含一次真实测试失败与修复）；
-- 运行中追加 Steer；
-- 关闭 Desktop 后重启，恢复同一 Session；
-- 截取 Thinking / Tool Running / Streaming / Steer / Final / Diff / Restarted history；
-- 结构化断言：最终答案唯一、tool id 唯一、settle 后无 running row / stop 控件、重启后历史计数一致、Runtime identity 不变。
+`evidence/dogfood/`：
 
-## 3. 结果
+- `thinking.png`（真实 reasoning）
+- `tool-running.png`
+- `streaming.png`
+- `steer-sent.png`
+- `final.png`
+- `diff.png`
+- `restarted-history.png`
 
-待执行。证据目录：`evidence/dogfood/`。
+未发现重复 Final、重复工具卡、残留 Loading；Steer 在运行中送达并进入下一轮模型上下文。预算提醒的重复问题由独立 `budget-desktop` 覆盖。
+
+## 4. 已知限制
+
+- 该任务的 Windows 文件操作是“新建 + 修改”路径；删除/重命名由 `files-agent` 覆盖。
+- 图片多模态与剪贴板限制见 W21。

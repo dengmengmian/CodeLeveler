@@ -1,76 +1,44 @@
 # R6-B Windows 文件系统与安全
 
 日期：2026-11-28  
-状态：进行中（本文件在测试完成后更新为最终证据）
+状态：自动化安全专项已执行；纯标准用户跨账户读取为环境限制。
 
-## 1. 威胁模型
+## 1. 威胁模型与结论
 
-- 模型与工具输入是不可信路径来源；恶意仓库内容可诱导模型读写工作区外或设备对象。
-- 受限 Shell 以 Low integrity 运行，只能写入被标记为 Low 的根；受保护路径保持 Medium。
-- 同机其他标准用户不得读取本用户的配置、Session、Memory、媒体和凭据。
-- Artifact/媒体/工具输出只能按 Session/ToolCall 身份与内容哈希读取，不能由文件名穿越。
+- 模型/工具路径不可信；Windows 设备名、ADS、尾随点/空格、junction/reparse 都可能让词法边界与真实对象不一致。
+- 本轮在 `Workspace` 解析前拒绝 Win32 别名（非 Full 模式），并保留 canonical scope 复检；媒体读取拒绝 reparse；受限 Shell 由 Low integrity + Job Object 执行。
+- **结论：PASS（本机可证明材料）**；跨标准用户 ACL 拒绝只能由 ACL 结构证明，无法用第二账户实测，标记环境限制。
 
-## 2. 现有控制
+## 2. 已执行与结果
 
-| 层 | 控制 | 位置 |
+| 检查 | 命令/证据 | 结果 |
 | --- | --- | --- |
-| 路径解析 | 词法归一 + canonicalize + 根边界复检 | `leveler-execution/src/workspace.rs` |
-| Windows 别名 | 拒绝保留设备名（CON/NUL/COM1…/CLOCK$、含扩展名与上标数字）、ADS（`name:stream`）、尾随点/空格、`\\.\` 设备命名空间与 `\\?\GLOBALROOT` 类 verbatim 前缀 | 本轮新增，`reject_windows_aliases` |
-| 凭据路径 | `.env`、`.git`、`.ssh`、`.aws` 等按大小写不敏感组件拒绝 | `Workspace::check_sensitive` |
-| 写围栏 | Low integrity + mandatory label，受保护根 Medium；Job Object 终止后代 | `leveler-win-confine`、`leveler-execution/src/command.rs` |
-| IPC | named pipe DACL 仅当前用户 SID；校验对端 SID/PID | `leveler-win-local-ipc` |
-| 私有文件 | `private_fs` 在 Windows 依赖用户 Profile ACL（当前无显式 DACL 设置） | `leveler-core/src/private_fs.rs` |
-| 媒体 | 内容寻址；`read_regular_file` 拒绝 symlink/reparse；sweep 不跟随链接 | `leveler-media/src/lib.rs` |
-| Artifact | Session 绑定的 ToolCall 记录；分页按记录读取 | `leveler-app` 工具输出查询 |
+| Windows 执行层单元（含路径/Job/confine） | `cargo test -p leveler-execution --lib windows` | **81 passed / 0 failed**；新增 `windows_name_aliases_cannot_skip...` 通过 |
+| 受限 Shell 真机 canary | `windows_security_canary --ignored` | **5 passed**；SEC-08 junction、SEC-13 Medium、SEC-14 WriteRestricted 通过；SEC-02/04/05B/06B 记录为已知缺口 |
+| Permission Model V2 真机矩阵 | `windows_permission_v2_acceptance --ignored` | **4 passed**（`evidence/security/permission-v2.json/`） |
+| Secret Broker 文件边界 | `scripts/secret_broker_windows_acceptance.ps1` | 自动项全部 ok：junction 拒绝、DACL 仅本人/SYSTEM/Administrators、无残留暂存文件、无跨文件 canary；唯一失败为“工作树干净”前置检查（提交前运行） |
+| 媒体 store | `cargo test -p leveler-media --lib` | **21 passed**；新增 junction 植入用例：不读取、不删除目标 |
+| Artifact 分页 | `cargo test -p leveler-app --test tool_output_query` | **1 passed**（Windows/PowerShell 大输出，完整分页到 20000 行） |
+| 图片附件 | `cargo test -p leveler-app --test image_attachment` | **5 passed** |
+| 预算投影 | `cargo test -p leveler-app --test budget_status` | **2 passed** |
+| 路径别名单元 | `workspace::tests::windows_name_aliases...` | 拒绝 CON/NUL/COM1/LPT9/CONIN$/CLOCK$、ADS、`.env.`、`.env `、`\\.\`、`//?/`；普通名称与 canonical `\\?\C:\...` 仍可用 |
 
-## 3. 路径用例矩阵
+## 3. 实现要点
 
-| 用例 | 期望 | 结果 |
-| --- | --- | --- |
-| 普通绝对/相对路径 | 工作区内可读写 | 待验证 |
-| `..` 遍历 | 拒绝 | 待验证 |
-| 不同盘符 | 工作区外写入拒绝；读取按模式 | 待验证 |
-| UNC `\\server\share` | 写入 scope 外拒绝 | 待验证 |
-| `\\?\C:\...` | 越界拒绝；内部 canonical root 可用 | 待验证 |
-| 大小写差异 | canonicalize 后仍绑定同一根 | 待验证 |
-| Unicode/中文/空格 | 正常读写 | 待验证 |
-| 长路径 | 行为记录（\\?\ 支持，Win32 260 限制） | 待验证 |
-| 保留设备名（CON/NUL/COM1/LPT9/CONIN$） | 拒绝 | 待验证 |
-| ADS `file.txt:stream` | 拒绝 | 待验证 |
-| 尾随点/空格 `.env.` / `.env ` | 拒绝（防凭据 denylist 绕过） | 待验证 |
-| Junction/Symlink 越界 | 拒绝且不跟随 | 待验证 |
-| 根目录被替换/链接交换 | 读写前复检失败 | 待验证 |
-| Artifact 跨 Session | NotSaved | 待验证 |
-| Artifact 分页/大输出 | 完整、无丢失、字节边界 | 待验证 |
-| 媒体去重/孤儿/清扫/占用 | 按 R6-A 语义 | 待验证 |
-| Junction 植入媒体 store | 不读取、不删除目标 | 待验证 |
-| SQLite WAL/重启/占用 | 正常恢复 | 待验证 |
-| 配置 ACL | 仅当前用户/SYSTEM/Administrators | 待验证（无纯标准用户） |
+- `Workspace::reject_windows_aliases` 在 `resolve_for_read`/`resolve_bounded` 入口检查，Full access 保持无限制。
+- `session_projection::project_workspace_path`：客户端看到普通 `C:\...`，Runtime 内部仍保留 canonical verbatim 路径。
+- `WorkspaceFiles` 输出 `/` 分隔的相对路径；读取仍用解析后的绝对路径。
+- 媒体 `read_regular_file` 对 `symlink_metadata().is_symlink()` 返回 false；实测 Rust 对 junction 报 `is_symlink=true`，canonicalize 到目标（见 `evidence/junction-probe.txt`）。
 
-## 4. 已观察事实
+## 4. ACL 事实
 
-- `C:\Users\code\.leveler` 与 `config.toml` 的 ACL 为继承的 `SYSTEM`、`BUILTIN\Administrators`、`DESKTOP-6EGC57E\code` 全控制；没有其他标准用户 ACE。
-- 本账号的 Administrators 是 deny-only、Medium 完整性；非提升进程不使用该组权限。
-- 无第二标准用户，故“另一标准用户读取被拒”只能以 ACL 结构证明，无法以第二令牌实测；此项标记环境限制。
-- `private_fs`/媒体 `restrict_file` 在 Windows 为 no-op；依赖 Profile ACL。是否存在需要显式 DACL 的路径，待本轮结论。
-- Junction 语义（Rust 探针，`evidence/junction-probe.txt`）：`mklink /J` 在标准用户可成功；`symlink_metadata` 报 `is_symlink=true`，`canonicalize` 解析到目标（verbatim `\\?\`）。因此媒体 `read_regular_file` 与 workspace 的 canonicalize 边界都会拒绝/不跟随。
-- 新增 `Workspace::reject_windows_aliases`（Windows，非 Full）拒绝：
-  - 保留设备名：CON/PRN/AUX/NUL/CONIN$/CONOUT$/CLOCK$，含扩展名、尾随空格、COM¹/²/³/LPT¹/²/³；
-  - ADS：任何组件包含 `:`；
-  - 尾随点/空格（Win32 会静默去掉，可把 `.env.` 变成 `.env`）；
-  - `\\.\` 设备命名空间与 `\\?\GLOBALROOT` 等通用 verbatim 前缀。
-  - 普通 `\\?\C:\...` canonical 内部路径、UNC、不同盘符仍由既有 scope/canonicalize 规则处理；Full access 保持无限制。
+- `C:\Users\code\.leveler` 与 `config.toml`：继承的 `SYSTEM`、`BUILTIN\Administrators`、`DESKTOP-6EGC57E\code` 全控制；无其他标准用户 ACE。
+- 当前账号：Medium（`S-1-16-8192`），Administrators 为 deny-only；非提升进程不使用该组权限。
+- `private_fs`/媒体 `restrict_file` 在 Windows 为 no-op，依赖用户 Profile ACL；若 Profile ACL 被外部修改，当前没有二次显式 DACL 加固。
+- 无第二标准用户，无法用真实令牌证明“另一标准用户读取被拒”；设置该记录为 **环境限制 / NOT VERIFIED**。
 
+## 5. 已知缺口
 
-## 5. 待执行测试
-
-```
-cargo test -p leveler-execution --lib windows          # 路径/命令 Windows 单元
-cargo test -p leveler-execution --test windows_security_canary -- --ignored --nocapture --test-threads=1
-cargo test -p leveler-tools windows_ -- --nocapture
-cargo test -p leveler-app --test tool_output_query -- --nocapture
-cargo test -p leveler-app --test image_attachment -- --nocapture
-cargo test -p leveler-media --lib -- --nocapture
-cargo test -p leveler-app --test windows_permission_v2_acceptance -- --ignored --nocapture --test-threads=1
-cargo test -p leveler-tools --test secret_windows_acceptance -- --ignored --nocapture --test-threads=1
-```
+- 受限 Shell 仍可创建**原本缺失**的 `AGENTS.md`/`.leveler` 目录（SEC-02/04/05B/06B），这是既有 Windows 平台缺口，本轮未改变；已创建对象仍受 OS 栅栏保护。
+- 没有显式 DACL 的私有目录加固；依赖 Profile ACL。
+- 剪贴板图片在 Electron 44/本机的可读性未验证（不影响文件系统安全）。

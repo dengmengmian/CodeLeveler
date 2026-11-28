@@ -1,63 +1,77 @@
 # R6-B Windows 验证记录
 
 日期：2026-11-28  
-状态：进行中（每条命令与结果执行后填入）
+所有命令在本机真实 Windows 11（build 26300）执行；测试 Provider 只用于确定性 GUI 场景，真实 Provider 用于安装版 Dogfood。
 
 ## 1. 桌面静态与单测
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
-| 语法/协议 | `npm run build` | 待记录 |
-| 类型 | `npm run typecheck` | 待记录 |
-| Lint | `npm run lint` | 待记录 |
-| 单测 | `npm test` | 待记录（此前 294 tests / 292 pass / 2 skipped） |
+| 语法/协议 | `npm run build` | **PASS** |
+| 类型 | `npm run typecheck` | **PASS** |
+| Lint | `npm run lint` | **PASS** |
+| 单测 | `npm test` | **PASS**：294 tests / 292 pass / 2 skipped（仅 macOS application icon） |
+
+日志：`evidence/logs/desktop-final-checks.log`、`desktop-unit-win-final.log`。
 
 ## 2. Rust
 
-| 检查 | 命令 | 结果 |
-| --- | --- | --- |
-| Windows 路径/命令单元 | `cargo test -p leveler-execution --lib windows` | 待记录 |
-| 别名/设备名/ADS | `cargo test -p leveler-execution --lib windows_name_aliases` | 待记录 |
-| 媒体 reparse | `cargo test -p leveler-media --lib` | 待记录 |
-| Artifact 分页（Windows） | `cargo test -p leveler-app --test tool_output_query` | 待记录 |
-| 图片附件 | `cargo test -p leveler-app --test image_attachment` | 待记录 |
-| 预算投影 | `cargo test -p leveler-app --test budget_status` | 待记录 |
-| 权限 V2 真机矩阵 | `WINDOWS_PERMISSION_V2_REPORT=... cargo test -p leveler-app --test windows_permission_v2_acceptance -- --ignored` | 待记录 |
-| 受限 Shell 真机 canary | `LEVELER_CANARY_EVIDENCE=... cargo test -p leveler-execution --test windows_security_canary -- --ignored` | 待记录 |
-| Secret Broker 边界 | `scripts/secret_broker_windows_acceptance.ps1` / test | 待记录 |
-| Task Scheduler | `LEVELER_TASK_SCHEDULER_ACCEPTANCE=1 ...` | 待记录 |
+| 检查 | 结果 |
+| --- | --- |
+| `cargo test -p leveler-execution --lib windows` | **81 passed / 0 failed**（含路径别名、Job 树、confine canary） |
+| `cargo test -p leveler-execution --test windows_security_canary -- --ignored --test-threads=1` | **5 passed**；4 个已知缺失命名路径缺口如实记录 |
+| `cargo test -p leveler-media --lib` | **21 passed**（含 junction） |
+| `cargo test -p leveler-app --test tool_output_query` | **1 passed**（Windows PowerShell 大输出/分页） |
+| `cargo test -p leveler-app --test image_attachment` | **5 passed** |
+| `cargo test -p leveler-app --test budget_status` | **2 passed** |
+| `cargo test -p leveler-app --test windows_permission_v2_acceptance -- --ignored --test-threads=1` | **4 passed** |
+| `scripts/secret_broker_windows_acceptance.ps1` | 自动项全部 ok；提交前运行，唯一失败为工作树不干净的前置检查 |
+| Task Scheduler acceptance | **PASS**（trigger/execution/dedup VERIFIED） |
+
+证据：`evidence/security/`、`evidence/scheduler/`、`evidence/logs/`。
 
 ## 3. Desktop GUI
 
-| 检查 | 命令 | 结果 |
-| --- | --- | --- |
-| 首次使用 | `node scripts/product.mjs` | 待记录 |
-| Plan/Goal/Steer | `node scripts/modes.mjs` | 待记录 |
-| 对话重复输出回归 | `node scripts/r6a-duplicates.mjs` | 待记录（Windows synthetic peer 需适配） |
-| MCP | `node scripts/mcp-desktop.mjs` | 待记录 |
-| Skills | `node scripts/skills-desktop.mjs` | 待记录 |
-| Memory | `node scripts/r6-memory.mjs` | 待记录 |
-| Review | `node scripts/review-desktop.mjs` | 待记录 |
-| 搜索 | `node scripts/search-desktop.mjs` | 待记录 |
-| Slash | `node scripts/commands-slash.mjs` | 待记录 |
-| 文件/Diff | `node scripts/files-and-tabs.mjs` / `files-agent.mjs` | 待记录 |
-| 图片 | `node scripts/image-input.mjs` / `tool-images.mjs` | 待记录 |
-| Artifact | `node scripts/r2c-tool-output.mjs` | 待记录 |
-| 预算 | `node scripts/budget-desktop.mjs` | 待记录 |
-| 安装/卸载 | `node scripts/windows-install-acceptance.mjs` | 待记录 |
-| 安装版真机 Dogfood | `node scripts/installed-dogfood.mjs` | 待记录 |
+| 检查 | 结果 |
+| --- | --- |
+| `product.mjs`（首次使用/文件/设置/关闭重开） | **PASS** |
+| `modes.mjs`（Plan/Goal/Steer/重启） | **PASS** |
+| `multi-desktop.mjs`（两 Desktop 共享 Runtime） | **PASS** |
+| `budget-desktop.mjs`（软提醒/硬限制） | **PASS** |
+| `interactions.mjs`（审批/拒绝/取消/工具历史） | **PASS** |
+| `mcp-desktop.mjs`（stdio + HTTP MCP） | **PASS** |
+| `skills-desktop.mjs` | **PASS** |
+| `r6-memory.mjs` | **PASS** |
+| `review-desktop.mjs` | **PASS** |
+| `search-desktop.mjs` | **PASS** |
+| `commands-slash.mjs` | **PASS** |
+| `files-and-tabs.mjs`（树/预览/Diff/标签/响应式/重启） | **PASS** |
+| `files-agent.mjs`（Agent 新建/修改/删除/重命名/Diff） | **PASS** |
+| `tool-images.mjs`（工具图片/历史/缺失） | **PASS**（用户图走选择器；剪贴板 NOT VERIFIED） |
+| `image-input.mjs` | **PARTIAL**：选择器多模态请求/双图历史诊断通过；剪贴板图片粘贴与脚本后段等待未通过 |
+| `r2c-tool-output.mjs` | **PASS** |
+| `model-picker.mjs` | **PARTIAL**：真实模型显示/选择器打开通过；完整脚本在真实 Provider 等待阶段超时 |
+| `provider-onboarding.mjs` | **NOT VERIFIED**：要求 bigmodel 真实配置 |
+| `r6a-duplicates.mjs` | 未运行：synthetic peer 使用 shebang 包装器，Windows 无法 spawn；重复输出由 Dogfood/单元测试覆盖 |
 
-## 4. CI
+## 4. 安装与真实 Dogfood
 
 | 检查 | 结果 |
 | --- | --- |
-| `.github/workflows/ci.yml` YAML 解析 | 待记录 |
-| Desktop Windows 矩阵 job 配置 | 静态审查 |
-| Windows 安装器 job 配置 | 静态审查（无 GitHub 远端运行） |
+| `windows-install-acceptance.mjs` | **PASS**：安装/启动/身份/测试回合/空闲退出/卸载/数据保留/快捷方式 |
+| `installed-dogfood.mjs`（真实 Provider，多文件任务 + Steer + Diff + 重启） | **PASS** |
+| `installed-goal.mjs`（真实 Goal） | **PASS** |
+| MCP / Skills / Memory / Review real dogfood | **PASS** |
 
-## 5. 未验证/环境限制
+## 5. CI
+
+- `.github/workflows/ci.yml` YAML 解析通过；新增 Windows Desktop matrix 与 installer job。
+- 未 push，GitHub 远端未运行。
+
+## 6. 未验证/环境限制
 
 - 纯标准用户令牌（本机无第二标准用户）。
-- 真实 GitHub Actions 运行（本轮不 push）。
-- 代码签名/公证/自动更新（R6-C）。
-- ARM64。
+- 剪贴板图片粘贴。
+- GitHub Actions 远端运行。
+- ARM64、正式签名、自动更新（R6-C / 范围外）。
+- 内置终端 Windows 不支持。

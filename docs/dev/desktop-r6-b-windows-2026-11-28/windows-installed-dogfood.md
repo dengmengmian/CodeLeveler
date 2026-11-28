@@ -1,52 +1,51 @@
 # R6-B Windows 安装版 Dogfood
 
 日期：2026-11-28  
-状态：进行中
+结果：**PASS**（本地未签名 RC；正式签名/更新仍属 R6-C）
 
-## 1. 产物
+## 1. 产物与身份
 
-- 安装器：待记录（路径与 SHA-256）
+- 安装器：`target/desktop-rc-windows/installer/CodeLeveler-1.0.30-r6b.1-Windows-x64-Setup.exe`
 - 安装目录：`C:\qlab\r6b-20261128\install\CodeLeveler`（隔离，不覆盖正式安装）
-- Runtime：`resources/runtime/leveler.exe`（SHA-256/--version 待记录）
-- Desktop：`CodeLeveler.exe`（ProductVersion 待记录）
+- 安装后 `CodeLeveler.exe` FileVersion `1.0.30.6` / ProductVersion `1.0.30-r6b.1`；Runtime `--version` 与 `runtime_info` 均指向安装目录中的二进制。
+- Runtime `resources/runtime/leveler.exe`、`leveler-confine.exe`、`vcruntime140.dll` 均在；confine 退出码 23 透传。
+- 安装器与 app 均 **NotSigned**（无 Authenticode 证书）。
 
-## 2. 真实业务任务
+## 2. 真实任务
 
-工作区：`C:\qlab\r6b-20261128\workspaces\dogfood-r6b`
+工作区：`C:\qlab\r6b-20261128\workspaces\dogfood-r6b`（真实 git 仓库，初始测试失败）。
 
-初始状态（真实失败）：
+Agent 完成：
 
-```
-python -m unittest discover -s tests -t .
-# FAIL: test_add: -1 != 5
-```
-
-任务要求 Agent：
-
-1. 阅读 README、`src/calculator.py`、`tests/test_calculator.py`；
+1. 阅读 README/src/tests；
 2. 修正 `add`；
-3. 新增 `multiply` 并补测试（含负数）；
-4. 运行测试直到全部通过；
-5. 运行中由用户追加一条 Steer（为 `subtract` 增加负数用例）；
-6. 最终只输出 `DOGFOOD_R6B_DONE`。
+3. 新增 `multiply` 与测试；
+4. 运行 `python -m unittest discover -s tests -t .`；
+5. 运行中接收 Steer（subtract 负数用例）；
+6. 最终 `DOGFOOD_R6B_DONE`。
 
-验收：
+结果：**5 tests OK**，`src/calculator.py` 含 `multiply`；Diff `+5/−1`；关闭/重启后恢复 2 条用户消息、6 条 assistant、1 个 receipt、同一 Runtime（pid/runtime_id 不变），无 Loading 残留。
 
-- 真实 Provider（taotoken / deepseek-v4.1-flash-1017）完成流式回答与工具调用；
-- 真实文件被修改，测试由失败变通过；
-- Steer 被本次运行消费；
-- Diff 面板可读；
-- 关闭 Desktop、重启后 Session 与历史恢复；
-- 不出现重复 Final、重复工具卡、残留 Loading。
+截图与 JSON：`evidence/dogfood/`。
 
-## 3. 证据
+## 3. 真实 Goal（安装版）
 
-由 `apps/leveler-desktop/scripts/installed-dogfood.mjs` 生成：
+`installed-goal.mjs`：真实 Goal 在 19.7 s 内创建 `goal-proof.txt`（`GOAL_REAL_OK`），`update_goal` 完成并回到 Chat。证据：`evidence/desktop-goal/goal-evidence.json`。
 
-- `dogfood-evidence.json`
-- `thinking.png` / `tool-running.png` / `streaming.png` / `steer-sent.png` / `final.png` / `diff.png` / `restarted-history.png`
-- `approval-card.png`
+## 4. 真实 MCP / Skills / Memory / Review
 
-## 4. 结果
+- MCP：`evidence/dogfood-mcp`（真实 Server 添加、Agent 调用 echo/add/env_probe、完整输出、失败、Plan 拒绝、重启）
+- Skills：`evidence/dogfood-skills`（真实 Provider 使用/拒绝/内容变更/Full/重启）
+- Memory：`evidence/dogfood-memory`（真实 remember/memory/dream/flush/forget，config 前后哈希一致）
+- Review：`evidence/dogfood-review`（真实 Provider 4 条 Finding、代码/业务/交付审查、重启恢复）
 
-待执行。
+## 5. 数据安全
+
+- 安装/卸载验收使用隔离 HOME/profile；卸载后两层用户数据保留。
+- 真实 Provider 配置来自隔离副本，未打印密钥；真实 HOME 的 Memory 测试只写入并删除唯一标记文件，配置哈希前后一致。
+
+## 6. 限制
+
+- 安装器未签名；Windows SmartScreen 会告警，正式分发需 R6-C 签名。
+- 纯标准用户令牌不可用（本机无第二标准用户）；安装以非提升 Medium + deny-only Administrators 验证。
+- 剪贴板图片粘贴未验证（见 W21）。

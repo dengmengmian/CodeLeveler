@@ -1,45 +1,42 @@
 # R6-B Windows CI
 
 日期：2026-11-28  
-状态：进行中（本地验证后补结果）
+结果：**配置完成；未在 GitHub 远端运行（本轮不 push）**
 
-## 1. 本轮 CI 变更
+## 1. 变更
 
 `.github/workflows/ci.yml`：
 
-1. `desktop` job 从单一 Ubuntu 改为 `[ubuntu-22.04, windows-latest]` 矩阵：
+1. `desktop` job 改为 `[ubuntu-22.04, windows-latest]` 矩阵：
    - `npm ci --ignore-scripts`
-   - `npm run build`（协议生成检查 + 全部 `.mjs/.cjs` 语法检查）
-   - `npm run typecheck`
-   - `npm run lint`
-   - `npm test`（294 个桌面单测，Windows 已本地跑绿）
-2. 新增 `desktop-windows-package` job：
-   - Windows Rust release 构建 `leveler-cli` + `leveler-win-confine`
-   - `npm ci`
-   - `node scripts/package-windows.mjs`
-   - 静默 per-user 安装、检查 app/runtime/confine/vcruntime、执行 `leveler.exe --version`、静默卸载、确认 app 被移除
-   - 上传安装器与 manifest
+   - `npm run build`（协议生成检查 + 全部 `.mjs/.cjs` 语法）
+   - `npm run typecheck` / `npm run lint` / `npm test`
+2. 新增 `desktop-windows-package`：
+   - Windows release 构建 `leveler-cli` + `leveler-win-confine`
+   - `npm ci`、`node scripts/package-windows.mjs`
+   - 静默 per-user 安装；验证 `CodeLeveler.exe`、`resources/runtime/leveler.exe`、`leveler-confine.exe`、`vcruntime140.dll`；执行 Runtime `--version`；静默卸载并确认程序移除
+   - 上传安装器、manifest
 
-## 2. 不在公开 CI 中
+YAML 已用 `js-yaml` 解析通过。公开 CI 不执行真实 Provider、真实 GUI、签名。
 
-- 真实 Provider 调用、真实 GUI dogfood、真实 Task Scheduler 登录触发、签名/公证。
-- 这些需要真实桌面会话或凭据，按仓库既有原则留在受控真机验收，不塞入公开 CI。
-- Windows 安全 canary（`windows_` 测试、Task Scheduler acceptance）原本已在 `check` job 中；本轮不降低。
+## 2. 本地等价验证
 
-## 3. 本地对应验证
+| 项 | 结果 |
+| --- | --- |
+| `npm run build && typecheck && lint && test` | **PASS**（294 tests，292 pass，2 macOS-only skip） |
+| Windows release 构建 | **PASS**（`leveler-cli` + `leveler-win-confine`） |
+| Windows 安装器 | **PASS**（NSIS per-user，见打包报告） |
+| 安装/卸载 smoke | **PASS**（见安装验收） |
+| 安全 canary | **PASS**（见安全报告） |
+| Task Scheduler acceptance | **PASS** |
 
-| CI 步骤 | 本地命令 | 结果 |
-| --- | --- | --- |
-| 桌面语法/类型/lint/单测 | `npm run build && npm run typecheck && npm run lint && npm test` | 待记录 |
-| Rust Windows 构建 | `cargo build --release -p leveler-cli -p leveler-win-confine` | 待记录 |
-| 安装器 | `node scripts/package-windows.mjs` | 待记录 |
-| 安装/卸载 smoke | `scripts/windows-install-acceptance.mjs` | 待记录 |
-| Windows 安全 canary | `cargo test -p leveler-execution --test windows_security_canary -- --ignored` | 待记录 |
-| Task Scheduler | `LEVELER_TASK_SCHEDULER_ACCEPTANCE=1 cargo test -p leveler-schedule --test task_scheduler_acceptance` | 待记录 |
+## 3. 安全
 
-## 4. 安全
+- 不打印 Provider 配置或密钥；安装 smoke 使用 runner 临时目录。
+- 未签名安装器仅作 RC，不冒充正式签名；未关闭 Defender/系统策略。
+- 真实桌面/Provider 门禁保持在受控真机，不塞入公开 CI。
 
-- CI 不打印 Provider 配置或密钥。
-- 安装 smoke 使用 runner 临时目录，不读取用户 Profile。
-- 未签名安装包只作为 RC 产物；测试证书不冒充正式签名。
-- 不关闭 Defender/系统安全策略来换取 PASS。
+## 4. 未验证
+
+- GitHub Actions 的实际 Windows matrix / installer job：本轮未 push，未运行。
+- 远端 runner 是否有可用的非 Session 0 桌面：GUI 不在 CI 范围内。

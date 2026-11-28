@@ -1,34 +1,22 @@
 # R6-B Windows Artifact 与媒体
 
 日期：2026-11-28  
-状态：进行中
+结果：**PASS**（Artifact/媒体自动化 + GUI）
 
-## 1. Artifact（工具完整输出）
+## Artifact
 
-- Runtime 记录每次 ToolCall 的完整 stdout/stderr；Desktop 通过 `query_tool_output` 按 call id 分页读取，不暴露文件路径。
-- 绑定：Session + ToolCall id；另一个 Session 查询同一 id 得到 `NotSaved`，不是权限借用。
-- 分页：`offset/max_bytes`、`has_more/next_offset/total_bytes`；按 UTF-8 字符边界。
-- 本轮把 `tool_output_query` 的 Unix 限定解除，Windows 用 PowerShell 生成 >100 KB stdout，验证真实 stream spill、artifact 引用、分页到 20000 行、跨 Session 拒绝。
-- 残余：文件替换/打开-读取竞争在 Windows 上依赖 Runtime 打开的句柄与记录；未新增 reparse 专用 artifact 测试，按现有模型记录。
+- Windows 上解除 `tool_output_query` 的 Unix 限定：PowerShell 产生 >100 KB stdout，真实 stream spill。
+- Rust：**1 test passed**；分页到 20,000 行，首行 `1`、末行 `20000`，跨 Session 查询 `NotSaved`。
+- GUI：`r2c-tool-output` **PASS**，`evidence/desktop-artifact/r2c-tool-output-evidence.json`：
+  - 模型预览 1,466 bytes，完整记录 25,074 bytes，引用 `stdout · 165.0 KB`；
+  - 展开 30,002 行，尾部 `BIG_TAIL_MARKER`；
+  - 失败命令真实退出码 7。
 
-## 2. 媒体
+## 媒体
 
-- 内容寻址（SHA-256）、去重、mime、原图读取、工具返回图片、历史引用、孤儿清扫、宽限期、读取时清扫、文件占用、对象丢失降级、配额。
-- `leveler-media` 的 22 个测试在本机 Windows 运行（部分 Unix 权限断言按平台跳过）。
-- 新增 Windows junction 用例：在 store 中植入指向外部目录的 junction（无需管理员权限），`load_bytes` 必须 NotFound，sweep 不跟随、不删除目标。
-- `restrict_file/restrict_dir` 在 Windows 为 no-op，依赖用户 Profile ACL；见安全报告。
-
-## 3. 待执行
-
-```
-cargo test -p leveler-media --lib -- --nocapture
-cargo test -p leveler-app --test tool_output_query -- --nocapture
-cargo test -p leveler-app --test image_attachment -- --nocapture
-node apps/leveler-desktop/scripts/r2c-tool-output.mjs
-node apps/leveler-desktop/scripts/image-input.mjs
-node apps/leveler-desktop/scripts/tool-images.mjs
-```
-
-## 4. 结果
-
-待执行后补充真实输出摘要、截图和失败记录。
+- `cargo test -p leveler-media --lib`：**21 passed**。
+- 新增 Windows junction 用例：store 内植入指向外部目录的 junction（`mklink /J`，标准用户可创建）；`load_bytes` 返回 `NotFound`，sweep 不跟随、不删除目标。
+- 工具返回图片：`tool-images` **PASS**（4×3/3×4 工具图，lightbox 原尺寸，缺失对象显示“图片不可用”）。
+- 用户图片：选择器进入的图片在工具卡/历史中显示真实尺寸（6×4），`data-sha256` 存在；两图历史诊断显示 `image_refs=2` 与 2 张缩略图。
+- 剪贴板图片粘贴：**NOT VERIFIED**（Electron 44 在本机 `clipboard.write/read` 不暴露图片类型；`image-input` 的选择器/多模态路径已验证，见功能矩阵 W21）。
+- `restrict_file/restrict_dir` 在 Windows 仍为 no-op，依赖 Profile ACL；见安全报告。

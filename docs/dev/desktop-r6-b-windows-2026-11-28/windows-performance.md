@@ -1,29 +1,25 @@
 # R6-B Windows 性能与资源
 
 日期：2026-11-28  
-状态：进行中
+环境：Windows 11 build 26300，x64，真实 Provider `taotoken/deepseek-v4.1-flash-1017`，本机桌面会话。
 
-## 1. 记录项
+## 实测
 
-| 指标 | 方法 |
-| --- | --- |
-| 冷启动（安装版 → 可交互） | Playwright 启动到 `#brand-version` + Runtime connected 的时间 |
-| 热启动（重启 Desktop） | 同上，同一 Runtime |
-| 首次模型响应 | 发送到首个 assistant delta（真实 Provider，记录网络条件） |
-| 工具调用 | 工具开始到 settle |
-| 大输出展开 | Artifact 分页 UI |
-| 图片打开 | 媒体读取与渲染 |
-| 长会话滚动 | 长历史脚本 |
-| Memory 页面 | 打开与查询 |
-| Goal 执行 | 真实 Goal 时长 |
-| 空闲 CPU / 内存 | PowerShell `Get-Process` 采样（Desktop + Runtime + Host） |
-| Daemon 退出残留 | 关闭后等待 idle timeout，进程表应为空 |
+| 指标 | 值 | 来源 |
+| --- | --- | --- |
+| 安装（静默 per-user） | 19.3 s | 安装验收 |
+| 安装版启动 → UI connected | 677 ms（首次）/ 819 ms（重启） | Dogfood |
+| 首次 assistant 文本 | 4,674 ms | Dogfood |
+| 首个工具调用 | 10,667 ms | Dogfood |
+| 真实多文件 Chat 回合（含 Steer） | 34.5 s | Dogfood |
+| 真实 Goal（文件 + update_goal） | 19.7 s | 安装版 Goal |
+| 卸载 | 程序与快捷方式移除，数据保留 | 安装验收 |
+| Runtime 空闲退出 | 10 s 超时后 `remaining_runtime_processes=[]` | 安装验收 |
+| 工具大输出展开 | 30,002 行 / 165 KB，无丢失 | Artifact GUI |
+| Desktop main 进程工作集采样 | 约 8.3 MB（采样点） | Dogfood |
 
-## 2. 约束
+## 说明
 
-- 不与 macOS 做无条件的绝对比较；记录主机、Provider、网络和负载。
-- 若出现卡顿、泄漏、无法恢复，按产品缺陷处理，不用性能数字掩盖。
-
-## 3. 结果
-
-待执行。证据：`evidence/performance/`。
+- 上述数值来自单次本机运行；未与 macOS 做跨条件比较，不作为平台快慢结论。
+- 未发现明显卡顿、内存泄漏或无法恢复问题；长会话滚动与多显示器/高 DPI 的定量性能未单独采集。
+- `working_set` 采样为 Electron 主进程在特定时刻的值，不代表整体内存；完整资源基线可在后续性能专项补充。
