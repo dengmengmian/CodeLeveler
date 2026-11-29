@@ -164,6 +164,7 @@ def main() -> int:
     notes.update(due_local=due_local, due_utc=due_utc, task_name=NAME, real_home=REAL_HOME, leveler_binary=BIN)
 
     pty = Pty([BIN, "--repo", repo, "tui", "--in-process", "--auto-approve", "--permission", "full-access"], env, 130, 46)
+    created_id = None
     try:
         report.check("boot", "the real TUI paints a frame", pty.wait_for("CodeLeveler", 60))
         type_text(
@@ -178,6 +179,8 @@ def main() -> int:
         report.check("tool", "the model reaches the schedule_manage tool", wait_flat(pty, ["schedule_manage"], 180) is not None, pty.screen.text()[-1200:])
         created = wait_definition(env, 180)
         report.check("create", "the runtime stored the typed email", created is not None, json.dumps(created, ensure_ascii=False))
+        if created:
+            created_id = created["id"]
         if not created:
             raise AssertionError("no definition created")
         report.check("create", "the action is the frozen email", created.get("action", {}).get("kind") == "email", json.dumps(created, ensure_ascii=False))
@@ -254,6 +257,10 @@ def main() -> int:
         report.dump("failure", pty)
     finally:
         pty.close()
+        # An isolated dry run must never leave a granted email behind: a
+        # runtime that outlives the terminal can still dispatch it.
+        if not REAL_HOME and created_id:
+            subprocess.run([BIN, "schedule", "remove", created_id], env=env, check=False, capture_output=True, text=True)
     with open(os.path.join(EVIDENCE, "evidence.json"), "w") as fh:
         json.dump(notes, fh, indent=2, ensure_ascii=False)
     path = report.save()

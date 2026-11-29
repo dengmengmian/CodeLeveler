@@ -96,9 +96,13 @@ const cli = async args => {
 const cliJson = async args => JSON.parse(await cli(args));
 const list = () => cliJson(['schedule', 'list', '--json']);
 const runs = id => cliJson(['schedule', 'runs', '--definition', id, '--limit', '20', '--json']);
+// Dry runs must not leave a granted email behind: a runtime that outlives the
+// app can still dispatch it, and the mail side effect is real.
+const removeDefinition = id => exec(binary, ['schedule', 'remove', id], { env }).catch(() => {});
 
 let app;
 let page;
+let createdDefinition = null;
 let launchIndex = 0;
 const launch = async () => {
   launchIndex += 1;
@@ -209,6 +213,7 @@ try {
   await page.locator('#message').press('Enter');
 
   const created = await waitForDefinition(180_000);
+  createdDefinition = created;
   // The definition exists as soon as the tool returns; the model is usually
   // still writing its summary. A close during that turn raises the product's
   // "task running" prompt, which is not the user exit this acceptance means.
@@ -325,4 +330,5 @@ try {
   throw error;
 } finally {
   if (app) await closeApp();
+  if (!realHome && createdDefinition) await removeDefinition(createdDefinition.id);
 }
