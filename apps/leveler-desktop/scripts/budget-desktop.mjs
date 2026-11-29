@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -46,10 +47,11 @@ const evidence = { scope: 'isolated real Desktop/Runtime; test-only SSE provider
 let app;
 let page;
 try {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile: path.join(temporary, 'profile'),
     env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, `../../target/debug/leveler${process.platform === 'win32' ? '.exe' : ''}`), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30' },
-  });
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(60000);
   await page.waitForFunction(() => window.desktop && document.querySelector('#new-session') && document.querySelector('#brand-version')?.textContent.startsWith('v'));

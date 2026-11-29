@@ -13,6 +13,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 
 import os from 'node:os';
@@ -143,10 +144,11 @@ let page;
 const errors = [];
 
 const launch = async () => {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${profile}`],
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile,
     env: { ...process.env, LEVELER_HOME: home, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
-  });
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));
@@ -173,8 +175,10 @@ const openWorkspace = async workspace => {
 const sessionId = () => page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
 const waitSend = () => page.waitForFunction(() => {
   const button = document.querySelector('#send');
-  return button && !button.disabled && !button.hidden;
-});
+  const status = document.querySelector('#conversation-status')?.textContent ?? '';
+  return button && !button.disabled && !button.hidden && status !== '连接 Runtime…'
+    && !document.querySelector('#model-picker')?.disabled;
+}, null, { timeout: 30000 });
 const submit = async value => {
   await page.locator('#message').fill(value);
   await waitSend();

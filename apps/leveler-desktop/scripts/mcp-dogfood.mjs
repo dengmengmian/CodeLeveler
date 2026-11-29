@@ -15,6 +15,7 @@ import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -70,7 +71,7 @@ const launch = async () => {
   };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
-  app = await electron.launch({ args: [root], env });
+  app = await electron.launch(desktopLaunchOptions({ root, env }));
   page = await app.firstWindow();
   page.setDefaultTimeout(60000);
   page.on('pageerror', error => errors.push(error.message));

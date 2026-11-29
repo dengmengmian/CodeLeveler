@@ -12,7 +12,7 @@ import path from 'node:path';
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
+const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, `../../target/debug/leveler${process.platform === 'win32' ? '.exe' : ''}`);
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
 const evidence = {
   scope: 'real local HOME/profile, real configured providers, real Desktop binary; no isolated HOME; only new test sessions are created',
@@ -22,11 +22,41 @@ let app;
 let page;
 const errors = [];
 
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Playwright's ElectronApplication.evaluate awaits a reply from the main
+// process; app.exit() destroys the sender before that reply exists, so the
+// promise never settles. Schedule the exit and give the reply a bounded head
+// start. This was the whole "picker script times out" symptom: every product
+// step had already passed and written evidence.
+const stop = async () => {
+  if (!app) return;
+  const child = app.process();
+  const exited = new Promise(resolve => {
+    if (child.exitCode !== null) { resolve(); return; }
+    child.once('exit', resolve);
+    setTimeout(resolve, 20000);
+  });
+  await Promise.race([
+    app.evaluate(({ app: electronApp }) => { setTimeout(() => electronApp.exit(0), 100); return 'scheduled'; }).catch(() => {}),
+    delay(3000),
+  ]);
+  await exited;
+  if (child.exitCode === null) { try { child.kill(); } catch { /* already gone */ } }
+  await Promise.race([app.close().catch(() => {}), delay(5000)]);
+  app = null;
+};
 const launch = async () => {
   const env = { ...process.env, LEVELER_BINARY: leveler };
-  delete env.LEVELER_HOME;
+  if (!process.env.LEVELER_HOME) { delete env.LEVELER_HOME; }
   delete env.LEVELER_CONFIG_DIR;
-  app = await electron.launch({ args: [root], env });
+  const options = { env };
+  if (process.env.LEVELER_DESKTOP_EXE) {
+    options.executablePath = path.resolve(process.env.LEVELER_DESKTOP_EXE);
+    options.args = [`--user-data-dir=${process.env.LEVELER_USER_DATA ?? path.join(output, 'picker-profile')}`];
+  } else {
+    options.args = [root];
+  }
+  app = await electron.launch(options);
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
@@ -121,8 +151,7 @@ try {
 
   // Restart: no ghost session from the picker, and the existing tasks stay
   // fully readable.
-  await app.evaluate(({ app }) => app.exit(0));
-  app = null;
+  await stop();
   const beforeRestart = beforeSwitch;
   await launch();
   const afterRestart = await taskCount();
@@ -144,5 +173,6 @@ try {
   await writeFile(path.join(output, 'model-picker-evidence.json'), `${JSON.stringify(evidence, null, 2)}\n`);
   throw error;
 } finally {
-  if (app) await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  await stop();
 }
+process.exit(evidence.passed ? 0 : 1);

@@ -13,6 +13,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -135,10 +136,11 @@ const restart = async () => {
   await launch();
 };
 async function launch() {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile: path.join(temporary, 'profile'),
     env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '15' },
-  });
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));

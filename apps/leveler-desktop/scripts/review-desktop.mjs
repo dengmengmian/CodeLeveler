@@ -12,6 +12,7 @@ import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 
 import os from 'node:os';
@@ -184,10 +185,11 @@ let page;
 const errors = [];
 
 const launch = async () => {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${profile}`],
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile,
     env: { ...process.env, LEVELER_HOME: home, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
-  });
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));

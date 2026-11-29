@@ -6458,6 +6458,20 @@ function installDropImages() {
     event.preventDefault();
     clear();
     const files = [...(event.dataTransfer?.files ?? [])];
+    // A directory arrives with no usable File list (or an empty placeholder);
+    // silently doing nothing looks like a broken drop. Name the refusal.
+    const entries = [...(event.dataTransfer?.items ?? [])]
+      .map(item => { try { return item.webkitGetAsEntry?.() ?? null; } catch { return null; } })
+      .filter(Boolean);
+    const directories = entries.filter(entry => entry.isDirectory).length;
+    if (directories && !files.some(file => String(file.type).startsWith('image/'))) {
+      composerError('不支持拖入文件夹；请拖入图片文件');
+      return;
+    }
+    if (!files.length) {
+      composerError('仅支持拖入 PNG、JPEG、GIF 或 WebP 图片；普通文件请从工作区文件中引用');
+      return;
+    }
     if (loading || uncertain || uploadPending()) { composerError('请先处理当前未完成操作'); return; }
     if (files.length > 16) { composerError('一次最多添加 16 张图片'); return; }
     const images = files.filter(file => String(file.type).startsWith('image/'));

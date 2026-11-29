@@ -30,7 +30,13 @@ const DEFAULT_DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_millis(50);
 #[cfg(any(unix, windows))]
 const READY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(any(unix, windows))]
-const DAEMON_ENSURE_TIMEOUT: Duration = Duration::from_secs(10);
+// A daemon that is still starting is deliberately not killed on timeout, so
+// this is only the client's liveness bound. Windows first-start can spend
+// longer than ten seconds in Defender-scanned executable launch plus SQLite
+// and state initialization; the daemon then publishes readiness after the old
+// bound had already failed the workspace. Thirty seconds keeps a stalled
+// socket bounded without turning a real cold start into a transport failure.
+const DAEMON_ENSURE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Settle time before the deciding probe after two handshake closes: long
 /// enough for a dead listener's queued connection to drain, short enough that
 /// a genuine pre-token runtime is still identified promptly.

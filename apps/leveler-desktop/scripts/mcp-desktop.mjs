@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -118,8 +119,9 @@ const createdSessions = [];
 const testServers = [];
 
 const launch = async () => {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile: path.join(temporary, 'profile'),
     env: {
       ...process.env,
       LEVELER_HOME: home,
@@ -129,7 +131,7 @@ const launch = async () => {
       MCP_HTTP_TOKEN: HTTP_SECRET,
       LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
     },
-  });
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));

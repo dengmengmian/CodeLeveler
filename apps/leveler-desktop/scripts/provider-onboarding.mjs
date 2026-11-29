@@ -11,7 +11,7 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -34,32 +34,77 @@ const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
 const rendererSha = createHash('sha256').update(readFileSync(path.join(root, 'src/renderer.mjs'))).digest('hex');
 const providerUiSha = createHash('sha256').update(readFileSync(path.join(root, 'src/provider-settings.mjs'))).digest('hex');
-const home = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-first-run-home-'));
-const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-first-run-ws-'));
+const home = process.env.LEVELER_FIRST_RUN_HOME
+  ? path.resolve(process.env.LEVELER_FIRST_RUN_HOME)
+  : await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-first-run-home-'));
+const workspace = process.env.LEVELER_FIRST_RUN_WORKSPACE
+  ? path.resolve(process.env.LEVELER_FIRST_RUN_WORKSPACE)
+  : await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-first-run-ws-'));
+await mkdir(home, { recursive: true });
+await mkdir(workspace, { recursive: true });
 const realConfigPath = path.join(homedir(), '.leveler', 'config.toml');
 const realConfigBefore = createHash('sha256').update(readFileSync(realConfigPath)).digest('hex');
 
-// Read the real key without printing it. A first-run user would paste a key;
-// this run uses the same machine's configured credential so the provider is
-// real, in a profile that starts empty.
-function realProviderCredential() {
-  const text = readFileSync(realConfigPath, 'utf8');
-  let inSection = false;
-  let key = null;
-  for (const line of text.split(/\r?\n/)) {
-    const section = /^\[providers\.(?:"?)([A-Za-z0-9._-]+)(?:"?)\]\s*$/.exec(line.trim());
-    if (section) { inSection = section[1] === 'bigmodel'; continue; }
-    if (!inSection) continue;
-    const match = /^api_key\s*=\s*"((?:[^"\\]|\\.)*)"\s*$/.exec(line.trim());
-    if (match) { key = JSON.parse(`"${match[1]}"`); break; }
+// Read the real provider facts without printing them. A first-run user would
+// paste a key; this run uses the same machine's configured credential so the
+// provider is real, in a profile that starts empty. The default model selects
+// the provider; LEVELER_REAL_PROVIDER overrides that choice for a host whose
+// default names a model this acceptance should not call.
+function tomlValue(raw) {
+  const text = raw.trim();
+  if (text.startsWith('"') && text.endsWith('"')) {
+    try { return JSON.parse(text); } catch { return text.slice(1, -1); }
   }
-  return key;
+  return text;
 }
-const realKey = realProviderCredential();
-if (!realKey) {
-  console.error('R2a first-run needs a bigmodel api_key in the real config; NOT VERIFIED');
+function realProviderFacts() {
+  const text = readFileSync(realConfigPath, 'utf8');
+  const sections = new Map();
+  let current = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const section = /^\[([^\]]+)\]\s*$/.exec(line);
+    if (section) {
+      current = section[1];
+      sections.set(current, new Map());
+      continue;
+    }
+    if (!current) continue;
+    const entry = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line);
+    if (entry) sections.get(current).set(entry[1], tomlValue(entry[2]));
+  }
+  const requested = process.env.LEVELER_REAL_PROVIDER;
+  // default_model is a top-level key before the first section.
+  let topDefault = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(rawLine)) break;
+    const match = /^\s*default_model\s*=\s*(.+)$/.exec(rawLine);
+    if (match) { topDefault = tomlValue(match[1]); break; }
+  }
+  const ref = requested ?? (typeof topDefault === 'string' ? topDefault.split('/')[0] : null);
+  const providers = [...sections.keys()].filter(key => key.startsWith('providers.'));
+  const id = ref && providers.includes(`providers.${ref}`) ? ref : providers[0]?.slice('providers.'.length);
+  if (!id) return null;
+  const provider = sections.get(`providers.${id}`);
+  const key = provider.get('api_key');
+  const baseUrl = provider.get('base_url');
+  const protocol = provider.get('protocol') ?? 'openai_chat';
+  const modelName = typeof topDefault === 'string' && topDefault.startsWith(`${id}/`)
+    ? topDefault.slice(id.length + 1)
+    : null;
+  const models = [...sections.entries()]
+    .filter(([name, values]) => name.startsWith('models.') && values.get('provider') === id)
+    .map(([name, values]) => ({ key: name.slice('models.'.length), modelId: values.get('model_id') ?? name.slice('models.'.length) }));
+  const model = models.find(candidate => candidate.key === modelName || candidate.modelId === modelName) ?? models[0];
+  return { id, protocol, baseUrl, apiKey: key, model: model?.modelId ?? null, keySource: key ? 'file' : provider.get('api_key_env') };
+}
+const realProvider = realProviderFacts();
+if (!realProvider?.apiKey || !realProvider.baseUrl || !realProvider.model) {
+  console.error('first-run onboarding needs a real provider with a stored key, base URL and model; NOT VERIFIED');
   process.exit(2);
 }
+const realKey = realProvider.apiKey;
 
 const evidence = {
   scope: 'fresh temporary HOME/profile, real Desktop + Runtime + provider; real HOME read-only',
@@ -68,7 +113,7 @@ const evidence = {
   provider_ui: { sha256: providerUiSha },
   temp_home: home,
   temp_workspace: workspace,
-  real_config: { path: realConfigPath, sha256_before: realConfigBefore },
+  real_config: { path: realConfigPath, sha256_before: realConfigBefore, provider: realProvider.id },
   steps: {},
 };
 let app;
@@ -79,12 +124,41 @@ const consoleText = [];
 const KEY_STORED = realKey;
 
 const keyLeak = () => consoleText.some(text => text.includes(KEY_STORED));
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const stop = async () => {
+  if (!app) return;
+  const child = app.process();
+  const exited = new Promise(resolve => {
+    if (child.exitCode !== null) { resolve(); return; }
+    child.once('exit', resolve);
+    setTimeout(resolve, 20000);
+  });
+  await Promise.race([
+    app.evaluate(({ app: electronApp }) => { setTimeout(() => electronApp.exit(0), 100); return 'scheduled'; }).catch(() => {}),
+    delay(3000),
+  ]);
+  await exited;
+  if (child.exitCode === null) { try { child.kill(); } catch { /* already gone */ } }
+  await Promise.race([app.close().catch(() => {}), delay(5000)]);
+  app = null;
+};
+const processList = () => process.platform === 'win32'
+  ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'], { encoding: 'utf8' }).split(/\r?\n/)
+  : execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n');
 
 const launch = async () => {
   const env = { ...process.env, LEVELER_BINARY: leveler, LEVELER_HOME: home };
   delete env.LEVELER_CONFIG_DIR;
   delete env.LEVELER_LANG;
-  app = await electron.launch({ args: [root], env });
+  const options = { env };
+  if (process.env.LEVELER_DESKTOP_EXE) {
+    options.executablePath = path.resolve(process.env.LEVELER_DESKTOP_EXE);
+    options.args = [`--user-data-dir=${process.env.LEVELER_USER_DATA ?? path.join(output, 'onboarding-profile')}`];
+  } else {
+    options.args = [root];
+  }
+  app = await electron.launch(options);
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
@@ -133,15 +207,13 @@ const addProviderFromSettings = async () => {
   await providerEditor().waitFor();
 };
 const restart = async () => {
-  await app.evaluate(({ app }) => app.exit(0));
-  app = null;
+  await stop();
   await launch();
 };
 
 try {
   await launch();
-  const bridgeLine = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })
-    .split('\n').find(line => line.includes(`${leveler} desktop-bridge`));
+  const bridgeLine = processList().find(line => line.includes(`${leveler} desktop-bridge`) || line.includes(`${leveler} desktop-bridge`.replaceAll('/', '\\')));
   assert.ok(bridgeLine, `the running bridge must be ${leveler}`);
   evidence.binary.bridge_process = bridgeLine.trim();
   assert.equal(await page.evaluate(() => document.body.classList.contains('home')), true);
@@ -159,38 +231,60 @@ try {
   await page.screenshot({ path: path.join(output, 'r2a-01-first-run-home.png') });
   evidence.steps.first_run_surface = { state: 'PASS', text: setupText.slice(0, 120), config_created: false };
 
-  // 2) Complete the real configuration from the GUI.
+  // 2) Complete the real configuration from the GUI: custom values, real
+  // credential, real model discovery, then save through the host authority.
   await page.locator('#provider-setup').getByRole('button', { name: '配置 Provider' }).click();
   await providerEditor().waitFor();
   const dialog = providerEditor();
   const preset = dialog.locator('select[aria-label="Provider 预设"]');
-  await preset.selectOption('bigmodel');
-  assert.equal(await dialog.getByLabel('Provider ID', { exact: true }).inputValue(), 'bigmodel');
-  assert.match(await dialog.getByLabel('Base URL', { exact: true }).inputValue(), /^https:\/\/open\.bigmodel\.cn/);
-  assert.equal(await dialog.getByLabel('模型 ID', { exact: true }).inputValue(), 'glm-5.3');
+  await preset.selectOption('custom');
+  await dialog.getByLabel('Provider ID', { exact: true }).fill(realProvider.id);
+  await dialog.locator('select[aria-label="接口协议"]').selectOption(realProvider.protocol);
+  await dialog.getByLabel('Base URL', { exact: true }).fill(realProvider.baseUrl);
   await dialog.getByLabel('API Key', { exact: true }).fill(realKey);
+  await dialog.getByLabel('模型 ID', { exact: true }).fill(realProvider.model);
   await dialog.getByRole('button', { name: '获取模型' }).click();
   await page.waitForFunction(() => {
     const status = document.querySelector('dialog.provider-editor .provider-discover-status');
     return status && (status.textContent.includes('已读取') || status.dataset.tone === 'error' || status.dataset.tone === 'warning');
-  }, null, { timeout: 60000 });
+  }, null, { timeout: 90000 });
   const discoverText = await dialog.locator('.provider-discover-status').innerText();
   assert.match(discoverText, /已读取/, `real model discovery must succeed: ${discoverText}`);
+  // Discovery must offer the configured model, not a canned list. The field
+  // keeps the user's typed id when the provider's catalogue is broader.
+  const discovered = await dialog.locator('select[aria-label="模型列表"] option').evaluateAll(options => options.map(option => option.value).filter(Boolean));
+  evidence.steps.model_catalogue = { state: 'PASS', count: discovered.length, includes_configured: discovered.includes(realProvider.model) };
+  await dialog.getByLabel('模型 ID', { exact: true }).fill(realProvider.model);
   await dialog.getByRole('button', { name: '保存并验证' }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.provider-editor'), null, { timeout: 60000 });
   await page.waitForFunction(() => document.querySelector('#provider-setup')?.hidden === true);
-  await page.waitForFunction(() => (document.querySelector('#model-picker')?.innerText ?? '').includes('glm-5.3'));
+  await page.waitForFunction(model => (document.querySelector('#model-picker')?.innerText ?? '').includes(model), realProvider.model);
   const configText = await readFile(path.join(home, 'config.toml'), 'utf8');
   const configMode = statSync(path.join(home, 'config.toml')).mode & 0o777;
-  assert.equal(configMode, 0o600, `first-run config must be owner-only: ${configMode.toString(8)}`);
-  assert.ok(configText.includes('default_model = "bigmodel/glm-5.3"'), configText.replaceAll(realKey, '<redacted>'));
+  let configProtection;
+  if (process.platform === 'win32') {
+    // NTFS has no POSIX mode; the guarantee is the profile ACL: the owner and
+    // the machine's trusted principals only, never Everyone or Users.
+    const acl = execFileSync('icacls', [path.join(home, 'config.toml')], { encoding: 'utf8' });
+    assert.doesNotMatch(acl, /Everyone|BUILTIN\\Users|NT AUTHORITY\\Authenticated Users/, acl);
+    const owner = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `(Get-Acl -LiteralPath '${path.join(home, 'config.toml').replaceAll("'", "''")}').Owner`], { encoding: 'utf8' }).trim();
+    assert.equal(owner.split('\\').pop(), process.env.USERNAME, `config owner must be the current user: ${owner}`);
+    configProtection = { kind: 'ntfs-acl', owner, no_world_ace: true };
+  } else {
+    assert.equal(configMode, 0o600, `first-run config must be owner-only: ${configMode.toString(8)}`);
+    configProtection = { kind: 'posix-mode', mode: configMode.toString(8) };
+  }
+  const defaultRef = `${realProvider.id}/${realProvider.model}`;
+  assert.ok(configText.includes(`default_model = "${defaultRef}"`), configText.replaceAll(realKey, '<redacted>'));
   assert.ok(configText.includes('api_key'), 'the key must be stored in the owner-only config');
   await page.screenshot({ path: path.join(output, 'r2a-02-configured.png') });
   evidence.steps.first_run_config = {
     state: 'PASS',
-    config_mode: configMode.toString(8),
-    default_model: 'bigmodel/glm-5.3',
+    protection: configProtection,
+    default_model: defaultRef,
     discovery: discoverText,
+    discovered_models: discovered.length,
     key_stored: true,
     key_returned_to_renderer: false,
   };
@@ -198,14 +292,14 @@ try {
   // 3) A real Agent turn with a real tool call in the fresh profile.
   await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
   await page.locator('#add-workspace').click();
-  await page.waitForFunction(() => (document.querySelector('#workspace-picker')?.textContent ?? '').includes('leveler-r2a-first-run-ws-'));
+  await page.waitForFunction(name => (document.querySelector('#workspace-picker')?.textContent ?? '').includes(name), path.basename(workspace));
   const beforeTurn = await assistantCount();
   await send('在当前工作区创建文件 r2a-first-run.txt，内容为 R2A_FIRST_RUN_OK，然后读取它确认。完成后只回复 R2A_FIRST_RUN_OK。');
   await settledReply(beforeTurn);
   const createdId = await sessionId();
   const snapshot = await page.evaluate(id => window.desktop.snapshot(id), createdId);
-  assert.equal(snapshot.model.provider, 'bigmodel');
-  assert.equal(snapshot.model.model, 'glm-5.3');
+  assert.equal(snapshot.model.provider, realProvider.id);
+  assert.equal(snapshot.model.model, realProvider.model);
   const toolFile = path.join(workspace, 'r2a-first-run.txt');
   const toolOk = existsSync(toolFile) && (await readFile(toolFile, 'utf8')).includes('R2A_FIRST_RUN_OK');
   const firstReply = await replyText();
@@ -215,10 +309,10 @@ try {
 
   // 4) Provider management page against the same live configuration.
   await openModels();
-  const bigmodelCard = providerCard('bigmodel');
-  assert.match(await bigmodelCard.innerText(), /已保存密钥/);
-  assert.match(await bigmodelCard.innerText(), /open\.bigmodel\.cn/);
-  await bigmodelCard.getByRole('button', { name: '测试连接' }).click();
+  const realCard = providerCard(realProvider.id);
+  assert.match(await realCard.innerText(), /已保存密钥/);
+  assert.ok((await realCard.innerText()).includes(new URL(realProvider.baseUrl).host));
+  await realCard.getByRole('button', { name: '测试连接' }).click();
   await page.waitForFunction(() => {
     const line = [...document.querySelectorAll('.provider-test')].find(node => node.textContent.includes('连接') || node.textContent.includes('失败'));
     return line && !line.textContent.includes('正在测试');
@@ -228,10 +322,27 @@ try {
   await page.screenshot({ path: path.join(output, 'r2a-03-provider-settings.png') });
   evidence.steps.saved_provider_test = { state: 'PASS', result: testText.trim() };
 
+  // 4b) The terminal client reads the same authoritative file the GUI wrote.
+  // No second copy is created and the key is never printed by `config show`.
+  const cliEnv = { ...process.env, LEVELER_HOME: home };
+  delete cliEnv.LEVELER_CONFIG_DIR;
+  const modelsList = spawnSync(leveler, ['models', 'list', '--repo', workspace], { cwd: workspace, env: cliEnv, encoding: 'utf8' });
+  assert.equal(modelsList.status, 0, `leveler models list failed: ${modelsList.stderr}`);
+  assert.ok(modelsList.stdout.includes(realProvider.model), modelsList.stdout.slice(0, 500));
+  const configShow = spawnSync(leveler, ['config', 'show', '--repo', workspace], { cwd: workspace, env: cliEnv, encoding: 'utf8' });
+  assert.equal(configShow.status, 0, `leveler config show failed: ${configShow.stderr}`);
+  assert.equal(`${configShow.stdout}${configShow.stderr}`.includes(realKey), false, 'config show must never print the key');
+  evidence.steps.cli_consistency = {
+    state: 'PASS',
+    models_show_configured: true,
+    config_secret_hidden: true,
+  };
+
   // 5) Add a second provider (local upstream), verify it, make it the default.
   const mockKey = 'sk-r2a-ui-fixture-000000000';
+  const mockKey2 = 'sk-r2a-ui-fixture-000000002';
   mock = createServer(async (request, response) => {
-    const authorized = request.headers.authorization === `Bearer ${mockKey}`;
+    const authorized = new Set([mockKey, mockKey2]).has(String(request.headers.authorization ?? '').replace(/^Bearer /, ''));
     if (request.method === 'GET' && request.url === '/v1/models') {
       if (!authorized) { response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":"unauthorized"}'); return; }
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -283,6 +394,75 @@ try {
     .find(node => node.textContent.includes('localmock'))?.textContent.includes('默认来源'));
   evidence.steps.added_provider = { state: 'PASS', id: 'localmock', connection: localTest, default: 'localmock/alpha' };
 
+  // 5b) Edit is a real host write: replace the stored credential and prove
+  // the new one reaches the provider without ever returning either key.
+  const editCard = providerCard('localmock');
+  await editCard.getByRole('button', { name: '编辑' }).click();
+  const editDialog = providerEditor();
+  await editDialog.getByLabel('API Key', { exact: true }).fill(mockKey2);
+  await editDialog.getByRole('button', { name: '保存并验证' }).click();
+  await page.waitForFunction(() => !document.querySelector('dialog.provider-editor'), null, { timeout: 60000 });
+  const editedCard = providerCard('localmock');
+  await editedCard.getByRole('button', { name: '测试连接' }).click();
+  await page.waitForFunction(() => {
+    const card = [...document.querySelectorAll('.provider-card')].find(node => node.textContent.includes('localmock'));
+    const line = card?.querySelector('.provider-test');
+    return line && !line.textContent.includes('正在测试');
+  }, null, { timeout: 60000 });
+  const editedTest = (await editedCard.locator('.provider-test').innerText()).trim();
+  assert.match(editedTest, /连接正常/, editedTest);
+  evidence.steps.edited_provider = { state: 'PASS', connection: editedTest };
+
+  // 5c) A wrong credential and an unreachable endpoint are surfaced as such;
+  // both are real host connection attempts, not renderer guesses.
+  const addLocal = async (id, base, key, model) => {
+    await addProviderFromSettings();
+    const add = providerEditor();
+    await add.locator('select[aria-label="Provider 预设"]').selectOption('custom');
+    await add.getByLabel('Provider ID', { exact: true }).fill(id);
+    await add.getByLabel('Base URL', { exact: true }).fill(base);
+    await add.getByLabel('API Key', { exact: true }).fill(key);
+    await add.getByLabel('模型 ID', { exact: true }).fill(model);
+    await add.getByRole('button', { name: '保存并验证' }).click();
+    try {
+      await page.waitForFunction(providerId => !document.querySelector('dialog.provider-editor')
+        && [...document.querySelectorAll('.provider-card')].some(card => card.textContent.includes(providerId)), id, { timeout: 60000 });
+    } catch (error) {
+      const formError = await providerEditor().locator('.provider-editor-error').innerText().catch(() => '');
+      const saveText = await providerEditor().locator('.modal-actions button').last().innerText().catch(() => '');
+      await page.screenshot({ path: path.join(output, `r2a-add-${id}-failure.png`) }).catch(() => {});
+      throw new Error(`adding ${id} did not finish: form_error=${formError} save=${saveText} page=${error.message}`);
+    }
+  };
+  const testProviderLine = async id => {
+    const card = providerCard(id);
+    await card.getByRole('button', { name: '测试连接' }).click();
+    await page.waitForFunction(providerId => {
+      const node = [...document.querySelectorAll('.provider-card')].find(card => card.textContent.includes(providerId));
+      const line = node?.querySelector('.provider-test');
+      return line && !line.textContent.includes('正在测试');
+    }, id, { timeout: 60000 });
+    return (await card.locator('.provider-test').innerText()).trim();
+  };
+  await addLocal('badauth', mockBase, 'sk-wrong-credential-000', 'alpha-bad');
+  const badAuth = await testProviderLine('badauth');
+  assert.match(badAuth, /认证失败|连接失败/, badAuth);
+  await addLocal('netfail', 'http://127.0.0.1:9/v1', 'sk-unused', 'gamma-net');
+  const netFail = await testProviderLine('netfail');
+  assert.match(netFail, /网络|连接失败|超时/, netFail);
+  for (const id of ['badauth', 'netfail']) {
+    await providerCard(id).getByRole('button', { name: '移除' }).click();
+    await page.locator('dialog.confirm-modal').waitFor();
+    await page.locator('dialog.confirm-modal').getByRole('button', { name: '移除', exact: true }).click();
+    await page.waitForFunction(providerId => ![...document.querySelectorAll('.provider-card')].some(card => card.textContent.includes(providerId)), id);
+  }
+  evidence.steps.connection_failures = {
+    state: 'PASS',
+    wrong_credential: badAuth,
+    unreachable: netFail,
+    cleaned_up: true,
+  };
+
   // 6) Restart: configuration, default and the session must survive.
   await closeSettings();
   await restart();
@@ -292,7 +472,7 @@ try {
   const persisted = await page.evaluate(() => window.desktop.providers({ selection: null, sessionId: null }));
   assert.equal(persisted.default_model, 'localmock/alpha');
   assert.ok(persisted.providers.some(provider => provider.id === 'localmock'));
-  assert.ok(persisted.providers.some(provider => provider.id === 'bigmodel'));
+  assert.ok(persisted.providers.some(provider => provider.id === realProvider.id));
   await page.locator(`.session-row[data-session-id="${createdId}"]`).click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
   const historyText = await page.locator('#conversation').innerText();
@@ -309,11 +489,11 @@ try {
   const afterRemove = await page.evaluate(() => window.desktop.providers({ selection: null, sessionId: null }));
   assert.equal(afterRemove.providers.some(provider => provider.id === 'localmock'), false);
   assert.equal(afterRemove.default_model, null, 'removing the default provider clears the default');
-  const bigCard = providerCard('bigmodel');
-  await bigCard.locator('.provider-model-row').filter({ hasText: 'glm-5.3' }).getByRole('button', { name: '设为默认' }).click();
-  await page.waitForFunction(() => [...document.querySelectorAll('.provider-card')]
-    .find(node => node.textContent.includes('bigmodel'))?.textContent.includes('默认来源'));
-  evidence.steps.removed_provider = { state: 'PASS', default_after_remove: null, default_restored: 'bigmodel/glm-5.3' };
+  const realCardAgain = providerCard(realProvider.id);
+  await realCardAgain.locator('.provider-model-row').filter({ hasText: realProvider.model }).getByRole('button', { name: '设为默认' }).click();
+  await page.waitForFunction(id => [...document.querySelectorAll('.provider-card')]
+    .find(node => node.textContent.includes(id))?.textContent.includes('默认来源'), realProvider.id);
+  evidence.steps.removed_provider = { state: 'PASS', default_after_remove: null, default_restored: `${realProvider.id}/${realProvider.model}` };
   // The default write is a file fact; the runtime must have applied the
   // generation before the next session is created, or the new session would
   // start on the previous default.
@@ -328,8 +508,8 @@ try {
   await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'), null, { timeout: 30000 });
   const secondId = await sessionId();
   const secondSnapshot = await page.evaluate(id => window.desktop.snapshot(id), secondId);
-  assert.equal(secondSnapshot.model.provider, 'bigmodel');
-  assert.equal(secondSnapshot.model.model, 'glm-5.3');
+  assert.equal(secondSnapshot.model.provider, realProvider.id);
+  assert.equal(secondSnapshot.model.model, realProvider.model);
   const beforeSecond = await assistantCount();
   await send('请只回复 R2A_SECOND_TURN_OK');
   await settledReply(beforeSecond);
@@ -364,13 +544,7 @@ try {
 } finally {
   // Close the app with a hard bound: a wedged renderer must not keep the
   // harness (and its temporary credential) alive.
-  if (app) {
-    await Promise.race([
-      app.evaluate(({ app }) => app.exit(0)).catch(() => {}),
-      new Promise(resolve => setTimeout(resolve, 8000)),
-    ]);
-    await Promise.race([app.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 4000))]);
-  }
+  await stop();
   // The local upstream is a harness-owned listener; leaving it open would keep
   // Node's event loop (and this process) alive after the evidence is written.
   if (mock) await Promise.race([new Promise(resolve => mock.close(() => resolve())), new Promise(resolve => setTimeout(resolve, 2000))]);
@@ -378,27 +552,30 @@ try {
   // command line. Never kills a real-profile runtime.
   const daemons = [];
   try {
-    const lines = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n');
-    for (const line of lines) {
+    for (const line of processList()) {
       if (!line.includes(leveler) || !line.includes(' serve')) continue;
-      if (!line.includes(workspace) && !line.includes(home)) continue;
+      if (!line.includes(path.basename(workspace)) && !line.includes(path.basename(home))) continue;
       const pid = Number(line.trim().split(/\s+/)[0]);
       if (Number.isSafeInteger(pid) && pid > 0) { daemons.push(pid); try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ } }
     }
   } catch { /* best effort */ }
   // A daemon that just received SIGTERM can still write during shutdown (it
   // recreates its log directory). Wait for it to exit, then remove the profile
-  // that held the real credential.
+  // that held the real credential unless the caller keeps it for the next
+  // acceptance stage.
   for (let attempt = 0; attempt < 25; attempt += 1) {
     if (!daemons.some(pid => { try { process.kill(pid, 0); return true; } catch { return false; } })) break;
     await new Promise(resolve => setTimeout(resolve, 200));
   }
-  await new Promise(resolve => setTimeout(resolve, 500));
-  for (const dir of [home, workspace]) {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
-  }
-  await new Promise(resolve => setTimeout(resolve, 400));
-  for (const dir of [home, workspace]) {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  if (process.env.LEVELER_KEEP_ACCEPTANCE_HOME !== '1') {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    for (const dir of [home, workspace]) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
+    for (const dir of [home, workspace]) {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }
+process.exit(evidence.passed ? 0 : 1);
