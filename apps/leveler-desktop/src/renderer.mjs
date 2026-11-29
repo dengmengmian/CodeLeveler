@@ -7289,19 +7289,25 @@ function loadRightbar(sessionKey) {
   }
   for (const pane of rightbarPanes) if (!pane.activeId || !pane.tabs.includes(pane.activeId)) pane.activeId = pane.tabs[0] ?? null;
   rightbarPanes = rightbarPanes.filter(pane => pane.tabs.length);
+  // A closed start tab stays closed: the user's saved layout is the truth.
+  // A pane without a guide still has the add-tab control.
   if (!rightbarPanes.length) {
     const tab = newTabRecord('start');
+    // Floats own their tabs even when no dock pane survived the layout.
+    const floated = Object.fromEntries(Object.entries(rightbarTabs).filter(([id]) => rightbarFloats.some(float => float.tabId === id)));
     rightbarPanes = [{ id: 'pane1', tabs: [tab.id], activeId: tab.id }];
-    rightbarTabs = { [tab.id]: tab };
+    rightbarTabs = { ...floated, [tab.id]: tab };
     rightbarActivePane = 'pane1';
+  } else if (!rightbarPanes.some(pane => pane.id === rightbarActivePane)) {
+    rightbarActivePane = rightbarPanes[0].id;
   }
-  // Start is the pinned tab: a layout saved before it was pinned gets one back
-  // instead of leaving the pane without its guide, active tab untouched.
-  if (!rightbarPanes.some(pane => pane.tabs.some(id => rightbarTabs[id]?.kind === 'start'))) {
-    const start = newTabRecord('start');
-    rightbarTabs[start.id] = start;
-    rightbarPanes[0].tabs.unshift(start.id);
+  // A saved layout must not carry records whose view no longer exists: the
+  // tab strip, floats and the persistence file are the only owners.
+  const referenced = new Set(rightbarPanes.flatMap(pane => pane.tabs));
+  for (const id of Object.keys(rightbarTabs)) {
+    if (!referenced.has(id) && !rightbarFloats.some(float => float.tabId === id)) delete rightbarTabs[id];
   }
+  normalizePanes();
 }
 
 function persistRightbar() {
@@ -7345,6 +7351,27 @@ function ensureRightbarSession() {
   if (key !== rightbarSessionKey) loadRightbar(key);
 }
 function activePane() { return rightbarPanes.find(pane => pane.id === rightbarActivePane) ?? rightbarPanes[0]; }
+
+// One dock pane is always pane1, and every pane id is unique. Closing the
+// left pane can leave pane2 alone, and a later split must not mint a second
+// pane2. A layout persisted by an older build may also carry duplicate ids.
+function normalizePanes() {
+  if (!rightbarPanes.length) return;
+  const active = rightbarPanes.find(pane => pane.id === rightbarActivePane) ?? rightbarPanes[0];
+  const seen = new Set();
+  rightbarPanes.forEach((pane, index) => {
+    let id = pane.id;
+    if (!id || seen.has(id)) {
+      let suffix = index + 1;
+      while (seen.has(`pane${suffix}`)) suffix += 1;
+      id = `pane${suffix}`;
+      pane.id = id;
+    }
+    seen.add(id);
+  });
+  if (rightbarPanes.length === 1 && rightbarPanes[0].id !== 'pane1') rightbarPanes[0].id = 'pane1';
+  rightbarActivePane = active.id;
+}
 
 function openRightbarTab(kind, extra = {}) {
   ensureRightbarSession();
@@ -7415,26 +7442,40 @@ function closeRightbar() {
   renderRightbar();
   scheduleBrowserSurface();
 }
+// A tab close only removes a view. It is refused when it would leave the
+// workbench with no view at all: one pane whose last tab is the base start
+// view. Any other layout can lose this tab, and an emptied pane collapses.
+function canCloseTab(pane, tabId) {
+  const tab = rightbarTabs[tabId];
+  if (!tab || !pane?.tabs.includes(tabId)) return false;
+  if (pane.tabs.length > 1 || rightbarPanes.length > 1) return true;
+  return tab.kind !== 'start';
+}
+
 async function closeTab(pane, tabId) {
   const index = pane.tabs.indexOf(tabId);
-  if (index < 0) return;
+  if (index < 0 || !canCloseTab(pane, tabId)) return;
   const closing = rightbarTabs[tabId];
   if (closing?.kind === 'terminal') {
     try { await terminals.close(closing, rightbarSessionKey); }
     catch (error) { toast(error.message, { tone: 'warning' }); return; }
     if (rightbarTabs[tabId] !== closing) return;
   }
+  // A terminal close is asynchronous; another close (or a rapid repeat of
+  // this one) may already have removed the tab or its pane while it waited.
+  const current = pane.tabs.indexOf(tabId);
+  if (current < 0 || rightbarTabs[tabId] !== closing) return;
   closeNativeBrowserTab(closing);
-  pane.tabs.splice(index, 1);
+  pane.tabs.splice(current, 1);
   delete rightbarTabs[tabId];
   // The loaded pages are per-tab memory; closing the tab releases them. An
   // in-flight answer for the closed tab is ignored by the tab-id check.
   toolOutputViews.delete(tabId);
-  if (pane.activeId === tabId) pane.activeId = pane.tabs[Math.max(0, index - 1)] ?? pane.tabs[0] ?? null;
+  if (pane.activeId === tabId) pane.activeId = pane.tabs[Math.max(0, current - 1)] ?? pane.tabs[0] ?? null;
   if (!pane.tabs.length) {
     if (rightbarPanes.length > 1) {
       rightbarPanes = rightbarPanes.filter(item => item !== pane);
-      rightbarActivePane = rightbarPanes[0].id;
+      if (!rightbarPanes.some(item => item.id === rightbarActivePane)) rightbarActivePane = rightbarPanes[0].id;
     } else {
       const tab = newTabRecord('start');
       rightbarTabs[tab.id] = tab;
@@ -7444,6 +7485,7 @@ async function closeTab(pane, tabId) {
       rightbarExpanded = false;
     }
   }
+  normalizePanes();
   persistRightbar();
   renderRightbar();
   // A dock tab can disappear while its native browser binding is already null.
@@ -7458,6 +7500,7 @@ function splitRightbar() {
     rightbarPanes = [first];
     rightbarActivePane = first.id;
   } else {
+    normalizePanes();
     const pane = rightbarPanes[0];
     const moving = pane.activeId;
     const second = { id: 'pane2', tabs: [], activeId: null };
@@ -7520,8 +7563,9 @@ function renderRightbar() {
       button.tabIndex = 0;
       button.draggable = tab.kind !== 'start';
       button.dataset.tabId = tabId;
+      const closable = canCloseTab(pane, tabId);
       button.append(tabIcon(tab), el('span', 'tab-title', tab.title));
-      if (tab.kind !== 'start') {
+      if (closable) {
         const close = el('button', 'tab-close');
         close.type = 'button';
         close.setAttribute('aria-label', `关闭 ${tab.title}`);
@@ -7550,11 +7594,12 @@ function renderRightbar() {
       });
       button.addEventListener('contextmenu', event => {
         event.preventDefault();
+        const otherClosable = pane.tabs.some(id => id !== tabId && canCloseTab(pane, id));
         openMenu({
           anchor: button,
           items: [
-            { label: '关闭', icon: 'close', disabled: tab.kind === 'start', onSelect: () => closeTab(pane, tabId) },
-            { label: '关闭其他', icon: 'close', onSelect: () => { for (const id of [...pane.tabs]) if (id !== tabId && rightbarTabs[id]?.kind !== 'start') closeTab(pane, id); } },
+            { label: '关闭', icon: 'close', disabled: !canCloseTab(pane, tabId), onSelect: () => closeTab(pane, tabId) },
+            { label: '关闭其他', icon: 'close', disabled: !otherClosable, onSelect: () => { for (const id of [...pane.tabs]) if (id !== tabId) closeTab(pane, id); } },
             { divider: true },
             { label: '向右分栏', icon: 'columns', disabled: rightbarPanes.length > 1, onSelect: splitRightbar },
             { label: '浮动窗口', icon: 'external', onSelect: () => floatTab(pane, tabId) },
@@ -7592,6 +7637,7 @@ function renderRightbar() {
       rightbarActivePane = pane.id;
       rightbarPanes = rightbarPanes.filter(item => item.tabs.length);
       if (!rightbarPanes.length) rightbarPanes = [pane];
+      normalizePanes();
       persistRightbar();
       renderRightbar();
     });
