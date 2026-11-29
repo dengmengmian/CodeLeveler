@@ -150,7 +150,7 @@ try {
   const task = [
     '这是一个真实的 Windows 桌面验收任务。工作区里是一个小型 Python 项目，当前测试失败。',
     '请按顺序执行：',
-    '1. 阅读 README.md、src/calculator.py、tests/test_calculator.py；',
+    '1. 先用 run_command 运行 `python -m unittest discover -s tests -t .`，确认当前测试失败；然后阅读 README.md、src/calculator.py、tests/test_calculator.py；',
     '2. 修正 add 的实现，使现有测试通过；',
     '3. 新增 multiply 函数，并在测试中补充覆盖（至少包含一个负数用例）；',
     '4. 用 run_command 运行 `python -m unittest discover -s tests -t .`，直到全部通过；',
