@@ -11,6 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+import os from 'node:os';
 const source = path.resolve(process.env.LEVELER_ACCEPTANCE_SOURCE ?? fileURLToPath(new URL('../../..', import.meta.url)));
 const client = 'desktop';
 const binary = path.resolve(process.env.LEVELER_BINARY ?? path.join(source, 'target/debug/leveler'));
@@ -18,7 +19,7 @@ const out = path.resolve(process.env.LEVELER_ACCEPTANCE_OUTPUT ?? path.join(sour
 const dog = path.resolve(process.env.DOGFOOD_ROOT ?? path.join(source, '../dogfood'));
 const providerPath = path.join(dog, 'eval/pty/mock_provider.py');
 await mkdir(out, { recursive: true });
-const temp = await mkdtemp('/tmp/cl-p35-'), home = path.join(temp, 'home'), workspace = path.join(temp, 'workspace');
+const temp = await mkdtemp(path.join(os.tmpdir(), 'cl-p35-')), home = path.join(temp, 'home'), workspace = path.join(temp, 'workspace');
 await mkdir(home); await mkdir(path.join(workspace, 'src'), { recursive: true });
 const beforeFile = 'const RECOMMENDED: &[&str] = &["gpt-5.6"];\n';
 const afterFile = 'const RECOMMENDED: &[&str] = &["gpt-6"];\n';
@@ -142,7 +143,7 @@ try {
   });
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
   await writeFile(path.join(home, 'config.toml'), `default_model = "fixture/main"\n[providers.fixture]\nprotocol = "openai_chat"\nbase_url = "http://127.0.0.1:${proxy.address().port}"\napi_key = "isolated-test-only"\n[models.main]\nprovider = "fixture"\nmodel_id = "fixture-model"\ncontext_window = 131072\n`, { mode: 0o600 });
-  application = await electron.launch({ args: [path.join(source, 'apps/leveler-desktop'), `--user-data-dir=${path.join(temp, 'electron-profile')}`], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: binary, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } }); page = await application.firstWindow(); report.renderer_started = true;
+  application = await electron.launch({ args: [path.join(source, 'apps/leveler-desktop'), `--user-data-dir=${path.join(temp, 'electron-profile')}`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: binary, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } }); page = await application.firstWindow(); report.renderer_started = true;
   await page.waitForFunction(() => window.desktop && !!document.querySelector('#new-session'));
   await application.evaluate(({ dialog }, directory) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] }); }, workspace);
   await page.locator('#add-workspace').click();

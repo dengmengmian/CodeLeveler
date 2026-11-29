@@ -1,12 +1,14 @@
 // R4 execution options through the real settings surface and config file.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-options-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-options-'));
 const home = path.join(temporary, 'home');
 await mkdir(home, { recursive: true });
 await writeFile(path.join(home, 'config.toml'), 'default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:9"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n', { mode: 0o600 });
@@ -17,14 +19,14 @@ let page;
 const launch = async () => {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   await page.waitForFunction(() => window.desktop && document.querySelector('#brand-version')?.textContent.startsWith('v'));
 };
 const openOptions = async () => {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
   await page.locator('#settings-nav-list button').filter({ hasText: 'Agent 与技能' }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('.setting-row')].some(row => row.textContent.includes('允许委派子智能体')));

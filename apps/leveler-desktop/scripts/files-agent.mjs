@@ -2,6 +2,7 @@
 // image creation and refresh. Real Electron/bridge/runtime/workspace/Git; the
 // model is a scripted local SSE provider issuing real tool calls.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { deflateSync } from 'node:zlib';
@@ -10,8 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-files-agent-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-files-agent-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -89,8 +91,12 @@ const server = createServer(async (request, response) => {
   const lastUserIndex = messages.findLastIndex(message => message.role === 'user');
   const toolTurns = messages.slice(lastUserIndex + 1).filter(message => message.role === 'tool').length;
   if (last.includes('SEED')) { text('SEED_OK'); return; }
+  const win = process.platform === 'win32';
+  const shellCall = (unix, windows) => call('run_command', win
+    ? { program: 'powershell', args: ['-NoProfile', '-Command', windows ?? unix] }
+    : { program: '/bin/sh', args: ['-c', unix] });
   if (last.includes('IMAGE_SWAP')) {
-    if (toolTurns === 0) call('run_command', { program: '/bin/sh', args: ['-c', 'cp base2.png agent.png'] });
+    if (toolTurns === 0) shellCall('cp base2.png agent.png', 'Copy-Item base2.png agent.png');
     else text('IMAGE_SWAP_DONE');
     return;
   }
@@ -100,9 +106,9 @@ const server = createServer(async (request, response) => {
     if (toolTurns === 0) call('read_file', { path: 'existing.txt' });
     else if (toolTurns === 1) call('write_file', { path: 'existing.txt', content: 'modified\n' });
     else if (toolTurns === 2) call('write_file', { path: 'created.txt', content: 'fresh\n' });
-    else if (toolTurns === 3) call('run_command', { program: '/bin/sh', args: ['-c', 'mkdir -p newdir && mv created.txt newdir/renamed.txt'] });
-    else if (toolTurns === 4) call('run_command', { program: '/bin/sh', args: ['-c', 'rm delete-me.txt'] });
-    else if (toolTurns === 5) call('run_command', { program: '/bin/sh', args: ['-c', 'cp base.png agent.png'] });
+    else if (toolTurns === 3) shellCall('mkdir -p newdir && mv created.txt newdir/renamed.txt', 'New-Item -ItemType Directory -Force newdir | Out-Null; Move-Item created.txt newdir/renamed.txt');
+    else if (toolTurns === 4) shellCall('rm delete-me.txt', 'Remove-Item delete-me.txt');
+    else if (toolTurns === 5) shellCall('cp base.png agent.png', 'Copy-Item base.png agent.png');
     else text('FILE_OPS_DONE');
     return;
   }
@@ -124,7 +130,7 @@ const showFiles = async () => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -144,7 +150,7 @@ try {
   await waitAnswer('SEED_OK');
 
   // Open the tree and a text/image preview before the Agent changes anything.
-  await page.keyboard.press('Meta+P');
+  await page.keyboard.press(shortcut('P'));
   await page.waitForSelector('.files-row[data-path="existing.txt"]');
   await page.locator('.files-row[data-path="existing.txt"]').click();
   await page.waitForFunction(() => document.querySelector('.preview-body')?.textContent.includes('original'));
@@ -237,7 +243,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 1200));
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -246,7 +252,7 @@ try {
   await page.waitForSelector('.session-row');
   await page.locator('.session-row').first().click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
-  await page.keyboard.press('Meta+P');
+  await page.keyboard.press(shortcut('P'));
   await page.waitForSelector('.files-row[data-path="newdir"]');
   await showFiles();
   await page.locator('.files-row[data-path="newdir"]').click();

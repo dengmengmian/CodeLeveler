@@ -1,6 +1,7 @@
 // Real Runtime + test-only streaming provider. Markdown is returned through the
 // real model protocol and never injected into the UI DOM by the harness.
 import {_electron as electron} from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtemp,mkdir,writeFile,readFile} from 'node:fs/promises';
@@ -8,9 +9,10 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import os from 'node:os';
 if(process.env.LEVELER_CONVERSATION_SCENARIO==='full-execution'){await import('./conversation-runtime.mjs');}else{
-const root=fileURLToPath(new URL('..',import.meta.url));
-const temporary=await mkdtemp('/tmp/leveler-desktop-conversation-'),home=path.join(temporary,'home');await mkdir(home);
+const root=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
+const temporary=await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-conversation-')),home=path.join(temporary,'home');await mkdir(home);
 const output=process.env.LEVELER_ACCEPTANCE_OUTPUT||path.join(root, '../../test-output/desktop');await mkdir(output,{recursive:true});
 const literalCode='const sample = "<script>window.__markdownExecuted = true</script>";\nconst padding = "'+'x'.repeat(120)+'";\nconsole.log(sample);';
 let rich='',providerCalls=0,imageRequests=0,documentRequests=0,streamWrites=0;const providerErrors=[];
@@ -47,7 +49,7 @@ async function cleanupRuntime(){
 async function capture(name){await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.screenshot();const image=await application.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].capturePage()).toPNG().toString('base64'));await writeFile(path.join(output,name+'.png'),Buffer.from(image,'base64'));}
 async function settled(marker){await page.waitForFunction(marker=>document.querySelector('.message.assistant:last-of-type .markdown')?.textContent.includes(marker)&&['已回答','已完成'].includes(document.querySelector('#conversation-status').textContent),marker,{timeout:60000});}
 try{
- application=await electron.launch({args:[root,`--user-data-dir=${path.join(temporary,'electron-profile')}`],env:{...process.env,ELECTRON_RUN_AS_NODE:undefined,LEVELER_HOME:home,LEVELER_CONFIG_DIR:undefined,LEVELER_BINARY:binary,LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});page=await application.firstWindow();page.setDefaultTimeout(15000);page.on('pageerror',error=>pageErrors.push(error.message));await page.waitForFunction(()=>window.desktop&&document.querySelector('#new-session')&&document.querySelector('#brand-version')?.textContent.startsWith('v'));
+ application=await electron.launch({args:[root,`--user-data-dir=${path.join(temporary,'electron-profile')}`],env:{...process.env,LEVELER_HOME:home,LEVELER_BINARY:binary,LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});page=await application.firstWindow();page.setDefaultTimeout(15000);page.on('pageerror',error=>pageErrors.push(error.message));await page.waitForFunction(()=>window.desktop&&document.querySelector('#new-session')&&document.querySelector('#brand-version')?.textContent.startsWith('v'));
  await page.locator('#message').fill('conversation-rich: render the structured answer');await page.locator('#send').click();await settled('RICH_STREAM_COMPLETE');runtime=await page.evaluate(()=>window.desktop.runtimeInfo());assert.ok(Number.isInteger(runtime.pid)&&runtime.pid>0,'own Runtime PID must be observed');evidence.runtime=runtime;
  const sessionId=await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
  const snapshot=await page.evaluate(id=>window.desktop.snapshot(id),sessionId);
@@ -71,7 +73,7 @@ try{
  // Explicit test-only API fault seam; production failure feedback is unchanged.
  await application.evaluate(({ipcMain})=>{globalThis.__conversationCopyHandler=ipcMain._invokeHandlers.get('desktop:copy-text');ipcMain.removeHandler('desktop:copy-text');ipcMain.handle('desktop:copy-text',()=>{throw new Error('Test-only clipboard write rejected');});});
  try{await copyCode.click();const toast=page.locator('.toast').last();await toast.waitFor();assert.match(await toast.innerText(),/复制失败/);assert.match(await toast.innerText(),/Test-only clipboard write rejected/);}finally{await application.evaluate(({ipcMain})=>{ipcMain.removeHandler('desktop:copy-text');ipcMain.handle('desktop:copy-text',globalThis.__conversationCopyHandler);delete globalThis.__conversationCopyHandler;});}evidence.copy_failure_feedback_test_seam=true;
- await page.keyboard.press('Meta+F');await page.locator('#find-input').fill('rendered bold');await page.waitForFunction(()=>document.querySelector('#find-count').textContent==='1 / 1');
+ await page.keyboard.press(shortcut('F'));await page.locator('#find-input').fill('rendered bold');await page.waitForFunction(()=>document.querySelector('#find-count').textContent==='1 / 1');
  assert.equal(await body.locator('strong').first().textContent(),'rendered bold');await capture('conversation-rich-search');await page.locator('#find-close').click();
  await body.locator('button.markdown-link').click();for(let i=0;i<100;i++){const state=await page.evaluate(()=>window.desktop.browserState());if(state.tabs.length===1&&state.tabs[0].url===baseURL+'/docs'&&state.tabs[0].title==='Conversation linked page'&&!state.tabs[0].loading)break;await page.waitForTimeout(100);}const nativeState=await page.evaluate(()=>window.desktop.browserState());assert.equal(nativeState.tabs.length,1);assert.equal(nativeState.tabs[0].url,baseURL+'/docs');assert.equal(documentRequests,1);evidence.safe_link_native_manual_browser=true;await page.locator('.pane-chrome button[aria-label="收起右侧边栏"]').first().click();
  await page.locator('#new-session').click();

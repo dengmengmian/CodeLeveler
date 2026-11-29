@@ -11,11 +11,12 @@ import { mkdir, writeFile, readdir, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { _electron as electron } from '../node_modules/playwright/index.mjs';
 
-const ROOT = '/Users/mengmian/Develop/app/CodeLeveler';
-const OUT = path.join(ROOT, 'test-output/desktop');
-const BINARY = path.join(ROOT, 'target/debug/leveler');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const OUT = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(ROOT, 'test-output/desktop');
+const BINARY = process.env.LEVELER_BINARY || path.join(ROOT, `target/debug/leveler${process.platform === 'win32' ? '.exe' : ''}`);
 const HOME = os.homedir();
 const REAL_HOME = path.join(HOME, '.leveler');
 const CONFIG = path.join(REAL_HOME, 'config.toml');

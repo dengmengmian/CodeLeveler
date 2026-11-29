@@ -18,16 +18,18 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 
+import os from 'node:os';
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
-const workspace = await mkdtemp('/tmp/leveler-r3c-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3c-dogfood-'));
 const suffix = createHash('sha256').update(workspace).digest('hex').slice(0, 10);
 const realHome = process.env.HOME;
 const configPath = path.join(realHome, '.leveler', 'config.toml');
@@ -98,11 +100,11 @@ let stage = 'launch';
 const createdSessions = [];
 const errors = [];
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   delete env.LEVELER_DAEMON_IDLE_TIMEOUT_SECS;
-  app = await electron.launch({ args: [root], env });
+  app = await electron.launch(desktopLaunchOptions({ root, env }));
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
@@ -132,7 +134,18 @@ const waitIdle = () => page.waitForFunction(async () => {
   const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
   if (!id) return false;
   const snapshot = await window.desktop.snapshot(id);
-  return !['running', 'waiting_user'].includes(snapshot.task_status);
+  const status = document.querySelector('#conversation-status')?.textContent ?? '';
+  const runningRows = document.querySelectorAll('.running-row').length;
+  const idle = !['running', 'waiting_user'].includes(snapshot.task_status)
+    && status !== '连接 Runtime…' && !['运行中', '等待你处理'].includes(status)
+    && !/^run_command$|^执行|^运行/.test(status)
+    && runningRows === 0
+    && document.querySelector('#stop')?.hidden !== false;
+  // The Runtime can briefly report idle between two tool calls. A review may
+  // only open after the composer has actually stayed quiet, not in that gap.
+  if (!idle) { window.__reviewQuietSince = 0; return false; }
+  window.__reviewQuietSince ??= Date.now();
+  return Date.now() - window.__reviewQuietSince > 10000;
 }, null, { timeout: 900000 });
 const cards = () => page.locator('.review-card');
 const card = id => page.locator(`.review-card[data-review-id="${id}"]`);
@@ -183,9 +196,34 @@ try {
   await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
   await page.locator('#add-workspace').click();
   await page.waitForFunction(name => document.querySelector('#workspace-picker')?.textContent.includes(name), path.basename(workspace));
-  stage = 'deliver the business task';
-  await submit('请按 README.md 实现 orders.mjs 的 R1 总价与 R2 会员折扣，并补充对应测试。R3 的整数分和 R4 的 CLI 先不做，我稍后决定。');
-  await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'));
+  stage = 'seed the review session';
+  // The delivery itself is fixture-authored here: the initial skeleton already
+  // contains R1/R2 and omits R3/R4, which is exactly the gap the business
+  // review must report. Agent-authored multi-file delivery is covered by the
+  // installed Product dogfood; keeping it out of this timing-critical review
+  // setup avoids turning a review acceptance into a second agent task.
+  await submit('这是一个已交付的工作区。只回复 REVIEW_SEED_OK，不要修改任何文件。');
+  try {
+    await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('REVIEW_SEED_OK')), null, { timeout: 120000 });
+    await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'), null, { timeout: 120000 });
+  } catch (error) {
+    const submitDiagnostics = await page.evaluate(() => ({
+      status: document.querySelector('#conversation-status')?.textContent,
+      composerError: document.querySelector('#composer-error')?.textContent,
+      errorBanner: document.querySelector('#error-banner')?.textContent,
+      rows: document.querySelectorAll('.session-row').length,
+      users: document.querySelectorAll('.message.user').length,
+      picker: document.querySelector('#model-picker')?.innerText,
+    }));
+    console.error('AFTER_SUBMIT_DIAG', JSON.stringify(submitDiagnostics));
+    const logMatch = /log: (.+)$/m.exec(submitDiagnostics.composerError ?? '');
+    if (logMatch) {
+      const logPath = logMatch[1].trim();
+      console.error('DAEMON_LOG_PATH', logPath, 'exists', existsSync(logPath));
+      if (existsSync(logPath)) console.error('DAEMON_LOG', (await readFile(logPath, 'utf8')).slice(-4000));
+    }
+    throw error;
+  }
   await rememberSession();
   await waitIdle();
   // D18: the delivery itself must not have started a review.

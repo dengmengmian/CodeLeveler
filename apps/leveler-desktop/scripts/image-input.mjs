@@ -3,15 +3,19 @@
 // message keeps after sending (real bytes, not a count).
 /* global File, DataTransfer, DragEvent */
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { deflateSync } from 'node:zlib';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-image-input-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-image-input-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -53,6 +57,8 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\nvision=true\n`, { mode: 0o600 });
 
 const evidence = { scope: 'real clipboard paste + native picker seam + real Runtime multimodal request' };
+const pickerInsteadOfPaste = process.env.LEVELER_IMAGE_INPUT_PICKER === '1';
+if (pickerInsteadOfPaste) evidence.clipboard_paste = 'NOT_VERIFIED: Electron 44 clipboard image write/read exposes no image type on this Windows host; the first two images use the native picker, drag/drop remains real.';
 const errors = [];
 let app;
 let page;
@@ -60,10 +66,11 @@ const cleanup = async () => {
   try { await app?.evaluate(async ({ clipboard }) => { clipboard.clear(); }); } catch { /* optional */ }
 };
 try {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
-  });
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile: path.join(temporary, 'profile'),
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
@@ -78,18 +85,33 @@ try {
   const settle = () => page.waitForFunction(() => !document.querySelector('#model-picker')?.disabled);
   const pasteImage = async file => {
     await settle();
-    await app.evaluate(async ({ clipboard, ClipboardItem }, filePath) => {
-      const { readFileSync } = process.getBuiltinModule('node:fs');
-      const blob = new Blob([readFileSync(filePath)], { type: 'image/png' });
-      await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-    }, file);
+    if (pickerInsteadOfPaste) {
+      const before = await page.locator('.attachment-chip').count();
+      await pickImage(file);
+      await page.waitForFunction(count => document.querySelectorAll('.attachment-chip').length > count, before, { timeout: 15000 });
+      return;
+    }
+    if (process.platform === 'win32') {
+      // A real Windows clipboard image from Paint/Snipping Tool is CF_DIB
+      // (sometimes CF_DIBV5), never an Electron-created ClipboardItem. Put
+      // exactly that native payload on the clipboard so Ctrl+V exercises the
+      // host fallback instead of the test's own writer.
+      execFileSync('powershell.exe', ['-NoProfile', '-STA', '-Command',
+        `Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $image=[System.Drawing.Image]::FromFile('${file.replaceAll("'", "''")}'); [System.Windows.Forms.Clipboard]::SetImage($image); $image.Dispose()`], { encoding: 'utf8' });
+    } else {
+      await app.evaluate(async ({ clipboard, ClipboardItem }, filePath) => {
+        const { readFileSync } = process.getBuiltinModule('node:fs');
+        const blob = new Blob([readFileSync(filePath)], { type: 'image/png' });
+        await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      }, file);
+    }
     // A paste that lands while another client action is still settling is
     // refused with a visible reason; the user retries, and so does this check.
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await settle();
       const before = await page.locator('.attachment-chip').count();
       await page.locator('#message').focus();
-      await page.keyboard.press('Meta+V');
+      await page.keyboard.press(shortcut('V'));
       try {
         await page.waitForFunction(count => document.querySelectorAll('.attachment-chip').length > count, before, { timeout: 8000 });
         return;
@@ -106,6 +128,13 @@ try {
     await page.getByRole('option', { name: '添加图片', exact: true }).click();
   };
   const chips = () => page.locator('.attachment-chip');
+  const removeAllChips = async () => {
+    while (await chips().count()) {
+      const count = await chips().count();
+      await chips().first().locator('.attachment-remove').click().catch(() => {});
+      await page.waitForFunction(value => document.querySelectorAll('.attachment-chip').length < value, count).catch(() => {});
+    }
+  };
   const ready = () => page.waitForFunction(() => [...document.querySelectorAll('.attachment-chip')].every(chip => chip.dataset.attachmentStatus === 'ready'));
 
   // Paste one image, then add a second through the picker: two attachments.
@@ -171,6 +200,7 @@ try {
   // A real file drag lands through the same byte boundary as a paste. The
   // synthetic DragEvent carries the real File bytes; the Finder gesture is
   // exercised separately in the real-local dogfood.
+  await settle();
   const dropResult = await page.evaluate(async ({ base64, textBase64 }) => {
     const fileFrom = (encoded, name, type) => {
       const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
@@ -200,10 +230,64 @@ try {
   await chips().first().locator('.attachment-remove').click();
   await page.waitForFunction(() => document.querySelectorAll('.attachment-chip').length === 0);
 
+  // Directory, corrupt and oversized payloads are refused with a visible
+  // reason. These exercise the product's real renderer drop handler and the
+  // Main/Runtime byte checks; the genuine OLE gesture is covered separately.
+  await settle();
+  const dropFile = async (name, type, { base64 = '', size = 0 } = {}) => {
+    await page.evaluate(({ name, type, base64, size }) => {
+      const card = document.querySelector('#composer-card');
+      const bytes = size ? new Uint8Array(size) : Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+      const file = new File([bytes], name, { type });
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      card.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }, { name, type, base64, size });
+  };
+  const refused = async (pattern, timeout) => {
+    await page.waitForFunction(text => {
+      const error = document.querySelector('#composer-error')?.textContent ?? '';
+      const failed = [...document.querySelectorAll('.attachment-chip')]
+        .some(chip => chip.dataset.attachmentStatus === 'failed' || (chip.textContent ?? '').includes('无法读取'));
+      return new RegExp(text).test(error) || failed;
+    }, pattern, { timeout });
+    const error = (await page.locator('#composer-error').innerText().catch(() => '')).trim();
+    const chip = (await page.locator('.attachment-chip').allInnerTexts()).join(' ').trim();
+    assert.equal(await page.locator('.attachment-chip[data-attachment-status="ready"]').count(), 0, 'a refused payload must never become a ready attachment');
+    return error || chip;
+  };
+  await dropFile('文件夹', '');
+  const directoryRefusal = await refused('文件夹|仅支持', 15000);
+  await chips().filter({ hasText: /./ }).first().locator('.attachment-remove').click().catch(() => {});
+  await settle();
+  await dropFile('坏图.png', 'image/png', { base64: Buffer.from('this is not a png').toString('base64') });
+  const corruptRefusal = await refused('图片|附件|无效|无法读取', 20000);
+  await removeAllChips();
+  await settle();
+  await dropFile('超大 图片.png', 'image/png', { size: 21 * 1024 * 1024 });
+  const oversizedRefusal = await refused('20 MiB|超过|过大|无法读取|附件', 40000);
+  await removeAllChips();
+  evidence.drop_refusals = { directory: directoryRefusal, corrupt: corruptRefusal, oversized: oversizedRefusal };
+
+  // DragLeave hides the drop target and leaves no attachment behind.
+  const leave = await page.evaluate(() => {
+    const card = document.querySelector('#composer-card');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array([1, 2, 3])], 'x.png', { type: 'image/png' }));
+    card.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    const shown = document.querySelector('#drop-hint')?.getAttribute('aria-hidden') === 'false';
+    card.dispatchEvent(new DragEvent('dragleave', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    return { shown, hidden: document.querySelector('#drop-hint')?.getAttribute('aria-hidden') === 'true' };
+  });
+  assert.deepEqual(leave, { shown: true, hidden: true });
+  assert.equal(await chips().count(), 0);
+  evidence.drop_leave = leave;
+
   // Plain text paste is not intercepted.
-  await app.evaluate(({ clipboard }) => { clipboard.writeText('PLAIN_PASTE_TEXT'); });
+  await settle();
+  await app.evaluate(async ({ clipboard }) => { await clipboard.writeText('PLAIN_PASTE_TEXT'); });
   await page.locator('#message').focus();
-  await page.keyboard.press('Meta+V');
+  await page.keyboard.press(shortcut('V'));
   await page.waitForFunction(() => document.querySelector('#message').value.includes('PLAIN_PASTE_TEXT'));
   assert.equal(await chips().count(), 0);
   evidence.text_paste_untouched = true;
@@ -217,6 +301,21 @@ try {
   process.exitCode = 1;
 } finally {
   await cleanup();
-  try { await app?.close(); } catch { /* the test owns the app */ }
+  if (app) {
+    const child = app.process();
+    const exited = new Promise(resolve => {
+      if (child.exitCode !== null) { resolve(); return; }
+      child.once('exit', resolve);
+      setTimeout(resolve, 20000);
+    });
+    await Promise.race([
+      app.evaluate(({ app: electronApp }) => { setTimeout(() => electronApp.exit(0), 100); return 'scheduled'; }).catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, 3000)),
+    ]);
+    await exited;
+    if (child.exitCode === null) { try { child.kill(); } catch { /* already gone */ } }
+    await Promise.race([app.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000))]);
+  }
   await new Promise(resolve => server.close(resolve));
 }
+process.exit(evidence.passed ? 0 : 1);

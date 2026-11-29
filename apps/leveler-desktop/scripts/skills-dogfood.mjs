@@ -3,6 +3,7 @@
 // Only NEW sessions in a temporary workspace are created; the workspace, its
 // sessions and its trust records are cleaned up by their exact identities.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -10,16 +11,18 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 
+import os from 'node:os';
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
-const workspace = await mkdtemp('/tmp/leveler-r3b-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3b-dogfood-'));
 const suffix = createHash('sha256').update(workspace).digest('hex').slice(0, 10);
 const names = {
   allow: `r3b-dogfood-${suffix}`,
@@ -76,11 +79,11 @@ let stage = 'launch';
 const createdSessions = [];
 const errors = [];
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   delete env.LEVELER_DAEMON_IDLE_TIMEOUT_SECS;
-  app = await electron.launch({ args: [root], env });
+  app = await electron.launch(desktopLaunchOptions({ root, env }));
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
@@ -102,10 +105,25 @@ const submit = async value => {
   // The composer must agree with the settled snapshot before a new turn:
   // while it still shows 运行中, Enter is a steer, and a mid-turn skill
   // command is correctly refused by the runtime.
-  await page.waitForFunction(() => {
-    const status = document.querySelector('#conversation-status')?.textContent ?? '';
-    return status !== '连接 Runtime…' && !['运行中', '等待你处理'].includes(status);
-  }, null, { timeout: 300000 });
+  try {
+    await page.waitForFunction(() => {
+      const status = document.querySelector('#conversation-status')?.textContent ?? '';
+      return status !== '连接 Runtime…' && !['运行中', '等待你处理'].includes(status);
+    }, null, { timeout: 30000 });
+  } catch (error) {
+    const diagnostics = await page.evaluate(() => ({
+      status: document.querySelector('#conversation-status')?.textContent,
+      cards: [...document.querySelectorAll('.definition-trust-card')].map(node => node.innerText.slice(0, 200)),
+      composerError: document.querySelector('#composer-error')?.textContent,
+      errorBanner: document.querySelector('#error-banner')?.textContent,
+      users: document.querySelectorAll('.message.user').length,
+      receipts: [...document.querySelectorAll('.turn-receipt')].map(node => node.innerText.slice(0, 120)),
+      connection: (() => { try { return window.desktop.connectionStatus(); } catch { return null; } })(),
+    })).catch(() => null);
+    console.error('SUBMIT_WAIT_DIAG', JSON.stringify(diagnostics));
+    await page.screenshot({ path: path.join(output, 'skills-dogfood-submit-wait.png') }).catch(() => {});
+    throw error;
+  }
   await waitSend();
   await page.locator('#send').click();
 };
@@ -134,7 +152,7 @@ const decide = async label => {
   await page.waitForFunction(() => !document.querySelector('.definition-trust-card'));
 };
 const openSettings = async () => {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open);
   await page.getByRole('button', { name: 'Agent 与技能' }).click();
   await page.waitForFunction(() => document.querySelector('#settings-content')?.textContent.includes('技能'));
@@ -233,6 +251,15 @@ try {
   assert.equal((await readFile(trustStore, 'utf8')).includes(names.persist), true, 'the store names the approved skill');
   evidence.persistent_record_written = true;
   const persistedSession = await sessionId();
+  // Restart only after the Runtime has settled the turn. A restart during a
+  // live turn is a different scenario and would make the next submit a steer.
+  await page.waitForFunction(async () => {
+    const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
+    if (!id) return false;
+    const snapshot = await window.desktop.snapshot(id);
+    return !['running', 'waiting_user'].includes(snapshot.task_status);
+  }, null, { timeout: 120000 });
+  await page.waitForFunction(() => !['运行中', '等待你处理', '连接 Runtime…'].includes(document.querySelector('#conversation-status')?.textContent ?? ''), null, { timeout: 60000 });
   await app.evaluate(({ app }) => app.exit(0));
   app = null;
   await launch();

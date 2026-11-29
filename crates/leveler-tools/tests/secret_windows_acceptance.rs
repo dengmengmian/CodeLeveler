@@ -279,7 +279,7 @@ async fn windows_secret_file_boundary_evidence() {
         harness.vault.authorize_use(
             "windows-acceptance",
             &reference,
-            &[target.clone()],
+            std::slice::from_ref(&target),
             &["DEMO_API_KEY".to_string()],
         );
         let (error, content) = harness.apply(&reference, "DEMO_API_KEY", &target).await;

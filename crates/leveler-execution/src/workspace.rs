@@ -43,6 +43,15 @@ pub enum WorkspaceError {
     OutsideWorkspace(String),
     #[error("path `{0}` is denied (sensitive file)")]
     Denied(String),
+    /// A Windows spelling that aliases another path or a device. Win32 strips
+    /// trailing dots/spaces, treats `name:stream` as an alternate data stream,
+    /// and maps reserved names (CON, NUL, COM1…) to devices. Accepting them
+    /// would let a name skip the credential denylist or leave the workspace
+    /// while every lexical component still looks local.
+    #[error(
+        "path `{0}` is not a canonical file path: reserved device name, alternate data stream, or trailing dot/space"
+    )]
+    WindowsAlias(String),
     /// The secret broker writes dotenv files only. This is not a general
     /// credential-file write authority.
     #[error("path `{0}` is not a dotenv target; the secret broker writes only .env files")]
@@ -489,6 +498,7 @@ impl Workspace {
     /// there is no scope check and nothing here raises an approval.
     pub fn resolve_for_read(&self, input: impl AsRef<Path>) -> Result<PathBuf, WorkspaceError> {
         let input = input.as_ref();
+        self.reject_windows_aliases(input)?;
         let normalized = self.normalize(input);
         if self.read_confinement {
             // Check both the lexical form and the real path: a symlink inside
@@ -737,6 +747,22 @@ impl Workspace {
         self.resolve_bounded(input.as_ref(), bound, PathAccess::Read)
     }
 
+    /// Reject Win32 name aliases before any lexical or canonical comparison.
+    ///
+    /// Full access is the one mode that promises no restriction, so it keeps
+    /// its existing path behavior.
+    fn reject_windows_aliases(&self, input: &Path) -> Result<(), WorkspaceError> {
+        #[cfg(windows)]
+        {
+            if !self.unrestricted_access && windows_alias(input) {
+                return Err(WorkspaceError::WindowsAlias(input.display().to_string()));
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = input;
+        Ok(())
+    }
+
     fn normalize(&self, input: &Path) -> PathBuf {
         let joined = if input.is_absolute() {
             input.to_path_buf()
@@ -755,6 +781,7 @@ impl Workspace {
         bound: Option<&Path>,
         access: PathAccess,
     ) -> Result<PathBuf, WorkspaceError> {
+        self.reject_windows_aliases(input)?;
         let normalized = self.normalize(input);
         if self.unrestricted_access {
             let mut ancestor = normalized.as_path();
@@ -961,6 +988,69 @@ pub fn is_credential_path(path: &Path) -> bool {
         .is_some_and(is_sensitive_file_name)
 }
 
+/// A Win32 path spelling that does not name the file its components suggest.
+///
+/// `C:\ws\CON` reaches the console device, `C:\ws\.env.` reaches `.env`, and
+/// `file.txt:stream` reaches an alternate data stream — each while
+/// `Path::starts_with` and a plain component comparison still see a local path.
+#[cfg(windows)]
+fn windows_alias(path: &Path) -> bool {
+    use std::path::Prefix;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                // `\\.\...` is the device namespace; `\\?\` without a drive or
+                // UNC share can name `GLOBALROOT` and other devices. Win32 also
+                // accepts the forward-slash spellings `//?/C:/...` and
+                // `//./...`, which Rust parses as an ordinary UNC prefix.
+                Prefix::DeviceNS(_) | Prefix::Verbatim(_) => return true,
+                Prefix::UNC(server, _) if server == "?" || server == "." => return true,
+                _ => {}
+            },
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                if name.contains(':')
+                    || name.ends_with('.')
+                    || name.ends_with(' ')
+                    || reserved_windows_name(&name)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Con, Nul, Com1 and Lpt9 resolve to devices even when they carry an
+/// extension or trailing spaces. Windows also accepts superscript digits in the
+/// COM/LPT forms.
+#[cfg(windows)]
+fn reserved_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches([' ', '.']);
+    let upper: String = stem
+        .chars()
+        .map(|c| match c {
+            '¹' => '1',
+            '²' => '2',
+            '³' => '3',
+            other => other,
+        })
+        .collect::<String>()
+        .to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.len() == 4
+        && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+}
+
 /// Normalize `.` and `..` components lexically, without touching the filesystem.
 /// A `..` never pops the root (or a leading `..`).
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -1039,6 +1129,55 @@ mod tests {
         );
         // The open workspace root is what owns the directory on Windows, so a
         // teardown there is best-effort for the same reason its siblings are.
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_name_aliases_cannot_skip_the_credential_denylist_or_workspace_bound() {
+        let (ws, dir) = workspace();
+        let confined = ws.clone().with_read_confinement(true);
+        for name in [
+            r"CON",
+            r"con.txt",
+            r"NUL",
+            r"COM1.log",
+            r"LPT9",
+            r"CONIN$",
+            r"CLOCK$",
+            r"file.txt:stream",
+            r".env.",
+            r".env ",
+        ] {
+            for error in [
+                ws.resolve_for_write(name, &ws_scope(&ws)).unwrap_err(),
+                confined.resolve_for_read(name).unwrap_err(),
+            ] {
+                assert!(
+                    matches!(error, WorkspaceError::WindowsAlias(_)),
+                    "{name}: {error}"
+                );
+            }
+        }
+        // Ordinary names that merely resemble a device stay usable.
+        for name in [r"CONSOLE.txt", r"COM10.txt", r"src\main.rs"] {
+            assert!(ws.resolve_for_write(name, &ws_scope(&ws)).is_ok(), "{name}");
+        }
+        // The canonical (verbatim) root path is internal, not a user alias.
+        assert!(ws.resolve_for_read(ws.root().join(r"src\main.rs")).is_ok());
+        // A UNC share or an outside verbatim path is not made inside by its
+        // spelling; the bound check still applies after the alias gate.
+        assert!(
+            ws.resolve_for_write(r"\\server\share\file.txt", &ws_scope(&ws))
+                .is_err()
+        );
+        assert!(
+            ws.resolve_for_write(r"\\?\C:\Windows\System32\drivers\etc\hosts", &ws_scope(&ws))
+                .is_err()
+        );
+        assert!(ws.resolve_for_read(r"\\.\C:\Windows").is_err());
+        assert!(ws.resolve_for_read("//?/C:/Windows").is_err());
+        assert!(ws.resolve_for_read("//./C:/Windows").is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -4,6 +4,7 @@
 // available. The provider is test-only; the tool, media store, Runtime and
 // Electron surface are the real ones.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { deflateSync } from 'node:zlib';
@@ -11,8 +12,9 @@ import { mkdtemp, mkdir, writeFile, readdir, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-tool-images-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-tool-images-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const profile = path.join(temporary, 'profile');
@@ -92,7 +94,7 @@ let page;
 const launch = async () => {
   app = await electron.launch({
     args: [root, `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -161,14 +163,25 @@ try {
   await page.locator('#image-lightbox .modal-actions button', { hasText: '关闭' }).click();
   evidence.lightbox = lightbox;
 
-  // A user image becomes a real thumbnail of the stored attachment.
-  await app.evaluate(async ({ clipboard, ClipboardItem }, filePath) => {
-    const { readFileSync } = process.getBuiltinModule('node:fs');
-    const blob = new Blob([readFileSync(filePath)], { type: 'image/png' });
-    await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-  }, pastedPath);
-  await page.locator('#message').focus();
-  await page.keyboard.press('Meta+V');
+  // A user image becomes a real thumbnail of the stored attachment. Windows
+  // image paste is blocked in this harness (Electron 44 exposes no image type
+  // through the clipboard on this host), so the native picker supplies the
+  // same stored-attachment path; the clipboard path itself is reported as
+  // not verified rather than faked.
+  if (process.platform === 'win32') {
+    evidence.clipboard_paste = 'NOT_VERIFIED: Electron 44 clipboard image write/read exposes no image type on this host; user image enters through the native picker.';
+    await app.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }); }, pastedPath);
+    await page.locator('#attachment-add').click();
+    await page.getByRole('option', { name: '添加图片', exact: true }).click();
+  } else {
+    await app.evaluate(async ({ clipboard, ClipboardItem }, filePath) => {
+      const { readFileSync } = process.getBuiltinModule('node:fs');
+      const blob = new Blob([readFileSync(filePath)], { type: 'image/png' });
+      await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    }, pastedPath);
+    await page.locator('#message').focus();
+    await page.keyboard.press(shortcut('V'));
+  }
   await page.waitForFunction(() => document.querySelectorAll('.attachment-chip').length === 1, null, { timeout: 30000 });
   await page.waitForFunction(() => document.querySelector('.attachment-chip')?.dataset.attachmentStatus === 'ready', null, { timeout: 60000 });
   await page.locator('#message').fill('IMG_HISTORY 发送一张图');

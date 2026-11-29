@@ -15,14 +15,14 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path.join(root, '../..') }).toString().trim();
-const workspace = await mkdtemp('/tmp/leveler-r2c-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2c-dogfood-'));
 const configPath = path.join(os.homedir(), '.leveler', 'config.toml');
 const configHash = () => createHash('sha256').update(readFileSync(configPath)).digest('hex');
 const configBefore = configHash();
@@ -52,7 +52,7 @@ const errors = [];
 const created = [];
 
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   app = await electron.launch({ args: [root], env });

@@ -1,12 +1,14 @@
 // Capture the rewritten Desktop UI for reference/actual/overlay evidence.
 // The provider is configured but never called; no session content is fabricated.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-ui-capture-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-ui-capture-'));
 const home = path.join(temporary, 'home');
 const output = path.join(root, '../../test-output/desktop/ui-parity-round2-2026-10-20');
 await mkdir(home, { recursive: true });
@@ -44,7 +46,7 @@ const openRightbar = async () => {
   if (await page.locator('#rightbar').evaluate(node => node.hidden)) {
     if (await page.locator('#floating-right-toggle').isVisible()) await page.locator('#floating-right-toggle').click();
     else if (await page.locator('#header-right-toggle').isVisible()) await page.locator('#header-right-toggle').click();
-    else await page.keyboard.press('Meta+Alt+B');
+    else await page.keyboard.press(shortcut('Alt+B'));
   }
   if (!(await page.locator('.pane-tab').filter({ hasText: '开始' }).count())) {
     const add = page.getByRole('button', { name: '新标签页' }).first();
@@ -55,7 +57,7 @@ const openRightbar = async () => {
 try {
   application = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await application.firstWindow();
   page.setDefaultTimeout(15000);
@@ -102,7 +104,7 @@ try {
   await resize(1024, 768);
   await openRightbar();
   await shot('actual-start-1024-light');
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForFunction(() => document.querySelector('#settings-dialog').open);
   await shot('actual-settings-1024-light');
   await page.locator('#settings-close').click();
@@ -110,7 +112,7 @@ try {
   await resize(520, 600);
   await openRightbar();
   await shot('actual-start-520-light');
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForFunction(() => document.querySelector('#settings-dialog').open);
   await shot('actual-settings-520-light');
 

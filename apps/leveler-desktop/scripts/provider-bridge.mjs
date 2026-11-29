@@ -11,15 +11,16 @@ import { readFileSync, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const binary = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(binary)).digest('hex');
-const home = await mkdtemp('/tmp/leveler-r2a-bridge-');
+const home = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-bridge-'));
 const evidence = {
   scope: 'real desktop-bridge host adapter; temporary HOME; local OpenAI-compatible upstream; no real credential',
   binary: { path: binary, sha256: binarySha },

@@ -8,17 +8,55 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const temporary = await mkdtemp('/tmp/leveler-r6a-duplicates-');
-const wrapper = path.join(temporary, 'bridge');
-const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(root, 'test/fixtures/conversation-architecture.cjs'))}\n`);
-await chmod(wrapper, 0o700);
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-r6a-duplicates-'));
+let wrapper;
+if (process.platform === 'win32') {
+  // Windows cannot spawn the shebang peer. Compile a tiny stdio pump so the
+  // product's fixed `spawn(binary, ['desktop-bridge'])` still reaches the same
+  // fixture through an executable, exactly as it would reach the real bridge.
+  const fixture = path.join(root, 'test/fixtures/conversation-architecture.cjs');
+  const source = path.join(temporary, 'bridge.cs');
+  wrapper = path.join(temporary, 'bridge.exe');
+  const literal = value => JSON.stringify(value);
+  await writeFile(source, `using System;
+using System.Diagnostics;
+using System.Threading;
+class Pump {
+  static int Main(string[] args) {
+    var psi = new ProcessStartInfo(${literal(process.execPath)}, ${literal('"' + fixture.replaceAll('"', '\\"') + '"')});
+    psi.UseShellExecute = false;
+    psi.RedirectStandardInput = true;
+    psi.RedirectStandardOutput = true;
+    psi.RedirectStandardError = true;
+    psi.WorkingDirectory = ${literal(temporary)};
+    var child = Process.Start(psi);
+    var input = new Thread(() => { try { var stdin = Console.OpenStandardInput(); var buffer = new byte[4096]; int n; while ((n = stdin.Read(buffer, 0, buffer.Length)) > 0) { child.StandardInput.BaseStream.Write(buffer, 0, n); child.StandardInput.BaseStream.Flush(); } } catch {} finally { try { child.StandardInput.Close(); } catch {} } });
+    input.IsBackground = true; input.Start();
+    var output = new Thread(() => { try { var stdout = Console.OpenStandardOutput(); var buffer = new byte[4096]; int n; while ((n = child.StandardOutput.BaseStream.Read(buffer, 0, buffer.Length)) > 0) { stdout.Write(buffer, 0, n); stdout.Flush(); } } catch {} });
+    var error = new Thread(() => { try { var stderr = Console.OpenStandardError(); var buffer = new byte[4096]; int n; while ((n = child.StandardError.BaseStream.Read(buffer, 0, buffer.Length)) > 0) { stderr.Write(buffer, 0, n); stderr.Flush(); } } catch {} });
+    output.Start(); error.Start();
+    child.WaitForExit();
+    output.Join(); error.Join();
+    return child.ExitCode;
+  }
+}
+`);
+  execFileSync('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe', ['/nologo', `/out:${wrapper}`, source], { encoding: 'utf8' });
+} else {
+  wrapper = path.join(temporary, 'bridge');
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  await writeFile(wrapper, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(root, 'test/fixtures/conversation-architecture.cjs'))}\n`);
+  await chmod(wrapper, 0o700);
+}
 const evidence = { scope: 'test-only synthetic JSONL bridge; real Electron renderer + real reducers', results: [] };
 let application;
 let page;
@@ -36,10 +74,12 @@ async function settled() {
   await page.waitForFunction(() => ['已回答', '已完成', '已失败'].includes(document.querySelector('#conversation-status')?.textContent), null, { timeout: 30000 });
 }
 try {
-  application = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: wrapper },
-  });
+  application = await electron.launch(desktopLaunchOptions({
+    root,
+    profile: path.join(temporary, 'profile'),
+    env: { ...process.env, LEVELER_BINARY: wrapper },
+  }));
+  application.process().stderr?.on('data', chunk => console.error('APP STDERR', chunk.toString()));
   page = await application.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.stack ?? error.message));

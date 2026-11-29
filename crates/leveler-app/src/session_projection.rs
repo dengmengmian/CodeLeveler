@@ -6,6 +6,16 @@ use leveler_model::{ContentPart, Message, StoredImageRef};
 use leveler_storage::SessionFacts;
 use sha2::{Digest, Sha256};
 
+/// The client-facing spelling of a session workspace.
+///
+/// The durable record keeps the canonical path, which on Windows carries the
+/// `\\?\` verbatim prefix. That prefix is correct for I/O and wrong in a
+/// header, a picker or a task row: clients get the same location in the form a
+/// user can read and pass back as an ordinary path.
+pub(crate) fn project_workspace_path(repository: Option<&str>) -> Option<String> {
+    repository.map(|path| leveler_core::path::display_path(std::path::Path::new(path)).into_owned())
+}
+
 /// The stored-image refs a persisted message carries, in content order.
 ///
 /// An image part's media type is the runtime's own normalized type; the key is

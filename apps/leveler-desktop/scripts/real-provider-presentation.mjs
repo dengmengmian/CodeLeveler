@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-real-presentation-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-real-presentation-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -56,9 +56,7 @@ try {
     args: [root, `--user-data-dir=${path.join(temporary, 'electron')}`],
     env: {
       ...process.env,
-      ELECTRON_RUN_AS_NODE: undefined,
       LEVELER_HOME: home,
-      LEVELER_CONFIG_DIR: undefined,
       LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'),
       LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10',
     },

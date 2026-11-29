@@ -8,8 +8,9 @@ import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-composer-narrow-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-composer-narrow-'));
 const workspace = path.join(temporary, 'workspace');
 const home = path.join(temporary, 'home');
 const output = path.join(root, '../../test-output/desktop');
@@ -74,7 +75,7 @@ function expectedPercent(accounting) {
   return Number.isFinite(used) && total !== undefined ? Math.min(100, Math.floor(used * 100 / total)) : null;
 }
 try {
-  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   const pageErrors = [];

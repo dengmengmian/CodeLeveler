@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,truncate,rm,symlink} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,truncate,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {AttachmentIngress,readPickedUpload,MAX_UPLOAD_BYTES} from '../src/attachment-ingress.cjs';
@@ -44,7 +44,7 @@ test('native upload ingress keeps bytes private and imports only bounded chosen 
  const document=path.join(dir,'note.png');await writeFile(document,'hello');await assert.rejects(readPickedUpload(document),/工作区文件/);
  const file=path.join(dir,'picture.png');const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC','base64');await writeFile(file,image);const result=await readPickedUpload(file);assert.equal(result.name,'picture.png');assert.equal(result.data_base64,image.toString('base64'));assert.equal(result.path,undefined);
  const tooBig=path.join(dir,'huge');await writeFile(tooBig,'');await truncate(tooBig,MAX_UPLOAD_BYTES+1);await assert.rejects(readPickedUpload(tooBig));await assert.rejects(readPickedUpload(dir));
- const link=path.join(dir,'link');await symlink(file,link);await assert.rejects(readPickedUpload(link));
+ const link=path.join(dir,'link');try{await symlink(file,link);}catch(error){if(error.code!=='EPERM')throw error;const target=path.join(dir,'link-target');await mkdir(target);await symlink(target,link,'junction');}await assert.rejects(readPickedUpload(link));
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('cancel/stale/native-unselected session does not import; ordinary files do not require vision',async()=>{

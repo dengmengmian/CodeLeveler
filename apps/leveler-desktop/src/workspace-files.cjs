@@ -13,6 +13,14 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 const MAX_PATH_LENGTH = 4096;
 
+// Workspace-relative paths are presented with `/` on every platform: they are
+// UI identifiers (file rows, markdown links, preview tabs), and Windows
+// `path.relative` would otherwise leak `\` into those identifiers.
+/** @param {string} relative */
+function displayRelative(relative) {
+  return path.sep === '/' ? relative : relative.split(path.sep).join('/');
+}
+
 class WorkspaceFiles {
   /** @param {{root: string}} options */
   constructor({ root }) {
@@ -73,13 +81,13 @@ class WorkspaceFiles {
           external = true;
         }
       }
-      entries.push({ name: name.name, path: child, kind, symlink, external });
+      entries.push({ name: name.name, path: displayRelative(child), kind, symlink, external });
     }
     entries.sort((left, right) => {
       if (left.kind !== right.kind) return left.kind === 'directory' ? -1 : 1;
       return left.name.localeCompare(right.name, 'zh-CN');
     });
-    return { path: entry.relative, entries, truncated: names.length > MAX_ENTRIES };
+    return { path: displayRelative(entry.relative), entries, truncated: names.length > MAX_ENTRIES };
   }
 
   /** @param {string} relative */
@@ -94,7 +102,7 @@ class WorkspaceFiles {
     const mime = imageMime(content);
     if (!mime) throw new Error('不支持的图片格式');
     return {
-      path: entry.relative,
+      path: displayRelative(entry.relative),
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       mime,
@@ -131,7 +139,7 @@ class WorkspaceFiles {
         if (text === undefined) throw new Error('文件不是有效的 UTF-8 文本');
       }
       return {
-        path: entry.relative,
+        path: displayRelative(entry.relative),
         size: stat.size,
         mtimeMs: stat.mtimeMs,
         text,
