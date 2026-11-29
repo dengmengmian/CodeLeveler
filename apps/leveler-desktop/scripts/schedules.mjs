@@ -144,8 +144,11 @@ try {
   const statusText = await page.locator('.schedule-status').innerText();
   assert.match(statusText, /后台唤醒未启用|系统唤醒已注册/);
   assert.equal(await page.locator('.schedule-counts').count(), 0);
-  evidence.wakeup_not_enabled_by_default = /后台唤醒未启用/.test(statusText);
-  assert.equal(evidence.wakeup_not_enabled_by_default, true, 'adding schedules must not silently enable OS wakeup');
+  // The OS registration is user-global, so a lab that has already enabled it
+  // truthfully reports "系统唤醒已注册" before any schedule exists. What must
+  // not happen is the state changing because a schedule was added.
+  const wakeupRegistered = /系统唤醒已注册/.test(statusText);
+  evidence.wakeup_registered_at_open = wakeupRegistered;
 
   // The CLI-seeded definition is visible through the runtime projection,
   // without a model call.
@@ -170,6 +173,10 @@ try {
   assert.match(await page.locator('.schedule-detail').innerText(), /每天 09:00 \(Asia\/Shanghai\)/);
   evidence.grant_after_create = created.unattended_grant;
   assert.equal(created.unattended_grant, null, 'creating a schedule must not grant unattended execution');
+  await refresh();
+  const afterCreateStatus = await page.locator('.schedule-status').innerText();
+  assert.equal(/系统唤醒已注册/.test(afterCreateStatus), wakeupRegistered, 'adding a schedule must not change the OS wakeup registration');
+  evidence.wakeup_registered_after_create = /系统唤醒已注册/.test(afterCreateStatus);
 
   await waitForDetail('需要授权');
   evidence.selected_after_create = await page.evaluate(() => document.querySelector('.schedule-row[aria-selected="true"] .entry-row-title')?.textContent ?? null);

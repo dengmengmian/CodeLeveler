@@ -11329,7 +11329,7 @@ function emptyScheduleView() {
     items: [], filter: 'all', status: null, doctor: null, doctorPending: false,
     selected: null, detail: null, runs: [], runsLoaded: false,
     loading: false, loaded: false, busy: false, error: null, notice: null,
-    revealActionId: null, wakeupOpen: false,
+    revealActionId: null, wakeupOpen: false, emailAccounts: null,
   };
 }
 
@@ -11446,6 +11446,7 @@ function closeScheduleDetail() {
   scheduleBoard.runs = [];
   scheduleBoard.runsLoaded = false;
   scheduleBoard.revealActionId = null;
+  scheduleBoard.emailAccounts = null;
   paintSchedules();
 }
 
@@ -11459,6 +11460,7 @@ function selectSchedule(id) {
   scheduleBoard.runs = [];
   scheduleBoard.runsLoaded = false;
   scheduleBoard.revealActionId = null;
+  scheduleBoard.emailAccounts = null;
   paintSchedules();
   loadScheduleDetail(id);
 }
@@ -11561,6 +11563,7 @@ function consumeScheduleEvent(frame) {
         scheduleBoard.detail = null;
         scheduleBoard.runs = [];
         scheduleBoard.runsLoaded = false;
+        scheduleBoard.emailAccounts = null;
       }
       mutation.resolve(response);
     }
@@ -11590,6 +11593,7 @@ function applyScheduleRead(pending, response) {
         scheduleBoard.runs = [];
         scheduleBoard.runsLoaded = false;
         scheduleBoard.revealActionId = null;
+        scheduleBoard.emailAccounts = null;
       }
     }
   } else if (pending.kind === 'status' && response.kind === 'status') {
@@ -12212,52 +12216,74 @@ function renderEmailSection(item) {
   if (email.needs_account) {
     box.append(el('div', 'schedule-attention', '这封邮件还没有发件账号。选择本机邮件应用里的账号后，才能授权并安排发送。'));
     const chooser = el('div', 'schedule-email-account');
-    const select = scheduleSelect([['', '（先读取发件账号）']], '');
-    const load = el('button', 'button secondary small', '读取发件账号');
+    // The page repaints on its own poll and when the list refreshes. Keep the
+    // preflight result and the chosen account in the board so a repaint does
+    // not discard the accounts between "read" and "save".
+    let accounts = scheduleBoard.emailAccounts?.id === item.id ? scheduleBoard.emailAccounts : null;
+    if (!accounts) {
+      accounts = {
+        id: item.id, provider: email.provider, accounts: [], selected: '',
+        pending: false, error: null,
+      };
+      scheduleBoard.emailAccounts = accounts;
+    }
+    const placeholder = accounts.pending
+      ? '（正在读取…）'
+      : accounts.accounts.length ? '（选择发件账号）' : '（先读取发件账号）';
+    const select = scheduleSelect([['', placeholder], ...accounts.accounts.map(account => [account, account])], accounts.selected);
+    select.disabled = accounts.pending || accounts.accounts.length === 0;
+    select.addEventListener('change', () => {
+      accounts.selected = select.value;
+      scheduleBoard.emailAccounts = accounts;
+      // The page polls every few seconds; do not make the user wait for the
+      // next repaint to enable the button for the account they just chose.
+      save.disabled = scheduleBoard.busy || accounts.pending || !accounts.selected;
+    });
+    const load = el('button', 'button secondary small', accounts.pending ? '正在读取…' : '读取发件账号');
     load.type = 'button';
-    load.disabled = scheduleBoard.busy;
+    load.disabled = scheduleBoard.busy || accounts.pending;
     const save = el('button', 'button primary small', '保存并授权');
     save.type = 'button';
-    save.disabled = true;
-    let provider = email.provider;
+    save.disabled = scheduleBoard.busy || accounts.pending || !accounts.selected;
     load.addEventListener('click', () => {
-      load.disabled = true;
+      accounts.pending = true;
+      accounts.error = null;
+      scheduleBoard.emailAccounts = accounts;
+      paintSchedules();
       runScheduleAction(async () => {
-        const response = await preflightEmail({
-          from: '',
-          to: email.to,
-          subject: email.subject,
-          body: email.body,
-        });
-        if (response?.kind !== 'email_preflight') {
-          throw new Error(response?.message || '邮件预检没有返回结果');
+        try {
+          const response = await preflightEmail({
+            from: '',
+            to: email.to,
+            subject: email.subject,
+            body: email.body,
+          });
+          if (response?.kind !== 'email_preflight') {
+            throw new Error(response?.message || '邮件预检没有返回结果');
+          }
+          accounts.provider = response.provider || accounts.provider;
+          accounts.accounts = response.accounts ?? [];
+          accounts.error = accounts.accounts.length
+            ? null
+            : response.problems?.join('；') || response.detail || '没有可用发件账号。';
+          scheduleBoard.error = accounts.error;
+        } finally {
+          accounts.pending = false;
+          scheduleBoard.emailAccounts = accounts;
+          paintSchedules();
         }
-        provider = response.provider || provider;
-        select.textContent = '';
-        for (const account of response.accounts) {
-          const option = el('option', undefined, account);
-          option.value = account;
-          select.append(option);
-        }
-        if (!response.accounts.length) {
-          select.append(el('option', undefined, '（没有可用账号）'));
-          select.disabled = true;
-          scheduleBoard.error = response.problems?.join('；') || response.detail || '没有可用发件账号。';
-        } else {
-          select.disabled = false;
-          save.disabled = false;
-          scheduleBoard.error = null;
-        }
-        paintSchedules();
       });
     });
     save.addEventListener('click', () => {
-      if (!select.value) return;
+      const from = accounts.selected;
+      if (!from) return;
+      const provider = accounts.provider;
       runScheduleAction(async () => {
         await manageSchedule(
-          { action: 'email_authorize', id: item.id, from: select.value, provider },
+          { action: 'email_authorize', id: item.id, from, provider },
           'grant',
         );
+        scheduleBoard.emailAccounts = null;
       });
     });
     chooser.append(select, load, save);
