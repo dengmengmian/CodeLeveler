@@ -1,7 +1,7 @@
 //! SQLite persistence for the global schedule domain.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -57,6 +57,20 @@ const RUN_FROM: &str = "schedule_runs r JOIN schedule_occurrences o ON o.id = r.
 /// starts. A minute-cadence wake writes ~1,440 rows per day; the recent window
 /// is what diagnostics and the misfire story need.
 const WAKE_RETENTION_DAYS: i64 = 30;
+
+/// A timestamped sibling of the live store. The process id keeps two clients
+/// that open the same pre-upgrade store at once from choosing one name.
+fn migration_backup_path(path: &Path) -> PathBuf {
+    let stamp = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("schedules.db");
+    path.with_file_name(format!(
+        "{file}.pre-migration-{stamp}-{}.bak",
+        std::process::id()
+    ))
+}
 
 /// A definition plus one atomically claimed occurrence and its new run.
 #[derive(Debug, Clone)]
@@ -216,8 +230,28 @@ impl ScheduleStore {
         // already exists`, `duplicate column name`). Retrying the whole open is
         // idempotent: a converged store skips its applied ledger rows, while a
         // genuinely invalid migration fails identically and is returned.
+        //
+        // Before the ledger moves, a store written by an older version gets a
+        // consistent snapshot next to it. The upgrade itself is transactional,
+        // but an external rollback needs a file the old binary can open without
+        // replaying a schema it does not know.
+        let mut prepared = false;
         let mut last_error = None;
         for attempt in 0..20 {
+            if !prepared {
+                match Self::prepare_store(path, &options).await {
+                    Ok(()) => prepared = true,
+                    Err(error) => {
+                        let permanent = matches!(error, ScheduleError::Invalid(_));
+                        last_error = Some(error);
+                        if permanent || attempt + 1 == 20 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        continue;
+                    }
+                }
+            }
             match Self::open_once(&options).await {
                 Ok(store) => return Ok(store),
                 Err(error) => {
@@ -246,6 +280,81 @@ impl ScheduleStore {
         // the store and its sidecars owner-only like session history.
         leveler_core::private_fs::restrict_sqlite(options.get_filename())?;
         Ok(Self { pool })
+    }
+
+    /// Refuse a store written by a newer binary and snapshot an older one
+    /// before its schema moves.
+    ///
+    /// The backup is a `VACUUM INTO` snapshot, not a copy of the file: the
+    /// store runs in WAL mode, so a raw copy may miss committed pages that
+    /// still live in the `-wal` sidecar. `VACUUM INTO` reads through the same
+    /// connection and produces one self-contained database the previous
+    /// binary can open.
+    async fn prepare_store(
+        path: &Path,
+        options: &SqliteConnectOptions,
+    ) -> Result<(), ScheduleError> {
+        if path.metadata().map(|meta| meta.len() == 0).unwrap_or(true) {
+            return Ok(());
+        }
+        let target = MIGRATOR
+            .iter()
+            .map(|migration| migration.version)
+            .max()
+            .unwrap_or(0);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await?;
+        let outcome = async {
+            let ledger: Option<String> = sqlx::query_scalar(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+            )
+            .fetch_optional(&pool)
+            .await?;
+            let applied: i64 = match ledger {
+                Some(_) => {
+                    sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
+                        .fetch_one(&pool)
+                        .await?
+                }
+                // An existing file without a ledger is not a store this build
+                // created; let the migrator report the real schema error.
+                None => 0,
+            };
+            if applied > target {
+                return Err(ScheduleError::Invalid(format!(
+                    "the schedule store was written by a newer CodeLeveler (schema migration {applied}; this build knows {target}). Install the newer version, or restore the pre-migration backup with an older binary."
+                )));
+            }
+            if applied > 0 && applied < target {
+                let backup = migration_backup_path(path);
+                // Write the snapshot under a staging name so a killed VACUUM
+                // can never be mistaken for a complete backup.
+                let staging = backup.with_extension("tmp");
+                let escaped = staging.to_string_lossy().replace('\'', "''");
+                let vacuum = sqlx::query(&format!("VACUUM INTO '{escaped}'"))
+                    .execute(&pool)
+                    .await;
+                if let Err(error) = vacuum {
+                    let _ = tokio::fs::remove_file(&staging).await;
+                    return Err(error.into());
+                }
+                tokio::fs::rename(&staging, &backup).await?;
+                leveler_core::private_fs::restrict_sqlite(&backup)?;
+                tracing::info!(
+                    store = %path.display(),
+                    backup = %backup.display(),
+                    from = applied,
+                    to = target,
+                    "snapshotted the schedule store before migrating"
+                );
+            }
+            Ok(())
+        }
+        .await;
+        pool.close().await;
+        outcome
     }
 
     #[cfg(test)]
@@ -489,7 +598,9 @@ impl ScheduleStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|error| {
-                ScheduleError::Invalid(format!("the notification plan is not serializable: {error}"))
+                ScheduleError::Invalid(format!(
+                    "the notification plan is not serializable: {error}"
+                ))
             })?;
         sqlx::query("UPDATE schedule_definitions SET notify_plan = ? WHERE id = ?")
             .bind(raw)
@@ -2051,11 +2162,11 @@ fn action_columns(action: &ScheduleAction) -> Result<ActionColumns, ScheduleErro
         ScheduleAction::Email(email) => (
             None,
             Some("mail.send.submit".to_string()),
-            Some(serde_json::to_string(&email.native_input()).map_err(|error| {
-                ScheduleError::Invalid(format!(
-                    "the email action is not serializable: {error}"
-                ))
-            })?),
+            Some(
+                serde_json::to_string(&email.native_input()).map_err(|error| {
+                    ScheduleError::Invalid(format!("the email action is not serializable: {error}"))
+                })?,
+            ),
             None,
             None,
         ),
@@ -2167,7 +2278,9 @@ fn definition_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleDefiniti
         },
         "notify" => ScheduleAction::Notify {
             title: row.try_get("notify_title")?,
-            body: row.try_get::<Option<String>, _>("notify_body")?.unwrap_or_default(),
+            body: row
+                .try_get::<Option<String>, _>("notify_body")?
+                .unwrap_or_default(),
         },
         "email" => {
             let input: String = row.try_get("native_input")?;
@@ -2427,6 +2540,176 @@ mod tests {
         ScheduleStore::open_in_memory().await.unwrap()
     }
 
+    fn migrator_through(count: usize) -> sqlx::migrate::Migrator {
+        let mut migrations = MIGRATOR.migrations.to_vec();
+        migrations.truncate(count);
+        sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(migrations),
+            ignore_missing: false,
+            locking: true,
+            no_tx: false,
+        }
+    }
+
+    async fn file_pool(path: &Path) -> Pool<Sqlite> {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn backups(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.contains(".pre-migration-"))
+            })
+            .collect()
+    }
+
+    /// The upgrade gate: a store the current build is about to migrate keeps a
+    /// consistent snapshot from BEFORE the schema moves, and its rows survive.
+    #[tokio::test]
+    async fn a_pending_migration_snapshots_the_store_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.db");
+        let pool = file_pool(&path).await;
+        migrator_through(6).run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO schedule_definitions \
+             (id, name, workspace, action, command, trigger_kind, once_at, permission_mode, \
+              timeout_secs, enabled, created_at, updated_at) \
+             VALUES ('00000000-0000-0000-0000-000000000001', 'preserved', '/tmp', 'shell', \
+                     'printf keep', 'once', '2030-01-01T00:00:00.000Z', 'assisted', 60, 1, \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let upgraded = ScheduleStore::open(&path).await.unwrap();
+        let definitions = upgraded.definitions().await.unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].name, "preserved");
+
+        let found = backups(dir.path());
+        assert_eq!(found.len(), 1, "one snapshot expected: {found:?}");
+        let backup = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&found[0])
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+        let version: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
+                .fetch_one(&backup)
+                .await
+                .unwrap();
+        assert_eq!(version, MIGRATOR.migrations[5].version);
+        backup.close().await;
+    }
+
+    /// A newer binary's store is refused before sqlx can report a missing
+    /// migration. Guessing at a schema this build does not know is not safe.
+    #[tokio::test]
+    async fn a_store_from_a_newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.db");
+        let pool = file_pool(&path).await;
+        MIGRATOR.run(&pool).await.unwrap();
+        let target = MIGRATOR
+            .iter()
+            .map(|migration| migration.version)
+            .max()
+            .unwrap();
+        let newer = sqlx::migrate::Migration::new(
+            target + 1,
+            std::borrow::Cow::Borrowed("future"),
+            sqlx::migrate::MigrationType::Simple,
+            std::borrow::Cow::Borrowed("CREATE TABLE future_feature (id INTEGER PRIMARY KEY);"),
+            false,
+        );
+        let mut migrations = MIGRATOR.migrations.to_vec();
+        migrations.push(newer);
+        sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(migrations),
+            ignore_missing: false,
+            locking: true,
+            no_tx: false,
+        }
+        .run(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let error = ScheduleStore::open(&path).await.err().expect("refused");
+        let message = error.to_string();
+        assert!(message.contains("newer CodeLeveler"), "{message}");
+        assert!(
+            backups(dir.path()).is_empty(),
+            "a newer store must not be snapshotted"
+        );
+    }
+
+    /// Each migration runs in a transaction: a failure leaves both the schema
+    /// and the ledger at the last completed version, so the next open can retry
+    /// instead of finding a half-added column.
+    #[tokio::test]
+    async fn a_failed_migration_rolls_back_the_schema_and_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.db");
+        let pool = file_pool(&path).await;
+        let migrator = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(vec![
+                sqlx::migrate::Migration::new(
+                    1,
+                    std::borrow::Cow::Borrowed("base"),
+                    sqlx::migrate::MigrationType::Simple,
+                    std::borrow::Cow::Borrowed("CREATE TABLE t (x INTEGER);"),
+                    false,
+                ),
+                sqlx::migrate::Migration::new(
+                    2,
+                    std::borrow::Cow::Borrowed("failing"),
+                    sqlx::migrate::MigrationType::Simple,
+                    std::borrow::Cow::Borrowed(
+                        "ALTER TABLE t ADD COLUMN y INTEGER; INSERT INTO missing VALUES (1);",
+                    ),
+                    false,
+                ),
+            ]),
+            ignore_missing: false,
+            locking: true,
+            no_tx: false,
+        };
+        assert!(migrator.run(&pool).await.is_err());
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('t')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(columns, vec!["x".to_string()]);
+        let version: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(version, 1);
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn calendar_triggers_round_trip_and_schedule_from_the_rule() {
         let store = store().await;
@@ -2627,10 +2910,7 @@ mod tests {
             allow_external_side_effects: true,
         });
         let error = store.create_definition(unresolved).await.unwrap_err();
-        assert!(
-            error.to_string().contains("sender account"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("sender account"), "{error}");
     }
 
     #[tokio::test]
