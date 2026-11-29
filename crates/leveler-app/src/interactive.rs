@@ -8054,6 +8054,35 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 query_id,
                 request,
             } => {
+                // Preflight needs the host's live mail capability and never
+                // touches the store, so it is answered before the manager is
+                // opened.
+                if let leveler_client_protocol::schedule::ScheduleRequest::EmailPreflight {
+                    from,
+                    to,
+                    subject,
+                    body,
+                    ask_permission,
+                } = &*request
+                {
+                    let response = crate::schedule_email::preflight(
+                        self.app.as_ref(),
+                        from.clone(),
+                        to.clone(),
+                        subject.clone(),
+                        body.clone(),
+                        *ask_permission,
+                    )
+                    .await;
+                    let _ = self.events_for(&requester_session_id).send(
+                        RuntimeEvent::ScheduleManaged {
+                            requester_session_id,
+                            query_id,
+                            response: Box::new(response),
+                        },
+                    );
+                    return Ok(());
+                }
                 let mut run_now_occurrence = None;
                 let mut response = match self.app.schedule_manager().await {
                     Ok(manager) => match *request {

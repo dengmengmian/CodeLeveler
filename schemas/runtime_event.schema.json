@@ -4031,6 +4031,22 @@
         }
       ]
     },
+    "ConvertibleNotification": {
+      "description": "A shell command that is exactly one display notification and can be replaced, after the user confirms, by a system reminder.",
+      "type": "object",
+      "required": [
+        "body",
+        "title"
+      ],
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
     "DefinitionTrustRequestId": {
       "description": "Identifies one mid-turn request to admit untrusted definition content. Distinct from [`ApprovalId`]: it resolves a trust decision, never a permission grant.",
       "type": "string"
@@ -8917,6 +8933,64 @@
               ]
             }
           }
+        },
+        {
+          "description": "A local system notification. It does not run a shell or an agent.",
+          "type": "object",
+          "required": [
+            "body",
+            "kind",
+            "title"
+          ],
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "notify"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "One frozen outbound email. `from` and `provider` may be empty while the user is choosing a sender; an execution and an unattended grant refuse that state.",
+          "type": "object",
+          "required": [
+            "kind",
+            "to"
+          ],
+          "properties": {
+            "body": {
+              "default": "",
+              "type": "string"
+            },
+            "from": {
+              "default": "",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "email"
+              ]
+            },
+            "provider": {
+              "default": "",
+              "type": "string"
+            },
+            "subject": {
+              "default": "",
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          }
         }
       ]
     },
@@ -8936,6 +9010,52 @@
           "type": "string"
         },
         "severity": {
+          "type": "string"
+        }
+      }
+    },
+    "ScheduleEmailView": {
+      "description": "The email fields the detail surface shows. Present only for an email action; `needs_account` means the user must choose a sender before the schedule can be authorized.",
+      "type": "object",
+      "required": [
+        "body",
+        "from",
+        "needs_account",
+        "provider",
+        "subject",
+        "to"
+      ],
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "delivery_state": {
+          "description": "`not_verifiable` when no interface can prove final delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "type": "string"
+        },
+        "needs_account": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "sent_state": {
+          "description": "The latest run's Sent-mailbox observation, when there was one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "to": {
           "type": "string"
         }
       }
@@ -8961,9 +9081,59 @@
             "null"
           ]
         },
-        "requires_regrant": {
-          "description": "Unattended execution is not authorized right now: either no grant was ever issued, or a stored grant no longer matches the current definition. The user must authorize before the next scheduled run.",
+        "required": {
+          "description": "False for a system reminder: it does not execute a shell or an agent, so there is nothing to authorize. Payloads written before this field existed omit it and are treated as requiring a grant.",
+          "default": true,
           "type": "boolean"
+        },
+        "requires_regrant": {
+          "description": "Unattended execution is not authorized right now: either no grant was ever issued, or a stored grant no longer matches the current definition. The user must authorize before the next scheduled run. Stays false when [`Self::required`] is false.",
+          "type": "boolean"
+        }
+      }
+    },
+    "ScheduleNotificationView": {
+      "description": "The system-notification facts for a reminder. Absent for every other kind. `accepted` means the OS took the registration or the immediate post. It does not mean a person saw the banner.",
+      "type": "object",
+      "required": [
+        "accepted",
+        "channel",
+        "delivery",
+        "permission"
+      ],
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "channel": {
+          "description": "`system`: the platform notification center.",
+          "type": "string"
+        },
+        "delivery": {
+          "description": "`os_scheduled`, `runtime_due` or `unavailable`.",
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identifier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission": {
+          "description": "`authorized`, `denied`, `not_determined`, `unsupported` or `unknown`.",
+          "type": "string"
+        },
+        "scheduled_for": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -9136,6 +9306,91 @@
               "type": "string"
             }
           }
+        },
+        {
+          "description": "The result of a permission read, a permission request, or a test notification. None of these write a schedule run.",
+          "type": "object",
+          "required": [
+            "accepted",
+            "delivery",
+            "detail",
+            "identifier",
+            "kind",
+            "permission"
+          ],
+          "properties": {
+            "accepted": {
+              "type": "boolean"
+            },
+            "delivery": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "identifier": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "notification"
+              ]
+            },
+            "permission": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "The observed ability to send this email now. `ready` is the only positive answer; every problem is listed explicitly.",
+          "type": "object",
+          "required": [
+            "accounts",
+            "detail",
+            "kind",
+            "problems",
+            "provider",
+            "provider_name",
+            "ready",
+            "state"
+          ],
+          "properties": {
+            "accounts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "detail": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "email_preflight"
+              ]
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "provider": {
+              "type": "string"
+            },
+            "provider_name": {
+              "type": "string"
+            },
+            "ready": {
+              "type": "boolean"
+            },
+            "state": {
+              "description": "`available`, `requires_permission`, `requires_application`, `requires_configuration`, `unsupported`, `unknown`.",
+              "type": "string"
+            }
+          }
         }
       ]
     },
@@ -9189,7 +9444,21 @@
         "id": {
           "type": "string"
         },
+        "native_delivery_state": {
+          "description": "`not_verifiable` when no interface can prove final delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "native_outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "native_sent_state": {
+          "description": "Email runs: the provider's Sent-mailbox observation. A Sent record is not a delivery receipt.",
           "type": [
             "string",
             "null"
@@ -9518,12 +9787,34 @@
             "null"
           ]
         },
+        "convertible_notification": {
+          "description": "Present when the stored shell command is a simple display notification.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConvertibleNotification"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "created_at": {
           "type": "string"
         },
         "description": {
           "description": "A one-line, user-readable statement of what runs.",
           "type": "string"
+        },
+        "email": {
+          "description": "Present only for an email action.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ScheduleEmailView"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "enabled": {
           "type": "boolean"
@@ -9571,6 +9862,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "notification": {
+          "description": "Present only for a system reminder.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ScheduleNotificationView"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "overlap": {

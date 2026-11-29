@@ -38,6 +38,7 @@ pub async fn cmd_native(command: NativeCommand) -> ExitCode {
         }
         NativeCommand::Action {
             action,
+            from,
             to,
             subject,
             body,
@@ -45,7 +46,7 @@ pub async fn cmd_native(command: NativeCommand) -> ExitCode {
             json,
         } => {
             run_action(
-                &runner, &native, &action, to, subject, body, body_file, json,
+                &runner, &native, &action, from, to, subject, body, body_file, json,
             )
             .await
         }
@@ -57,6 +58,7 @@ async fn run_action(
     runner: &CommandRunner,
     native: &NativeActions,
     action: &str,
+    from: Option<String>,
     to: String,
     subject: String,
     body: Option<String>,
@@ -91,10 +93,15 @@ async fn run_action(
         eprintln!("{} does not take a body", action.as_str());
         return ExitCode::from(EXIT_REQUIRES_ACTION);
     }
+    if action == ActionId::MailSentCheck && from.is_some() {
+        eprintln!("{} does not take a sender", action.as_str());
+        return ExitCode::from(EXIT_REQUIRES_ACTION);
+    }
 
     let input = match action {
         ActionId::MailSentCheck => serde_json::json!({ "to": to, "subject": subject }),
         _ => serde_json::json!({
+            "from": from.unwrap_or_default(),
             "to": to,
             "subject": subject,
             "body": body.unwrap_or_default(),

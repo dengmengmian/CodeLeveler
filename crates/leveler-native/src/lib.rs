@@ -25,13 +25,14 @@ mod macos;
 mod windows;
 
 pub use discover::{
-    ActionReport, CapabilityReport, CapabilityState, DiscoveryReport, Evidence, PermissionMode,
-    PermissionState, SystemToolReport, UnattendedSupport,
+    ActionReport, CapabilityReport, CapabilityState, DiscoveryReport, Evidence, MailAccountsReport,
+    MailReadiness, PermissionMode, PermissionState, SystemToolReport, UnattendedSupport,
 };
 pub use model::{
     ActionId, ActionPlan, ActionStatus, DeliveryState, ExecutionEvidence, NativeActionRequest,
     NativeError, NativeOutcome, ProviderId, SentState,
 };
+pub use protocol::{MailMessage, parse_mail_message};
 
 /// One live admission-and-execution attempt.
 ///
@@ -51,14 +52,77 @@ pub struct NativeRun {
 /// The handle owns the bounded TCC probe registry: one stuck Apple Event
 /// call cannot permanently block later discovery on a fresh handle.
 #[derive(Debug, Default, Clone)]
-pub struct NativeActions {
-    #[cfg(target_os = "macos")]
-    probes: macos::PermissionProbes,
-}
+pub struct NativeActions;
 
 impl NativeActions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The provider this platform can execute mail actions with.
+    pub const fn platform_provider() -> Option<ProviderId> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(ProviderId::MacosMail)
+        }
+        #[cfg(windows)]
+        {
+            Some(ProviderId::WindowsOutlookClassic)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            None
+        }
+    }
+
+    /// Ask for the helper's Apple Events consent to Mail. Only a user surface
+    /// may pass `ask = true`; the scheduled dispatcher never prompts.
+    pub async fn mail_permission(&self, ask: bool) -> (String, String) {
+        #[cfg(target_os = "macos")]
+        {
+            return macos::helper_automation_permission(ask)
+                .await
+                .map(|(permission, detail)| (permission.as_str().to_string(), detail))
+                .unwrap_or_else(|error| ("unknown".to_string(), error));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = ask;
+            (
+                "unknown".to_string(),
+                "mail automation consent applies to macOS only".to_string(),
+            )
+        }
+    }
+
+    /// Sender accounts for the mail provider available on this platform.
+    ///
+    /// Client-facing preflight only: the addresses are never added to the
+    /// model-facing discovery report. A stopped mail application is reported,
+    /// not launched.
+    pub async fn mail_accounts(
+        &self,
+        runner: &leveler_execution::CommandRunner,
+    ) -> crate::discover::MailAccountsReport {
+        #[cfg(target_os = "macos")]
+        {
+            macos::mail_accounts(runner).await
+        }
+        #[cfg(windows)]
+        {
+            windows::mail_accounts(runner).await
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = runner;
+            crate::discover::MailAccountsReport {
+                provider: "unsupported",
+                provider_name: "Unsupported platform",
+                state: "unsupported".to_string(),
+                accounts: Vec::new(),
+                detail: format!("no mail provider for {}", std::env::consts::OS),
+            }
+        }
     }
 
     /// Whether this binary has a native-action backend at all. Runtime facts
@@ -73,7 +137,7 @@ impl NativeActions {
     pub async fn discover(&self, runner: &leveler_execution::CommandRunner) -> DiscoveryReport {
         #[cfg(target_os = "macos")]
         {
-            macos::discover(runner, &self.probes).await
+            macos::discover(runner).await
         }
         #[cfg(windows)]
         {
@@ -138,8 +202,56 @@ impl NativeActions {
     ) -> Result<NativeRun, NativeError> {
         use crate::{ActionStatus, ExecutionEvidence};
 
+        let message_mail = matches!(
+            request.action,
+            ActionId::MailDraftCreate | ActionId::MailSendOpenUi | ActionId::MailSendSubmit
+        );
+        let message = if message_mail {
+            crate::protocol::parse_mail_message(&request.input).ok()
+        } else {
+            None
+        };
+        // An approved mail action needs its target application. This is a
+        // precondition of the admitted action, not discovery: nothing is
+        // launched for a read-only probe.
+        #[cfg(target_os = "macos")]
+        if message_mail || request.action == ActionId::MailSentCheck {
+            if let Err(detail) = macos::ensure_mail_running(runner, cancellation.clone()).await {
+                return Ok(NativeRun {
+                    provider: ProviderId::MacosMail,
+                    capability: None,
+                    outcome: blocked_outcome(
+                        request.action,
+                        ProviderId::MacosMail,
+                        ActionStatus::RequiresConfiguration,
+                        detail,
+                    ),
+                });
+            }
+        }
+
         let plan = self.plan(request)?;
         let provider = plan.provider();
+        if let Some(message) = &message
+            && !message.provider.is_empty()
+            && message.provider != provider.as_str()
+        {
+            return Ok(NativeRun {
+                provider,
+                capability: None,
+                outcome: blocked_outcome(
+                    request.action,
+                    provider,
+                    ActionStatus::Unsupported,
+                    format!(
+                        "the action was prepared for provider `{}`, but this host executes \
+                         `{}`",
+                        message.provider,
+                        provider.as_str()
+                    ),
+                ),
+            });
+        }
         // Re-probe on every attempt: permissions, installed clients and
         // signed-in accounts can change between creation and execution.
         let report = self.discover(runner).await;
@@ -174,6 +286,11 @@ impl NativeActions {
             });
         }
 
+        // Execution does not enumerate accounts: a background helper cannot
+        // depend on the interactive account probe. The sender was verified
+        // when the user authorized the message; the static script asserts that
+        // Mail accepted the assignment before it sends, and a stale sender
+        // fails the run instead of silently using another account.
         let mut process = leveler_execution::ProcessRequest::new(
             plan.program(),
             plan.args().to_vec(),
@@ -184,7 +301,23 @@ impl NativeActions {
             .unwrap_or_else(|| plan.timeout());
         process.max_output_bytes = max_output_bytes;
         let started = std::time::Instant::now();
-        let output = runner.run(process, cancellation).await;
+        // Mail actions run through the installed helper: it owns the Apple
+        // Events consent that a launchd dispatcher cannot prompt for. Every
+        // other action stays on the ordinary host execution path.
+        #[cfg(target_os = "macos")]
+        let output = if message_mail || request.action == ActionId::MailSentCheck {
+            macos::run_mail_plan(&plan, process.timeout).await
+        } else {
+            runner
+                .run(process, cancellation)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let output = runner
+            .run(process, cancellation)
+            .await
+            .map_err(|error| error.to_string());
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let evidence = match output {
             Ok(output) => ExecutionEvidence {
@@ -202,12 +335,114 @@ impl NativeActions {
                 duration_ms,
             },
         };
-        let outcome = self.interpret(request.action, provider, &evidence);
+        let mut outcome = self.interpret(request.action, provider, &evidence);
+
+        // A submitted message can be looked up in Sent. That is evidence of a
+        // Sent record, not proof of delivery; a miss is recorded as a miss and
+        // never changes the Submitted status into a failure.
+        if outcome.status == ActionStatus::Submitted
+            && request.action == ActionId::MailSendSubmit
+            && let Some(message) = &message
+            && !message.subject.is_empty()
+        {
+            let check = NativeActionRequest {
+                action: ActionId::MailSentCheck,
+                input: serde_json::json!({
+                    "to": message.to,
+                    "subject": message.subject,
+                }),
+            };
+            let checked = Box::pin(self.run(
+                runner,
+                &check,
+                crate::PermissionMode::Unattended,
+                Some(std::time::Duration::from_secs(60)),
+                max_output_bytes,
+                tokio_util::sync::CancellationToken::new(),
+            ))
+            .await;
+            match checked {
+                Ok(run) => {
+                    outcome.evidence.push(format!(
+                        "sent_check={}",
+                        crate::SentState::as_str(run.outcome.sent_state)
+                    ));
+                    match run.outcome.sent_state {
+                        crate::SentState::ConfirmedInSentMailbox
+                        | crate::SentState::NotFoundInScan => {
+                            outcome.sent_state = run.outcome.sent_state;
+                        }
+                        _ => {}
+                    }
+                }
+                Err(error) => outcome
+                    .evidence
+                    .push(format!("sent_check_error={error}")),
+            }
+        }
+
         Ok(NativeRun {
             provider,
             capability: Some(capability),
             outcome,
         })
+    }
+}
+
+
+/// Evaluate one message against the observed mail accounts. The same answer
+/// is used by the runtime preflight and the CLI; an empty sender is a draft and
+/// never reported ready.
+pub fn mail_readiness(
+    message: Result<MailMessage, String>,
+    accounts: &MailAccountsReport,
+) -> MailReadiness {
+    let mut problems = Vec::new();
+    let sender = match &message {
+        Ok(message) => message.from.clone(),
+        Err(error) => {
+            problems.push(error.clone());
+            String::new()
+        }
+    };
+    if accounts.state != "available" {
+        problems.push(accounts.detail.clone());
+    }
+    if message.is_ok() {
+        if sender.is_empty() {
+            if accounts.accounts.len() == 1 {
+                problems.push(format!(
+                    "选择一个发件账号：{}",
+                    accounts.accounts.join(", ")
+                ));
+            } else if !accounts.accounts.is_empty() {
+                problems.push("选择一个发件账号；这台机器有多个可用发件账号".to_string());
+            }
+        } else if accounts.state == "available"
+            && !accounts
+                .accounts
+                .iter()
+                .any(|account| account.eq_ignore_ascii_case(&sender))
+        {
+            problems.push(format!(
+                "the sender `{sender}` is not available in {}; available accounts: {}",
+                accounts.provider_name,
+                if accounts.accounts.is_empty() {
+                    "none".to_string()
+                } else {
+                    accounts.accounts.join(", ")
+                }
+            ));
+        }
+    }
+    MailReadiness {
+        ready: problems.is_empty(),
+        provider: accounts.provider.to_string(),
+        provider_name: accounts.provider_name.to_string(),
+        state: accounts.state.clone(),
+        accounts: accounts.accounts.clone(),
+        problems,
+        detail: accounts.detail.clone(),
     }
 }
 

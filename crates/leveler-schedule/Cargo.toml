@@ -12,6 +12,7 @@ description = "Global schedule definitions, occurrences, run history and a light
 leveler-core = { workspace = true }
 leveler-client-protocol = { workspace = true }
 leveler-local-transport = { workspace = true }
+leveler-os-helper = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
@@ -27,6 +28,7 @@ croner = "3"
 iana-time-zone = "0.1"
 
 [dev-dependencies]
+async-trait = { workspace = true }
 leveler-app = { workspace = true }
 leveler-execution = { workspace = true }
 leveler-project = { workspace = true }

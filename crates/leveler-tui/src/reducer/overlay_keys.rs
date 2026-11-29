@@ -351,7 +351,11 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                 if key == crate::schedules::CONFIRM_CANCEL {
                     Vec::new()
                 } else {
-                    crate::schedules::confirmed(state, confirm.purpose.clone())
+                    crate::schedules::confirmed_selected(
+                        state,
+                        confirm.purpose.clone(),
+                        Some(&key),
+                    )
                 }
             }
         },

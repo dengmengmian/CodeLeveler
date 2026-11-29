@@ -899,3 +899,57 @@ async fn status_counts_definitions_and_the_next_slot_from_storage() {
     assert_eq!(status.running, 0);
     assert!(status.next_occurrence.is_some());
 }
+
+#[tokio::test]
+async fn an_email_draft_is_given_a_sender_and_authorized_in_one_request() {
+    let fixture = fixture().await;
+    let mut email = draft(
+        "mail",
+        &fixture.workspace,
+        ScheduleTriggerWire::Once {
+            at: (leveler_core::now() + chrono::Duration::hours(1))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        },
+    );
+    email.action = ScheduleActionWire::Email {
+        from: String::new(),
+        provider: "macos.mail".into(),
+        to: "my@dengmengmian.com".into(),
+        subject: "你好".into(),
+        body: "正文".into(),
+    };
+    let created = fixture
+        .manager
+        .handle(ScheduleRequest::Create { draft: email })
+        .await;
+    let ScheduleResponse::Changed {
+        schedule: Some(created),
+        ..
+    } = created
+    else {
+        panic!("expected the created schedule");
+    };
+    assert!(created.email.as_ref().is_some_and(|email| email.needs_account));
+
+    let authorized = fixture
+        .manager
+        .handle(ScheduleRequest::EmailAuthorize {
+            id: created.id.clone(),
+            from: "me@example.com".into(),
+            provider: "macos.mail".into(),
+        })
+        .await;
+    let ScheduleResponse::Changed {
+        schedule: Some(authorized),
+        ..
+    } = authorized
+    else {
+        panic!("expected the authorized schedule");
+    };
+    let email = authorized.email.expect("an email view");
+    assert_eq!(email.from, "me@example.com");
+    assert!(!email.needs_account);
+    assert!(authorized.grant.granted);
+    assert!(authorized.grant.external_side_effects);
+    assert!(!authorized.grant.requires_regrant);
+}

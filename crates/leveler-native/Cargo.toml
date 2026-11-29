@@ -15,6 +15,7 @@ schemars = { workspace = true }
 thiserror = { workspace = true }
 tempfile = "3"
 leveler-execution = { workspace = true }
+leveler-os-helper = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 

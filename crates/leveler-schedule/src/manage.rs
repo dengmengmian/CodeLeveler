@@ -18,17 +18,22 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use leveler_client_protocol::schedule::{
-    ScheduleActionWire, ScheduleCheck, ScheduleDraft, ScheduleFilter, ScheduleGrantView,
-    SchedulePatch, ScheduleRequest, ScheduleResponse, ScheduleRunView, ScheduleStatusView,
-    ScheduleTriggerWire, ScheduleUsageView, ScheduleView, ScheduleWakeView, ScheduleWakeupView,
+    ConvertibleNotification, ScheduleActionWire, ScheduleCheck, ScheduleDraft, ScheduleEmailView,
+    ScheduleFilter, ScheduleGrantView, ScheduleNotificationView, SchedulePatch, ScheduleRequest,
+    ScheduleResponse,
+    ScheduleRunView, ScheduleStatusView, ScheduleTriggerWire, ScheduleUsageView, ScheduleView,
+    ScheduleWakeView, ScheduleWakeupView,
 };
 use leveler_client_protocol::{ModelRef, PermissionProfile};
 
+use crate::notify::{sync_notification, NotificationGateway, NotificationPermission};
 use crate::{
-    DefinitionUpdate, LocalTime, MisfirePolicy, NewScheduleDefinition, Occurrence, OccurrenceId,
-    OverlapPolicy, RunState, ScheduleAction, ScheduleDefinition, ScheduleError, ScheduleId,
-    ScheduleRun, ScheduleStore, ScheduleTrigger, SessionPolicy, UnattendedRequest, WeekdaySet,
-    host_timezone, parse_cron, parse_timezone, wakeup,
+    DefinitionUpdate, EmailAction, LocalTime, MisfirePolicy, NewScheduleDefinition,
+    NotificationPlan,
+    Occurrence, OccurrenceId, OverlapPolicy, RunState, ScheduleAction, ScheduleDefinition,
+    ScheduleError, ScheduleId, ScheduleRun, ScheduleStore, ScheduleTrigger, SessionPolicy,
+    UnattendedRequest, WeekdaySet, host_timezone, parse_cron, parse_timezone,
+    simple_display_notification, wakeup,
 };
 
 /// Longest identifier accepted from a client. Generated ids are UUIDs; the
@@ -48,6 +53,14 @@ pub struct ScheduleManager {
     /// does not inherit a shell, so it must travel with the registration when
     /// one was named. `None` keeps the dispatcher's per-workspace default.
     config_dir: Option<PathBuf>,
+    /// System-notification adapter. `None` in tests that do not exercise
+    /// delivery; a reminder is then stored and reported as not accepted.
+    notifications: Option<Arc<dyn NotificationGateway>>,
+    /// Whether creating or resuming an enabled schedule also registers the
+    /// per-user OS wakeup. Production turns this on: a schedule that cannot
+    /// wake the machine is a promise the product cannot keep. Tests leave it
+    /// off so they never write a launchd job or a Task Scheduler record.
+    auto_wakeup: bool,
 }
 
 impl ScheduleManager {
@@ -61,7 +74,8 @@ impl ScheduleManager {
             Arc::new(store),
             home.root().to_path_buf(),
             config_dir,
-        ))
+        )
+        .with_notifications(crate::notify_host::platform_gateway()))
     }
 
     pub fn new(store: Arc<ScheduleStore>, home: PathBuf, config_dir: Option<PathBuf>) -> Self {
@@ -69,7 +83,21 @@ impl ScheduleManager {
             store,
             home,
             config_dir,
+            notifications: None,
+            auto_wakeup: false,
         }
+    }
+
+    /// Install the adapter Desktop, TUI and the CLI all share.
+    pub fn with_notifications(mut self, gateway: Arc<dyn NotificationGateway>) -> Self {
+        self.notifications = Some(gateway);
+        self
+    }
+
+    /// Register the OS wakeup when an enabled schedule is created or resumed.
+    pub fn with_auto_wakeup(mut self, enabled: bool) -> Self {
+        self.auto_wakeup = enabled;
+        self
     }
 
     pub fn store(&self) -> &Arc<ScheduleStore> {
@@ -115,6 +143,25 @@ impl ScheduleManager {
             ScheduleRequest::WakeupEnable => self.wakeup_enable().await,
             ScheduleRequest::WakeupDisable => self.wakeup_disable().await,
             ScheduleRequest::WakeupDoctor => self.wakeup_doctor().await,
+            ScheduleRequest::TestNotification { id } => self.test_notification(id).await,
+            ScheduleRequest::RequestNotificationPermission => self.request_notification_permission().await,
+            ScheduleRequest::NotificationPermission => self.notification_permission().await,
+            ScheduleRequest::ConvertToNotification {
+                id,
+                expected_revision,
+            } => self.convert_to_notification(&id, expected_revision.as_deref()).await,
+            // Preflight needs the host's live mail capability, which the
+            // schedule store does not own. The runtime intercepts this request
+            // before it reaches the manager; a direct caller gets a clear
+            // refusal instead of a fabricated answer.
+            ScheduleRequest::EmailAuthorize {
+                id,
+                from,
+                provider,
+            } => self.authorize_email(&id, &from, &provider).await,
+            ScheduleRequest::EmailPreflight { .. } => Err(ScheduleError::Invalid(
+                "email preflight is answered by the runtime, not the schedule store".into(),
+            )),
         }
     }
 
@@ -126,6 +173,7 @@ impl ScheduleManager {
         let latest = self.store.latest_run_per_definition().await?;
         let next = self.store.next_pending_occurrences().await?;
         let active = self.store.active_run_counts().await?;
+        let live = self.live_notification_permission(&definitions).await;
         let mut schedules = Vec::with_capacity(definitions.len());
         for definition in &definitions {
             let run = latest.iter().find(|run| run.definition_id == definition.id);
@@ -133,7 +181,15 @@ impl ScheduleManager {
                 .iter()
                 .find(|occurrence| occurrence.definition_id == definition.id);
             let running = active.get(&definition.id).copied().unwrap_or(0) > 0;
-            schedules.push(project(definition, run, running, occurrence)?);
+            let plan = self.store.notification_plan(&definition.id).await?;
+            schedules.push(project(
+                definition,
+                run,
+                running,
+                occurrence,
+                plan.as_ref(),
+                live.as_deref(),
+            )?);
         }
         if let Some(filter) = filter {
             schedules.retain(|schedule| matches_filter(filter, schedule));
@@ -171,6 +227,12 @@ impl ScheduleManager {
                     .into(),
             ));
         }
+        let action = action_from_wire(draft.action)?;
+        if matches!(action, ScheduleAction::Notify { .. }) && draft.grant_unattended {
+            return Err(ScheduleError::Invalid(
+                "a system reminder does not use an unattended grant".into(),
+            ));
+        }
         let model = match draft.model.as_deref() {
             Some(raw) => parse_model(raw)?,
             None => None,
@@ -181,7 +243,7 @@ impl ScheduleManager {
                 name: draft.name,
                 permission_contract: leveler_client_protocol::PermissionContract::V2,
                 workspace: PathBuf::from(draft.workspace),
-                action: action_from_wire(draft.action)?,
+                action,
                 trigger: trigger_from_wire(draft.trigger)?,
                 session_policy: draft
                     .session_policy
@@ -219,6 +281,7 @@ impl ScheduleManager {
                 }),
             })
             .await?;
+        self.publish(&definition).await?;
         Ok(ScheduleResponse::Changed {
             schedule: Some(self.view(&definition).await?),
             message: "schedule created".into(),
@@ -295,6 +358,7 @@ impl ScheduleManager {
             grant: None,
         };
         let definition = self.store.update_definition(&id, update, expected).await?;
+        self.publish(&definition).await?;
         Ok(ScheduleResponse::Changed {
             schedule: Some(self.view(&definition).await?),
             message: "schedule updated".into(),
@@ -312,6 +376,7 @@ impl ScheduleManager {
             self.store.set_enabled(&id, enabled).await?;
         }
         let definition = self.load(&id).await?;
+        self.publish(&definition).await?;
         Ok(ScheduleResponse::Changed {
             schedule: Some(self.view(&definition).await?),
             message: if enabled {
@@ -372,8 +437,18 @@ impl ScheduleManager {
 
     async fn remove(&self, id: &str) -> Result<ScheduleResponse, ScheduleError> {
         let id = parse_id(id)?;
-        self.load(&id).await?;
-        if !self.store.remove_definition(&id).await? {
+        let definition = self.load(&id).await?;
+        if let Some(plan) = self.store.notification_plan(&id).await?
+            && !plan.identifier.is_empty()
+            && let Some(gateway) = &self.notifications
+        {
+            gateway.cancel(&plan.identifier).await.map_err(|error| {
+                ScheduleError::Invalid(format!(
+                    "could not cancel the system notification before deleting the schedule: {error}"
+                ))
+            })?;
+        }
+        if !self.store.remove_definition(&definition.id).await? {
             return Err(ScheduleError::NotFound(id));
         }
         Ok(ScheduleResponse::Removed { id: id.to_string() })
@@ -402,6 +477,24 @@ impl ScheduleManager {
     ) -> Result<ScheduleResponse, ScheduleError> {
         let id = parse_id(id)?;
         let definition = self.load(&id).await?;
+        if !definition.action.kind().requires_unattended_grant() {
+            return Err(ScheduleError::Invalid(
+                "a system reminder does not use an unattended grant".into(),
+            ));
+        }
+        if let ScheduleAction::Email(email) = &definition.action {
+            if email.from.is_empty() {
+                return Err(ScheduleError::Invalid(
+                    "this email has no sender account; choose one before authorizing it".into(),
+                ));
+            }
+            if email.provider.is_empty() {
+                return Err(ScheduleError::Invalid(
+                    "this email has no provider identity; re-check the mail configuration                      before authorizing it"
+                        .into(),
+                ));
+            }
+        }
         let update = DefinitionUpdate {
             name: definition.name.clone(),
             permission_contract: definition.permission_contract,
@@ -430,6 +523,63 @@ impl ScheduleManager {
             } else {
                 "unattended grant issued for actions without external side effects".into()
             },
+        })
+    }
+
+    /// Pick the sender and issue the grant in one store update. The grant is
+    /// bound to the updated action fingerprint, so it covers exactly the
+    /// message the user approved and nothing later.
+    async fn authorize_email(
+        &self,
+        id: &str,
+        from: &str,
+        provider: &str,
+    ) -> Result<ScheduleResponse, ScheduleError> {
+        let id = parse_id(id)?;
+        let definition = self.load(&id).await?;
+        let ScheduleAction::Email(email) = &definition.action else {
+            return Err(ScheduleError::Invalid(
+                "only a timed email can authorize a sender this way".into(),
+            ));
+        };
+        if from.trim().is_empty() {
+            return Err(ScheduleError::Invalid("the sender account is empty".into()));
+        }
+        let mut email = email.clone();
+        email.from = from.trim().to_string();
+        if !provider.trim().is_empty() {
+            email.provider = provider.trim().to_string();
+        }
+        if email.provider.is_empty() {
+            return Err(ScheduleError::Invalid(
+                "this email has no provider identity; re-check the mail configuration".into(),
+            ));
+        }
+        email.validate()?;
+        let update = DefinitionUpdate {
+            name: definition.name.clone(),
+            permission_contract: definition.permission_contract,
+            workspace: definition.workspace.clone(),
+            action: ScheduleAction::Email(email),
+            trigger: definition.trigger.clone(),
+            session_policy: definition.session_policy,
+            overlap: definition.overlap,
+            mode: definition.mode,
+            model: definition.model.clone(),
+            timeout: definition.timeout,
+            misfire: definition.misfire,
+            misfire_grace: definition.misfire_grace,
+            grant: Some(UnattendedRequest {
+                allow_external_side_effects: true,
+            }),
+        };
+        let definition = self
+            .store
+            .update_definition(&id, update, Some(definition.updated_at))
+            .await?;
+        Ok(ScheduleResponse::Changed {
+            schedule: Some(self.view(&definition).await?),
+            message: "sender chosen and this exact email authorized".into(),
         })
     }
 
@@ -517,7 +667,195 @@ impl ScheduleManager {
             .next();
         let active = self.store.active_run_count(&definition.id).await?;
         let occurrence = self.store.next_pending_occurrence(&definition.id).await?;
-        project(definition, run.as_ref(), active > 0, occurrence.as_ref())
+        let plan = self.store.notification_plan(&definition.id).await?;
+        let live = self.live_notification_permission(std::slice::from_ref(definition)).await;
+        project(
+            definition,
+            run.as_ref(),
+            active > 0,
+            occurrence.as_ref(),
+            plan.as_ref(),
+            live.as_deref(),
+        )
+    }
+
+    async fn live_notification_permission(
+        &self,
+        definitions: &[ScheduleDefinition],
+    ) -> Option<String> {
+        if !definitions
+            .iter()
+            .any(|definition| matches!(definition.action, ScheduleAction::Notify { .. }))
+        {
+            return None;
+        }
+        let gateway = self.notifications.as_ref()?;
+        Some(gateway.permission().await.permission.as_str().to_string())
+    }
+
+    async fn publish(&self, definition: &ScheduleDefinition) -> Result<(), ScheduleError> {
+        sync_notification(
+            &self.store,
+            self.notifications
+                .as_deref()
+                .map(|gateway| gateway as &dyn NotificationGateway),
+            definition,
+        )
+        .await?;
+        self.ensure_wakeup(definition).await;
+        Ok(())
+    }
+
+    /// A schedule the user enabled must be reachable after every client
+    /// exits. Registration failure is logged, not turned into a create
+    /// failure: the definition exists, the status page shows the missing
+    /// registration, and the user can retry it explicitly.
+    async fn ensure_wakeup(&self, definition: &ScheduleDefinition) {
+        if !self.auto_wakeup || !definition.enabled {
+            return;
+        }
+        let spec = match self.wakeup_spec() {
+            Ok(spec) => spec,
+            Err(error) => {
+                tracing::warn!(%error, "could not build the OS wakeup registration");
+                return;
+            }
+        };
+        match wakeup::status(&self.home).await {
+            Ok(status) if status.loaded => return,
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not read the OS wakeup registration");
+            }
+        }
+        if let Err(error) = wakeup::enable(&spec).await {
+            tracing::warn!(%error, "could not register the OS wakeup for an enabled schedule");
+        }
+    }
+
+    async fn notification_result(
+        &self,
+        receipt: crate::NotificationReceipt,
+    ) -> ScheduleResponse {
+        ScheduleResponse::Notification {
+            permission: receipt.permission.as_str().to_string(),
+            accepted: receipt.accepted,
+            delivery: receipt.delivery.as_str().to_string(),
+            identifier: receipt.identifier,
+            detail: receipt.detail,
+        }
+    }
+
+    async fn test_notification(
+        &self,
+        id: Option<String>,
+    ) -> Result<ScheduleResponse, ScheduleError> {
+        let (title, body) = match id {
+            Some(id) => {
+                let definition = self.load(&parse_id(&id)?).await?;
+                match definition.action {
+                    ScheduleAction::Notify { title, body } => (title, body),
+                    _ => {
+                        return Err(ScheduleError::Invalid(
+                            "only a system reminder can send a test notification".into(),
+                        ));
+                    }
+                }
+            }
+            None => ("CodeLeveler".to_string(), "测试通知".to_string()),
+        };
+        let Some(gateway) = &self.notifications else {
+            return Ok(self
+                .notification_result(crate::NotificationReceipt::unavailable(
+                    "this process has no system notification adapter",
+                ))
+                .await);
+        };
+        let receipt = gateway
+            .submit(crate::NotificationRequest {
+                identifier: format!(
+                    "leveler-notify-test-{}",
+                    leveler_core::new_uuid_string()
+                ),
+                title,
+                body,
+                deliver_at: None,
+            })
+            .await;
+        Ok(self.notification_result(receipt).await)
+    }
+
+    async fn request_notification_permission(&self) -> Result<ScheduleResponse, ScheduleError> {
+        let Some(gateway) = &self.notifications else {
+            return Ok(self
+                .notification_result(crate::NotificationReceipt::unavailable(
+                    "this process has no system notification adapter",
+                ))
+                .await);
+        };
+        Ok(self.notification_result(gateway.request_permission().await).await)
+    }
+
+    async fn notification_permission(&self) -> Result<ScheduleResponse, ScheduleError> {
+        let Some(gateway) = &self.notifications else {
+            return Ok(self
+                .notification_result(crate::NotificationReceipt::unavailable(
+                    "this process has no system notification adapter",
+                ))
+                .await);
+        };
+        Ok(self.notification_result(gateway.permission().await).await)
+    }
+
+    async fn convert_to_notification(
+        &self,
+        id: &str,
+        expected_revision: Option<&str>,
+    ) -> Result<ScheduleResponse, ScheduleError> {
+        let id = parse_id(id)?;
+        let existing = self.load(&id).await?;
+        let ScheduleAction::Shell { command } = &existing.action else {
+            return Err(ScheduleError::Invalid(
+                "only a shell schedule can be converted to a system reminder".into(),
+            ));
+        };
+        let Some((title, body)) = simple_display_notification(command) else {
+            return Err(ScheduleError::Invalid(
+                "this command is not a single display notification, so it was left unchanged"
+                    .into(),
+            ));
+        };
+        let expected = match expected_revision {
+            Some(raw) => Some(parse_revision(raw)?),
+            None => None,
+        };
+        let definition = self
+            .store
+            .update_definition(
+                &id,
+                DefinitionUpdate {
+                    name: existing.name.clone(),
+                    permission_contract: existing.permission_contract,
+                    workspace: existing.workspace.clone(),
+                    action: ScheduleAction::Notify { title, body },
+                    trigger: existing.trigger.clone(),
+                    session_policy: existing.session_policy,
+                    overlap: existing.overlap,
+                    mode: existing.mode,
+                    model: existing.model.clone(),
+                    timeout: existing.timeout,
+                    misfire: existing.misfire,
+                    misfire_grace: existing.misfire_grace,
+                    grant: None,
+                },
+                expected,
+            )
+            .await?;
+        self.publish(&definition).await?;
+        Ok(ScheduleResponse::Changed {
+            schedule: Some(self.view(&definition).await?),
+            message: "converted to a system reminder".into(),
+        })
     }
 
     fn wakeup_spec(&self) -> Result<wakeup::WakeupSpec, ScheduleError> {
@@ -555,9 +893,19 @@ fn project(
     run: Option<&ScheduleRun>,
     running: bool,
     next: Option<&Occurrence>,
+    plan: Option<&NotificationPlan>,
+    live_permission: Option<&str>,
 ) -> Result<ScheduleView, ScheduleError> {
     let grant = grant_view(definition);
-    let attention_reason = match run.map(|run| run.state) {
+    let notification = notification_view(definition, plan, live_permission);
+    let attention_reason = if matches!(definition.action, ScheduleAction::Notify { .. }) {
+        notify_attention(run, notification.as_ref())
+    } else if let ScheduleAction::Email(email) = &definition.action
+        && email.from.is_empty()
+    {
+        Some("选择发件账号后才能授权这封定时邮件".to_string())
+    } else {
+        match run.map(|run| run.state) {
         Some(RunState::WaitingApproval) => {
             Some("the last run stopped because an unattended approval is missing".to_string())
         }
@@ -577,6 +925,7 @@ fn project(
             Some("the stored unattended grant no longer matches this schedule".to_string())
         }
         _ => None,
+    }
     };
     Ok(ScheduleView {
         id: definition.id.to_string(),
@@ -609,7 +958,113 @@ fn project(
         grant,
         created_at: render_time(definition.created_at),
         revision: render_time(definition.updated_at),
+        notification,
+        convertible_notification: convertible_notification(&definition.action),
+        email: email_view(definition, run),
     })
+}
+
+fn email_view(
+    definition: &ScheduleDefinition,
+    run: Option<&ScheduleRun>,
+) -> Option<ScheduleEmailView> {
+    let ScheduleAction::Email(email) = &definition.action else {
+        return None;
+    };
+    Some(ScheduleEmailView {
+        from: email.from.clone(),
+        provider: email.provider.clone(),
+        to: email.to.clone(),
+        subject: email.subject.clone(),
+        body: email.body.clone(),
+        needs_account: email.from.is_empty(),
+        sent_state: run.and_then(|run| run.native_sent_state.clone()),
+        delivery_state: run.and_then(|run| run.native_delivery_state.clone()),
+    })
+}
+
+fn notify_attention(
+    run: Option<&ScheduleRun>,
+    notification: Option<&ScheduleNotificationView>,
+) -> Option<String> {
+    match run.map(|run| run.state) {
+        Some(RunState::Blocked) => Some(
+            run.and_then(|run| run.error.clone())
+                .unwrap_or_else(|| "the last reminder was blocked".into()),
+        ),
+        Some(RunState::Unknown) => {
+            Some("the last reminder's result could not be confirmed".to_string())
+        }
+        Some(RunState::Failed) => Some(
+            run.and_then(|run| run.error.clone())
+                .unwrap_or_else(|| "the last reminder failed".into()),
+        ),
+        _ => None,
+    }
+    .or_else(|| {
+        let notification = notification?;
+        if notification.permission == NotificationPermission::Denied.as_str() {
+            return Some("system notifications are turned off".into());
+        }
+        if notification.permission == NotificationPermission::NotDetermined.as_str() {
+            return Some("system notifications have not been allowed yet".into());
+        }
+        if !notification.accepted {
+            return Some(
+                notification
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "the system has not accepted this reminder".into()),
+            );
+        }
+        None
+    })
+}
+
+fn notification_view(
+    definition: &ScheduleDefinition,
+    plan: Option<&NotificationPlan>,
+    live_permission: Option<&str>,
+) -> Option<ScheduleNotificationView> {
+    if !matches!(definition.action, ScheduleAction::Notify { .. }) {
+        return None;
+    }
+    let permission = live_permission
+        .map(str::to_string)
+        .or_else(|| plan.map(|plan| plan.permission.clone()))
+        .unwrap_or_else(|| NotificationPermission::Unknown.as_str().to_string());
+    let (delivery, accepted, scheduled_for, identifier, detail) = match plan {
+        Some(plan) => (
+            plan.delivery.clone(),
+            plan.accepted,
+            Some(plan.scheduled_for.clone()),
+            Some(plan.identifier.clone()),
+            Some(plan.detail.clone()),
+        ),
+        None => (
+            "unavailable".to_string(),
+            false,
+            None,
+            None,
+            Some("the reminder has not been registered with the system".into()),
+        ),
+    };
+    Some(ScheduleNotificationView {
+        channel: "system".into(),
+        permission,
+        delivery,
+        accepted,
+        scheduled_for,
+        identifier,
+        detail,
+    })
+}
+
+fn convertible_notification(action: &ScheduleAction) -> Option<ConvertibleNotification> {
+    let ScheduleAction::Shell { command } = action else {
+        return None;
+    };
+    simple_display_notification(command).map(|(title, body)| ConvertibleNotification { title, body })
 }
 
 fn matches_filter(filter: ScheduleFilter, schedule: &ScheduleView) -> bool {
@@ -631,10 +1086,21 @@ fn describe(action: &ScheduleAction) -> String {
         ScheduleAction::Shell { command } => command.clone(),
         ScheduleAction::Native { action, .. } => format!("native action `{action}`"),
         ScheduleAction::Agent { goal } => goal.clone(),
+        ScheduleAction::Notify { title, .. } => title.clone(),
+        ScheduleAction::Email(email) => email.description(),
     }
 }
 
 fn grant_view(definition: &ScheduleDefinition) -> ScheduleGrantView {
+    if !definition.action.kind().requires_unattended_grant() {
+        return ScheduleGrantView {
+            granted: false,
+            external_side_effects: false,
+            granted_at: None,
+            requires_regrant: false,
+            required: false,
+        };
+    }
     let Some(grant) = definition.unattended.as_ref() else {
         return ScheduleGrantView {
             granted: false,
@@ -644,6 +1110,7 @@ fn grant_view(definition: &ScheduleDefinition) -> ScheduleGrantView {
             // "no grant": every permission profile needs one for unattended
             // execution, and the surface must ask the user to issue it.
             requires_regrant: true,
+            required: true,
         };
     };
     // The static identity check ignores the observed side-effect
@@ -655,6 +1122,7 @@ fn grant_view(definition: &ScheduleDefinition) -> ScheduleGrantView {
         external_side_effects: grant.external_side_effects,
         granted_at: Some(render_time(grant.granted_at)),
         requires_regrant: !valid,
+        required: true,
     }
 }
 
@@ -671,6 +1139,8 @@ fn run_view(run: &ScheduleRun) -> ScheduleRunView {
         error: run.error.clone(),
         provider: run.provider.clone(),
         native_outcome: run.native_outcome.clone(),
+        native_sent_state: run.native_sent_state.clone(),
+        native_delivery_state: run.native_delivery_state.clone(),
         task_outcome: run.task_outcome.clone(),
         capability_state: run.capability_state.clone(),
         permission_state: run.permission_state.clone(),
@@ -973,6 +1443,20 @@ fn action_from_wire(action: ScheduleActionWire) -> Result<ScheduleAction, Schedu
             Ok(ScheduleAction::Native { action, input })
         }
         ScheduleActionWire::Agent { goal } => Ok(ScheduleAction::Agent { goal }),
+        ScheduleActionWire::Notify { title, body } => Ok(ScheduleAction::Notify { title, body }),
+        ScheduleActionWire::Email {
+            from,
+            provider,
+            to,
+            subject,
+            body,
+        } => Ok(ScheduleAction::Email(EmailAction {
+            from,
+            provider,
+            to,
+            subject,
+            body,
+        })),
     }
 }
 
@@ -990,6 +1474,17 @@ fn action_wire(action: &ScheduleAction) -> Result<ScheduleActionWire, ScheduleEr
             })?,
         }),
         ScheduleAction::Agent { goal } => Ok(ScheduleActionWire::Agent { goal: goal.clone() }),
+        ScheduleAction::Notify { title, body } => Ok(ScheduleActionWire::Notify {
+            title: title.clone(),
+            body: body.clone(),
+        }),
+        ScheduleAction::Email(email) => Ok(ScheduleActionWire::Email {
+            from: email.from.clone(),
+            provider: email.provider.clone(),
+            to: email.to.clone(),
+            subject: email.subject.clone(),
+            body: email.body.clone(),
+        }),
     }
 }
 

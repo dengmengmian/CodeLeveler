@@ -1762,9 +1762,13 @@ mod tests {
                 external_side_effects: false,
                 granted_at: None,
                 requires_regrant: false,
+                required: true,
             },
             created_at: "2026-11-01T00:00:00Z".into(),
             revision: "rev-1".into(),
+            notification: None,
+            convertible_notification: None,
+            email: None,
         }
     }
 }

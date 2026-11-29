@@ -409,6 +409,8 @@ fn schedule_terminal_runs_are_not_reported_as_running() {
         error: None,
         provider: None,
         native_outcome: None,
+        native_sent_state: None,
+        native_delivery_state: None,
         task_outcome: None,
         capability_state: None,
         permission_state: None,
@@ -776,8 +778,12 @@ fn schedule(id: &str, running: bool) -> ScheduleView {
             external_side_effects: false,
             granted_at: None,
             requires_regrant: false,
+            required: true,
         },
         created_at: "2026-11-01T00:00:00Z".into(),
         revision: "rev-1".into(),
+        notification: None,
+        convertible_notification: None,
+        email: None,
     }
 }

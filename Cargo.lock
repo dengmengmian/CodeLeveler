@@ -2431,6 +2431,7 @@ name = "leveler-native"
 version = "1.0.29"
 dependencies = [
  "leveler-execution",
+ "leveler-os-helper",
  "schemars",
  "serde",
  "serde_json",
@@ -2439,6 +2440,15 @@ dependencies = [
  "tokio",
  "tokio-util",
  "winreg",
+]
+
+[[package]]
+name = "leveler-os-helper"
+version = "1.0.29"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -2524,6 +2534,7 @@ dependencies = [
  "leveler-core",
  "leveler-execution",
  "leveler-local-transport",
+ "leveler-os-helper",
  "leveler-project",
  "leveler-storage",
  "leveler-test-support",

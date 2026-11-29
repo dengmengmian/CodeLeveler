@@ -4,7 +4,7 @@ use leveler_client_protocol::schedule::{
     ScheduleActionWire, ScheduleDraft, SchedulePatch, ScheduleRequest, ScheduleTriggerWire,
 };
 use leveler_client_protocol::{
-    ClientCommand, CommandEnvelope, InteractiveRuntimeClient, SessionId,
+    ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient, SessionId,
 };
 use leveler_local_transport::{
     CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService, LocalSocketRuntimeClient,
@@ -522,6 +522,31 @@ fn valid_desktop_schedule_action(action: &ScheduleActionWire) -> bool {
                 && action.len() <= MAX_DESKTOP_SCHEDULE_FIELD
                 && input.len() <= MAX_DESKTOP_SCHEDULE_TEXT
         }
+        ScheduleActionWire::Notify { title, body } => {
+            !title.trim().is_empty()
+                && title.len() <= 120
+                && body.len() <= 2_000
+                && !title.contains('\0')
+                && !body.contains('\0')
+        }
+        ScheduleActionWire::Email {
+            from,
+            provider,
+            to,
+            subject,
+            body,
+        } => {
+            !to.trim().is_empty()
+                && to.len() <= 320
+                && from.len() <= 320
+                && provider.len() <= 64
+                && subject.chars().count() <= 512
+                && body.len() <= 256 * 1024
+                && !to.contains('\0')
+                && !from.contains('\0')
+                && !subject.contains('\0')
+                && !body.contains('\0')
+        }
     }
 }
 
@@ -630,6 +655,49 @@ fn valid_desktop_schedule_request(request: &ScheduleRequest) -> bool {
                 .as_ref()
                 .is_none_or(|id| valid_desktop_schedule_id(id))
                 && limit.is_none_or(|limit| (1..=MAX_DESKTOP_SCHEDULE_RUNS).contains(&limit))
+        }
+        ScheduleRequest::TestNotification { id } => {
+            id.as_ref().is_none_or(|id| valid_desktop_schedule_id(id))
+        }
+        ScheduleRequest::RequestNotificationPermission
+        | ScheduleRequest::NotificationPermission => true,
+        ScheduleRequest::EmailAuthorize {
+            id,
+            from,
+            provider,
+        } => {
+            valid_desktop_schedule_id(id)
+                && !from.trim().is_empty()
+                && from.len() <= 320
+                && provider.len() <= 64
+                && !from.contains('\0')
+                && !provider.contains('\0')
+        }
+        ScheduleRequest::EmailPreflight {
+            from,
+            to,
+            subject,
+            body,
+            ..
+        } => {
+            !to.trim().is_empty()
+                && to.len() <= 320
+                && from.len() <= 320
+                && subject.chars().count() <= 512
+                && body.len() <= 256 * 1024
+                && !to.contains('\0')
+                && !from.contains('\0')
+                && !subject.contains('\0')
+                && !body.contains('\0')
+        }
+        ScheduleRequest::ConvertToNotification {
+            id,
+            expected_revision,
+        } => {
+            valid_desktop_schedule_id(id)
+                && expected_revision.as_ref().is_none_or(|revision| {
+                    !revision.trim().is_empty() && revision.len() <= MAX_DESKTOP_SCHEDULE_FIELD
+                })
         }
     }
 }
@@ -1063,6 +1131,70 @@ impl Bridge {
                 )
                 .await,
             )?),
+            "delete_session" => {
+                let source = required_string(&params, "source_id")?;
+                let session = SessionId::new(required_string(&params, "session_id")?);
+                let (database, workspace) =
+                    leveler_app::global_task_index::resolve_global_task_source(
+                        &self.home, source, &session,
+                    )
+                    .await
+                    .map_err(|_| anyhow::anyhow!("无法读取会话来源。请刷新会话列表后重试。"))?;
+                let connected = self
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.database_path() == database);
+                let client = if connected {
+                    self.client()?
+                } else {
+                    let layout = self.layout_for(workspace.as_deref()).map_err(|_| {
+                        anyhow::anyhow!("会话的工作区文件夹不可用。请恢复该文件夹后删除会话。")
+                    })?;
+                    anyhow::ensure!(
+                        layout.database_path() == database,
+                        "无法确认会话的工作区归属。"
+                    );
+                    Arc::new(
+                        leveler_runtime_host::ensure_default_runtime(
+                            &layout,
+                            &self.launch()?,
+                            Arc::new(DesktopHandoff(self.output.clone())),
+                        )
+                        .await?,
+                    )
+                };
+                // Deleting a session also deletes its delivery receipts.
+                // Use the existing delete command and confirm against its source.
+                let acknowledged = match client
+                    .send(ClientCommand::DeleteSession {
+                        session_id: session.clone(),
+                    })
+                    .await
+                {
+                    Ok(()) => true,
+                    Err(ClientError::OutcomeUnknown(_)) => false,
+                    Err(error) => return Err(error.into()),
+                };
+                match leveler_app::global_task_index::resolve_global_task_source(
+                    &self.home, source, &session,
+                )
+                .await
+                {
+                    Err(ClientError::SessionNotFound(_)) => {
+                        if connected && self.selected.as_ref() == Some(&session) {
+                            self.clear_subscription();
+                        }
+                        Ok(Value::Null)
+                    }
+                    Ok(_) if acknowledged => {
+                        anyhow::bail!("会话仍然存在。请确认当前任务和后台任务已停止后重试。")
+                    }
+                    _ => Err(ClientError::OutcomeUnknown(
+                        "无法确认删除结果。请刷新会话列表后查看。".into(),
+                    )
+                    .into()),
+                }
+            }
             "connect" => {
                 let layout = self.layout_for(workspace_param(&params)?)?;
                 let client = leveler_runtime_host::ensure_default_runtime(

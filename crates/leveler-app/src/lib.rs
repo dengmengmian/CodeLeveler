@@ -45,6 +45,7 @@ pub mod provider_config;
 mod review_live;
 pub mod runtime_boot;
 mod runtime_identity;
+mod schedule_email;
 mod schedule_tools;
 pub mod search_config;
 pub mod secret_input;
@@ -1528,12 +1529,18 @@ impl Application {
         if let Some(manager) = slot.as_ref() {
             return Ok(manager.clone());
         }
+        // Auto-register the OS wakeup only for the user's real home. Tests and
+        // alternate homes (`--home /tmp/...`) must never write a launchd job or
+        // a Task Scheduler record.
+        let default_home = leveler_core::leveler_home_dir(self.environment.as_ref())
+            .is_some_and(|home| home == self.layout.home().root());
         let manager = Arc::new(
             leveler_schedule::ScheduleManager::open(
                 self.layout.home(),
                 Some(self.layout.config_dir.clone()),
             )
-            .await?,
+            .await?
+            .with_auto_wakeup(default_home),
         );
         *slot = Some(manager.clone());
         Ok(manager)

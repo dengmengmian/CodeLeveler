@@ -228,3 +228,34 @@ pub struct DiscoveryReport {
     pub capabilities: Vec<CapabilityReport>,
     pub notes: Vec<String>,
 }
+
+/// The sender accounts a mail provider exposes right now.
+///
+/// This is a client-facing preflight fact, not part of the model-facing
+/// discovery report: the addresses are the user's identity and have no reason
+/// to travel to a model provider. An empty `accounts` list with an
+/// authoritative `state` is a fact; `RequiresApplication` means the mail app
+/// was not running and nothing was launched to find out.
+#[derive(Debug, Clone, Serialize)]
+pub struct MailAccountsReport {
+    pub provider: &'static str,
+    pub provider_name: &'static str,
+    /// `available`, `requires_configuration`, `requires_permission`,
+    /// `requires_application`, `unsupported`.
+    pub state: String,
+    pub accounts: Vec<String>,
+    pub detail: String,
+}
+
+
+/// One client-facing answer: can this exact message be sent now?
+#[derive(Debug, Clone, Serialize)]
+pub struct MailReadiness {
+    pub ready: bool,
+    pub provider: String,
+    pub provider_name: String,
+    pub state: String,
+    pub accounts: Vec<String>,
+    pub problems: Vec<String>,
+    pub detail: String,
+}

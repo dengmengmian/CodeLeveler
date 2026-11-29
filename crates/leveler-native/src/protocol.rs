@@ -23,6 +23,7 @@ pub(crate) const MAX_BODY_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) enum Payload {
     Message {
+        from: String,
         to: String,
         subject: String,
         body: String,
@@ -33,9 +34,29 @@ pub(crate) enum Payload {
     },
 }
 
+/// One validated mail message. The fields are exactly what the action freezes
+/// at creation time; nothing is re-read from a model at execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailMessage {
+    /// Sender account address. Empty means "not chosen yet"; an execution
+    /// refuses it, and the approval surface requires the user to pick one.
+    pub from: String,
+    /// Provider the message was prepared for, for example `macos.mail`.
+    /// Empty means the platform chooses; an execution records the provider it
+    /// actually used.
+    pub provider: String,
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageInput {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    provider: String,
     to: String,
     #[serde(default)]
     subject: String,
@@ -51,6 +72,32 @@ struct CheckInput {
     subject: String,
 }
 
+/// Validate the structured input for `mail.send.submit` and its relatives.
+/// Shared by the schedule preflight so a task cannot be created with a sender
+/// or recipient the native action would reject later.
+pub fn parse_mail_message(input: &serde_json::Value) -> Result<MailMessage, String> {
+    let input: MessageInput = serde_json::from_value(input.clone())
+        .map_err(|error| format!("invalid mail input: {error}"))?;
+    if input.from.is_empty() {
+        // An empty sender is a draft, not a sendable message. Validation of
+        // the draft is what lets the user choose an account before granting.
+        validate_provider(&input.provider)?;
+    } else {
+        validate_address(&input.from).map_err(|error| format!("sender: {error}"))?;
+        validate_provider(&input.provider)?;
+    }
+    validate_address(&input.to).map_err(|error| format!("recipient: {error}"))?;
+    validate_subject(&input.subject)?;
+    validate_body(&input.body)?;
+    Ok(MailMessage {
+        from: input.from,
+        provider: input.provider,
+        to: input.to,
+        subject: input.subject,
+        body: input.body,
+    })
+}
+
 pub(crate) fn parse_input(
     action: ActionId,
     input: &serde_json::Value,
@@ -59,7 +106,7 @@ pub(crate) fn parse_input(
     match action {
         ActionId::MailSentCheck => {
             let input: CheckInput = serde_json::from_value(input.clone()).map_err(decode)?;
-            validate_recipient(&input.to).map_err(NativeError::InvalidInput)?;
+            validate_address(&input.to).map_err(NativeError::InvalidInput)?;
             validate_subject(&input.subject).map_err(NativeError::InvalidInput)?;
             Ok(Payload::Check {
                 to: input.to,
@@ -67,80 +114,100 @@ pub(crate) fn parse_input(
             })
         }
         ActionId::MailDraftCreate | ActionId::MailSendOpenUi | ActionId::MailSendSubmit => {
-            let input: MessageInput = serde_json::from_value(input.clone()).map_err(decode)?;
-            validate_recipient(&input.to).map_err(NativeError::InvalidInput)?;
-            validate_subject(&input.subject).map_err(NativeError::InvalidInput)?;
-            validate_body(&input.body).map_err(NativeError::InvalidInput)?;
+            let message = parse_mail_message(input).map_err(NativeError::InvalidInput)?;
             Ok(Payload::Message {
-                to: input.to,
-                subject: input.subject,
-                body: input.body,
+                from: message.from,
+                to: message.to,
+                subject: message.subject,
+                body: message.body,
             })
         }
     }
 }
 
-pub(crate) fn validate_recipient(to: &str) -> Result<(), String> {
-    if to.is_empty() {
-        return Err("recipient is empty".into());
+fn validate_provider(provider: &str) -> Result<(), String> {
+    if provider.is_empty() {
+        return Ok(());
     }
-    if to.len() > 320 {
-        return Err("recipient is longer than 320 bytes".into());
+    if provider.len() > 64 {
+        return Err("provider id is longer than 64 bytes".into());
     }
-    if to.chars().any(|character| character.is_control()) {
-        return Err("recipient contains a control character".into());
+    if !provider
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Err("provider id contains an unsupported character".into());
     }
-    if to.chars().any(char::is_whitespace) {
+    Ok(())
+}
+
+pub(crate) fn validate_address(raw: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err("address is empty".into());
+    }
+    if raw.len() > 320 {
+        return Err("address is longer than 320 bytes".into());
+    }
+    if raw.chars().any(|character| character.is_control()) {
+        return Err("address contains a control character".into());
+    }
+    if raw.chars().any(char::is_whitespace) {
         return Err(
-            "recipient contains whitespace; use exactly one plain address, not a display name"
+            "address contains whitespace; use exactly one plain address, not a display name"
                 .into(),
         );
     }
-    if to.matches('@').count() != 1 {
-        return Err("recipient must contain exactly one @".into());
+    if raw.matches('@').count() != 1 {
+        return Err("address must contain exactly one @".into());
     }
-    let (local, domain) = to.split_once('@').expect("one @ was checked");
+    let (local, domain) = raw.split_once('@').expect("one @ was checked");
     if local.is_empty() || local.len() > 64 {
-        return Err("recipient local part must be 1-64 bytes".into());
+        return Err("address local part must be 1-64 bytes".into());
     }
     if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
-        return Err("recipient local part has an invalid dot".into());
+        return Err("address local part has an invalid dot".into());
     }
     const LOCAL: &str = ".!#$%&'*+/=?^_`{|}~-";
     if !local
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || LOCAL.contains(character))
     {
-        return Err("recipient local part contains an unsupported character".into());
+        return Err("address local part contains an unsupported character".into());
     }
     if domain.is_empty() || domain.len() > 253 {
-        return Err("recipient domain is empty or too long".into());
+        return Err("address domain is empty or too long".into());
     }
     if !domain.contains('.') {
-        return Err("recipient domain must contain a dot".into());
+        return Err("address domain must contain a dot".into());
     }
     if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
-        return Err("recipient domain has an invalid dot".into());
+        return Err("address domain has an invalid dot".into());
     }
     for label in domain.split('.') {
         if label.is_empty() || label.len() > 63 {
-            return Err("recipient domain label must be 1-63 bytes".into());
+            return Err("address domain label must be 1-63 bytes".into());
         }
         if label.starts_with('-') || label.ends_with('-') {
-            return Err("recipient domain label starts or ends with a hyphen".into());
+            return Err("address domain label starts or ends with a hyphen".into());
         }
         if !label
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '-')
         {
-            return Err("recipient domain contains an unsupported character".into());
+            return Err("address domain contains an unsupported character".into());
         }
     }
     let tld = domain.rsplit('.').next().unwrap_or_default();
     if tld.len() < 2 || !tld.chars().any(|character| character.is_ascii_alphabetic()) {
-        return Err("recipient domain has no alphabetic top-level label".into());
+        return Err("address domain has no alphabetic top-level label".into());
     }
     Ok(())
+}
+
+/// The historical name used by the recipient tests.
+#[cfg(test)]
+pub(crate) fn validate_recipient(to: &str) -> Result<(), String> {
+    validate_address(to)
 }
 
 pub(crate) fn validate_subject(subject: &str) -> Result<(), String> {
@@ -536,6 +603,37 @@ mod tests {
             panic!("message payload");
         };
         assert_eq!(kept, body);
+    }
+
+    #[test]
+    fn a_sender_is_optional_for_a_draft_but_validated_when_present() {
+        let draft = parse_mail_message(&json!({
+            "to": "a@example.com",
+            "subject": "s",
+            "body": "b"
+        }))
+        .expect("a draft without a sender");
+        assert!(draft.from.is_empty());
+        assert_eq!(draft.provider, "");
+        assert!(parse_mail_message(&json!({
+            "from": "Alice <alice@example.com>",
+            "to": "a@example.com"
+        }))
+        .is_err());
+        assert!(parse_mail_message(&json!({
+            "from": "me@example.com",
+            "provider": "mac os",
+            "to": "a@example.com"
+        }))
+        .is_err());
+        let ready = parse_mail_message(&json!({
+            "from": "me@example.com",
+            "provider": "macos.mail",
+            "to": "a@example.com"
+        }))
+        .expect("a sendable message");
+        assert_eq!(ready.from, "me@example.com");
+        assert_eq!(ready.provider, "macos.mail");
     }
 
     #[test]

@@ -5,8 +5,7 @@
 //! user content happens inside a static script reading a private file.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use leveler_execution::{CommandRunner, ProcessRequest};
 use tokio_util::sync::CancellationToken;
@@ -20,17 +19,25 @@ const MAIL_APP: &str = "/System/Applications/Mail.app";
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const PGREP: &str = "/usr/bin/pgrep";
 
-/// A static account probe. It reads only a count, never an address or a
-/// credential, and runs only when Mail is already running.
+/// A static account probe. It reads the enabled accounts' email addresses;
+/// addresses are identity, never a credential. It runs only while Mail is
+/// already running and automation permission is already granted.
 const ACCOUNT_PROBE: &str = r#"
 tell application "Mail"
-	set enabledCount to 0
+	set oldDelims to AppleScript's text item delimiters
+	set AppleScript's text item delimiters to ","
+	set outList to {}
 	repeat with acct in every account
 		try
-			if enabled of acct is true then set enabledCount to enabledCount + 1
+			if enabled of acct is true then
+				set end of outList to (email addresses of acct) as text
+			end if
 		end try
 	end repeat
-	return enabledCount
+	set AppleScript's text item delimiters to linefeed
+	set outputText to outList as text
+	set AppleScript's text item delimiters to oldDelims
+	return outputText
 end tell
 "#;
 
@@ -39,11 +46,16 @@ on run argv
 	if (count of argv) is not 1 then error "payload directory missing" number 2
 	set folderPath to item 1 of argv
 	set toAddress to my readField(folderPath, "to.txt")
+	set fromAddress to my readField(folderPath, "from.txt")
 	set subjectText to my readField(folderPath, "subject.txt")
 	set bodyText to my readField(folderPath, "body.txt")
 	tell application "Mail"
 		set draftMessage to make new outgoing message with properties {subject:subjectText, content:bodyText, visible:false}
 		tell draftMessage
+			if fromAddress is not "" then
+				set sender to fromAddress
+				if (sender as string) is not fromAddress then error "SENDER_NOT_AVAILABLE" number 5001
+			end if
 			make new to recipient at end of to recipients with properties {address:toAddress}
 			save
 		end tell
@@ -66,11 +78,16 @@ on run argv
 	if (count of argv) is not 1 then error "payload directory missing" number 2
 	set folderPath to item 1 of argv
 	set toAddress to my readField(folderPath, "to.txt")
+	set fromAddress to my readField(folderPath, "from.txt")
 	set subjectText to my readField(folderPath, "subject.txt")
 	set bodyText to my readField(folderPath, "body.txt")
 	tell application "Mail"
 		set composeMessage to make new outgoing message with properties {subject:subjectText, content:bodyText, visible:true}
 		tell composeMessage
+			if fromAddress is not "" then
+				set sender to fromAddress
+				if (sender as string) is not fromAddress then error "SENDER_NOT_AVAILABLE" number 5001
+			end if
 			make new to recipient at end of to recipients with properties {address:toAddress}
 		end tell
 		activate
@@ -93,11 +110,16 @@ on run argv
 	if (count of argv) is not 1 then error "payload directory missing" number 2
 	set folderPath to item 1 of argv
 	set toAddress to my readField(folderPath, "to.txt")
+	set fromAddress to my readField(folderPath, "from.txt")
 	set subjectText to my readField(folderPath, "subject.txt")
 	set bodyText to my readField(folderPath, "body.txt")
 	tell application "Mail"
 		set sendMessage to make new outgoing message with properties {subject:subjectText, content:bodyText, visible:false}
 		tell sendMessage
+			if fromAddress is not "" then
+				set sender to fromAddress
+				if (sender as string) is not fromAddress then error "SENDER_NOT_AVAILABLE" number 5001
+			end if
 			make new to recipient at end of to recipients with properties {address:toAddress}
 			send
 		end tell
@@ -162,10 +184,12 @@ on readField(folderPath, fileName)
 end readField
 "#;
 
-pub(super) async fn discover(runner: &CommandRunner, probes: &PermissionProbes) -> DiscoveryReport {
+pub(super) async fn discover(runner: &CommandRunner) -> DiscoveryReport {
     let installed = Path::new(MAIL_APP).exists();
-    let (permission, permission_detail) =
-        bounded_permission_probe(probes, automation_permission, PERMISSION_PROBE_TIMEOUT).await;
+    let (permission, permission_detail) = match helper_automation_permission(false).await {
+        Ok(pair) => pair,
+        Err(error) => (PermissionState::Unknown, error),
+    };
     let (running, running_error) = if installed {
         match run_probe(runner, PGREP, &["-x", "Mail"], Duration::from_secs(5)).await {
             Ok(output) => match output.exit_code {
@@ -197,15 +221,8 @@ pub(super) async fn discover(runner: &CommandRunner, probes: &PermissionProbes) 
         .await
         {
             Ok(output) if output.exit_code == Some(0) => {
-                match output.stdout.trim().parse::<u32>() {
-                    Ok(count) => accounts = Some(count),
-                    Err(_) => {
-                        probe_error = Some(
-                            "the account probe returned no count; account configuration is unknown"
-                                .into(),
-                        )
-                    }
-                }
+                let addresses = parse_accounts(&output.stdout);
+                accounts = Some(addresses.len() as u32);
             }
             Ok(output) => {
                 probe_error = Some(format!(
@@ -259,8 +276,243 @@ pub(super) async fn discover(runner: &CommandRunner, probes: &PermissionProbes) 
     }
 }
 
-fn system_tools() -> Vec<SystemToolReport> {
-    [
+/// Start Mail when an approved mail action needs it.
+///
+/// Discovery never launches an application, but a send action cannot execute
+/// without its target. This runs only after the caller admitted the action;
+/// it never asks for automation consent and never sends anything by itself.
+pub(super) async fn ensure_mail_running(
+    runner: &CommandRunner,
+    cancellation: CancellationToken,
+) -> Result<(), String> {
+    if mail_is_running(runner).await == Some(true) {
+        return Ok(());
+    }
+    let mut request = ProcessRequest::new(
+        "/usr/bin/open",
+        vec!["-g".to_string(), "-a".to_string(), MAIL_APP.to_string()],
+        std::env::temp_dir(),
+    );
+    request.timeout = Duration::from_secs(20);
+    request.max_output_bytes = 16 * 1024;
+    runner
+        .run(request, cancellation.clone())
+        .await
+        .map_err(|error| format!("could not start Apple Mail: {error}"))?;
+    for _ in 0..60 {
+        if cancellation.is_cancelled() {
+            return Err("the mail action was cancelled before Mail started".into());
+        }
+        if mail_is_running(runner).await == Some(true) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Err("Apple Mail did not start within 15 seconds".into())
+}
+
+async fn mail_is_running(runner: &CommandRunner) -> Option<bool> {
+    match run_probe(runner, PGREP, &["-x", "Mail"], Duration::from_secs(5)).await {
+        Ok(output) => match output.exit_code {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
+
+/// Ask the installed helper for its Apple Events permission to Mail.
+///
+/// The helper is the process that runs a scheduled send, so its consent state
+/// is the one that decides whether a background send can start. `ask` triggers
+/// the system prompt; only a user surface may pass true.
+pub(super) async fn helper_automation_permission(
+    ask: bool,
+) -> Result<(PermissionState, String), String> {
+    let payload = serde_json::json!({
+        "op": "mail.permission",
+        "ask": ask,
+        // A user surface may bring the consent prompt to the front; a
+        // background dispatcher must never steal focus.
+        "activate": ask,
+    });
+    let response =
+        leveler_os_helper::exchange(payload, Duration::from_secs(if ask { 140 } else { 20 }))
+            .await
+            .map_err(|error| format!("the OS helper could not answer: {error}"))?;
+    let state = response
+        .get("permission")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown");
+    let detail = response
+        .get("detail")
+        .and_then(|value| value.as_str())
+        .unwrap_or(state)
+        .to_string();
+    let permission = match state {
+        "granted" => PermissionState::Granted,
+        "denied" => PermissionState::Denied,
+        "not_determined" => PermissionState::NotDetermined,
+        _ => PermissionState::Unknown,
+    };
+    Ok((permission, detail))
+}
+
+async fn helper_run_script(script: &str, payload_dir: Option<&str>, timeout: Duration) -> Result<leveler_execution::ProcessOutput, String> {
+    let payload = serde_json::json!({
+        "op": "mail.run",
+        "script": script,
+        "payload_dir": payload_dir,
+        "timeout_secs": timeout.as_secs(),
+    });
+    let response = leveler_os_helper::exchange(payload, timeout + Duration::from_secs(30)).await?;
+    if response.get("ok").and_then(|value| value.as_bool()) != Some(true) {
+        return Err(response
+            .get("detail")
+            .and_then(|value| value.as_str())
+            .unwrap_or("the OS helper did not run the mail script")
+            .to_string());
+    }
+    let exit_code = response
+        .get("exit_code")
+        .and_then(|value| value.as_i64())
+        .map(|code| code as i32);
+    let timed_out = response
+        .get("timed_out")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    Ok(leveler_execution::ProcessOutput {
+        exit_code,
+        timed_out,
+        stdout: response
+            .get("stdout")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        stderr: response
+            .get("stderr")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        truncated: false,
+        dropped_bytes: 0,
+        live_dropped_bytes: 0,
+    })
+}
+
+/// Sender accounts visible to a client preflight.
+///
+/// The probe runs only when Mail is already running and automation permission
+/// is already granted. Discovery never launches Mail, and a missing
+/// observation is reported as such rather than guessed.
+pub(super) async fn mail_accounts(runner: &CommandRunner) -> crate::discover::MailAccountsReport {
+    use crate::discover::MailAccountsReport;
+
+    let unavailable = |state: &str, detail: String| MailAccountsReport {
+        provider: "macos.mail",
+        provider_name: "Apple Mail",
+        state: state.to_string(),
+        accounts: Vec::new(),
+        detail,
+    };
+    if !Path::new(MAIL_APP).exists() {
+        return unavailable("unsupported", "Apple Mail is not installed".into());
+    }
+    let (permission, permission_detail) = match helper_automation_permission(false).await {
+        Ok(pair) => pair,
+        Err(error) => (PermissionState::Unknown, error),
+    };
+    if permission == PermissionState::Unknown && permission_detail.contains("not running") {
+        return unavailable("requires_application", permission_detail);
+    }
+    if permission != PermissionState::Granted {
+        return unavailable("requires_permission", permission_detail);
+    }
+    let running = match run_probe(runner, PGREP, &["-x", "Mail"], Duration::from_secs(5)).await {
+        Ok(output) => output.exit_code == Some(0),
+        Err(error) => {
+            return unavailable(
+                "requires_application",
+                format!("could not observe whether Mail is running: {error}"),
+            )
+        }
+    };
+    if !running {
+        return unavailable(
+            "requires_application",
+            "Mail is not running; start it once so the sender accounts can be listed".into(),
+        );
+    }
+    match helper_run_script(ACCOUNT_PROBE, None, Duration::from_secs(15)).await {
+        Ok(output) if output.exit_code == Some(0) => {
+            let accounts = parse_accounts(&output.stdout);
+            if accounts.is_empty() {
+                unavailable(
+                    "requires_configuration",
+                    "Mail has no enabled account with an email address".into(),
+                )
+            } else {
+                let count = accounts.len();
+                MailAccountsReport {
+                    provider: "macos.mail",
+                    provider_name: "Apple Mail",
+                    state: "available".into(),
+                    accounts,
+                    detail: format!("{count} enabled account(s)"),
+                }
+            }
+        }
+        Ok(output) => unavailable(
+            "unknown",
+            format!(
+                "the account probe exited with {:?}: {}",
+                output.exit_code,
+                first_line(&output.stderr)
+            ),
+        ),
+        Err(error) => unavailable("unknown", error),
+    }
+}
+
+/// Execute one planned mail script through the installed helper. The helper is
+/// the Apple Events identity that holds the user's consent, so this works from
+/// a launchd dispatcher after every client exited.
+pub(super) async fn run_mail_plan(
+    plan: &ActionPlan,
+    timeout: Duration,
+) -> Result<leveler_execution::ProcessOutput, String> {
+    let args = plan.args();
+    let script = args
+        .get(1)
+        .ok_or_else(|| "the mail plan carries no script".to_string())?;
+    let payload_dir = args.get(2).map(String::as_str);
+    helper_run_script(script, payload_dir, timeout).await
+}
+
+/// Parse the line-separated account probe output. Duplicate addresses (one
+/// account may expose an alias twice) are collapsed case-insensitively.
+pub(super) fn parse_accounts(stdout: &str) -> Vec<String> {
+    let mut accounts: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        for part in line.split(',') {
+            let address = part.trim();
+            if address.is_empty() {
+                continue;
+            }
+            if accounts
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(address))
+            {
+                continue;
+            }
+            accounts.push(address.to_string());
+        }
+    }
+    accounts
+}
+
+fn system_tools() -> Vec<SystemToolReport> {    [
         (
             "osascript",
             OSASCRIPT,
@@ -338,7 +590,13 @@ pub(super) fn plan(action: ActionId, payload: Payload) -> Result<ActionPlan, Nat
         })
     };
     match &payload {
-        Payload::Message { to, subject, body } => {
+        Payload::Message {
+            from,
+            to,
+            subject,
+            body,
+        } => {
+            write("from.txt", from)?;
             write("to.txt", to)?;
             write("subject.txt", subject)?;
             write("body.txt", body)?;
@@ -367,258 +625,23 @@ pub(super) fn plan(action: ActionId, payload: Payload) -> Result<ActionPlan, Nat
     })
 }
 
-/// The synchronous TCC check can wait on tccd while a consent prompt for the
-/// same target is unresolved. Discovery must report that state, not hang, so
-/// the FFI runs on a detached thread and the async side waits at most
-/// `PERMISSION_PROBE_TIMEOUT`. macOS cannot cancel that thread, so a probe
-/// that outlives its caller is *abandoned*, not stopped: it keeps one slot
-/// until tccd answers. One replacement is allowed once the abandoned call has
-/// had its whole timeout again, because a grant made after the original call
-/// started must still be observable. Further probes are refused while two
-/// calls are outstanding, so a permanently broken tccd leaks at most two
-/// threads instead of one per discovery. State is per capability handle; a
-/// fresh process is never blocked by an old one.
-const PERMISSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_ABANDONED_PERMISSION_PROBES: usize = 1;
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct PermissionProbes {
-    state: Arc<Mutex<ProbeState>>,
-}
-
-#[derive(Debug, Default)]
-struct ProbeState {
-    next_generation: u64,
-    active: Option<u64>,
-    abandoned: usize,
-    /// When the active probe's caller gave up, and how long that probe was
-    /// given. A replacement waits one more full window for tccd to answer.
-    timed_out: Option<(Instant, Duration)>,
-}
-
-impl PermissionProbes {
-    /// Reserve the one active probe slot. `Err` is a fail-closed `Unknown`
-    /// reason: another call is still outstanding and may yet answer.
-    fn admit(&self) -> Result<u64, String> {
-        let mut state = self.lock();
-        if state.active.is_some() {
-            let replaceable = state
-                .timed_out
-                .is_some_and(|(at, timeout)| at.elapsed() >= timeout);
-            if !replaceable {
-                return Err(
-                    "another automation permission probe is still waiting for a system response"
-                        .into(),
-                );
-            }
-            if state.abandoned >= MAX_ABANDONED_PERMISSION_PROBES {
-                return Err(format!(
-                    "{} automation permission probes are still waiting for a system response; \
-                     refusing to start another",
-                    state.abandoned + 1
-                ));
-            }
-            state.abandoned += 1;
-            state.timed_out = None;
-        }
-        state.next_generation += 1;
-        state.active = Some(state.next_generation);
-        Ok(state.next_generation)
-    }
-
-    fn note_timed_out(&self, generation: u64, timeout: Duration) {
-        let mut state = self.lock();
-        if state.active == Some(generation) {
-            state.timed_out = Some((Instant::now(), timeout));
-        }
-    }
-
-    /// Called exactly once per probe thread, including on panic via
-    /// [`ProbeGuard`]. A generation that is no longer active was already
-    /// counted as abandoned when its replacement started.
-    fn finish(&self, generation: u64) {
-        let mut state = self.lock();
-        if state.active == Some(generation) {
-            state.active = None;
-            state.timed_out = None;
-        } else {
-            state.abandoned = state.abandoned.saturating_sub(1);
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, ProbeState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-struct ProbeGuard {
-    probes: PermissionProbes,
-    generation: u64,
-    armed: bool,
-}
-
-impl ProbeGuard {
-    fn finish_now(&mut self) {
-        if self.armed {
-            self.armed = false;
-            self.probes.finish(self.generation);
-        }
-    }
-}
-
-impl Drop for ProbeGuard {
-    fn drop(&mut self) {
-        self.finish_now();
-    }
-}
-
-async fn bounded_permission_probe(
-    probes: &PermissionProbes,
-    probe: fn() -> (PermissionState, String),
-    timeout: Duration,
-) -> (PermissionState, String) {
-    let generation = match probes.admit() {
-        Ok(generation) => generation,
-        Err(reason) => return (PermissionState::Unknown, reason),
-    };
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let mut guard = ProbeGuard {
-        probes: probes.clone(),
-        generation,
-        armed: true,
-    };
-    let spawned = std::thread::Builder::new()
-        .name("tcc-permission-probe".into())
-        .spawn(move || {
-            let result = probe();
-            guard.finish_now();
-            let _ = sender.send(result);
-        });
-    if let Err(error) = spawned {
-        return (
-            PermissionState::Unknown,
-            format!("could not start the automation permission probe: {error}"),
-        );
-    }
-    match tokio::time::timeout(timeout, receiver).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => (
-            PermissionState::Unknown,
-            "the automation permission probe ended without a result".into(),
-        ),
-        Err(_) => {
-            probes.note_timed_out(generation, timeout);
-            (
-                PermissionState::Unknown,
-                format!(
-                    "AEDeterminePermissionToAutomateTarget did not return within {}ms; a consent \
-                     prompt may still be waiting",
-                    timeout.as_millis()
-                ),
-            )
-        }
-    }
-}
-
-/// `AEDeterminePermissionToAutomateTarget` with `askUserIfNeeded = false`.
-/// It reports the current grant without prompting; the actual action is what
-/// asks the user when consent is still undetermined.
-fn automation_permission() -> (PermissionState, String) {
-    #[repr(C)]
-    struct AeDesc {
-        descriptor_type: u32,
-        data_handle: *mut std::ffi::c_void,
-    }
-
-    // Apple Events / ApplicationServices is the documented OS boundary for
-    // this query. The call is read-only: askUserIfNeeded is false, so it can
-    // neither prompt nor change a TCC decision.
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn AECreateDesc(
-            type_code: u32,
-            data: *const std::ffi::c_void,
-            data_size: isize,
-            result: *mut AeDesc,
-        ) -> i32;
-        fn AEDisposeDesc(desc: *mut AeDesc) -> i32;
-        fn AEDeterminePermissionToAutomateTarget(
-            target: *const AeDesc,
-            event_class: u32,
-            event_id: u32,
-            ask_user: u8,
-        ) -> i32;
-    }
-
-    const TYPE_APPLICATION_BUNDLE_ID: u32 = u32::from_be_bytes(*b"bund");
-    const TYPE_WILD_CARD: u32 = u32::from_be_bytes(*b"****");
-    const MAIL_BUNDLE_ID: &[u8] = b"com.apple.mail";
-
-    let mut target = AeDesc {
-        descriptor_type: 0,
-        data_handle: std::ptr::null_mut(),
-    };
-    // SAFETY: the descriptor is uninitialized stack memory owned by this
-    // function, `data` points to a live byte slice of the stated length, and
-    // the call either fills `target` or leaves it empty; a non-zero status is
-    // handled before any other call sees it.
-    let created = unsafe {
-        AECreateDesc(
-            TYPE_APPLICATION_BUNDLE_ID,
-            MAIL_BUNDLE_ID.as_ptr().cast(),
-            MAIL_BUNDLE_ID.len() as isize,
-            &mut target,
-        )
-    };
-    if created != 0 {
-        return (
-            PermissionState::Unknown,
-            format!("AECreateDesc failed with {created}"),
-        );
-    }
-    // SAFETY: `target` was initialized by AECreateDesc and is disposed exactly
-    // once below; the query is read-only because ask_user is 0.
-    let status = unsafe {
-        AEDeterminePermissionToAutomateTarget(&target, TYPE_WILD_CARD, TYPE_WILD_CARD, 0)
-    };
-    // SAFETY: same descriptor, not used after this call.
-    unsafe {
-        AEDisposeDesc(&mut target);
-    }
-    match status {
-        0 => (
-            PermissionState::Granted,
-            "automation permission granted".into(),
-        ),
-        -1743 => (
-            PermissionState::Denied,
-            "automation permission denied (-1743)".into(),
-        ),
-        -1744 => (
-            PermissionState::NotDetermined,
-            "automation consent not determined (-1744); the first action asks".into(),
-        ),
-        other => (
-            PermissionState::Unknown,
-            format!("AEDeterminePermissionToAutomateTarget returned {other}"),
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::*;
 
     fn message() -> Payload {
         Payload::Message {
+            from: "sender@example.com".into(),
             to: "controlled@example.com".into(),
             subject: "报表 — \"quoted\"".into(),
             body: "line one\nline two $(rm -rf /) `whoami` — 中文\r\nend".into(),
         }
+    }
+
+    #[test]
+    fn account_probe_output_is_line_separated_and_deduplicated() {
+        let parsed = parse_accounts("me@example.com\n alias@example.com\r\nME@example.com\n\n");
+        assert_eq!(parsed, vec!["me@example.com", "alias@example.com"]);
     }
 
     /// The exact user text lives in private files, never in the script or in
@@ -626,7 +649,13 @@ mod tests {
     #[test]
     fn user_text_reaches_private_files_but_never_the_argv() {
         let payload = message();
-        let Payload::Message { to, subject, body } = payload.clone() else {
+        let Payload::Message {
+            to,
+            subject,
+            body,
+            ..
+        } = payload.clone()
+        else {
             unreachable!("message payload");
         };
         let plan = plan(ActionId::MailSendSubmit, payload).expect("a plan");
@@ -713,91 +742,4 @@ mod tests {
         assert!(!plan.cwd().join("body.txt").exists());
     }
 
-    /// Reproduces the live hang: macOS can leave the permission FFI waiting on
-    /// tccd while a consent prompt is unresolved. Discovery must return an
-    /// explicit unknown within the bound, and a second probe must not queue a
-    /// second thread behind the same prompt.
-    #[tokio::test]
-    async fn a_stalled_permission_probe_returns_unknown_without_blocking() {
-        fn slow() -> (PermissionState, String) {
-            std::thread::sleep(Duration::from_millis(300));
-            (PermissionState::Granted, "late".into())
-        }
-
-        let probes = PermissionProbes::default();
-        let started = std::time::Instant::now();
-        let (state, detail) =
-            bounded_permission_probe(&probes, slow, Duration::from_millis(50)).await;
-        assert_eq!(state, PermissionState::Unknown);
-        assert!(detail.contains("did not return"), "{detail}");
-        assert!(started.elapsed() < Duration::from_secs(1));
-
-        let (second, reason) =
-            bounded_permission_probe(&probes, slow, Duration::from_millis(50)).await;
-        assert_eq!(second, PermissionState::Unknown);
-        assert!(reason.contains("still waiting"), "{reason}");
-
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let (state, detail) = bounded_permission_probe(
-            &probes,
-            || (PermissionState::Granted, "ok".into()),
-            Duration::from_secs(1),
-        )
-        .await;
-        assert_eq!(state, PermissionState::Granted, "{detail}");
-    }
-
-    static RELEASE_STUCK_PROBE: AtomicBool = AtomicBool::new(false);
-
-    fn stuck() -> (PermissionState, String) {
-        while !RELEASE_STUCK_PROBE.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        (
-            PermissionState::Granted,
-            "the original probe finally returned".into(),
-        )
-    }
-
-    fn granted() -> (PermissionState, String) {
-        (PermissionState::Granted, "fresh probe after consent".into())
-    }
-
-    /// A `tccd` call can stay blocked after the caller's timeout, and macOS
-    /// offers no way to cancel it. It must not own the only probe slot
-    /// forever: a later discovery after the user grants consent must be able
-    /// to start a fresh probe and observe the new state. The abandoned calls
-    /// stay bounded rather than growing by one thread per discovery.
-    #[tokio::test]
-    async fn a_stuck_probe_is_bounded_and_a_later_grant_is_observable() {
-        let probes = PermissionProbes::default();
-        RELEASE_STUCK_PROBE.store(false, Ordering::Release);
-
-        let (state, _) = bounded_permission_probe(&probes, stuck, Duration::from_millis(50)).await;
-        assert_eq!(state, PermissionState::Unknown);
-
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let (state, detail) =
-            bounded_permission_probe(&probes, granted, Duration::from_secs(1)).await;
-        assert_eq!(state, PermissionState::Granted, "{detail}");
-
-        // The original stuck thread still owns the replacement allowance.
-        // Another stuck probe may start, but the next admission is refused
-        // instead of leaking one more thread per discovery.
-        let (state, _) = bounded_permission_probe(&probes, stuck, Duration::from_millis(50)).await;
-        assert_eq!(state, PermissionState::Unknown);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let (state, reason) =
-            bounded_permission_probe(&probes, stuck, Duration::from_millis(50)).await;
-        assert_eq!(state, PermissionState::Unknown);
-        assert!(reason.contains("refusing to start another"), "{reason}");
-
-        // When tccd finally answers the original call, the abandoned count
-        // clears and discovery can observe the grant again.
-        RELEASE_STUCK_PROBE.store(true, Ordering::Release);
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let (state, detail) =
-            bounded_permission_probe(&probes, granted, Duration::from_secs(1)).await;
-        assert_eq!(state, PermissionState::Granted, "{detail}");
-    }
 }

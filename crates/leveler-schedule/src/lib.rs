@@ -27,6 +27,8 @@
 
 mod dispatch;
 mod manage;
+mod notify;
+mod notify_host;
 mod rule;
 mod store;
 
@@ -42,6 +44,12 @@ pub use dispatch::{
     NativeExecutionRequest, NativeRunStatus, RuntimeConnector, UsageReader,
 };
 pub use manage::{ScheduleManager, doctor_checks};
+pub use notify::{
+    NotificationDelivery, NotificationGateway, NotificationPermission, NotificationPlan,
+    NotificationReceipt, NotificationRequest, immediate_notification_identifier,
+    notification_identifier, plan_owns_occurrence, simple_display_notification, sync_notification,
+};
+pub use notify_host::platform_gateway;
 pub use rule::{LocalTime, ScheduleTrigger, WeekdaySet, host_timezone, parse_cron, parse_timezone};
 pub use store::{Claim, HandedOffRun, Recovered, RunFacts, RunOutcome, ScheduleStore};
 pub use wakeup::{WakeupError, WakeupRegistration, WakeupSpec, WakeupStatus};
@@ -56,6 +64,198 @@ pub const MAX_GOAL_BYTES: usize = 64 * 1024;
 pub const MAX_NATIVE_INPUT_BYTES: usize = 256 * 1024;
 /// Longest display name.
 pub const MAX_NAME_BYTES: usize = 200;
+/// Longest system-reminder title.
+pub const MAX_NOTIFY_TITLE_BYTES: usize = notify::MAX_NOTIFY_TITLE_BYTES;
+/// Longest system-reminder body.
+pub const MAX_NOTIFY_BODY_BYTES: usize = notify::MAX_NOTIFY_BODY_BYTES;
+/// Longest email address accepted by a scheduled message.
+pub const MAX_EMAIL_ADDRESS_BYTES: usize = 320;
+/// Longest email subject, in characters.
+pub const MAX_EMAIL_SUBJECT_CHARS: usize = 512;
+/// Longest email body.
+pub const MAX_EMAIL_BODY_BYTES: usize = 256 * 1024;
+
+/// A frozen outbound email. Every field the user approved is stored; the
+/// execution never asks a model to reinterpret the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailAction {
+    /// Sender account identity. Empty means the user has not chosen one yet;
+    /// an unattended grant cannot be issued for such a draft.
+    #[serde(default)]
+    pub from: String,
+    /// Provider the message is prepared for, for example `macos.mail`.
+    #[serde(default)]
+    pub provider: String,
+    pub to: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+impl EmailAction {
+    /// Decode the persisted native input back into the typed action.
+    pub fn from_native_input(input: &serde_json::Value) -> Result<Self, String> {
+        serde_json::from_value(input.clone())
+            .map_err(|error| format!("stored email action is invalid: {error}"))
+    }
+
+    pub fn validate(&self) -> Result<(), ScheduleError> {
+        if !self.from.is_empty() {
+            validate_email_address(&self.from, "the sender")?;
+        }
+        if !self.provider.is_empty() {
+            if self.provider.len() > 64
+                || !self
+                    .provider
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+            {
+                return Err(ScheduleError::Invalid(
+                    "the email provider id contains an unsupported character".into(),
+                ));
+            }
+        }
+        validate_email_address(&self.to, "the recipient")?;
+        if self.subject.chars().count() > MAX_EMAIL_SUBJECT_CHARS {
+            return Err(ScheduleError::Invalid(format!(
+                "the email subject exceeds {MAX_EMAIL_SUBJECT_CHARS} characters"
+            )));
+        }
+        if self.subject.chars().any(char::is_control) {
+            return Err(ScheduleError::Invalid(
+                "the email subject contains a control character or a line break".into(),
+            ));
+        }
+        if self.body.len() > MAX_EMAIL_BODY_BYTES {
+            return Err(ScheduleError::Invalid(format!(
+                "the email body exceeds {MAX_EMAIL_BODY_BYTES} bytes"
+            )));
+        }
+        if self.body.contains('\0') {
+            return Err(ScheduleError::Invalid(
+                "the email body contains a NUL byte".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "email\u{0}{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
+            self.from, self.provider, self.to, self.subject, self.body
+        )
+    }
+
+    /// The input the native `mail.send.submit` adapter executes.
+    pub fn native_input(&self) -> serde_json::Value {
+        serde_json::json!({
+            "from": self.from,
+            "provider": self.provider,
+            "to": self.to,
+            "subject": self.subject,
+            "body": self.body,
+        })
+    }
+
+    /// A one-line description that never hides an unresolved sender.
+    pub fn description(&self) -> String {
+        let sender = if self.from.is_empty() {
+            "未选择发件账号".to_string()
+        } else {
+            self.from.clone()
+        };
+        if self.subject.is_empty() {
+            format!("{sender} → {}（无主题）", self.to)
+        } else {
+            format!("{sender} → {}：{}", self.to, self.subject)
+        }
+    }
+}
+
+fn validate_email_address(raw: &str, field: &str) -> Result<(), ScheduleError> {
+    if raw.is_empty() {
+        return Err(ScheduleError::Invalid(format!("{field} is empty")));
+    }
+    if raw.len() > MAX_EMAIL_ADDRESS_BYTES {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} is longer than {MAX_EMAIL_ADDRESS_BYTES} bytes"
+        )));
+    }
+    if raw.chars().any(|ch| ch.is_control()) {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} contains a control character"
+        )));
+    }
+    if raw.chars().any(char::is_whitespace) {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} contains whitespace; use exactly one plain address"
+        )));
+    }
+    if raw.matches('@').count() != 1 {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} must contain exactly one @"
+        )));
+    }
+    let (local, domain) = raw.split_once('@').expect("one @ was checked");
+    if local.is_empty() || local.len() > 64 {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} local part must be 1-64 bytes"
+        )));
+    }
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} local part has an invalid dot"
+        )));
+    }
+    const LOCAL: &str = ".!#$%&'*+/=?^_`{|}~-";
+    if !local
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || LOCAL.contains(ch))
+    {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} local part contains an unsupported character"
+        )));
+    }
+    if domain.is_empty()
+        || domain.len() > 253
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} domain is not a dotted host name"
+        )));
+    }
+    for label in domain.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(ScheduleError::Invalid(format!(
+                "{field} domain label must be 1-63 bytes"
+            )));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(ScheduleError::Invalid(format!(
+                "{field} domain label starts or ends with a hyphen"
+            )));
+        }
+        if !label
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        {
+            return Err(ScheduleError::Invalid(format!(
+                "{field} domain contains an unsupported character"
+            )));
+        }
+    }
+    let tld = domain.rsplit('.').next().unwrap_or_default();
+    if tld.len() < 2 || !tld.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        return Err(ScheduleError::Invalid(format!(
+            "{field} domain has no alphabetic top-level label"
+        )));
+    }
+    Ok(())
+}
 
 /// What a schedule executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +268,10 @@ pub enum ActionKind {
     Native,
     /// A real agent turn submitted to the existing runtime.
     Agent,
+    /// A local system notification. It does not run a shell or an agent.
+    Notify,
+    /// One frozen outbound email, sent through the host's mail provider.
+    Email,
 }
 
 impl ActionKind {
@@ -76,6 +280,8 @@ impl ActionKind {
             Self::Shell => "shell",
             Self::Native => "native",
             Self::Agent => "agent",
+            Self::Notify => "notify",
+            Self::Email => "email",
         }
     }
 
@@ -84,15 +290,22 @@ impl ActionKind {
             "shell" => Some(Self::Shell),
             "native" => Some(Self::Native),
             "agent" => Some(Self::Agent),
+            "notify" => Some(Self::Notify),
+            "email" => Some(Self::Email),
             _ => None,
         }
     }
 
     /// Whether the kind can create effects outside CodeLeveler's workspace.
-    /// All three can: a shell command can write anywhere the user can, a
-    /// native action drives the host, and an agent's tools can do both.
+    /// A system reminder only posts a local notification, so it does not.
     pub const fn may_have_external_side_effects(self) -> bool {
-        matches!(self, Self::Shell | Self::Native | Self::Agent)
+        matches!(self, Self::Shell | Self::Native | Self::Agent | Self::Email)
+    }
+
+    /// Shell, native, agent and email runs need a persisted unattended grant.
+    /// A system reminder does not execute those tools.
+    pub const fn requires_unattended_grant(self) -> bool {
+        !matches!(self, Self::Notify)
     }
 }
 
@@ -110,6 +323,13 @@ pub enum ScheduleAction {
     Agent {
         goal: String,
     },
+    /// A local system notification. `title` and `body` are the banner text.
+    Notify {
+        title: String,
+        body: String,
+    },
+    /// One frozen outbound email.
+    Email(EmailAction),
 }
 
 impl ScheduleAction {
@@ -118,6 +338,8 @@ impl ScheduleAction {
             Self::Shell { .. } => ActionKind::Shell,
             Self::Native { .. } => ActionKind::Native,
             Self::Agent { .. } => ActionKind::Agent,
+            Self::Notify { .. } => ActionKind::Notify,
+            Self::Email(_) => ActionKind::Email,
         }
     }
 
@@ -164,6 +386,21 @@ impl ScheduleAction {
                 Ok(())
             }
             Self::Agent { goal } => validate_text(goal, "the agent goal", MAX_GOAL_BYTES, false),
+            Self::Notify { title, body } => {
+                validate_text(title, "the notification title", MAX_NOTIFY_TITLE_BYTES, true)?;
+                if body.len() > MAX_NOTIFY_BODY_BYTES {
+                    return Err(ScheduleError::Invalid(format!(
+                        "the notification body exceeds {MAX_NOTIFY_BODY_BYTES} bytes"
+                    )));
+                }
+                if body.contains('\0') || body.chars().any(|ch| ch.is_control() && ch != '\n') {
+                    return Err(ScheduleError::Invalid(
+                        "the notification body contains a control character".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Email(email) => email.validate(),
         }
     }
 
@@ -173,7 +410,10 @@ impl ScheduleAction {
     pub fn command(&self) -> &str {
         match self {
             Self::Shell { command } => command,
-            Self::Native { .. } | Self::Agent { .. } => "",
+            Self::Native { .. }
+            | Self::Agent { .. }
+            | Self::Notify { .. }
+            | Self::Email(_) => "",
         }
     }
 
@@ -200,6 +440,8 @@ impl ScheduleAction {
                 Ok(format!("native\u{0}{action}\u{0}{input}"))
             }
             Self::Agent { goal } => Ok(format!("agent\u{0}{goal}")),
+            Self::Notify { title, body } => Ok(format!("notify\u{0}{title}\u{0}{body}")),
+            Self::Email(email) => Ok(email.fingerprint()),
         }
     }
 }
@@ -868,6 +1110,12 @@ fn validate_declaration(
         ));
     }
     action.validate()?;
+    if matches!(action, ScheduleAction::Notify { .. }) && notify::notify_repeats_too_often(trigger)
+    {
+        return Err(ScheduleError::Invalid(
+            "a system reminder cannot repeat more often than once a minute".into(),
+        ));
+    }
     if action.kind() == ActionKind::Agent && model.is_none() {
         return Err(ScheduleError::Invalid(
             "an agent schedule needs an explicit --model; the runtime never guesses one".into(),
@@ -877,7 +1125,7 @@ fn validate_declaration(
     // fresh. Shell and agent actions both run as a turn in one session, and a
     // session admits one turn at a time, so overlapping runs that reuse the
     // session would claim slots they can never execute.
-    if action.kind() != ActionKind::Native
+    if !matches!(action.kind(), ActionKind::Native | ActionKind::Notify)
         && overlap == OverlapPolicy::AllowConcurrent
         && session_policy == SessionPolicy::Continue
     {
@@ -953,6 +1201,9 @@ impl ScheduleDefinition {
         kind: ActionKind,
         external_side_effects: bool,
     ) -> Result<(), String> {
+        if !kind.requires_unattended_grant() {
+            return Ok(());
+        }
         let grant = self.unattended.as_ref().ok_or_else(|| {
             "no unattended authorization exists for this schedule; grant unattended \
              execution explicitly before enabling it"
@@ -966,6 +1217,9 @@ impl ScheduleDefinition {
     /// run; the observed side-effect need is only known at dispatch time and
     /// stays a dispatch-time check.
     pub fn unattended_grant_valid(&self) -> bool {
+        if !self.action.kind().requires_unattended_grant() {
+            return true;
+        }
         self.unattended
             .as_ref()
             .is_some_and(|grant| grant.covers(self, self.action.kind(), false).is_ok())
@@ -1206,6 +1460,12 @@ pub struct ScheduleRun {
     pub provider: Option<String>,
     /// Native runs only: the action status observed by the interpreter.
     pub native_outcome: Option<String>,
+    /// Email runs only: the Sent-mailbox observation, e.g.
+    /// `confirmed_in_sent_mailbox` or `not_found_in_scan`. None means the
+    /// check was not made.
+    pub native_sent_state: Option<String>,
+    /// `not_verifiable` when no interface can prove final delivery.
+    pub native_delivery_state: Option<String>,
     pub capability_state: Option<String>,
     pub permission_state: Option<String>,
     pub usage_requests: Option<u64>,
@@ -1262,4 +1522,55 @@ pub(crate) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, ScheduleError>
     DateTime::parse_from_rfc3339(raw)
         .map(|value| value.with_timezone(&Utc))
         .map_err(|error| ScheduleError::Invalid(format!("invalid timestamp `{raw}`: {error}")))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn email(from: &str) -> EmailAction {
+        EmailAction {
+            from: from.into(),
+            provider: "macos.mail".into(),
+            to: "my@dengmengmian.com".into(),
+            subject: "你好".into(),
+            body: "正文".into(),
+        }
+    }
+
+    #[test]
+    fn an_email_draft_may_omit_its_sender_but_every_other_field_is_validated() {
+        assert!(ScheduleAction::Email(email("")).validate().is_ok());
+        assert!(ScheduleAction::Email(email("me@example.com")).validate().is_ok());
+        assert!(ScheduleAction::Email(email("Alice <me@example.com>")).validate().is_err());
+        assert!(ScheduleAction::Email(email("me@example.com\nBcc: x@example.com")).validate().is_err());
+        let mut bad = email("me@example.com");
+        bad.to = "not-an-address".into();
+        assert!(ScheduleAction::Email(bad).validate().is_err());
+        let mut bad = email("me@example.com");
+        bad.subject = "hello\nBcc: x@example.com".into();
+        assert!(ScheduleAction::Email(bad).validate().is_err());
+        let mut bad = email("me@example.com");
+        bad.body = "nul\0byte".into();
+        assert!(ScheduleAction::Email(bad).validate().is_err());
+    }
+
+    #[test]
+    fn the_email_fingerprint_names_every_authorized_field() {
+        let base = email("me@example.com");
+        let fingerprint = ScheduleAction::Email(base.clone()).fingerprint().unwrap();
+        for changed in [
+            EmailAction { from: "other@example.com".into(), ..base.clone() },
+            EmailAction { to: "other@example.com".into(), ..base.clone() },
+            EmailAction { subject: "other".into(), ..base.clone() },
+            EmailAction { body: "other".into(), ..base.clone() },
+            EmailAction { provider: "windows.outlook.classic".into(), ..base.clone() },
+        ] {
+            assert_ne!(
+                fingerprint,
+                ScheduleAction::Email(changed).fingerprint().unwrap()
+            );
+        }
+    }
 }

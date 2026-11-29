@@ -829,6 +829,11 @@ pub enum NativeCommand {
         /// or mail.sent.check.
         #[arg(long)]
         action: String,
+        /// Optional sender account address. Required for a send that must
+        /// come from a specific account; omit to use the mail application's
+        /// default account.
+        #[arg(long, value_name = "ADDRESS")]
+        from: Option<String>,
         /// One plain recipient address.
         #[arg(long)]
         to: String,
@@ -920,6 +925,29 @@ pub enum ScheduleCommand {
         /// The goal submitted to the ordinary agent runtime.
         #[arg(long, value_name = "TEXT", group = "action_kind")]
         agent_goal: Option<String>,
+        /// Title of a system reminder. This does not run a shell command.
+        #[arg(long, value_name = "TEXT", group = "action_kind")]
+        notify_title: Option<String>,
+        /// Body of a system reminder. Requires --notify-title.
+        #[arg(long, value_name = "TEXT", requires = "notify_title")]
+        notify_body: Option<String>,
+        /// Recipient of a scheduled email. This freezes a message, not a
+        /// shell command.
+        #[arg(long, value_name = "ADDRESS", group = "action_kind")]
+        email_to: Option<String>,
+        /// Sender account address. Required before the schedule can be
+        /// authorized; the platform's mail accounts supply it.
+        #[arg(long, value_name = "ADDRESS", requires = "email_to")]
+        email_from: Option<String>,
+        /// Email subject. Omit for no subject.
+        #[arg(long, value_name = "TEXT", requires = "email_to")]
+        email_subject: Option<String>,
+        /// Email body.
+        #[arg(long, value_name = "TEXT", requires = "email_to")]
+        email_body: Option<String>,
+        /// Mail provider id (defaults to this platform's provider).
+        #[arg(long, value_name = "PROVIDER", requires = "email_to")]
+        email_provider: Option<String>,
         /// Run once at this RFC3339 instant.
         #[arg(
             long,
@@ -1041,6 +1069,27 @@ pub enum ScheduleCommand {
         /// Replace the action with this goal for the ordinary agent runtime.
         #[arg(long, value_name = "TEXT", group = "update_action_kind")]
         agent_goal: Option<String>,
+        /// Replace the action with a system reminder of this title.
+        #[arg(long, value_name = "TEXT", group = "update_action_kind")]
+        notify_title: Option<String>,
+        /// Body for --notify-title.
+        #[arg(long, value_name = "TEXT", requires = "notify_title")]
+        notify_body: Option<String>,
+        /// Replace the action with a scheduled email to this recipient.
+        #[arg(long, value_name = "ADDRESS", group = "update_action_kind")]
+        email_to: Option<String>,
+        /// Sender account address for --email-to.
+        #[arg(long, value_name = "ADDRESS", requires = "email_to")]
+        email_from: Option<String>,
+        /// Email subject for --email-to.
+        #[arg(long, value_name = "TEXT", requires = "email_to")]
+        email_subject: Option<String>,
+        /// Email body for --email-to.
+        #[arg(long, value_name = "TEXT", requires = "email_to")]
+        email_body: Option<String>,
+        /// Mail provider id for --email-to.
+        #[arg(long, value_name = "PROVIDER", requires = "email_to")]
+        email_provider: Option<String>,
         /// Replace the rule with a one-off at this RFC3339 instant.
         #[arg(
             long,
@@ -1214,6 +1263,29 @@ pub enum ScheduleCommand {
     /// never enabled by adding a schedule.
     Enable {
         /// Print the observed OS registration as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check whether this machine can send the given email now: mail
+    /// provider, automation permission and sender accounts. Never sends.
+    EmailPreflight {
+        /// Sender account; omit while choosing one.
+        #[arg(long, value_name = "ADDRESS")]
+        from: Option<String>,
+        /// Recipient address.
+        #[arg(long, value_name = "ADDRESS")]
+        to: String,
+        /// Subject; omit for no subject.
+        #[arg(long, value_name = "TEXT")]
+        subject: Option<String>,
+        /// Body.
+        #[arg(long, value_name = "TEXT")]
+        body: Option<String>,
+        /// Ask the system for Apple Events consent to Mail if it is not
+        /// decided yet. This may show a consent prompt.
+        #[arg(long)]
+        ask: bool,
+        /// Print the observed readiness as JSON.
         #[arg(long)]
         json: bool,
     },

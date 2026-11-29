@@ -25,6 +25,7 @@ const ACTION_SCRIPT: &str = r#"param(
 )
 $ErrorActionPreference = 'Stop'
 $payload = Get-Content -LiteralPath $PayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$from = [string]$payload.from
 $to = [string]$payload.to
 $subject = [string]$payload.subject
 $body = [string]$payload.body
@@ -37,6 +38,22 @@ try {
 }
 try {
     $mail = $outlook.CreateItem(0)
+    if ($from -ne '') {
+        $accounts = $outlook.GetNamespace('MAPI').Accounts
+        $account = $null
+        for ($i = 1; $i -le $accounts.Count; $i++) {
+            if ([string]$accounts.Item($i).SmtpAddress -ieq $from) {
+                $account = $accounts.Item($i)
+                break
+            }
+        }
+        if ($null -eq $account) {
+            Write-Output 'ERROR SENDER_NOT_FOUND'
+            Write-Error "The sender account is not available in Outlook: $from"
+            exit 5
+        }
+        $mail.SendUsingAccount = $account
+    }
     $mail.To = $to
     $mail.Subject = $subject
     $mail.Body = $body
@@ -44,6 +61,34 @@ try {
         'draft' { $mail.Save(); Write-Output 'DRAFT_CREATED' }
         'open_ui' { $mail.Display(); Write-Output 'COMPOSE_OPENED' }
         'submit' { $mail.Send(); Write-Output 'SEND_SUBMITTED' }
+    }
+} catch {
+    Write-Output 'ERROR ACTION_FAILED'
+    Write-Error $_.Exception.Message
+    exit 4
+}
+"#;
+
+/// Sender accounts, observed without starting Outlook. A stopped Outlook is
+/// reported as `requires_application`; the probe never launches it.
+const ACCOUNT_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$process = Get-Process -Name OUTLOOK -ErrorAction SilentlyContinue
+if ($null -eq $process) {
+    Write-Output 'NOT_RUNNING'
+    exit 0
+}
+try {
+    $outlook = New-Object -ComObject Outlook.Application
+} catch {
+    Write-Output 'ERROR COM_UNAVAILABLE'
+    Write-Error $_.Exception.Message
+    exit 3
+}
+try {
+    $accounts = $outlook.GetNamespace('MAPI').Accounts
+    for ($i = 1; $i -le $accounts.Count; $i++) {
+        $address = [string]$accounts.Item($i).SmtpAddress
+        if ($address -ne '') { Write-Output $address }
     }
 } catch {
     Write-Output 'ERROR ACTION_FAILED'
@@ -215,6 +260,104 @@ fn powershell_path() -> Option<String> {
     path.is_file().then(|| path.to_string_lossy().to_string())
 }
 
+/// Sender accounts exposed by classic Outlook, from a running instance only.
+pub(super) async fn mail_accounts(
+    runner: &leveler_execution::CommandRunner,
+) -> crate::discover::MailAccountsReport {
+    use crate::discover::MailAccountsReport;
+
+    let unavailable = |state: &str, detail: String| MailAccountsReport {
+        provider: "windows.outlook.classic",
+        provider_name: "Classic Outlook",
+        state: state.to_string(),
+        accounts: Vec::new(),
+        detail,
+    };
+    let Some(powershell) = powershell_path() else {
+        return unavailable(
+            "unsupported",
+            "Windows PowerShell 5.1 is not available".into(),
+        );
+    };
+    let classic = RegKey::predef(HKEY_CLASSES_ROOT)
+        .open_subkey("Outlook.Application")
+        .is_ok();
+    if !classic {
+        return unavailable(
+            "unsupported",
+            "classic Outlook is not installed; new Outlook has no automatable send path".into(),
+        );
+    }
+    let directory = match tempfile::Builder::new()
+        .prefix("leveler-native-accounts-")
+        .tempdir()
+    {
+        Ok(directory) => directory,
+        Err(error) => {
+            return unavailable("unknown", format!("could not prepare the probe: {error}"))
+        }
+    };
+    let script = directory.path().join("accounts.ps1");
+    if let Err(error) = std::fs::write(&script, ACCOUNT_SCRIPT) {
+        return unavailable("unknown", format!("could not write the probe: {error}"));
+    }
+    let mut request = leveler_execution::ProcessRequest::new(
+        powershell,
+        vec![
+            "-NoProfile".to_string(),
+            "-NonInteractive".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            script.to_string_lossy().to_string(),
+        ],
+        directory.path().to_path_buf(),
+    );
+    request.timeout = Duration::from_secs(30);
+    request.max_output_bytes = 64 * 1024;
+    let output = match runner
+        .run(request, tokio_util::sync::CancellationToken::new())
+        .await
+    {
+        Ok(output) => output,
+        Err(error) => return unavailable("unknown", error.to_string()),
+    };
+    let text = output.stdout.trim();
+    if text == "NOT_RUNNING" {
+        return unavailable(
+            "requires_application",
+            "Outlook is not running; start it once so the sender accounts can be listed".into(),
+        );
+    }
+    if text.starts_with("ERROR") || output.exit_code != Some(0) {
+        return unavailable("unknown", text.to_string());
+    }
+    let mut accounts: Vec<String> = Vec::new();
+    for line in output.stdout.lines() {
+        let address = line.trim();
+        if !address.is_empty()
+            && !accounts
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(address))
+        {
+            accounts.push(address.to_string());
+        }
+    }
+    if accounts.is_empty() {
+        return unavailable(
+            "requires_configuration",
+            "classic Outlook has no configured account with an SMTP address".into(),
+        );
+    }
+    MailAccountsReport {
+        provider: "windows.outlook.classic",
+        provider_name: "Classic Outlook",
+        state: "available".into(),
+        accounts,
+        detail: format!("{} configured account(s)", accounts.len()),
+    }
+}
+
 pub(super) fn plan(action: ActionId, payload: Payload) -> Result<ActionPlan, NativeError> {
     let powershell = powershell_path().ok_or_else(|| {
         NativeError::Unsupported(
@@ -237,8 +380,14 @@ pub(super) fn plan(action: ActionId, payload: Payload) -> Result<ActionPlan, Nat
     };
 
     let (script_name, script, mode, payload_name, payload_bytes) = match (&payload, action) {
-        (Payload::Message { to, subject, body }, action) => {
+        (Payload::Message {
+            from,
+            to,
+            subject,
+            body,
+        }, action) => {
             let payload = serde_json::json!({
+                "from": from,
                 "to": to,
                 "subject": subject,
                 "body": body,

@@ -155,6 +155,13 @@ pub enum ScheduleActionIntent {
     WakeupEnable,
     WakeupDisable,
     Remove,
+    /// A real system notification that does not create a run or move the next time.
+    TestNotification,
+    /// Ask the OS to show its notification permission prompt.
+    RequestPermission,
+    /// Choose the sender account for an email draft and authorize the exact
+    /// message in one step.
+    EmailAuthorize,
 }
 
 impl ScheduleActionIntent {
@@ -171,6 +178,9 @@ impl ScheduleActionIntent {
             Self::WakeupEnable => t.saved_wakeup_on,
             Self::WakeupDisable => t.saved_wakeup_off,
             Self::Remove => t.saved_removed,
+            Self::TestNotification => t.notice_test_ok,
+            Self::RequestPermission => t.notice_permission_checked,
+            Self::EmailAuthorize => t.saved_email_authorized,
         }
     }
 }
@@ -201,6 +211,7 @@ fn pane(state: &AppState) -> Pane {
 pub enum ScheduleActionKind {
     Shell,
     Agent,
+    Notify,
 }
 
 impl ScheduleActionKind {
@@ -208,14 +219,19 @@ impl ScheduleActionKind {
         match self {
             Self::Shell => t.action_shell,
             Self::Agent => t.action_agent,
+            Self::Notify => t.action_notify,
         }
     }
 
     fn next(self, forward: bool) -> Self {
-        match (self, forward) {
-            (Self::Shell, true) | (Self::Agent, false) => Self::Agent,
-            _ => Self::Shell,
-        }
+        let all = [Self::Shell, Self::Agent, Self::Notify];
+        let index = all.iter().position(|kind| *kind == self).unwrap_or(0);
+        let next = if forward {
+            (index + 1) % all.len()
+        } else {
+            (index + all.len() - 1) % all.len()
+        };
+        all[next]
     }
 }
 
@@ -353,6 +369,28 @@ const EDIT_FIELDS: &[ScheduleField] = &[
     ScheduleField::Mode,
 ];
 
+/// A system reminder has no model and no unattended grant. Shell and agent
+/// forms keep their existing field order.
+const CREATE_NOTIFY_FIELDS: &[ScheduleField] = &[
+    ScheduleField::Name,
+    ScheduleField::Workspace,
+    ScheduleField::ActionKind,
+    ScheduleField::ActionText,
+    ScheduleField::TriggerKind,
+    ScheduleField::TriggerText,
+    ScheduleField::Mode,
+];
+
+const EDIT_NOTIFY_FIELDS: &[ScheduleField] = &[
+    ScheduleField::Name,
+    ScheduleField::Workspace,
+    ScheduleField::ActionKind,
+    ScheduleField::ActionText,
+    ScheduleField::TriggerKind,
+    ScheduleField::TriggerText,
+    ScheduleField::Mode,
+];
+
 /// The definition being edited and the revision the editor started from.
 #[derive(Debug, Clone)]
 pub struct ScheduleEditTarget {
@@ -409,10 +447,15 @@ impl ScheduleForm {
         let (action_kind, action_text) = match &view.action {
             ScheduleActionWire::Shell { command } => (ScheduleActionKind::Shell, command.clone()),
             ScheduleActionWire::Agent { goal } => (ScheduleActionKind::Agent, goal.clone()),
+            // The schedule name is the notification title. The body is the
+            // only text the form edits separately.
+            ScheduleActionWire::Notify { body, .. } => (ScheduleActionKind::Notify, body.clone()),
             // Unreachable: `begin_edit` refuses a native action before this
             // point. Keeping the arm total means the form cannot be built for
             // a native action by accident.
-            ScheduleActionWire::Native { .. } => (ScheduleActionKind::Shell, String::new()),
+            ScheduleActionWire::Native { .. } | ScheduleActionWire::Email { .. } => {
+                (ScheduleActionKind::Shell, String::new())
+            }
         };
         let trigger_kind = match &view.trigger {
             ScheduleTriggerWire::Once { .. } => ScheduleTriggerKind::Once,
@@ -445,10 +488,14 @@ impl ScheduleForm {
     }
 
     fn fields(&self) -> &'static [ScheduleField] {
-        if self.editing.is_some() {
-            EDIT_FIELDS
-        } else {
-            CREATE_FIELDS
+        match (
+            self.editing.is_some(),
+            self.action_kind == ScheduleActionKind::Notify,
+        ) {
+            (false, false) => CREATE_FIELDS,
+            (true, false) => EDIT_FIELDS,
+            (false, true) => CREATE_NOTIFY_FIELDS,
+            (true, true) => EDIT_NOTIFY_FIELDS,
         }
     }
 
@@ -718,6 +765,16 @@ fn schedule_state(view: &ScheduleView, t: &SchedulesText) -> &'static str {
     if view.grant.requires_regrant {
         return t.state_needs_grant;
     }
+    // A reminder the OS will not present is blocked. A reminder that is only
+    // waiting for the 15-minute registration window stays "scheduled"; the
+    // attention glyph carries that fact separately.
+    if view
+        .notification
+        .as_ref()
+        .is_some_and(|notification| notification.permission == "denied")
+    {
+        return t.state_blocked;
+    }
     match view.run_state.as_deref() {
         Some("dispatching" | "running") => t.state_running,
         Some("waiting_approval") => t.state_needs_grant,
@@ -824,6 +881,8 @@ fn action_kind_label(kind: &str, action: &ScheduleActionWire, t: &SchedulesText)
     match (kind, action) {
         ("shell", _) => t.action_shell,
         ("agent", _) => t.action_agent,
+        ("notify", _) | (_, ScheduleActionWire::Notify { .. }) => t.action_notify,
+        ("email", _) | (_, ScheduleActionWire::Email { .. }) => t.action_email,
         _ => t.action_native,
     }
 }
@@ -833,10 +892,53 @@ fn action_detail(action: &ScheduleActionWire) -> String {
         ScheduleActionWire::Shell { command } => command.clone(),
         ScheduleActionWire::Agent { goal } => goal.clone(),
         ScheduleActionWire::Native { action, .. } => action.clone(),
+        ScheduleActionWire::Notify { title, body } if body.is_empty() => title.clone(),
+        ScheduleActionWire::Notify { title, body } => format!("{title} — {body}"),
+        ScheduleActionWire::Email {
+            from,
+            to,
+            subject,
+            ..
+        } => {
+            let sender = if from.is_empty() {
+                "（未选择发件账号）".to_string()
+            } else {
+                from.clone()
+            };
+            if subject.is_empty() {
+                format!("{sender} → {to}（无主题）")
+            } else {
+                format!("{sender} → {to}：{subject}")
+            }
+        }
+    }
+}
+
+fn permission_label<'a>(permission: &'a str, t: &'a SchedulesText) -> &'a str {
+    match permission {
+        "authorized" => t.permission_authorized,
+        "denied" => t.permission_denied,
+        "not_determined" => t.permission_not_determined,
+        "unsupported" => t.permission_unsupported,
+        "unknown" => t.permission_unknown,
+        other => other,
+    }
+}
+
+fn delivery_label<'a>(delivery: &'a str, t: &'a SchedulesText) -> &'a str {
+    match delivery {
+        "os_scheduled" => t.delivery_os_scheduled,
+        "runtime_due" => t.delivery_runtime_due,
+        "submitted" => t.delivery_submitted,
+        "unavailable" => t.delivery_unavailable,
+        other => other,
     }
 }
 
 fn grant_line(view: &ScheduleView, t: &SchedulesText) -> String {
+    if !view.grant.required {
+        return t.grant_not_required.into();
+    }
     // A definition that never had a grant is missing authorization; it is not
     // a previously valid grant that must be re-issued.
     if !view.grant.granted {
@@ -1026,6 +1128,10 @@ fn begin_edit(state: &mut AppState) -> Vec<Effect> {
         state.schedule.error = Some(t.schedules.notice_native_edit.into());
         return Vec::new();
     }
+    if matches!(view.action, ScheduleActionWire::Email { .. }) {
+        state.schedule.error = Some(t.schedules.notice_email_edit.into());
+        return Vec::new();
+    }
     state.schedule.form = Some(ScheduleForm::from_view(&view));
     state.schedule.notice = None;
     state.schedule.error = None;
@@ -1085,12 +1191,51 @@ fn revoke_grant(state: &mut AppState) -> Vec<Effect> {
     let Some(view) = state.schedule.focused_view() else {
         return Vec::new();
     };
+    if !view.grant.required {
+        state.schedule.notice = Some(state.t().schedules.notice_grant_not_required.into());
+        return Vec::new();
+    }
     let id = view.id.clone();
     manage_effect(
         state,
         ScheduleActionIntent::RevokeGrant,
         ScheduleRequest::RevokeGrant { id },
     )
+}
+
+fn test_notification(state: &mut AppState) -> Vec<Effect> {
+    let id = state.schedule.focused_view().and_then(|view| {
+        (view.action_kind == "notify" || matches!(view.action, ScheduleActionWire::Notify { .. }))
+            .then(|| view.id.clone())
+    });
+    manage_effect(
+        state,
+        ScheduleActionIntent::TestNotification,
+        ScheduleRequest::TestNotification { id },
+    )
+}
+
+fn request_notification_permission(state: &mut AppState) -> Vec<Effect> {
+    manage_effect(
+        state,
+        ScheduleActionIntent::RequestPermission,
+        ScheduleRequest::RequestNotificationPermission,
+    )
+}
+
+fn convert_notification(state: &mut AppState) -> Vec<Effect> {
+    let Some(view) = state.schedule.focused_view() else {
+        state.schedule.notice = Some(state.t().schedules.notice_convert_unavailable.into());
+        return Vec::new();
+    };
+    if view.convertible_notification.is_none() {
+        state.schedule.notice = Some(state.t().schedules.notice_convert_unavailable.into());
+        return Vec::new();
+    }
+    let id = view.id.clone();
+    let revision = view.revision.clone();
+    open_confirm(state, ScheduleConfirmPurpose::Convert { id, revision });
+    Vec::new()
 }
 
 fn refresh_filter(state: &mut AppState) -> Vec<Effect> {
@@ -1111,6 +1256,14 @@ pub enum ScheduleConfirmPurpose {
     Delete { id: String },
     Grant { id: String },
     Wakeup { enable: bool },
+    Convert { id: String, revision: String },
+    /// One account from a preflight answer. The provider travels with the
+    /// choice so the authorization names the exact service.
+    EmailAccount {
+        id: String,
+        provider: String,
+        accounts: Vec<String>,
+    },
 }
 
 /// A page-owned confirmation, reusing the shared single-select model: Esc or
@@ -1145,6 +1298,14 @@ fn open_confirm(state: &mut AppState, purpose: ScheduleConfirmPurpose) {
             s.confirm_wakeup_off_detail,
             s.confirm_wakeup_off,
         ),
+        ScheduleConfirmPurpose::Convert { .. } => {
+            (s.action_notify, s.notice_convert_available, s.action_notify)
+        }
+        ScheduleConfirmPurpose::EmailAccount { .. } => (
+            s.email_from,
+            s.email_needs_account,
+            s.saved_email_authorized,
+        ),
     };
     let model = SelectionModel::new(
         title,
@@ -1175,6 +1336,10 @@ fn confirm_grant(state: &mut AppState) -> Vec<Effect> {
     let Some(view) = state.schedule.focused_view() else {
         return Vec::new();
     };
+    if !view.grant.required {
+        state.schedule.notice = Some(state.t().schedules.notice_grant_not_required.into());
+        return Vec::new();
+    }
     let id = view.id.clone();
     open_confirm(state, ScheduleConfirmPurpose::Grant { id });
     Vec::new()
@@ -1195,9 +1360,73 @@ fn toggle_wakeup(state: &mut AppState) -> Vec<Effect> {
     Vec::new()
 }
 
+/// Ask the host which sender accounts the mail application exposes. The
+/// answer opens a picker; nothing is authorized until the user selects one.
+fn choose_email_account(state: &mut AppState) -> Vec<Effect> {
+    let Some(view) = state.schedule.focused_view() else {
+        return Vec::new();
+    };
+    let ScheduleActionWire::Email {
+        to,
+        subject,
+        body,
+        ..
+    } = &view.action
+    else {
+        return Vec::new();
+    };
+    // `a` is an explicit user action; asking for consent here is what lets a
+    // later launchd send run without a prompt.
+    let request = ScheduleRequest::EmailPreflight {
+        from: String::new(),
+        to: to.clone(),
+        subject: subject.clone(),
+        body: body.clone(),
+        ask_permission: true,
+    };
+    manage_effect(state, ScheduleActionIntent::EmailAuthorize, request)
+}
+
+fn open_email_accounts(
+    state: &mut AppState,
+    id: String,
+    provider: String,
+    accounts: Vec<String>,
+) {
+    let t = state.t();
+    let s = &t.schedules;
+    let mut options: Vec<SelectionOption> = accounts
+        .iter()
+        .map(|account| SelectionOption::new(account.clone(), account.clone()))
+        .collect();
+    options.push(SelectionOption::new(CONFIRM_CANCEL, s.confirm_cancel));
+    let model = SelectionModel::new(s.email_from, options, false)
+        .without_quick_select()
+        .focus_key(CONFIRM_CANCEL);
+    state.overlay = Some(Overlay::ConfirmSchedule(Box::new(ScheduleConfirm {
+        purpose: ScheduleConfirmPurpose::EmailAccount {
+            id,
+            provider,
+            accounts,
+        },
+        model,
+    })));
+}
+
 /// Answer the page-owned confirmation overlay. Called by the overlay reducer
 /// only with the key the shared selection model returned on confirm.
+#[cfg(test)]
 pub(crate) fn confirmed(state: &mut AppState, purpose: ScheduleConfirmPurpose) -> Vec<Effect> {
+    confirmed_selected(state, purpose, None)
+}
+
+/// The same answer with the selected row key. Only a purpose that names a
+/// value (the email sender) reads it; every yes/no purpose ignores it.
+pub(crate) fn confirmed_selected(
+    state: &mut AppState,
+    purpose: ScheduleConfirmPurpose,
+    selected: Option<&str>,
+) -> Vec<Effect> {
     match purpose {
         ScheduleConfirmPurpose::Delete { id } => manage_effect(
             state,
@@ -1232,6 +1461,33 @@ pub(crate) fn confirmed(state: &mut AppState, purpose: ScheduleConfirmPurpose) -
             ScheduleActionIntent::WakeupDisable,
             ScheduleRequest::WakeupDisable,
         ),
+        ScheduleConfirmPurpose::Convert { id, revision } => manage_effect(
+            state,
+            ScheduleActionIntent::Update,
+            ScheduleRequest::ConvertToNotification {
+                id,
+                expected_revision: Some(revision),
+            },
+        ),
+        ScheduleConfirmPurpose::EmailAccount {
+            id,
+            provider,
+            accounts,
+        } => {
+            let Some(account) = selected.filter(|value| accounts.iter().any(|item| item == value))
+            else {
+                return Vec::new();
+            };
+            manage_effect(
+                state,
+                ScheduleActionIntent::EmailAuthorize,
+                ScheduleRequest::EmailAuthorize {
+                    id,
+                    from: account.to_string(),
+                    provider,
+                },
+            )
+        }
     }
 }
 
@@ -1302,6 +1558,10 @@ fn handle_list_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Char('g') => confirm_grant(state),
         KeyCode::Char('G') => revoke_grant(state),
         KeyCode::Char('w') => toggle_wakeup(state),
+        KeyCode::Char('t') => test_notification(state),
+        KeyCode::Char('c') => convert_notification(state),
+        KeyCode::Char('N') => request_notification_permission(state),
+        KeyCode::Char('a') => choose_email_account(state),
         KeyCode::Char('f') | KeyCode::Tab => refresh_filter(state),
         _ => Vec::new(),
     }
@@ -1342,6 +1602,10 @@ fn handle_detail_key(state: &mut AppState, key: &KeyEvent) -> Vec<Effect> {
         KeyCode::Char('g') => confirm_grant(state),
         KeyCode::Char('G') => revoke_grant(state),
         KeyCode::Char('w') => toggle_wakeup(state),
+        KeyCode::Char('t') => test_notification(state),
+        KeyCode::Char('c') => convert_notification(state),
+        KeyCode::Char('N') => request_notification_permission(state),
+        KeyCode::Char('a') => choose_email_account(state),
         _ => Vec::new(),
     }
 }
@@ -1426,12 +1690,19 @@ fn submit_form(state: &mut AppState) -> Vec<Effect> {
     if workspace.is_empty() {
         return set_form_error(state, t.schedules.error_required_workspace);
     }
-    if action_text.is_empty() {
+    let notify = form.action_kind == ScheduleActionKind::Notify;
+    // A reminder may have a title and no body. Shell and agent still require
+    // the command or the goal.
+    if action_text.is_empty() && !notify {
         return set_form_error(state, t.schedules.error_required_action);
     }
     let action = match form.action_kind {
         ScheduleActionKind::Shell => ScheduleActionWire::Shell {
-            command: action_text,
+            command: action_text.clone(),
+        },
+        ScheduleActionKind::Notify => ScheduleActionWire::Notify {
+            title: name.clone(),
+            body: action_text.clone(),
         },
         ScheduleActionKind::Agent => {
             let model = form.model.trim();
@@ -1485,10 +1756,14 @@ fn submit_form(state: &mut AppState) -> Vec<Effect> {
                 timeout_secs: None,
                 misfire: None,
                 misfire_grace_secs: None,
-                grant_unattended: form.grant,
-                // The create form only builds shell and agent actions, both of
-                // which can reach outside the workspace.
-                allow_external_side_effects: form.grant,
+                // A system reminder does not execute anything, so the checkbox
+                // cannot create an unattended grant for it.
+                grant_unattended: form.grant && !notify,
+                allow_external_side_effects: form.grant
+                    && matches!(
+                        form.action_kind,
+                        ScheduleActionKind::Shell | ScheduleActionKind::Agent
+                    ),
             };
             if let Some(form) = state.schedule.form.as_mut() {
                 form.submitting = true;
@@ -1691,6 +1966,82 @@ pub fn apply_response(state: &mut AppState, query_id: &CommandId, response: Sche
             } else {
                 runnable.join(" · ")
             });
+        }
+        // A test post or a permission read. `accepted` means the OS took the
+        // request. It does not mean a person saw the banner, so the notice
+        // repeats the permission, the delivery and the adapter detail only.
+        ScheduleResponse::Notification {
+            permission,
+            accepted,
+            delivery,
+            detail,
+            ..
+        } => {
+            state.schedule.pending_action = None;
+            if let Some(form) = state.schedule.form.as_mut() {
+                form.submitting = false;
+            }
+            let t = state.t();
+            let head = if accepted {
+                t.schedules.notice_test_ok
+            } else {
+                t.schedules.notice_test_failed
+            };
+            state.schedule.notice = Some(format!(
+                "{head} · {} · {} · {detail}",
+                permission_label(&permission, &t.schedules),
+                delivery_label(&delivery, &t.schedules)
+            ));
+            state.schedule.error = None;
+            state.schedule.refresh_pending = true;
+        }
+        // The runtime answers this without opening the schedule store. Until a
+        // sender picker consumes it, the page reports the observed readiness
+        // and every refusal verbatim.
+        ScheduleResponse::EmailPreflight {
+            ready,
+            provider,
+            provider_name,
+            state: email_state,
+            accounts,
+            problems,
+            detail,
+            ..
+        } => {
+            let intent = state.schedule.pending_action.take();
+            if let Some(form) = state.schedule.form.as_mut() {
+                form.submitting = false;
+            }
+            let chooser = intent == Some(ScheduleActionIntent::EmailAuthorize);
+            if chooser
+                && !accounts.is_empty()
+                && let Some(view) = state.schedule.focused_view()
+            {
+                let id = view.id.clone();
+                open_email_accounts(state, id, provider, accounts);
+                state.schedule.notice = None;
+                state.schedule.error = None;
+                return;
+            }
+            let head = if ready {
+                "邮件预检通过"
+            } else {
+                "邮件预检未通过"
+            };
+            let accounts = if accounts.is_empty() {
+                "—".to_string()
+            } else {
+                accounts.join(", ")
+            };
+            let problems = if problems.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", problems.join(" · "))
+            };
+            state.schedule.notice = Some(format!(
+                "{head} · {provider_name} · {email_state} · {accounts} · {detail}{problems}"
+            ));
+            state.schedule.error = None;
         }
     }
 }
@@ -1911,7 +2262,11 @@ fn render_list(frame: &mut Frame, area: Rect, state: &mut AppState) {
             ("●", crate::render::RowTone::Success)
         };
         let next = fmt_optional_time(view.next_run_at.as_ref());
-        let description = format!("{} · {}", trigger_label(&view.trigger, &t.schedules), next);
+        let kind = action_kind_label(&view.action_kind, &view.action, &t.schedules);
+        let description = format!(
+            "{kind} · {} · {next}",
+            trigger_label(&view.trigger, &t.schedules)
+        );
         let row = crate::render::ListRow::new(view.name.clone())
             .status(glyph, tone)
             .meta(state_text)
@@ -2035,10 +2390,55 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &mut AppState) {
         format!("{} {}", view.timeout_secs, t.schedules.unit_seconds),
     );
     label(t.schedules.detail_grant, grant_line(&view, &t.schedules));
-    label(
-        t.schedules.detail_wakeup,
-        wakeup_summary(state.schedule.status.as_ref(), &t.schedules),
-    );
+    let mut notes: Vec<&str> = Vec::new();
+    if let Some(notification) = &view.notification {
+        if let ScheduleActionWire::Notify { body, .. } = &view.action {
+            label(t.schedules.detail_body, body.clone());
+        }
+        label(
+            t.schedules.detail_channel,
+            if notification.channel == "system" {
+                t.schedules.channel_system.to_string()
+            } else {
+                notification.channel.clone()
+            },
+        );
+        label(
+            t.schedules.detail_permission,
+            permission_label(&notification.permission, &t.schedules).to_string(),
+        );
+        label(
+            t.schedules.detail_delivery,
+            delivery_label(&notification.delivery, &t.schedules).to_string(),
+        );
+        if let Some(detail) = &notification.detail {
+            notes.push(detail.as_str());
+        }
+        if notification.permission == "denied" {
+            notes.push(t.schedules.notice_permission_denied);
+        } else if notification.permission == "not_determined" {
+            notes.push(t.schedules.notice_permission_prompt);
+        }
+    } else if view.convertible_notification.is_some() {
+        notes.push(t.schedules.notice_convert_available);
+    }
+    // An OS-scheduled reminder is delivered by the notification center. The
+    // wakeup line stays on the list header and must not read as this
+    // reminder's delivery path.
+    if !view
+        .notification
+        .as_ref()
+        .is_some_and(|notification| notification.delivery == "os_scheduled")
+    {
+        label(
+            t.schedules.detail_wakeup,
+            wakeup_summary(state.schedule.status.as_ref(), &t.schedules),
+        );
+    }
+    drop(label);
+    for note in notes {
+        push_wrapped(&mut lines, note, muted, width);
+    }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         t.schedules.detail_runs,
@@ -2158,6 +2558,7 @@ fn render_form(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 match form.action_kind {
                     ScheduleActionKind::Shell => t.schedules.field_command,
                     ScheduleActionKind::Agent => t.schedules.field_goal,
+                    ScheduleActionKind::Notify => t.schedules.field_body,
                 },
                 &form.action_text,
                 form.cursor,
@@ -2298,6 +2699,7 @@ fn field_hint(field: ScheduleField, form: &ScheduleForm, t: &SchedulesText) -> O
         ScheduleField::ActionText => Some(match form.action_kind {
             ScheduleActionKind::Shell => t.hint_command.into(),
             ScheduleActionKind::Agent => t.hint_goal.into(),
+            ScheduleActionKind::Notify => t.hint_body.into(),
         }),
         ScheduleField::Model => Some(t.hint_model.into()),
         ScheduleField::TriggerText => Some(form.trigger_kind.hint(t).into()),
@@ -2375,9 +2777,13 @@ mod tests {
                 external_side_effects: false,
                 granted_at: None,
                 requires_regrant: false,
+                required: true,
             },
             created_at: "2026-11-01T00:00:00Z".into(),
             revision: "rev-1".into(),
+            notification: None,
+            convertible_notification: None,
+            email: None,
         }
     }
 
@@ -2712,6 +3118,149 @@ mod tests {
             other => panic!("expected a create request, got {other:?}"),
         }
         assert!(state.schedule.form.as_ref().unwrap().submitting);
+    }
+
+    #[test]
+    fn a_reminder_is_created_without_an_unattended_grant() {
+        let mut state = state();
+        let _ = open(&mut state);
+        let _ = begin_create(&mut state);
+        {
+            let form = state.schedule.form.as_mut().unwrap();
+            form.name = "喝水".into();
+            form.workspace = "/tmp/work".into();
+            form.action_kind = ScheduleActionKind::Notify;
+            form.action_text = "喝水".into();
+            form.trigger_kind = ScheduleTriggerKind::Once;
+            form.trigger_text = "2026-11-29T12:00:00Z".into();
+            form.grant = true;
+        }
+        assert!(
+            !state
+                .schedule
+                .form
+                .as_ref()
+                .unwrap()
+                .fields()
+                .contains(&ScheduleField::Grant),
+            "a reminder form must not offer an unattended grant"
+        );
+
+        let sent = requests(&submit_form(&mut state));
+        match &sent[0] {
+            ScheduleRequest::Create { draft } => {
+                assert_eq!(
+                    draft.action,
+                    ScheduleActionWire::Notify {
+                        title: "喝水".into(),
+                        body: "喝水".into(),
+                    }
+                );
+                assert!(!draft.grant_unattended);
+                assert!(!draft.allow_external_side_effects);
+            }
+            other => panic!("expected a create request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reminder_does_not_open_the_grant_confirmation() {
+        let mut state = state();
+        let _ = open(&mut state);
+        let mut reminder = view("water");
+        reminder.action_kind = "notify".into();
+        reminder.action = ScheduleActionWire::Notify {
+            title: "喝水".into(),
+            body: "喝水".into(),
+        };
+        reminder.grant.required = false;
+        reminder.grant.granted = false;
+        reminder.grant.requires_regrant = false;
+        state.schedule.items = vec![reminder];
+
+        assert!(confirm_grant(&mut state).is_empty());
+        assert!(state.overlay.is_none());
+        let text = state.t();
+        assert_eq!(
+            state.schedule.notice.as_deref(),
+            Some(text.schedules.notice_grant_not_required)
+        );
+        assert_eq!(
+            grant_line(state.schedule.items.first().unwrap(), &text.schedules),
+            text.schedules.grant_not_required
+        );
+    }
+
+    #[test]
+    fn testing_a_reminder_asks_the_runtime_and_does_not_claim_it_was_seen() {
+        let mut state = state();
+        let _ = open(&mut state);
+        let mut reminder = view("water");
+        reminder.action_kind = "notify".into();
+        reminder.action = ScheduleActionWire::Notify {
+            title: "喝水".into(),
+            body: "喝水".into(),
+        };
+        state.schedule.items = vec![reminder];
+
+        let sent = requests(&handle_key(&mut state, &key(KeyCode::Char('t'))));
+        assert!(matches!(
+            sent.first(),
+            Some(ScheduleRequest::TestNotification { id: Some(id) }) if id == "water"
+        ));
+        let query = state.schedule.manage_query.clone().unwrap();
+        apply_response(
+            &mut state,
+            &query,
+            ScheduleResponse::Notification {
+                permission: "authorized".into(),
+                accepted: true,
+                delivery: "submitted".into(),
+                identifier: "leveler-notify-test".into(),
+                detail: "submitted to the system".into(),
+            },
+        );
+        let notice = state.schedule.notice.as_deref().unwrap();
+        assert!(notice.contains(state.t().schedules.notice_test_ok));
+        assert!(!notice.contains("已阅读"));
+        assert!(!notice.contains("saw"));
+    }
+
+    #[test]
+    fn a_denied_notification_permission_is_blocked_and_a_deferred_one_stays_scheduled() {
+        let state = state();
+        let t = &state.t().schedules;
+        let mut denied = view("water");
+        denied.notification = Some(
+            leveler_client_protocol::schedule::ScheduleNotificationView {
+                channel: "system".into(),
+                permission: "denied".into(),
+                delivery: "unavailable".into(),
+                accepted: false,
+                scheduled_for: None,
+                identifier: None,
+                detail: None,
+            },
+        );
+        assert_eq!(schedule_state(&denied, t), t.state_blocked);
+
+        let mut waiting = view("later");
+        waiting.needs_attention = true;
+        waiting.notification = Some(
+            leveler_client_protocol::schedule::ScheduleNotificationView {
+                channel: "system".into(),
+                permission: "authorized".into(),
+                delivery: "unavailable".into(),
+                accepted: false,
+                scheduled_for: None,
+                identifier: None,
+                detail: Some(
+                    "the system registers this reminder within 15 minutes of its time".into(),
+                ),
+            },
+        );
+        assert_eq!(schedule_state(&waiting, t), t.state_scheduled);
+        assert!(escape_state(&waiting));
     }
 
     #[test]
@@ -3092,6 +3641,7 @@ mod tests {
             external_side_effects: false,
             granted_at: None,
             requires_regrant: true,
+            required: true,
         };
         assert_eq!(grant_line(&never, t), t.grant_missing);
 
@@ -3101,6 +3651,7 @@ mod tests {
             external_side_effects: false,
             granted_at: Some("2026-11-01T00:00:00Z".into()),
             requires_regrant: true,
+            required: true,
         };
         assert_eq!(grant_line(&invalidated, t), t.grant_required);
     }
@@ -3151,4 +3702,91 @@ mod tests {
             .collect();
         assert!(flat.contains(&hint), "{rendered}");
     }
+    fn email_view() -> ScheduleView {
+        let mut view = view("mail");
+        view.action_kind = "email".into();
+        view.action = ScheduleActionWire::Email {
+            from: String::new(),
+            provider: "macos.mail".into(),
+            to: "my@dengmengmian.com".into(),
+            subject: "你好".into(),
+            body: "正文".into(),
+        };
+        view.email = Some(leveler_client_protocol::schedule::ScheduleEmailView {
+            from: String::new(),
+            provider: "macos.mail".into(),
+            to: "my@dengmengmian.com".into(),
+            subject: "你好".into(),
+            body: "正文".into(),
+            needs_account: true,
+            sent_state: None,
+            delivery_state: None,
+        });
+        view.grant = ScheduleGrantView {
+            granted: false,
+            external_side_effects: true,
+            granted_at: None,
+            requires_regrant: true,
+            required: true,
+        };
+        view
+    }
+
+    #[test]
+    fn an_email_detail_is_named_as_a_timed_email_and_shows_its_frozen_fields() {
+        let view = email_view();
+        let state = state();
+        let t = state.t();
+        assert_eq!(
+            action_kind_label(&view.action_kind, &view.action, &t.schedules),
+            t.schedules.action_email
+        );
+        let detail = action_detail(&view.action);
+        assert!(detail.contains("my@dengmengmian.com"), "{detail}");
+        assert!(detail.contains("你好"), "{detail}");
+        assert!(view.email.as_ref().is_some_and(|email| email.needs_account));
+    }
+
+    #[test]
+    fn choosing_a_sender_authorizes_that_exact_email() {
+        let mut state = state();
+        let sent = requests(&confirmed_selected(
+            &mut state,
+            ScheduleConfirmPurpose::EmailAccount {
+                id: "mail".into(),
+                provider: "macos.mail".into(),
+                accounts: vec!["me@example.com".into(), "other@example.com".into()],
+            },
+            Some("me@example.com"),
+        ));
+        assert_eq!(
+            sent,
+            vec![ScheduleRequest::EmailAuthorize {
+                id: "mail".into(),
+                from: "me@example.com".into(),
+                provider: "macos.mail".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn pressing_a_on_an_email_asks_for_a_preflight_instead_of_guessing_an_account() {
+        let mut state = state();
+        let _ = open(&mut state);
+        let view = email_view();
+        state.schedule.items = vec![view.clone()];
+        state.schedule.detail = Some(view);
+        let sent = requests(&handle_detail_key(&mut state, &key(KeyCode::Char('a'))));
+        assert_eq!(
+            sent,
+            vec![ScheduleRequest::EmailPreflight {
+                from: String::new(),
+                to: "my@dengmengmian.com".into(),
+                subject: "你好".into(),
+                body: "正文".into(),
+                ask_permission: true,
+            }]
+        );
+    }
+
 }

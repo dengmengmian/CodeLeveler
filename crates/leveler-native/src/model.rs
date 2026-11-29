@@ -229,12 +229,33 @@ pub enum SentState {
     Unknown,
 }
 
+impl SentState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::Submitted => "submitted",
+            Self::ConfirmedInSentMailbox => "confirmed_in_sent_mailbox",
+            Self::NotFoundInScan => "not_found_in_scan",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryState {
     NotApplicable,
     /// No available interface reports final delivery.
     NotVerifiable,
+}
+
+impl DeliveryState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::NotVerifiable => "not_verifiable",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

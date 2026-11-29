@@ -2898,6 +2898,64 @@
               ]
             }
           }
+        },
+        {
+          "description": "A local system notification. It does not run a shell or an agent.",
+          "type": "object",
+          "required": [
+            "body",
+            "kind",
+            "title"
+          ],
+          "properties": {
+            "body": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "notify"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "One frozen outbound email. `from` and `provider` may be empty while the user is choosing a sender; an execution and an unattended grant refuse that state.",
+          "type": "object",
+          "required": [
+            "kind",
+            "to"
+          ],
+          "properties": {
+            "body": {
+              "default": "",
+              "type": "string"
+            },
+            "from": {
+              "default": "",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "email"
+              ]
+            },
+            "provider": {
+              "default": "",
+              "type": "string"
+            },
+            "subject": {
+              "default": "",
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          }
         }
       ]
     },
@@ -3406,6 +3464,145 @@
               "enum": [
                 "wakeup_doctor"
               ]
+            }
+          }
+        },
+        {
+          "description": "Post one real system notification without creating a schedule, a run, or moving the next occurrence. `id` uses that reminder's title and body.",
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "test_notification"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Ask the OS to show its notification permission prompt. This is a user action; a dispatch wake never calls it.",
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "request_notification_permission"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Read the current OS notification permission without prompting.",
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "notification_permission"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Replace a simple shell display-notification with a system reminder. Refused unless the command matches that exact shape.",
+          "type": "object",
+          "required": [
+            "action",
+            "id"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "convert_to_notification"
+              ]
+            },
+            "expected_revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Check whether this machine can send the frozen email now: provider, automation permission and sender accounts. Handled by the runtime, not the schedule store; it never creates a definition.",
+          "type": "object",
+          "required": [
+            "action",
+            "to"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "email_preflight"
+              ]
+            },
+            "ask_permission": {
+              "description": "Ask the system for Apple Events consent if it is not decided yet. Only a user surface sets this; a scheduled dispatcher never does.",
+              "default": false,
+              "type": "boolean"
+            },
+            "body": {
+              "default": "",
+              "type": "string"
+            },
+            "from": {
+              "default": "",
+              "type": "string"
+            },
+            "subject": {
+              "default": "",
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Choose the sender for an email draft and authorize exactly that message in one step. The grant covers the new sender and the frozen recipient, subject and body; it never covers a later edit.",
+          "type": "object",
+          "required": [
+            "action",
+            "from",
+            "id"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "email_authorize"
+              ]
+            },
+            "from": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "provider": {
+              "default": "",
+              "type": "string"
             }
           }
         }

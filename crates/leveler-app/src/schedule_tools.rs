@@ -241,6 +241,23 @@ enum WorkInput {
     },
     /// One real agent turn submitted to the runtime.
     Agent { goal: String },
+    /// A local system notification. It does not run a shell or an agent.
+    Notify { title: String, body: String },
+    /// One outbound email, sent through the user's mail application.
+    ///
+    /// `from` may be empty only while the user is still choosing a sender.
+    /// Creation never grants unattended execution; the user selects the
+    /// account and authorizes the exact message in the automation surface.
+    Email {
+        /// Sender account address, when the user already named one.
+        #[serde(default)]
+        from: String,
+        to: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        body: String,
+    },
 }
 
 impl From<WorkInput> for ScheduleActionWire {
@@ -252,6 +269,21 @@ impl From<WorkInput> for ScheduleActionWire {
                 input: input.unwrap_or_default(),
             },
             WorkInput::Agent { goal } => Self::Agent { goal },
+            WorkInput::Notify { title, body } => Self::Notify { title, body },
+            WorkInput::Email {
+                from,
+                to,
+                subject,
+                body,
+            } => Self::Email {
+                from,
+                provider: leveler_native::NativeActions::platform_provider()
+                    .map(|provider| provider.as_str().to_string())
+                    .unwrap_or_default(),
+                to,
+                subject,
+                body,
+            },
         }
     }
 }
@@ -468,12 +500,22 @@ impl Tool for ScheduleManageTool {
     fn description(&self) -> &str {
         "Create, edit, pause/resume, run now, cancel or remove the user's scheduled \
          automations. Schedules are user-global, not workspace files. A wall-clock \
-         request (\"every day at 9\") MUST become a daily or weekly trigger with an \
-         IANA timezone, never an approximated 24h interval. Creating or editing a \
-         schedule never authorizes unattended execution and never enables OS \
-         background wakeup; those are separate user actions in the CLI or UI. Report \
-         both facts from the returned state. Updating requires the revision from \
-         `schedule_inspect show`."
+         request (\"every day at 9\", \"in two minutes\") MUST become a once, daily or \
+         weekly trigger with an IANA timezone, never an approximated interval and \
+         never a shell command. A reminder (\"remind me to drink water\") is \
+         work.kind \"notify\" with a title and body. It is a system notification: do \
+         not use osascript, PowerShell, or any other shell command to display it, \
+         and do not ask for an unattended grant. An email (\"send an email to \
+         a@b in three minutes\") is work.kind \"email\" with to, subject (empty \
+         means no subject) and body; from is optional only while the user has \
+         not chosen an account. Email, shell and agent automations need a \
+         separate unattended grant that this tool never issues; the user \
+         chooses the sender and authorizes the exact message in the automation \
+         surface. Never claim an email was sent before its run reports it. This \
+         tool never enables OS wakeup. Report the notification permission and \
+         delivery from the returned state. accepted means the system took the \
+         registration, not that a person saw the banner. Updating requires the \
+         revision from `schedule_inspect show`."
     }
 
     fn requires_workspace(&self) -> bool {
@@ -500,11 +542,18 @@ impl Tool for ScheduleManageTool {
                     .map(describe_trigger)
                     .unwrap_or_else(|| "(未指定时间)".into());
                 let workspace = input.workspace.as_deref().unwrap_or("(未指定工作区)");
-                let mode = input.mode.map(ModeInput::as_wire).unwrap_or("assisted");
-                Some(format!(
-                    "创建计划「{name}」:{trigger};工作区 {workspace};权限 {mode};未授权无人值守,\
-                     创建后需要用户在界面或命令行明确授权。OS 后台唤醒不会自动启用。"
-                ))
+                if matches!(input.work, Some(WorkInput::Notify { .. })) {
+                    Some(format!(
+                        "创建系统提醒「{name}」:{trigger}。这是系统通知，不执行命令，\
+                         也不需要无人值守授权。通知是否被系统接受以返回结果为准。"
+                    ))
+                } else {
+                    let mode = input.mode.map(ModeInput::as_wire).unwrap_or("assisted");
+                    Some(format!(
+                        "创建计划「{name}」:{trigger};工作区 {workspace};权限 {mode};未授权无人值守,\
+                         创建后需要用户在界面或命令行明确授权。OS 后台唤醒不会自动启用。"
+                    ))
+                }
             }
             ManageAction::Update => Some(format!(
                 "修改计划 {id}:修改动作、工作区、模型、权限、时区或执行频率会使现有无人值守\
@@ -600,7 +649,10 @@ fn request_from_input(
             let name = require_field(tool, "create", "name", input.name)?;
             let workspace = require_field(tool, "create", "workspace", input.workspace)?;
             let work = input.work.ok_or_else(|| {
-                invalid(tool, "`create` requires `work` (shell, native or agent)")
+                invalid(
+                    tool,
+                    "`create` requires `work` (notify, email, shell, native or agent)",
+                )
             })?;
             let trigger = input
                 .trigger
@@ -813,6 +865,36 @@ fn render_response(response: ScheduleResponse) -> ToolOutput {
         ScheduleResponse::Error { message } => {
             ToolOutput::error(format!("schedule request failed: {message}")).with_metadata(metadata)
         }
+        ScheduleResponse::Notification {
+            permission,
+            accepted,
+            delivery,
+            identifier,
+            detail,
+        } => ToolOutput::ok(format!(
+            "notification: permission={permission} accepted={accepted} delivery={delivery} \
+             identifier={identifier} detail={detail}\n"
+        ))
+        .with_metadata(metadata),
+        ScheduleResponse::EmailPreflight {
+            ready,
+            provider,
+            provider_name,
+            state,
+            accounts,
+            problems,
+            detail,
+        } => {
+            let mut content = format!(
+                "email_preflight: ready={ready} provider={provider} provider_name={provider_name} \
+                 state={state} detail={detail}\n"
+            );
+            content.push_str(&format!("accounts: {}\n", accounts.join(", ")));
+            for problem in problems {
+                content.push_str(&format!("problem: {problem}\n"));
+            }
+            ToolOutput::ok(content).with_metadata(metadata)
+        }
     }
 }
 
@@ -859,6 +941,39 @@ fn render_schedule(schedule: &ScheduleView) -> String {
         content.push_str(&format!("session_id: {session}\n"));
     }
     content.push_str(&render_grant(&schedule.grant));
+    if let Some(email) = &schedule.email {
+        content.push_str(&format!(
+            "email: from={} provider={} to={} subject={} sent_state={} delivery_state={}\n",
+            if email.from.is_empty() {
+                "(unresolved)"
+            } else {
+                email.from.as_str()
+            },
+            email.provider,
+            email.to,
+            if email.subject.is_empty() {
+                "(no subject)"
+            } else {
+                email.subject.as_str()
+            },
+            email.sent_state.as_deref().unwrap_or("none"),
+            email.delivery_state.as_deref().unwrap_or("none"),
+        ));
+        if email.needs_account {
+            content.push_str("email_needs_account: true\n");
+        }
+    }
+    if let Some(notification) = &schedule.notification {
+        content.push_str(&format!(
+            "notification: channel={} permission={} delivery={} accepted={} scheduled_for={} detail={}\n",
+            notification.channel,
+            notification.permission,
+            notification.delivery,
+            notification.accepted,
+            notification.scheduled_for.as_deref().unwrap_or("none"),
+            notification.detail.as_deref().unwrap_or("none"),
+        ));
+    }
     content.push('\n');
     content.push_str(&format!("created_at: {}\n", schedule.created_at));
     content.push_str(&format!("revision: {}\n", schedule.revision));
@@ -875,10 +990,28 @@ fn describe_action(action: &ScheduleActionWire) -> String {
             format!("native `{action}` input={input}")
         }
         ScheduleActionWire::Agent { goal } => format!("agent: {goal}"),
+        ScheduleActionWire::Notify { title, body } => format!("notify `{title}` — {body}"),
+        ScheduleActionWire::Email {
+            from,
+            to,
+            subject,
+            ..
+        } => format!(
+            "email from={} to={to} subject={}",
+            if from.is_empty() { "(unresolved)" } else { from },
+            if subject.is_empty() {
+                "(no subject)"
+            } else {
+                subject
+            }
+        ),
     }
 }
 
 fn render_grant(grant: &ScheduleGrantView) -> String {
+    if !grant.required {
+        return "grant: not required\n".to_string();
+    }
     let mut content = format!(
         "grant: granted={} requires_regrant={} external_side_effects={}",
         grant.granted, grant.requires_regrant, grant.external_side_effects

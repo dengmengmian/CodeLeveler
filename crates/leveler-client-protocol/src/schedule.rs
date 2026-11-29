@@ -44,6 +44,45 @@ pub enum ScheduleActionWire {
     Agent {
         goal: String,
     },
+    /// A local system notification. It does not run a shell or an agent.
+    Notify {
+        title: String,
+        body: String,
+    },
+    /// One frozen outbound email. `from` and `provider` may be empty while the
+    /// user is choosing a sender; an execution and an unattended grant refuse
+    /// that state.
+    Email {
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        provider: String,
+        to: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        body: String,
+    },
+}
+
+/// The email fields the detail surface shows. Present only for an email
+/// action; `needs_account` means the user must choose a sender before the
+/// schedule can be authorized.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleEmailView {
+    pub from: String,
+    pub provider: String,
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+    pub needs_account: bool,
+    /// The latest run's Sent-mailbox observation, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_state: Option<String>,
+    /// `not_verifiable` when no interface can prove final delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<String>,
 }
 
 /// A trigger rule in the vocabulary a user can actually choose.
@@ -204,6 +243,49 @@ pub enum ScheduleRequest {
     WakeupEnable,
     WakeupDisable,
     WakeupDoctor,
+    /// Post one real system notification without creating a schedule, a run,
+    /// or moving the next occurrence. `id` uses that reminder's title and body.
+    TestNotification {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Ask the OS to show its notification permission prompt. This is a user
+    /// action; a dispatch wake never calls it.
+    RequestNotificationPermission,
+    /// Read the current OS notification permission without prompting.
+    NotificationPermission,
+    /// Replace a simple shell display-notification with a system reminder.
+    /// Refused unless the command matches that exact shape.
+    ConvertToNotification {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Check whether this machine can send the frozen email now: provider,
+    /// automation permission and sender accounts. Handled by the runtime, not
+    /// the schedule store; it never creates a definition.
+    EmailPreflight {
+        #[serde(default)]
+        from: String,
+        to: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        body: String,
+        /// Ask the system for Apple Events consent if it is not decided yet.
+        /// Only a user surface sets this; a scheduled dispatcher never does.
+        #[serde(default)]
+        ask_permission: bool,
+    },
+    /// Choose the sender for an email draft and authorize exactly that
+    /// message in one step. The grant covers the new sender and the frozen
+    /// recipient, subject and body; it never covers a later edit.
+    EmailAuthorize {
+        id: String,
+        from: String,
+        #[serde(default)]
+        provider: String,
+    },
 }
 
 /// Model usage attributed to one run. Missing totals stay missing.
@@ -241,6 +323,13 @@ pub struct ScheduleRunView {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_outcome: Option<String>,
+    /// Email runs: the provider's Sent-mailbox observation. A Sent record is
+    /// not a delivery receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_sent_state: Option<String>,
+    /// `not_verifiable` when no interface can prove final delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_delivery_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,7 +353,47 @@ pub struct ScheduleGrantView {
     /// Unattended execution is not authorized right now: either no grant was
     /// ever issued, or a stored grant no longer matches the current
     /// definition. The user must authorize before the next scheduled run.
+    /// Stays false when [`Self::required`] is false.
     pub requires_regrant: bool,
+    /// False for a system reminder: it does not execute a shell or an agent,
+    /// so there is nothing to authorize. Payloads written before this field
+    /// existed omit it and are treated as requiring a grant.
+    #[serde(default = "grant_required_by_default")]
+    pub required: bool,
+}
+
+fn grant_required_by_default() -> bool {
+    true
+}
+
+/// The system-notification facts for a reminder. Absent for every other kind.
+/// `accepted` means the OS took the registration or the immediate post. It
+/// does not mean a person saw the banner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScheduleNotificationView {
+    /// `system`: the platform notification center.
+    pub channel: String,
+    /// `authorized`, `denied`, `not_determined`, `unsupported` or `unknown`.
+    pub permission: String,
+    /// `os_scheduled`, `runtime_due` or `unavailable`.
+    pub delivery: String,
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// A shell command that is exactly one display notification and can be
+/// replaced, after the user confirms, by a system reminder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ConvertibleNotification {
+    pub title: String,
+    pub body: String,
 }
 
 /// One definition with the facts a list/detail surface needs.
@@ -309,6 +438,15 @@ pub struct ScheduleView {
     /// Changes whenever the definition changes; a client sends it back on
     /// update so a stale editor cannot overwrite a newer definition.
     pub revision: String,
+    /// Present only for a system reminder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification: Option<ScheduleNotificationView>,
+    /// Present when the stored shell command is a simple display notification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convertible_notification: Option<ConvertibleNotification>,
+    /// Present only for an email action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<ScheduleEmailView>,
 }
 
 /// The OS wakeup registration as observed, plus what the product can do.
@@ -409,5 +547,27 @@ pub enum ScheduleResponse {
     },
     Error {
         message: String,
+    },
+    /// The result of a permission read, a permission request, or a test
+    /// notification. None of these write a schedule run.
+    Notification {
+        permission: String,
+        accepted: bool,
+        delivery: String,
+        identifier: String,
+        detail: String,
+    },
+    /// The observed ability to send this email now. `ready` is the only
+    /// positive answer; every problem is listed explicitly.
+    EmailPreflight {
+        ready: bool,
+        provider: String,
+        provider_name: String,
+        /// `available`, `requires_permission`, `requires_application`,
+        /// `requires_configuration`, `unsupported`, `unknown`.
+        state: String,
+        accounts: Vec<String>,
+        problems: Vec<String>,
+        detail: String,
     },
 }

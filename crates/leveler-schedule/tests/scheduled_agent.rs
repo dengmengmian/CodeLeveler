@@ -336,6 +336,8 @@ impl ScriptedNative {
             exit_code: None,
             detail: detail.into(),
             capability_state: Some("available".into()),
+            sent_state: None,
+            delivery_state: None,
             permission_state: Some(
                 if status == NativeRunStatus::RequiresPermission {
                     "not_determined"

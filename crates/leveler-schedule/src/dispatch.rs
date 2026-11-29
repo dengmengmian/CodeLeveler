@@ -52,10 +52,12 @@ use tokio_util::sync::CancellationToken;
 /// running is released immediately.
 const SHELL_ADMIT_WINDOW: Duration = Duration::from_secs(2);
 
+use crate::notify::{plan_owns_occurrence, sync_notification, NotificationDelivery};
 use crate::{
-    ActionKind, Claim, HandedOffRun, OccurrenceId, OverlapPolicy, RunFacts, RunId, RunOutcome,
-    RunState, ScheduleAction, ScheduleDefinition, ScheduleError, ScheduleRun, ScheduleStore,
-    SessionPolicy, UsageSnapshot, WakeSource,
+    ActionKind, Claim, HandedOffRun, NotificationGateway, NotificationRequest, OccurrenceId,
+    OverlapPolicy, RunFacts, RunId, RunOutcome, RunState, ScheduleAction, ScheduleDefinition,
+    ScheduleError, ScheduleRun, ScheduleStore, SessionPolicy, UsageSnapshot, WakeSource,
+    immediate_notification_identifier, notification_identifier,
 };
 
 /// How long a cancellation is awaited before an agent run is recorded as
@@ -123,6 +125,11 @@ pub struct NativeExecutionReport {
     pub detail: String,
     pub capability_state: Option<String>,
     pub permission_state: Option<String>,
+    /// `submitted`, `confirmed_in_sent_mailbox`, `not_found_in_scan`, ...
+    /// for a mail send. A Sent record is not a delivery receipt.
+    pub sent_state: Option<String>,
+    /// `not_verifiable` when no interface can prove final delivery.
+    pub delivery_state: Option<String>,
     pub executed: bool,
 }
 
@@ -192,6 +199,9 @@ pub struct Dispatcher {
     connector: Arc<dyn RuntimeConnector>,
     native: Option<Arc<dyn NativeActionExecutor>>,
     usage: Option<Arc<dyn UsageReader>>,
+    /// System-notification adapter. Absent in tests that never deliver a
+    /// reminder; a due reminder is then recorded as blocked rather than posted.
+    notifications: Option<Arc<dyn NotificationGateway>>,
     lease: Duration,
     poll_interval: Duration,
     /// Manual run-now dispatchers observe the run they were asked to execute
@@ -208,10 +218,17 @@ impl Dispatcher {
             connector,
             native: None,
             usage: None,
+            notifications: None,
             lease: Duration::from_secs(120),
             poll_interval: Duration::from_millis(250),
             follow: false,
         }
+    }
+
+    /// Install the notification adapter used by system reminders.
+    pub fn with_notifications(mut self, gateway: Arc<dyn NotificationGateway>) -> Self {
+        self.notifications = Some(gateway);
+        self
     }
 
     /// Install the host execution authority used by native occurrences.
@@ -315,7 +332,13 @@ impl Dispatcher {
         // without waiting for the previous shell to finish.
         self.ensure_horizon(now).await?;
         summary.skipped += self.store.reconcile_overlaps(now).await?;
-        summary.missed = self.store.reconcile_misfires(now).await?;
+        // Cancel OS registrations that are already past their grace before the
+        // misfire policy records those slots. A registration inside the grace
+        // is left for the operating system and settled without a second post.
+        self.suppress_stale_notifications(leveler_core::now())
+            .await?;
+        summary.missed = self.store.reconcile_misfires(leveler_core::now()).await?;
+        self.register_notifications().await?;
         let claims = self.store.claim_due(now, self.lease, max).await?;
         summary.claimed = claims.len();
         // A due pass starts every claimed action at once. Claims are already
@@ -444,7 +467,195 @@ impl Dispatcher {
             ScheduleAction::Shell { .. } => self.run_shell(claim).await,
             ScheduleAction::Native { .. } => self.run_native(claim).await,
             ScheduleAction::Agent { .. } => self.handoff_agent(claim).await,
+            ScheduleAction::Notify { .. } => self.run_notify(claim).await,
+            ScheduleAction::Email(_) => self.run_email(claim).await,
         }
+    }
+
+    /// Record one reminder. An occurrence the OS already accepted is not
+    /// posted again. A runtime-due fallback, or an explicit run-now, is posted
+    /// once. A slot the OS did not accept is blocked and not sent late.
+    async fn run_notify(&self, claim: Claim) -> Result<RunState, ScheduleError> {
+        let definition = self
+            .store
+            .definition(&claim.definition.id)
+            .await?
+            .unwrap_or_else(|| claim.definition.clone());
+        let (title, body) = match &definition.action {
+            ScheduleAction::Notify { title, body } => (title.clone(), body.clone()),
+            _ => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Blocked {
+                            error: "the occurrence's action is not a system reminder".into(),
+                        },
+                    )
+                    .await;
+            }
+        };
+        let scheduled_for = crate::timestamp(claim.occurrence.scheduled_for);
+        let plan = self.store.notification_plan(&definition.id).await?;
+        let state = if !claim.occurrence.run_now
+            && plan
+                .as_ref()
+                .is_some_and(|plan| plan_owns_occurrence(plan, &scheduled_for))
+        {
+            self.settle_notify(
+                &claim.run_id,
+                RunOutcome::Submitted { error: None },
+                Some("os_scheduled".to_string()),
+            )
+            .await?
+        } else if claim.occurrence.run_now
+            || plan.as_ref().is_some_and(|plan| {
+                plan.accepted
+                    && plan.delivery == NotificationDelivery::RuntimeDue.as_str()
+                    && plan.scheduled_for == scheduled_for
+                    && plan.title == title
+                    && plan.body == body
+            })
+        {
+            self.post_notify(&claim, &title, &body).await?
+        } else {
+            let detail = plan
+                .as_ref()
+                .map(|plan| plan.detail.clone())
+                .filter(|detail| !detail.is_empty())
+                .unwrap_or_else(|| "this reminder was not accepted by the system".into());
+            self.settle(
+                &claim.run_id,
+                RunOutcome::Blocked { error: detail },
+            )
+            .await?
+        };
+        if let Some(current) = self.store.definition(&definition.id).await?
+            && let Err(error) = sync_notification(
+                &self.store,
+                self.notifications.as_deref(),
+                &current,
+            )
+            .await
+        {
+            tracing::warn!(%error, "could not register the next reminder");
+        }
+        Ok(state)
+    }
+
+    async fn post_notify(
+        &self,
+        claim: &Claim,
+        title: &str,
+        body: &str,
+    ) -> Result<RunState, ScheduleError> {
+        let Some(gateway) = &self.notifications else {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked {
+                        error: "this process has no system notification adapter".into(),
+                    },
+                )
+                .await;
+        };
+        let identifier = if claim.occurrence.run_now {
+            immediate_notification_identifier(claim.run_id.as_str())
+        } else {
+            notification_identifier(&claim.definition.id, claim.occurrence.scheduled_for)
+        };
+        let receipt = gateway
+            .submit(NotificationRequest {
+                identifier,
+                title: title.to_string(),
+                body: body.to_string(),
+                deliver_at: None,
+            })
+            .await;
+        if !receipt.accepted {
+            let detail = if receipt.detail.is_empty() {
+                receipt.permission.as_str().to_string()
+            } else {
+                receipt.detail
+            };
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked { error: detail },
+                )
+                .await;
+        }
+        self.settle_notify(
+            &claim.run_id,
+            RunOutcome::Submitted { error: None },
+            Some("submitted".to_string()),
+        )
+        .await
+    }
+
+    async fn settle_notify(
+        &self,
+        run_id: &RunId,
+        outcome: RunOutcome,
+        native_outcome: Option<String>,
+    ) -> Result<RunState, ScheduleError> {
+        Ok(self
+            .store
+            .finish_run_with_facts(
+                run_id,
+                outcome,
+                RunFacts {
+                    native_outcome,
+                    ..RunFacts::default()
+                },
+            )
+            .await?
+            .map(|run| run.state)
+            .unwrap_or(RunState::Unknown))
+    }
+
+    /// Drop OS registrations whose time is already past the misfire grace.
+    /// The following misfire pass records the slot. The banner is not left
+    /// pending for the next time the machine wakes.
+    async fn suppress_stale_notifications(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), ScheduleError> {
+        let Some(gateway) = &self.notifications else {
+            return Ok(());
+        };
+        for definition in self.store.definitions().await? {
+            if !definition.enabled || !matches!(definition.action, ScheduleAction::Notify { .. }) {
+                continue;
+            }
+            let Some(plan) = self.store.notification_plan(&definition.id).await? else {
+                continue;
+            };
+            if !plan.accepted || plan.delivery != NotificationDelivery::OsScheduled.as_str() {
+                continue;
+            }
+            let Ok(when) = crate::parse_timestamp(&plan.scheduled_for) else {
+                continue;
+            };
+            let grace = chrono::Duration::from_std(definition.misfire_grace)
+                .unwrap_or_else(|_| chrono::Duration::zero());
+            if now > when + grace {
+                let _ = gateway.cancel(&plan.identifier).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Register the next reminder that is inside the horizon. Far reminders
+    /// stay unregistered until a later pass.
+    async fn register_notifications(&self) -> Result<(), ScheduleError> {
+        for definition in self.store.definitions().await? {
+            if !matches!(definition.action, ScheduleAction::Notify { .. }) {
+                continue;
+            }
+            sync_notification(&self.store, self.notifications.as_deref(), &definition)
+            .await?;
+        }
+        Ok(())
     }
 
     async fn run_shell(&self, claim: Claim) -> Result<RunState, ScheduleError> {
@@ -701,8 +912,7 @@ impl Dispatcher {
     }
 
     async fn run_native(&self, claim: Claim) -> Result<RunState, ScheduleError> {
-        let definition = &claim.definition;
-        let (action, input) = match &definition.action {
+        let (action, input) = match &claim.definition.action {
             ScheduleAction::Native { action, input } => (action.clone(), input.clone()),
             _ => {
                 return self
@@ -715,6 +925,67 @@ impl Dispatcher {
                     .await;
             }
         };
+        self.run_native_action(claim, action, input, ActionKind::Native)
+            .await
+    }
+
+    /// Execute one frozen email through the same host native executor as a
+    /// `mail.send.submit` action. An unresolved sender or provider is blocked
+    /// before anything starts; the grant is checked against `Email`, not the
+    /// generic native kind.
+    async fn run_email(&self, claim: Claim) -> Result<RunState, ScheduleError> {
+        let email = match &claim.definition.action {
+            ScheduleAction::Email(email) => email.clone(),
+            _ => {
+                return self
+                    .settle(
+                        &claim.run_id,
+                        RunOutcome::Blocked {
+                            error: "the occurrence's action is not an email action".into(),
+                        },
+                    )
+                    .await;
+            }
+        };
+        if email.from.is_empty() {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked {
+                        error: "the email has no sender account; choose one before                                 authorizing the schedule"
+                            .into(),
+                    },
+                )
+                .await;
+        }
+        if email.provider.is_empty() {
+            return self
+                .settle(
+                    &claim.run_id,
+                    RunOutcome::Blocked {
+                        error: "the email has no provider identity; re-check the mail                                 configuration before authorizing the schedule"
+                            .into(),
+                    },
+                )
+                .await;
+        }
+        self.run_native_action(
+            claim,
+            "mail.send.submit".to_string(),
+            email.native_input(),
+            ActionKind::Email,
+        )
+        .await
+    }
+
+    async fn run_native_action(
+        &self,
+        claim: Claim,
+        action: String,
+        input: serde_json::Value,
+        kind: ActionKind,
+    ) -> Result<RunState, ScheduleError> {
+        let definition = &claim.definition;
         let Some(executor) = &self.native else {
             return self
                 .settle(
@@ -787,7 +1058,7 @@ impl Dispatcher {
                 .await;
         }
         if let Err(reason) =
-            current.unattended_authorization(ActionKind::Native, class.external_side_effects)
+            current.unattended_authorization(kind, class.external_side_effects)
         {
             return self
                 .settle(&claim.run_id, RunOutcome::Blocked { error: reason })
@@ -824,7 +1095,10 @@ impl Dispatcher {
         };
         let facts = RunFacts {
             provider: report.provider.clone(),
+            execution_id: report.execution_id.clone(),
             native_outcome: Some(native_status(report.status).to_string()),
+            native_sent_state: report.sent_state.clone(),
+            native_delivery_state: report.delivery_state.clone(),
             capability_state: report.capability_state.clone(),
             permission_state: report.permission_state.clone(),
             ..RunFacts::default()

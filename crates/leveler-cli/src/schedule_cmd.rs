@@ -42,6 +42,52 @@ pub async fn cmd_schedule(
     config_dir: Option<PathBuf>,
     command: ScheduleCommand,
 ) -> anyhow::Result<()> {
+    if let ScheduleCommand::EmailPreflight {
+        from,
+        to,
+        subject,
+        body,
+        ask,
+        json,
+    } = &command
+    {
+        let provider = leveler_native::NativeActions::platform_provider()
+            .map(|provider| provider.as_str())
+            .unwrap_or("unsupported");
+        let input = serde_json::json!({
+            "from": from.clone().unwrap_or_default(),
+            "provider": provider,
+            "to": to,
+            "subject": subject.clone().unwrap_or_default(),
+            "body": body.clone().unwrap_or_default(),
+        });
+        let message = leveler_native::parse_mail_message(&input);
+        let runner = leveler_execution::CommandRunner::new();
+        let native = leveler_native::NativeActions::new();
+        if *ask {
+            let (permission, detail) = native.mail_permission(true).await;
+            eprintln!("automation permission: {permission} ({detail})");
+        }
+        let accounts = native.mail_accounts(&runner).await;
+        let readiness = leveler_native::mail_readiness(message, &accounts);
+        if *json {
+            print_json(&serde_json::to_value(&readiness)?)?;
+        } else {
+            println!("ready:  {}", readiness.ready);
+            println!("provider: {} ({})", readiness.provider, readiness.provider_name);
+            println!("state:  {}", readiness.state);
+            println!("accounts: {}", if readiness.accounts.is_empty() {
+                "none".to_string()
+            } else {
+                readiness.accounts.join(", ")
+            });
+            println!("detail: {}", readiness.detail);
+            for problem in &readiness.problems {
+                println!("problem: {problem}");
+            }
+        }
+        return Ok(());
+    }
     let store = ScheduleStore::open(&layout.home().schedules_database())
         .await
         .context("opening the schedule store")?;
@@ -53,6 +99,13 @@ pub async fn cmd_schedule(
             native_action,
             native_input,
             agent_goal,
+            notify_title,
+            notify_body,
+            email_to,
+            email_from,
+            email_subject,
+            email_body,
+            email_provider,
             at,
             every,
             anchor,
@@ -79,7 +132,22 @@ pub async fn cmd_schedule(
                     .map(Path::to_path_buf)
                     .context("this command has no workspace; pass --workspace")?,
             };
-            let action = build_action(command, native_action, native_input, agent_goal)?;
+            let action = build_action(
+                command,
+                native_action,
+                native_input,
+                agent_goal,
+                notify_title,
+                notify_body,
+                email_to,
+                email_from,
+                email_subject,
+                email_body,
+                email_provider,
+            )?;
+            if grant_unattended && !action.kind().requires_unattended_grant() {
+                anyhow::bail!("a system reminder does not use an unattended grant");
+            }
             let trigger =
                 build_trigger(at, every, anchor, daily, weekly, local_time, cron, timezone)?;
             let model = match model {
@@ -108,9 +176,16 @@ pub async fn cmd_schedule(
                     }),
                 })
                 .await?;
+            register_reminder(&store, &definition).await?;
+            ensure_wakeup(&layout, config_dir.as_deref(), &definition).await;
             let next = next_run_text(&store, &definition.id).await?;
             if json {
-                print_json(&definition_json(&definition, next.as_deref()))?;
+                let notification = store.notification_plan(&definition.id).await?;
+                print_json(&definition_json(
+                    &definition,
+                    next.as_deref(),
+                    notification.as_ref(),
+                ))?;
             } else {
                 println!("added schedule {}", definition.id);
                 println!("  name:       {}", definition.name);
@@ -184,6 +259,7 @@ pub async fn cmd_schedule(
             };
             let next = next_run_text(&store, &id).await?;
             let last = store.runs(Some(&id), 5).await?;
+            let notification = store.notification_plan(&id).await?;
             if json {
                 print_json(&serde_json::json!({
                     "id": definition.id,
@@ -205,6 +281,7 @@ pub async fn cmd_schedule(
                     "unattended_grant": grant_json(&definition),
                     "revision": definition.updated_at.to_rfc3339(),
                     "next_occurrence": next,
+                    "notification": notification.as_ref().map(notification_json),
                     "recent_runs": last,
                 }))?;
             } else {
@@ -247,6 +324,12 @@ pub async fn cmd_schedule(
                     definition.misfire_grace.as_secs()
                 );
                 println!("  grant:      {}", grant_text(&definition));
+                if let Some(plan) = &notification {
+                    println!(
+                        "  notification: delivery={} accepted={} scheduled_for={} detail={}",
+                        plan.delivery, plan.accepted, plan.scheduled_for, plan.detail
+                    );
+                }
                 if !last.is_empty() {
                     println!("  recent runs:");
                     for run in &last {
@@ -263,6 +346,13 @@ pub async fn cmd_schedule(
             native_action,
             native_input,
             agent_goal,
+            notify_title,
+            notify_body,
+            email_to,
+            email_from,
+            email_subject,
+            email_body,
+            email_provider,
             at,
             every,
             anchor,
@@ -285,10 +375,25 @@ pub async fn cmd_schedule(
             let Some(existing) = store.definition(&id).await? else {
                 anyhow::bail!("schedule {id} not found");
             };
-            let replaces_action =
-                command.is_some() || native_action.is_some() || agent_goal.is_some();
+            let replaces_action = command.is_some()
+                || native_action.is_some()
+                || agent_goal.is_some()
+                || notify_title.is_some()
+                || email_to.is_some();
             let action = if replaces_action {
-                build_action(command, native_action, native_input, agent_goal)?
+                build_action(
+                    command,
+                    native_action,
+                    native_input,
+                    agent_goal,
+                    notify_title,
+                    notify_body,
+                    email_to,
+                    email_from,
+                    email_subject,
+                    email_body,
+                    email_provider,
+                )?
             } else {
                 existing.action.clone()
             };
@@ -347,9 +452,16 @@ pub async fn cmd_schedule(
                 .with_context(|| {
                     format!("updating schedule {id}; re-read it if another editor changed it")
                 })?;
+            register_reminder(&store, &definition).await?;
+            ensure_wakeup(&layout, config_dir.as_deref(), &definition).await;
             let next = next_run_text(&store, &id).await?;
             if json {
-                print_json(&definition_json(&definition, next.as_deref()))?;
+                let notification = store.notification_plan(&definition.id).await?;
+                print_json(&definition_json(
+                    &definition,
+                    next.as_deref(),
+                    notification.as_ref(),
+                ))?;
             } else {
                 println!("updated schedule {}", definition.id);
                 println!("  name:       {}", definition.name);
@@ -394,7 +506,12 @@ pub async fn cmd_schedule(
                 .context("issuing the unattended grant")?;
             let next = next_run_text(&store, &id).await?;
             if json {
-                print_json(&definition_json(&definition, next.as_deref()))?;
+                let notification = store.notification_plan(&definition.id).await?;
+                print_json(&definition_json(
+                    &definition,
+                    next.as_deref(),
+                    notification.as_ref(),
+                ))?;
             } else {
                 println!("granted unattended execution for schedule {id}");
                 println!(
@@ -443,6 +560,10 @@ pub async fn cmd_schedule(
         }
         ScheduleCommand::Remove { id } => {
             let id = leveler_schedule::ScheduleId::from(id);
+            if let Some(mut definition) = store.definition(&id).await? {
+                definition.enabled = false;
+                register_reminder(&store, &definition).await?;
+            }
             if store.remove_definition(&id).await? {
                 println!("removed schedule {id}");
             } else {
@@ -452,6 +573,9 @@ pub async fn cmd_schedule(
         ScheduleCommand::Pause { id } => {
             let id = leveler_schedule::ScheduleId::from(id);
             if store.set_enabled(&id, false).await? {
+                if let Some(definition) = store.definition(&id).await? {
+                    register_reminder(&store, &definition).await?;
+                }
                 println!(
                     "paused schedule {id}; future occurrences will not be created. An already \
                      started run keeps running"
@@ -460,9 +584,15 @@ pub async fn cmd_schedule(
                 anyhow::bail!("schedule {id} not found");
             }
         }
+        // Answered before the store is opened; this arm keeps the match total.
+        ScheduleCommand::EmailPreflight { .. } => unreachable!("handled above"),
         ScheduleCommand::Resume { id } => {
             let id = leveler_schedule::ScheduleId::from(id);
             if store.set_enabled(&id, true).await? {
+                if let Some(definition) = store.definition(&id).await? {
+                    register_reminder(&store, &definition).await?;
+                    ensure_wakeup(&layout, config_dir.as_deref(), &definition).await;
+                }
                 println!("resumed schedule {id}");
             } else {
                 anyhow::bail!("schedule {id} not found");
@@ -758,7 +888,64 @@ fn dispatcher(config_dir: Option<PathBuf>, store: ScheduleStore) -> Dispatcher {
     Dispatcher::new(store, Arc::new(connector))
         .with_native_executor(Arc::new(NativeExecutor::new()))
         .with_usage_reader(Arc::new(SessionUsage { config_dir }))
+        .with_notifications(leveler_schedule::platform_gateway())
         .with_lease(DISPATCH_LEASE)
+}
+
+/// Register or clear the OS notification for a reminder. Other kinds have no
+/// notification plan. A missing helper is stored as not accepted; the command
+/// still keeps the definition.
+/// An enabled schedule must be reachable after every client exits. The CLI is
+/// a first-class entry point, so it registers the same per-user OS wakeup the
+/// Desktop and TUI managers do. Failure is reported, not hidden.
+async fn ensure_wakeup(
+    layout: &Layout,
+    config_dir: Option<&std::path::Path>,
+    definition: &leveler_schedule::ScheduleDefinition,
+) {
+    if !definition.enabled {
+        return;
+    }
+    // Only the user's real home owns a persistent OS registration. A test or
+    // alternate `--home` stays completely unregistered.
+    let default_home = leveler_core::leveler_home_dir(&leveler_core::environment())
+        .is_some_and(|home| home == layout.home().root());
+    if !default_home {
+        return;
+    }
+    let executable = match leveler_schedule::wakeup::preferred_executable() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("warning: could not resolve the wakeup executable: {error}");
+            return;
+        }
+    };
+    let spec = leveler_schedule::WakeupSpec::standard(
+        layout.home().root().to_path_buf(),
+        executable,
+        config_dir,
+        &leveler_core::environment(),
+    );
+    if let Err(error) = leveler_schedule::wakeup::enable(&spec).await {
+        eprintln!("warning: the schedule was saved but the OS wakeup was not registered: {error}");
+    }
+}
+
+async fn register_reminder(
+    store: &ScheduleStore,
+    definition: &leveler_schedule::ScheduleDefinition,
+) -> anyhow::Result<()> {
+    if !matches!(
+        definition.action,
+        leveler_schedule::ScheduleAction::Notify { .. }
+    ) {
+        return Ok(());
+    }
+    let gateway = leveler_schedule::platform_gateway();
+    leveler_schedule::sync_notification(store, Some(gateway.as_ref()), definition)
+        .await
+        .context("registering the system reminder")?;
+    Ok(())
 }
 
 /// The scheduled native path is the same `NativeActions::run` the interactive
@@ -833,6 +1020,8 @@ impl NativeActionExecutor for NativeExecutor {
                     detail: error.to_string(),
                     capability_state: None,
                     permission_state: None,
+                    sent_state: None,
+                    delivery_state: None,
                     executed: false,
                 });
             }
@@ -860,6 +1049,8 @@ impl NativeActionExecutor for NativeExecutor {
                 .capability
                 .as_ref()
                 .map(|capability| capability.permission.as_str().to_string()),
+            sent_state: Some(run.outcome.sent_state.as_str().to_string()),
+            delivery_state: Some(run.outcome.delivery.as_str().to_string()),
             executed,
         })
     }
@@ -952,15 +1143,37 @@ fn map_overlap_policy(policy: ScheduleOverlap) -> OverlapPolicy {
 
 /// One and only one action kind; clap enforces it, this also gives the store
 /// typed input instead of a command string reinterpreted as another kind.
+#[allow(clippy::too_many_arguments)]
 fn build_action(
     command: Option<String>,
     native_action: Option<String>,
     native_input: Option<String>,
     agent_goal: Option<String>,
+    notify_title: Option<String>,
+    notify_body: Option<String>,
+    email_to: Option<String>,
+    email_from: Option<String>,
+    email_subject: Option<String>,
+    email_body: Option<String>,
+    email_provider: Option<String>,
 ) -> anyhow::Result<ScheduleAction> {
-    match (command, native_action, agent_goal) {
-        (Some(command), None, None) => Ok(ScheduleAction::Shell { command }),
-        (None, Some(action), None) => {
+    if let Some(to) = email_to {
+        let provider = email_provider.unwrap_or_else(|| {
+            leveler_native::NativeActions::platform_provider()
+                .map(|provider| provider.as_str().to_string())
+                .unwrap_or_default()
+        });
+        return Ok(ScheduleAction::Email(leveler_schedule::EmailAction {
+            from: email_from.unwrap_or_default(),
+            provider,
+            to,
+            subject: email_subject.unwrap_or_default(),
+            body: email_body.unwrap_or_default(),
+        }));
+    }
+    match (command, native_action, agent_goal, notify_title) {
+        (Some(command), None, None, None) => Ok(ScheduleAction::Shell { command }),
+        (None, Some(action), None, None) => {
             ActionId::parse(&action).map_err(anyhow::Error::msg)?;
             let input = match native_input {
                 Some(raw) => serde_json::from_str(&raw)
@@ -972,8 +1185,15 @@ fn build_action(
             }
             Ok(ScheduleAction::Native { action, input })
         }
-        (None, None, Some(goal)) => Ok(ScheduleAction::Agent { goal }),
-        _ => anyhow::bail!("pass exactly one of --command, --native-action or --agent-goal"),
+        (None, None, Some(goal), None) => Ok(ScheduleAction::Agent { goal }),
+        (None, None, None, Some(title)) => Ok(ScheduleAction::Notify {
+            title,
+            body: notify_body.unwrap_or_default(),
+        }),
+        _ => anyhow::bail!(
+            "pass exactly one of --command, --native-action, --agent-goal, --notify-title \
+             or --email-to"
+        ),
     }
 }
 
@@ -1060,6 +1280,8 @@ fn action_text(action: &ScheduleAction) -> String {
             format!("native: {action} (input {input})")
         }
         ScheduleAction::Agent { goal } => format!("agent: {goal}"),
+        ScheduleAction::Notify { title, body } => format!("notify: {title} — {body}"),
+        ScheduleAction::Email(email) => format!("email: {}", email.description()),
     }
 }
 
@@ -1078,12 +1300,29 @@ fn action_json(action: &ScheduleAction) -> serde_json::Value {
             "kind": "agent",
             "goal": goal,
         }),
+        ScheduleAction::Notify { title, body } => serde_json::json!({
+            "kind": "notify",
+            "title": title,
+            "body": body,
+        }),
+        ScheduleAction::Email(email) => serde_json::json!({
+            "kind": "email",
+            "from": email.from,
+            "provider": email.provider,
+            "to": email.to,
+            "subject": email.subject,
+            "body": email.body,
+        }),
     }
 }
 
 /// The shape `add`, `update` and `grant` print. The revision is included so a
 /// caller can use it as `--expected-revision` on the next edit.
-fn definition_json(definition: &ScheduleDefinition, next: Option<&str>) -> serde_json::Value {
+fn definition_json(
+    definition: &ScheduleDefinition,
+    next: Option<&str>,
+    notification: Option<&leveler_schedule::NotificationPlan>,
+) -> serde_json::Value {
     serde_json::json!({
         "id": definition.id,
         "name": definition.name,
@@ -1100,6 +1339,20 @@ fn definition_json(definition: &ScheduleDefinition, next: Option<&str>) -> serde
         "unattended_grant": grant_json(definition),
         "revision": definition.updated_at.to_rfc3339(),
         "next_occurrence": next,
+        "notification": notification.map(notification_json),
+    })
+}
+
+fn notification_json(plan: &leveler_schedule::NotificationPlan) -> serde_json::Value {
+    serde_json::json!({
+        "identifier": plan.identifier,
+        "scheduled_for": plan.scheduled_for,
+        "permission": plan.permission,
+        "delivery": plan.delivery,
+        "accepted": plan.accepted,
+        "detail": plan.detail,
+        "title": plan.title,
+        "body": plan.body,
     })
 }
 

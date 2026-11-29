@@ -1,0 +1,14 @@
+[package]
+name = "leveler-os-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Installed per-user OS helper for notifications and Apple Events automation."
+
+[dependencies]
+serde_json = { workspace = true }
+tempfile = "3"
+tokio = { workspace = true }

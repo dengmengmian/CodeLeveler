@@ -10,11 +10,11 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Pool, Row, Sqlite};
 
 use crate::{
-    DefinitionUpdate, DispatchSummary, MisfirePolicy, NewScheduleDefinition, Occurrence,
-    OccurrenceId, OccurrenceState, OverlapPolicy, RunId, RunState, ScheduleAction,
-    ScheduleDefinition, ScheduleError, ScheduleId, ScheduleRun, ScheduleTrigger, SessionPolicy,
-    UnattendedGrant, UnattendedRequest, UsageSnapshot, WakeRecord, WakeSource, parse_timestamp,
-    timestamp,
+    DefinitionUpdate, DispatchSummary, EmailAction, MisfirePolicy, NewScheduleDefinition,
+    NotificationPlan, Occurrence, OccurrenceId, OccurrenceState, OverlapPolicy, RunId, RunState,
+    ScheduleAction, ScheduleDefinition, ScheduleError, ScheduleId, ScheduleRun, ScheduleTrigger,
+    SessionPolicy, UnattendedGrant, UnattendedRequest, UsageSnapshot, WakeRecord, WakeSource,
+    parse_timestamp, timestamp,
 };
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -30,7 +30,8 @@ fn contract_code(contract: PermissionContract) -> i64 {
 }
 
 const DEFINITION_COLUMNS: &str = "id, name, workspace, action, command, agent_goal, \
-     native_action, native_input, trigger_kind, once_at, anchor_at, every_secs, timezone, \
+     native_action, native_input, notify_title, notify_body, notify_plan, trigger_kind, \
+     once_at, anchor_at, every_secs, timezone, \
      local_time, weekdays, cron_expr, session_policy, overlap_policy, permission_mode, \
      permission_contract, model, timeout_secs, misfire_policy, misfire_grace_secs, \
      unattended_grant, session_id, enabled, created_at, updated_at";
@@ -41,7 +42,8 @@ const RUN_COLUMNS: &str = "r.id, r.occurrence_id, r.definition_id, o.scheduled_f
      r.session_id, r.execution_id, r.exit_code, r.error, r.started_at, r.delivered_at, \
      r.running_at, r.finished_at, r.baseline_sequence, r.turn_ordinal, r.task_sequence, \
      r.task_outcome, \
-     r.provider, r.native_outcome, r.capability_state, r.permission_state, r.usage_requests, \
+     r.provider, r.native_outcome, r.native_sent_state, r.native_delivery_state, \
+     r.capability_state, r.permission_state, r.usage_requests, \
      r.input_tokens, r.cached_input_tokens, r.output_tokens, r.reasoning_tokens, \
      r.cost_usd_micros, r.usage_rows_without_cost, r.handed_off_at, r.deadline_at, \
      r.cancel_requested_at, r.cancel_issued_at, r.usage_baseline_requests, \
@@ -87,7 +89,13 @@ pub struct RunFacts {
     pub task_sequence: Option<i64>,
     pub task_outcome: Option<String>,
     pub provider: Option<String>,
+    /// The execution identity the adapter observed, written once.
+    pub execution_id: Option<String>,
     pub native_outcome: Option<String>,
+    /// The mail provider's Sent-mailbox observation, when one was made.
+    pub native_sent_state: Option<String>,
+    /// `not_verifiable` when no interface can prove final delivery.
+    pub native_delivery_state: Option<String>,
     pub capability_state: Option<String>,
     pub permission_state: Option<String>,
     /// Final totals in the agent session, not the run's delta.
@@ -308,10 +316,12 @@ impl ScheduleStore {
             })?;
         let action_columns = action_columns(&new.action)?;
         let trigger_columns = trigger_columns(&new.trigger);
-        let (native_action, native_input, agent_goal) = (
+        let (native_action, native_input, agent_goal, notify_title, notify_body) = (
             action_columns.native_action,
             action_columns.native_input,
             action_columns.agent_goal,
+            action_columns.notify_title,
+            action_columns.notify_body,
         );
         let trigger_kind = trigger_columns.kind;
         let once_at = trigger_columns.once_at;
@@ -325,12 +335,15 @@ impl ScheduleStore {
         sqlx::query(
             "INSERT INTO schedule_definitions \
              (id, name, workspace, action, command, agent_goal, native_action, native_input, \
+              notify_title, notify_body, notify_plan, \
               trigger_kind, once_at, anchor_at, every_secs, \
               timezone, local_time, weekdays, cron_expr, \
               session_policy, overlap_policy, permission_mode, permission_contract, model, \
               timeout_secs, misfire_policy, misfire_grace_secs, unattended_grant, \
               session_id, enabled, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, \
+                     ?, ?, ?, ?, ?, ?, ?, ?, \
+                     ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                      NULL, 1, ?, ?)",
         )
         .bind(id.as_str())
@@ -341,6 +354,8 @@ impl ScheduleStore {
         .bind(agent_goal)
         .bind(native_action)
         .bind(native_input)
+        .bind(notify_title)
+        .bind(notify_body)
         .bind(trigger_kind)
         .bind(once_at)
         .bind(anchor_at)
@@ -440,6 +455,48 @@ impl ScheduleStore {
                 .execute(&self.pool)
                 .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    /// The OS registration for a reminder, if one has been recorded.
+    pub async fn notification_plan(
+        &self,
+        id: &ScheduleId,
+    ) -> Result<Option<NotificationPlan>, ScheduleError> {
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT notify_plan FROM schedule_definitions WHERE id = ?")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten();
+        raw.map(|raw| {
+            serde_json::from_str(&raw).map_err(|error| {
+                ScheduleError::Invalid(format!(
+                    "stored notification plan is not valid JSON: {error}"
+                ))
+            })
+        })
+        .transpose()
+    }
+
+    /// Record or clear the OS registration. This does not change the
+    /// definition revision: it is not an edit of the reminder the user wrote.
+    pub async fn set_notification_plan(
+        &self,
+        id: &ScheduleId,
+        plan: Option<&NotificationPlan>,
+    ) -> Result<(), ScheduleError> {
+        let raw = plan
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| {
+                ScheduleError::Invalid(format!("the notification plan is not serializable: {error}"))
+            })?;
+        sqlx::query("UPDATE schedule_definitions SET notify_plan = ? WHERE id = ?")
+            .bind(raw)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Remove the persisted unattended grant. The next run re-evaluates
@@ -564,6 +621,8 @@ impl ScheduleStore {
             })?;
         let action_columns = action_columns(&update.action)?;
         let trigger_columns = trigger_columns(&update.trigger);
+        let notify_title = action_columns.notify_title.clone();
+        let notify_body = action_columns.notify_body.clone();
         // A trigger change re-declares the rule. The replacement slot comes
         // from the new rule itself: `next_after` is the wrong question for a
         // one-off, because a one-off's slot is its declared instant and it has
@@ -581,7 +640,8 @@ impl ScheduleStore {
         let result = sqlx::query(
             "UPDATE schedule_definitions SET \
              name = ?, workspace = ?, action = ?, command = ?, agent_goal = ?, \
-             native_action = ?, native_input = ?, \
+             native_action = ?, native_input = ?, notify_title = ?, notify_body = ?, \
+             notify_plan = NULL, \
              trigger_kind = ?, once_at = ?, anchor_at = ?, every_secs = ?, \
              timezone = ?, local_time = ?, weekdays = ?, cron_expr = ?, \
              session_policy = ?, overlap_policy = ?, permission_mode = ?, \
@@ -597,6 +657,8 @@ impl ScheduleStore {
         .bind(action_columns.agent_goal)
         .bind(action_columns.native_action)
         .bind(action_columns.native_input)
+        .bind(notify_title)
+        .bind(notify_body)
         .bind(trigger_columns.kind)
         .bind(trigger_columns.once_at)
         .bind(trigger_columns.anchor_at)
@@ -1088,7 +1150,10 @@ impl ScheduleStore {
 
         // `RunOnceOnRecovery` executes at most the newest overdue slot. Older
         // ones are recorded as missed in the same pass, so a long outage can
-        // never turn into a burst of catch-up side effects.
+        // never turn into a burst of catch-up side effects. A system reminder
+        // uses the same grace: the dispatcher cancels an OS registration that
+        // is already past it, and this pass then records the slot as missed
+        // instead of letting the notification center present it days later.
         let mut newest_overdue: std::collections::HashMap<String, (String, DateTime<Utc>)> =
             std::collections::HashMap::new();
         for (occurrence_id, definition_id, scheduled_for, policy, grace_secs) in &candidates {
@@ -1475,7 +1540,10 @@ impl ScheduleStore {
              task_sequence = COALESCE(?, task_sequence), \
              task_outcome = COALESCE(?, task_outcome), \
              provider = COALESCE(?, provider), \
+             execution_id = COALESCE(?, execution_id), \
              native_outcome = COALESCE(?, native_outcome), \
+             native_sent_state = COALESCE(?, native_sent_state), \
+             native_delivery_state = COALESCE(?, native_delivery_state), \
              capability_state = COALESCE(?, capability_state), \
              permission_state = COALESCE(?, permission_state), \
              usage_requests = COALESCE(?, usage_requests), \
@@ -1494,7 +1562,10 @@ impl ScheduleStore {
         .bind(facts.task_sequence)
         .bind(facts.task_outcome.as_deref())
         .bind(facts.provider.as_deref())
+        .bind(facts.execution_id.as_deref())
         .bind(facts.native_outcome.as_deref())
+        .bind(facts.native_sent_state.as_deref())
+        .bind(facts.native_delivery_state.as_deref())
         .bind(facts.capability_state.as_deref())
         .bind(facts.permission_state.as_deref())
         .bind(
@@ -1909,6 +1980,8 @@ struct ActionColumns {
     agent_goal: Option<String>,
     native_action: Option<String>,
     native_input: Option<String>,
+    notify_title: Option<String>,
+    notify_body: Option<String>,
 }
 
 /// A grant must name every scope its action can reach. A shell command can
@@ -1920,9 +1993,28 @@ fn validate_unattended_request(
     action: &ScheduleAction,
     request: UnattendedRequest,
 ) -> Result<(), ScheduleError> {
+    if matches!(action, ScheduleAction::Notify { .. }) {
+        return Err(ScheduleError::Invalid(
+            "a system reminder does not use an unattended grant".into(),
+        ));
+    }
+    if let ScheduleAction::Email(email) = action {
+        if email.from.is_empty() {
+            return Err(ScheduleError::Invalid(
+                "this email has no sender account; choose one before authorizing it".into(),
+            ));
+        }
+        if email.provider.is_empty() {
+            return Err(ScheduleError::Invalid(
+                "this email has no provider identity; re-check the mail configuration \
+                 before authorizing it"
+                    .into(),
+            ));
+        }
+    }
     let always_external = matches!(
         action,
-        ScheduleAction::Shell { .. } | ScheduleAction::Agent { .. }
+        ScheduleAction::Shell { .. } | ScheduleAction::Agent { .. } | ScheduleAction::Email(_)
     );
     if always_external && !request.allow_external_side_effects {
         return Err(ScheduleError::Invalid(format!(
@@ -1937,7 +2029,7 @@ fn validate_unattended_request(
 /// The one encoding of a typed action into its columns, shared by create and
 /// update so the two writers cannot drift.
 fn action_columns(action: &ScheduleAction) -> Result<ActionColumns, ScheduleError> {
-    let (agent_goal, native_action, native_input) = match action {
+    let (agent_goal, native_action, native_input, notify_title, notify_body) = match action {
         ScheduleAction::Native { action, input } => (
             None,
             Some(action.clone()),
@@ -1946,15 +2038,35 @@ fn action_columns(action: &ScheduleAction) -> Result<ActionColumns, ScheduleErro
                     "the native action input is not serializable: {error}"
                 ))
             })?),
+            None,
+            None,
         ),
-        ScheduleAction::Agent { goal } => (Some(goal.clone()), None, None),
-        ScheduleAction::Shell { .. } => (None, None, None),
+        ScheduleAction::Agent { goal } => (Some(goal.clone()), None, None, None, None),
+        ScheduleAction::Shell { .. } => (None, None, None, None, None),
+        ScheduleAction::Notify { title, body } => {
+            (None, None, None, Some(title.clone()), Some(body.clone()))
+        }
+        // Email is stored in the native action slots: the execution identity
+        // is still `mail.send.submit`, and the frozen input is one fact.
+        ScheduleAction::Email(email) => (
+            None,
+            Some("mail.send.submit".to_string()),
+            Some(serde_json::to_string(&email.native_input()).map_err(|error| {
+                ScheduleError::Invalid(format!(
+                    "the email action is not serializable: {error}"
+                ))
+            })?),
+            None,
+            None,
+        ),
     };
     Ok(ActionColumns {
         kind: action.kind().as_str(),
         agent_goal,
         native_action,
         native_input,
+        notify_title,
+        notify_body,
     })
 }
 
@@ -2053,6 +2165,21 @@ fn definition_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleDefiniti
         "agent" => ScheduleAction::Agent {
             goal: row.try_get("agent_goal")?,
         },
+        "notify" => ScheduleAction::Notify {
+            title: row.try_get("notify_title")?,
+            body: row.try_get::<Option<String>, _>("notify_body")?.unwrap_or_default(),
+        },
+        "email" => {
+            let input: String = row.try_get("native_input")?;
+            let input: serde_json::Value = serde_json::from_str(&input).map_err(|error| {
+                ScheduleError::Invalid(format!(
+                    "stored email action input is not valid JSON: {error}"
+                ))
+            })?;
+            ScheduleAction::Email(
+                EmailAction::from_native_input(&input).map_err(ScheduleError::Invalid)?,
+            )
+        }
         other => {
             return Err(ScheduleError::Invalid(format!(
                 "unsupported schedule action `{other}`"
@@ -2204,6 +2331,8 @@ fn run_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleRun, ScheduleEr
         task_outcome: row.try_get("task_outcome")?,
         provider: row.try_get("provider")?,
         native_outcome: row.try_get("native_outcome")?,
+        native_sent_state: row.try_get("native_sent_state")?,
+        native_delivery_state: row.try_get("native_delivery_state")?,
         capability_state: row.try_get("capability_state")?,
         permission_state: row.try_get("permission_state")?,
         usage_requests: optional_u64(row, "usage_requests")?,
@@ -2462,6 +2591,46 @@ mod tests {
             let reread = store.definition(&created.id).await.unwrap().unwrap();
             assert_eq!(reread.trigger, created.trigger);
         }
+    }
+
+    #[tokio::test]
+    async fn an_email_action_round_trips_and_cannot_be_authorized_without_a_sender() {
+        let store = store().await;
+        let trigger = ScheduleTrigger::Every {
+            anchor: leveler_core::now(),
+            every: Duration::from_secs(3600),
+        };
+        let mut draft = definition(trigger.clone());
+        draft.action = ScheduleAction::Email(EmailAction {
+            from: "me@example.com".into(),
+            provider: "macos.mail".into(),
+            to: "my@dengmengmian.com".into(),
+            subject: "你好".into(),
+            body: "正文".into(),
+        });
+        draft.unattended = Some(UnattendedRequest {
+            allow_external_side_effects: true,
+        });
+        let created = store.create_definition(draft).await.unwrap();
+        let reread = store.definition(&created.id).await.unwrap().unwrap();
+        assert_eq!(reread.action, created.action);
+
+        let mut unresolved = definition(trigger);
+        unresolved.action = ScheduleAction::Email(EmailAction {
+            from: String::new(),
+            provider: "macos.mail".into(),
+            to: "my@dengmengmian.com".into(),
+            subject: "你好".into(),
+            body: "正文".into(),
+        });
+        unresolved.unattended = Some(UnattendedRequest {
+            allow_external_side_effects: true,
+        });
+        let error = store.create_definition(unresolved).await.unwrap_err();
+        assert!(
+            error.to_string().contains("sender account"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
