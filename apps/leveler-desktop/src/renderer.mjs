@@ -76,7 +76,7 @@ const LABELS = {
 const TAB_ICON = {
   start: 'compass', files: 'folder', preview: 'file', terminal: 'terminal',
   browser: 'globe', changes: 'diff', plan: 'list', subagent: 'bot',
-  review: 'search', 'tool-output': 'terminal',
+  review: 'review', 'tool-output': 'terminal',
 };
 const PERMISSION_MODES = [
   ['full_access', '完全权限'],
@@ -5589,7 +5589,7 @@ function commandCatalog() {
     ['agent', 'thinking', 'Thinking', session, 'sparkle', null, '请先选择或新建会话', true],
     ['agent', 'plan', '协作模式', session, 'compass', null, '请先选择或新建会话', true, ['collab']],
     ['agent', 'goal', '目标', true, 'compass', null, null, true],
-    ['agent', 'review', '审查', !!current, 'search', null, '请先选择或新建会话', true],
+    ['agent', 'review', '审查', !!current, 'review', null, '请先选择或新建会话', true],
     ['agent', 'compact', '压缩', session, 'archive', null, '请先选择或新建会话', true],
     ['agent', 'skills', '技能', true, 'sparkle', null, null, false],
     ['agent', 'agents', 'Agent 定义', true, 'bot', null, null, false],
@@ -6949,7 +6949,7 @@ function paintReviewEntry() {
   if (!button) return;
   const state = reviewEntry();
   button.disabled = state.enabled ? (loading || connectionState.state !== 'connected') : true;
-  button.dataset.tooltip = state.reason ?? '发起审查（只读，手动触发）';
+  button.dataset.tooltip = state.reason ?? '发起审查';
 }
 
 function reviewCardNode(existing, item) {
@@ -13300,7 +13300,7 @@ function boot() {
   $('attachment-add').append(iconNode('plus', { size: 16 }));
   installPasteImages();
   installDropImages();
-  $('review-entry').append(iconNode('search', { size: 16 }));
+  $('review-entry').append(iconNode('review', { size: 16 }));
   $('settings-close').append(iconNode('close', { size: 16 }));
   $('scroll-bottom').append(iconNode('arrowDown', { size: 16 }));
   $('conversation-scroll').addEventListener('scroll', updateScrollBottom, { passive: true });
