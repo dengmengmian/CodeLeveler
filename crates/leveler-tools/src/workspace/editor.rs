@@ -498,12 +498,12 @@ impl WorkspaceEditor {
                 .map_err(|e| ToolError::Io(format!("join private credential create: {e}")))?
                 .map_err(|e| ToolError::Io(format!("private credential create: {e}")))
             } else {
-                create_plain_file(&resolved, &content, permissions).await
+                create_plain_file(resolved, content, permissions).await
             }
         };
         #[cfg(all(not(unix), not(windows)))]
         let result: Result<(bool, Option<std::fs::Metadata>), ToolError> =
-            create_plain_file(&resolved, &content, permissions).await;
+            create_plain_file(resolved, content, permissions).await;
         let outcome = match result {
             Ok((true, metadata)) => {
                 context.execution.checkpoint.record_absent(resolved);

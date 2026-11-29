@@ -1032,7 +1032,7 @@ fn reserved_windows_name(name: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or(name)
-        .trim_end_matches(|c| c == ' ' || c == '.');
+        .trim_end_matches([' ', '.']);
     let upper: String = stem
         .chars()
         .map(|c| match c {
