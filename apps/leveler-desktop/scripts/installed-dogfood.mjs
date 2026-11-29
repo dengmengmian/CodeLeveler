@@ -202,7 +202,11 @@ try {
   await page.locator('#message').fill('/diff');
   await page.locator('#message').press('Enter');
   await page.waitForSelector('.review-body, .review-status', { timeout: 60000 });
-  await page.waitForTimeout(1500);
+  await page.waitForFunction(() => {
+    const body = document.querySelector('.review-body')?.innerText ?? '';
+    return body.length > 0 && !body.includes('正在读取') && !body.includes('读取中');
+  }, null, { timeout: 60000 });
+  await page.waitForTimeout(500);
   await capture('diff');
   evidence.steps.diff = {
     body: (await page.locator('.review-body').innerText().catch(() => '')).slice(0, 800),
