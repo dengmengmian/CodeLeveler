@@ -12,6 +12,9 @@ class Bridge {
     this.onEvent = options.onEvent ?? (() => {});
     this.onState = options.onState ?? (() => {});
     this.retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS;
+    // The production argv is fixed. Tests inject a peer script here instead of
+    // wrapping the interpreter in a shell shim, which Windows cannot spawn.
+    this.args = options.args ?? ['desktop-bridge'];
     this.env = options.env ?? process.env;
     this.pending = new Map(); this.nextId = 0;
     this.child = null; this.connectedChild = null; this.retryTimer = null;
@@ -33,7 +36,7 @@ class Bridge {
     if (this.closed) return;
     let child;
     try {
-      child = spawn(this.binary, ['desktop-bridge'], { stdio: ['pipe', 'pipe', 'pipe'], env: this.env, windowsHide: true });
+      child = spawn(this.binary, this.args, { stdio: ['pipe', 'pipe', 'pipe'], env: this.env, windowsHide: true });
     } catch (error) { this.lost(null, error); return; }
     this.child = child;
     child.stderr.on('data', data => process.stderr.write(data));

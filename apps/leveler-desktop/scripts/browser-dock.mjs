@@ -1,14 +1,16 @@
 // Real native Browser inside the rewritten right dock: navigation, float,
 // fullscreen, external open, multi-tab and close. No model inference.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-browser-dock-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-browser-dock-'));
 const home = path.join(temporary, 'home');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(home, { recursive: true });
@@ -64,7 +66,7 @@ const capture = async name => {
 try {
   application = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await application.firstWindow();
   page.setDefaultTimeout(15000);
@@ -84,7 +86,7 @@ try {
     };
   }, path.join(root, 'src/browser.cjs'));
 
-  await page.keyboard.press('Meta+T');
+  await page.keyboard.press(shortcut('T'));
   await page.waitForFunction(() => window.desktop.browserState().then(state => state.tabs.length === 1));
   await navigate(`${base}/a`);
   let current = await waitBrowser(value => value.url === `${base}/a` && !value.state.tabs.find(tab => tab.id === value.id)?.loading, 'A did not load');
@@ -144,7 +146,7 @@ try {
   assert.equal(opened, `${base}/a`);
   evidence.external = opened;
 
-  await page.keyboard.press('Meta+T');
+  await page.keyboard.press(shortcut('T'));
   await page.waitForFunction(() => window.desktop.browserState().then(state => state.tabs.length === 2));
   await navigate(`${base}/b`);
   current = await waitBrowser(value => value.url === `${base}/b` && !value.state.tabs.find(tabItem => tabItem.id === value.id)?.loading, 'B did not load');

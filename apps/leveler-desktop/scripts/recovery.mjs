@@ -9,8 +9,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-recovery-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-recovery-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -58,7 +59,7 @@ let page;
 const launch = async () => {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
@@ -171,11 +172,23 @@ try {
   evidence.daemon_loss_recovered_same_session = true;
 
   const mainPid = app.process().pid;
-  const childIds = execFileSync('pgrep', ['-P', String(mainPid)], { encoding: 'utf8' }).trim().split(/\s+/).filter(Boolean);
-  const children = childIds.length ? execFileSync('ps', ['-o', 'pid=,command=', '-p', childIds.join(',')], { encoding: 'utf8' }) : '';
-  const bridgeLine = String(children).split('\n').find(line => line.includes('desktop-bridge'));
-  assert.ok(bridgeLine, 'desktop bridge child');
-  process.kill(Number(bridgeLine.trim().split(/\s+/)[0]), 'SIGKILL');
+  let bridgePid;
+  if (process.platform === 'win32') {
+    // Windows has no pgrep/ps. The bridge is the leveler process serving
+    // `desktop-bridge` for this isolated run; Electron may parent it through a
+    // helper process, so do not rely on a direct child relationship.
+    const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'leveler.exe' -and $_.CommandLine -like '*desktop-bridge*' } | Select-Object -ExpandProperty ProcessId) | ConvertTo-Json -Compress`], { encoding: 'utf8' }).trim();
+    const parsed = raw ? JSON.parse(raw) : [];
+    bridgePid = Array.isArray(parsed) ? parsed[0] : parsed;
+  } else {
+    const childIds = execFileSync('pgrep', ['-P', String(mainPid)], { encoding: 'utf8' }).trim().split(/\s+/).filter(Boolean);
+    const children = childIds.length ? execFileSync('ps', ['-o', 'pid=,command=', '-p', childIds.join(',')], { encoding: 'utf8' }) : '';
+    const bridgeLine = String(children).split('\n').find(line => line.includes('desktop-bridge'));
+    bridgePid = bridgeLine?.trim().split(/\s+/)[0];
+  }
+  assert.ok(bridgePid, 'desktop bridge child');
+  process.kill(Number(bridgePid), 'SIGKILL');
   await page.waitForFunction(() => !document.querySelector('#connection-banner').hidden, null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelector('#connection-banner').hidden, null, { timeout: 30000 });
   await send('AFTER_BRIDGE_LOSS');

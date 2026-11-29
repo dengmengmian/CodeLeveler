@@ -7,6 +7,7 @@
 // before/after and the test server is removed through the same GUI that added
 // it. No secret value is ever read, logged or asserted by content.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile as execFileCb } from 'node:child_process';
@@ -14,18 +15,19 @@ import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
 const leveler = process.env.LEVELER_BINARY;
 const binarySha = createHash('sha256').update(readFileSync(leveler)).digest('hex');
 const head = execFile('git', ['rev-parse', 'HEAD'], { cwd: path.join(root, '../..') }).then(({ stdout }) => stdout.trim());
-const workspace = await mkdtemp('/tmp/leveler-r3a-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3a-dogfood-'));
 const callsPath = path.join(workspace, 'mcp-calls.jsonl');
 const configPath = path.join(os.homedir(), '.leveler', 'config.toml');
 const configBytes = readFileSync(configPath);
@@ -33,7 +35,7 @@ const configHash = () => createHash('sha256').update(readFileSync(configPath)).d
 const configBefore = configHash();
 const marker = `R3A_SYNTHETIC_TOKEN_${randomUUID().replaceAll('-', '')}`;
 const serverName = `r3a-dog-${randomUUID().slice(0, 8)}`;
-const nodeBin = process.env.LEVELER_TEST_NODE ?? '/opt/homebrew/bin/node';
+const nodeBin = process.env.LEVELER_TEST_NODE ?? process.execPath;
 const serverScript = path.join(root, 'scripts/mcp-test-server.mjs');
 
 await writeFile(path.join(workspace, 'README.md'), '# R3a MCP dogfood workspace\n\nThis workspace exists only for the R3a acceptance.\n');
@@ -63,14 +65,13 @@ const callCount = async () => (await serverCalls()).length;
 const launch = async () => {
   const env = {
     ...process.env,
-    ELECTRON_RUN_AS_NODE: undefined,
     LEVELER_BINARY: leveler,
     MCP_TEST_TOKEN: marker,
     MCP_TEST_LOG: callsPath,
   };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
-  app = await electron.launch({ args: [root], env });
+  app = await electron.launch(desktopLaunchOptions({ root, env }));
   page = await app.firstWindow();
   page.setDefaultTimeout(60000);
   page.on('pageerror', error => errors.push(error.message));
@@ -148,7 +149,7 @@ async function sendTurn(text, options) {
   return waitTurn(before, options);
 }
 const openSettings = async () => {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
 };
 const openMcp = async () => {

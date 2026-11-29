@@ -1,17 +1,20 @@
 // First-use smoke on the real Desktop: blank session, workspace session,
 // file read, settings persistence, real window close and history reopen.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-product-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-product-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
+await mkdir(output, { recursive: true });
 await mkdir(home, { recursive: true });
 await mkdir(workspace, { recursive: true });
 await writeFile(path.join(workspace, 'readme.txt'), 'PRODUCT_FIRST_USE\n');
@@ -33,10 +36,18 @@ const errors = [];
 let app;
 let page;
 const launch = async () => {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
-  });
+  const env = { ...process.env, LEVELER_HOME: home, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' };
+  const profile = `--user-data-dir=${path.join(temporary, 'profile')}`;
+  if (process.env.LEVELER_DESKTOP_EXE) {
+    // An installed build carries its matching Runtime; never override it with
+    // a development binary.
+    delete env.LEVELER_BINARY;
+    app = await electron.launch({ executablePath: path.resolve(process.env.LEVELER_DESKTOP_EXE), args: [profile], env });
+  } else {
+    env.LEVELER_BINARY = process.env.LEVELER_BINARY
+      ?? path.resolve(root, `../../target/debug/leveler${process.platform === 'win32' ? '.exe' : ''}`);
+    app = await electron.launch({ args: [root, profile], env });
+  }
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
   page.on('pageerror', error => errors.push(error.message));
@@ -82,7 +93,7 @@ try {
   assert.equal(fileReferenceSent, true);
   evidence.workspace_file_reference_sent = true;
   // Settings persist across a renderer reload.
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(process.platform === 'win32' ? 'Control+,' : shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
   await page.locator('.theme-card').filter({ hasText: '深色' }).click();
   await page.locator('#settings-close').click();

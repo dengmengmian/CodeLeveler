@@ -1,0 +1,154 @@
+{
+  "product": "CodeLeveler Desktop",
+  "candidate": true,
+  "version": "1.0.30-r6b.1",
+  "runtime_version": "1.0.29 (86dbc6ee368d)",
+  "source": {
+    "head": "20ab70c462bd8f3dcbf5ab16bcff1c7321672962",
+    "build_commit": "86dbc6ee368d",
+    "dirty": 0
+  },
+  "built_at": "2026-11-28T12:24:06.828Z",
+  "host": {
+    "os": "Windows 11 Home Single Language",
+    "arch": "x64",
+    "node": "v24.22.3"
+  },
+  "runtime": {
+    "sha256": "538d024a89625c8c7e9a03a924d90509c5bdb073ce3c25ed7cb54efd533d045c",
+    "version": "1.0.29 (86dbc6ee368d)",
+    "dirty": false,
+    "confine_sha256": "1001f823d961e0eab3d95eef4044443511f2d60f0b88b3ff5d2e97972a02faad",
+    "vcruntime_sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+    "vcruntime_version": {
+      "FileVersion": "14.44.35211.0",
+      "ProductName": "Microsoft? Visual Studio?"
+    }
+  },
+  "checks": {
+    "runtime_present": true,
+    "runtime_version": "1.0.29 (86dbc6ee368d)",
+    "runtime_matches_input": true,
+    "confine_present": true,
+    "confine_matches_input": true,
+    "vcruntime_present": true,
+    "vcruntime_vendored": true,
+    "conversation_package": true,
+    "marked": true,
+    "xterm": true,
+    "app_main": true,
+    "packaged_version": "1.0.30-r6b.1",
+    "confine_exit": 23,
+    "version_info": {
+      "FileVersion": "1.0.30.6",
+      "ProductVersion": "1.0.30-r6b.1",
+      "ProductName": "CodeLeveler",
+      "CompanyName": "CodeLeveler",
+      "FileDescription": "CodeLeveler Desktop",
+      "OriginalFilename": "CodeLeveler.exe"
+    }
+  },
+  "signing": {
+    "app": {
+      "status": "NotSigned",
+      "subject": null,
+      "thumbprint": null
+    },
+    "installer": {
+      "status": "NotSigned",
+      "subject": null,
+      "thumbprint": null
+    },
+    "certificate_present": false,
+    "notarized": false
+  },
+  "artifacts": {
+    "app": {
+      "path": "C:\\CodeLeveler\\target\\desktop-rc-windows\\CodeLeveler-win32-x64\\CodeLeveler.exe",
+      "sha256": "892548b448e6a968ca104c41aefc9356374e74f146743a7804989b7b79057f85"
+    },
+    "installer": {
+      "path": "C:\\CodeLeveler\\target\\desktop-rc-windows\\installer\\CodeLeveler-1.0.30-r6b.1-Windows-x64-Setup.exe",
+      "sha256": "86c0466dc09444f38f798669ba6c503a365eb42d226db595c09d877b341b0318",
+      "size": 131592016,
+      "version_info": {
+        "FileVersion": "1.0.30-r6b.1",
+        "ProductVersion": "1.0.30-r6b.1",
+        "ProductName": "CodeLeveler",
+        "FileDescription": ""
+      }
+    }
+  },
+  "verification": {
+    "install_acceptance": {
+      "result": "PASS",
+      "evidence": "evidence/install/windows-install-evidence.json",
+      "installer_sha256": "86c0466dc09444f38f798669ba6c503a365eb42d226db595c09d877b341b0318",
+      "install_elapsed_ms": 18991,
+      "installed_app_sha256": "892548b448e6a968ca104c41aefc9356374e74f146743a7804989b7b79057f85",
+      "installed_runtime_sha256": "538d024a89625c8c7e9a03a924d90509c5bdb073ce3c25ed7cb54efd533d045c",
+      "runtime_version": "1.0.29 (86dbc6ee368d)",
+      "revision_matches_source": true,
+      "runtime_processes_after_close": 0,
+      "uninstalled": true,
+      "user_data_preserved": true
+    },
+    "installed_dogfood": {
+      "result": "PASS",
+      "evidence": "evidence/dogfood/dogfood-evidence.json",
+      "runtime_build": {
+        "dirty": false,
+        "fingerprint": "86dbc6ee368d8541c66bac88ca3bab765238bb81-1a05717ffbdedcea",
+        "revision": "86dbc6ee368d8541c66bac88ca3bab765238bb81",
+        "version": "1.0.29"
+      },
+      "ui_connected_ms": 543,
+      "first_text_ms": 6561,
+      "first_tool_ms": 10977,
+      "settle_ms": 40644,
+      "steered_while_running": true,
+      "final_tests": 0,
+      "transcript": {
+        "user_messages": 2,
+        "assistant_messages": 7,
+        "receipts": 1,
+        "tool_rows": 3,
+        "tool_ids_unique": true,
+        "running_rows_after_settle": 0,
+        "stop_visible_after_settle": false
+      },
+      "restart": {
+        "ui_connected_ms": 576,
+        "same_runtime_id": true,
+        "same_pid": true,
+        "restored_messages": {
+          "user": 2,
+          "assistant": 7,
+          "receipts": 1
+        }
+      },
+      "page_errors": []
+    },
+    "installed_goal": {
+      "result": "PASS",
+      "evidence": "evidence/desktop-goal/goal-evidence.json",
+      "elapsed_ms": 20513,
+      "collaboration": "chat",
+      "file": "GOAL_REAL_OK"
+    },
+    "crash_recovery": {
+      "result": "PASS",
+      "evidence": "evidence/recovery/recovery-evidence.json",
+      "runtime_binary": "538d024a89625c8c7e9a03a924d90509c5bdb073ce3c25ed7cb54efd533d045c",
+      "daemon_loss_recovered_same_session": true,
+      "bridge_loss_recovered_automatically": true,
+      "provider_failure_recovered": true,
+      "page_errors": [],
+      "note": "source-mode Electron + the final clean release Runtime + test-only SSE provider; Runtime daemon and Desktop bridge were SIGKILLed"
+    }
+  },
+  "notes": [
+    "The Runtime binary was built from 86dbc6ee with a clean tree; later commits changed only docs/scripts (including packaging and acceptance tooling), not product code or the Desktop app.",
+    "Installer and app are Authenticode NotSigned by design for this local RC; Windows signing and auto-update belong to R6-C."
+  ]
+}

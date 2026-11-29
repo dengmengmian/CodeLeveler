@@ -1022,9 +1022,24 @@ mod tests {
         fs::write(&notes, b"user data").unwrap();
         let outside = dir.path().join("outside.bin");
         fs::write(&outside, b"do not read through me").unwrap();
+        let outside_dir = dir.path().join("outside-dir");
+        fs::create_dir(&outside_dir).unwrap();
+        fs::write(outside_dir.join("keep.bin"), b"do not read through me").unwrap();
         let link = dir.path().join(format!("{}.png", "cd".repeat(32)));
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // A junction needs no SeCreateSymbolicLinkPrivilege; it is the reparse
+        // point a standard Windows user can actually plant.
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside_dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "could not create the junction fixture");
+        }
 
         let report = store
             .sweep(&HashSet::new(), SystemTime::now(), policy(0, None))
@@ -1035,6 +1050,16 @@ mod tests {
         {
             assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
             assert_eq!(fs::read(&outside).unwrap(), b"do not read through me");
+            let err = store.load_bytes(&"cd".repeat(32)).unwrap_err();
+            assert!(matches!(err, MediaError::NotFound));
+        }
+        #[cfg(windows)]
+        {
+            assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(
+                fs::read(outside_dir.join("keep.bin")).unwrap(),
+                b"do not read through me"
+            );
             let err = store.load_bytes(&"cd".repeat(32)).unwrap_err();
             assert!(matches!(err, MediaError::NotFound));
         }

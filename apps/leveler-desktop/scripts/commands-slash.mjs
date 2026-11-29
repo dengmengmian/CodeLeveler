@@ -7,8 +7,9 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-slash-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-slash-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -54,7 +55,7 @@ const snapshot = async () => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
@@ -63,11 +64,17 @@ try {
   await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
   await page.locator('#add-workspace').click();
   await page.waitForFunction(() => document.querySelector('#workspace-picker')?.textContent.includes('workspace'));
+  evidence.phase = 'initial-turn';
   await page.locator('#message').fill('命令验收');
   await page.locator('#send').click();
   await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.textContent.includes('GOAL_OK'));
   const sessionId = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
+  // The turn's terminal refresh keeps product commands disabled until it has
+  // settled. Opening the menu during that window leaves a stale disabled list
+  // that is not re-rendered; wait for the composer's own ready signal first.
+  await page.waitForFunction(() => document.querySelector('#model-picker') && !document.querySelector('#model-picker').disabled, null, { timeout: 60000 });
 
+  evidence.phase = 'discovery';
   // Discovery: `/` shows the quick set, typing searches the full catalog, and
   // Aliases resolve to their primary command.
   await page.locator('#message').fill('/');
@@ -83,25 +90,42 @@ try {
   assert.equal(await page.locator('#message').inputValue(), '/doct', 'Escape keeps the draft');
   evidence.discovery = { quick, alias_resolves: true, escape_keeps_draft: true };
 
+  evidence.phase = 'thinking';
   // Keyboard: Tab confirms the highlighted candidate and opens Thinking.
+  evidence.phase = 'thinking.filled';
   await page.locator('#message').fill('/thinking');
-  await page.waitForFunction(() => document.querySelector('#command-popover')?.dataset.selected === 'thinking');
+  // The terminal-time refresh can still hold the product commands briefly;
+  // wait until the Runtime-scoped item is actually usable before pressing a
+  // key, exactly as a person would see it.
+  await page.waitForFunction(() => {
+    const popover = document.querySelector('#command-popover');
+    const item = popover?.querySelector('button[data-command-id="thinking"]');
+    return !!item && !item.disabled && popover.dataset.selected === 'thinking';
+  }, null, { timeout: 60000 });
+  await page.waitForTimeout(300);
+  evidence.phase = 'thinking.selected';
   await page.keyboard.press('Tab');
   // The candidate list must be gone before reading the control it opens;
   // otherwise a loaded machine can sample the old popover's own item.
+  evidence.phase = 'thinking.tabbed';
   await page.waitForFunction(() => !document.querySelector('#command-popover'));
+  evidence.phase = 'thinking.menu';
   await page.waitForFunction(() => !!document.querySelector('.menu .menu-item'));
   const thinkingMenu = await page.evaluate(() => [...document.querySelectorAll('.menu .menu-item')].map(item => item.textContent));
   assert.ok(thinkingMenu.some(item => item.includes('高')), JSON.stringify(thinkingMenu));
+  evidence.phase = 'thinking.pick';
   await page.locator('.menu .menu-item').filter({ hasText: '高' }).first().click();
+  evidence.phase = 'thinking.override';
   await page.waitForFunction(async (id) => (await window.desktop.snapshot(id))?.thinking?.session_override === 'high', sessionId);
   const afterThinking = await snapshot();
   assert.equal(afterThinking.thinking.session_override, 'high');
   // The thinking command is a real delivery; wait for its action to settle
   // before the next command, exactly as the UI's send control reports it.
+  evidence.phase = 'thinking.settled';
   await page.waitForFunction(() => !document.querySelector('#model-picker')?.disabled, null, { timeout: 20000 });
   evidence.thinking = { choices: thinkingMenu, session_override: afterThinking.thinking.session_override };
 
+  evidence.phase = 'typed-goal';
   // Typed goal: the objective reaches the Runtime as RunGoal, never as the
   // literal "/goal …" prose the model would have to interpret.
   const beforeAnswers = await page.locator('.message.assistant .markdown').count();

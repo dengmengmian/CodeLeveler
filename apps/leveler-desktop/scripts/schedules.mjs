@@ -12,10 +12,11 @@ import { mkdtemp, mkdir, writeFile, readFile, realpath } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+import os from 'node:os';
 const exec = promisify(execFile);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const binary = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
-const temporary = await mkdtemp('/tmp/leveler-desktop-schedules-');
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-schedules-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.resolve(root, '../../test-output/desktop');
@@ -50,9 +51,7 @@ const launch = async () => {
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
     env: {
       ...process.env,
-      ELECTRON_RUN_AS_NODE: undefined,
       LEVELER_HOME: home,
-      LEVELER_CONFIG_DIR: undefined,
       LEVELER_BINARY: binary,
       LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30',
     },

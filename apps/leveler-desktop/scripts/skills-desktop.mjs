@@ -5,6 +5,7 @@
 // Nothing here fabricates trust events; every decision goes through the real
 // Definition Trust waiter.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -12,11 +13,13 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 
+import os from 'node:os';
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-r3b-skills-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3b-skills-'));
 const home = path.join(temporary, 'home');
 const userHome = path.join(temporary, 'user-home');
 const workspaceA = path.join(temporary, 'workspace-a');
@@ -141,10 +144,11 @@ let page;
 const errors = [];
 
 const launch = async () => {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
-  });
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile,
+    env: { ...process.env, LEVELER_HOME: home, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));
@@ -171,8 +175,10 @@ const openWorkspace = async workspace => {
 const sessionId = () => page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
 const waitSend = () => page.waitForFunction(() => {
   const button = document.querySelector('#send');
-  return button && !button.disabled && !button.hidden;
-});
+  const status = document.querySelector('#conversation-status')?.textContent ?? '';
+  return button && !button.disabled && !button.hidden && status !== '连接 Runtime…'
+    && !document.querySelector('#model-picker')?.disabled;
+}, null, { timeout: 30000 });
 const submit = async value => {
   await page.locator('#message').fill(value);
   await waitSend();
@@ -201,7 +207,7 @@ const expand = async (label = '查看当前内容') => {
   if (!(await details.evaluate(node => node.open))) await details.locator('summary').click();
 };
 const openSettingsSkills = async () => {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open);
   await page.getByRole('button', { name: 'Agent 与技能' }).click();
   await page.waitForFunction(() => document.querySelector('#settings-content')?.textContent.includes('技能'));
@@ -459,7 +465,7 @@ try {
   for (const workspace of [workspaceA, workspaceB]) {
     await execFile(leveler, ['runtime', 'stop'], {
       cwd: workspace,
-      env: { ...process.env, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, HOME: userHome },
+      env: { ...process.env, LEVELER_HOME: home, HOME: userHome },
       timeout: 20000,
     }).catch(() => {});
   }

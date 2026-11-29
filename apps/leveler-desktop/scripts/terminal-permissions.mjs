@@ -7,11 +7,11 @@ import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { homedir, userInfo } from 'node:os';
+import os, { homedir, userInfo } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-terminal-permissions-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-terminal-permissions-'));
 const workspace = path.join(temporary, 'workspace');
 const home = path.join(temporary, 'home');
 const output = path.join(root, '../../test-output/desktop');
@@ -86,7 +86,7 @@ async function newTerminal() {
   return page.locator('.terminal-view').getAttribute('data-terminal-id');
 }
 try {
-  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler') } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler') } });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => console.error('PAGE ERROR', error));

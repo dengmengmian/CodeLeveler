@@ -1,0 +1,5 @@
+为 C:\Users\code\AppData\Local\Temp\leveler-junction-probe-2532\link <<===>> C:\Users\code\AppData\Local\Temp\leveler-junction-probe-2532\outside 创建的联接
+mklink_status=exit code: 0
+is_symlink=true is_file=false is_dir=false
+canonical=\\?\C:\Users\code\AppData\Local\Temp\leveler-junction-probe-2532\outside
+read_via_link=Ok("keep")

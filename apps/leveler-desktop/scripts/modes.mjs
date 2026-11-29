@@ -5,16 +5,18 @@
 // here comes from the Runtime snapshot or a provider request body — never from
 // the client's own selected state.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const temporary = await mkdtemp('/tmp/leveler-desktop-modes-');
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-modes-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 await mkdir(home);
@@ -144,7 +146,7 @@ const pageErrors = [];
 async function launch() {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -330,7 +332,7 @@ try {
   await page.waitForFunction(() => ['运行中', '等待你处理'].includes(document.querySelector('#conversation-status')?.textContent ?? ''), null, { timeout: 60000 });
   const tasksBeforeSteer = await taskCount();
   await page.locator('#message').fill('STEER_TEXT_123');
-  await page.locator('#message').press('Meta+Enter');
+  await page.locator('#message').press(shortcut('Enter'));
   await waitTurn(receiptsBeforeSteer);
   const steerSeen = requests.some(request => request.messages.some(message => message.role === 'user'
     && typeof message.content === 'string' && message.content.includes('STEER_TEXT_123')));

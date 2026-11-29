@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
 const BINARY = leveler;
@@ -31,7 +31,7 @@ let page;
 let created = null;
 
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' };
+  const env = { ...process.env, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   app = await electron.launch({ args: [root, `--user-data-dir=${profile}`], env });

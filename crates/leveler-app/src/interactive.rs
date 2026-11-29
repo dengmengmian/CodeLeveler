@@ -5419,7 +5419,9 @@ impl InProcessRuntimeClient {
                 // authoritative snapshot carries the `None`.
                 model: r.model.unwrap_or_default(),
                 updated_at: facts.last_activity_at,
-                repository: r.repository,
+                repository: crate::session_projection::project_workspace_path(
+                    r.repository.as_deref(),
+                ),
                 archived: facts.archived_at.is_some(),
             });
         }
@@ -10361,7 +10363,9 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         Ok(UiSessionSnapshot {
             history,
             id: session_id.clone(),
-            repository: record.repository,
+            repository: crate::session_projection::project_workspace_path(
+                record.repository.as_deref(),
+            ),
             task_status: Some(task_status),
             task_terminal,
             goal: record.goal,
@@ -11835,7 +11839,9 @@ async fn compact_conversation(
             session: UiSessionSnapshot {
                 history: None,
                 id: session_id.clone(),
-                repository: record.repository,
+                repository: crate::session_projection::project_workspace_path(
+                    record.repository.as_deref(),
+                ),
                 task_status: Some(task_status),
                 task_terminal,
                 goal: record.goal,

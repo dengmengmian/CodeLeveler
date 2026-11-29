@@ -12,11 +12,13 @@ import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { desktopLaunchOptions } from './desktop-launch.mjs';
 import path from 'node:path';
 
+import os from 'node:os';
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-r3c-review-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3c-review-'));
 const home = path.join(temporary, 'home');
 const userHome = path.join(temporary, 'user-home');
 const workspaceA = path.join(temporary, 'workspace-a');
@@ -183,10 +185,11 @@ let page;
 const errors = [];
 
 const launch = async () => {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
-  });
+  app = await electron.launch(desktopLaunchOptions({
+    root,
+    profile,
+    env: { ...process.env, LEVELER_HOME: home, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
+  }));
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));

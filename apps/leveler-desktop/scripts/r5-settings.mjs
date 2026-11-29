@@ -2,14 +2,16 @@
 // product are edited through the shared config lock, the Thinking default
 // reaches a real provider request, and model capability facts are read-only.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-desktop-r5-settings-');
+import os from 'node:os';
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-r5-settings-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const profile = path.join(temporary, 'profile');
@@ -61,7 +63,7 @@ let page;
 const launch = async () => {
   app = await electron.launch({
     args: [root, `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
+    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
@@ -70,7 +72,7 @@ const launch = async () => {
   await page.waitForFunction(async () => { try { return (await window.desktop.connectionStatus()).state === 'connected'; } catch { return false; } }, null, { timeout: 60000 });
 };
 const openPresets = async () => {
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.waitForSelector('#settings-dialog[open]');
   await page.locator('#settings-nav-list button').filter({ hasText: 'Agent 与技能' }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('#settings-content h3')].some(node => node.textContent.includes('全局 Thinking 默认')), null, { timeout: 30000 });
@@ -131,7 +133,7 @@ try {
   await page.keyboard.press('Escape');
 
   // Model capability facts are shown read-only on the model page.
-  await page.keyboard.press('Meta+,');
+  await page.keyboard.press(shortcut(','));
   await page.locator('#settings-nav-list button').filter({ hasText: '模型与 Provider' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.provider-model-row').length > 0, null, { timeout: 30000 });
   const rowText = await page.locator('.provider-model-row').first().innerText();

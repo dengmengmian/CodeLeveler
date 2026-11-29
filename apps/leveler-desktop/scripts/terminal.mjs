@@ -1,14 +1,16 @@
 // Real Electron + Runtime PTY acceptance; no provider or simulated terminal.
 import { _electron as electron } from 'playwright';
+import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import os from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-const root = fileURLToPath(new URL('..', import.meta.url));
-const temporary = await mkdtemp('/tmp/leveler-terminal-');
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-terminal-'));
 const workspace = path.join(temporary, 'workspace');
 const home = path.join(temporary, 'home');
 await mkdir(workspace); await mkdir(home);
@@ -16,7 +18,7 @@ await writeFile(path.join(home, 'config.toml'), 'default_model="fixture/m"\n[pro
 let app;
 let terminalParams;
 try {
-  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, ZDOTDIR: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler') } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, LEVELER_HOME: home, ZDOTDIR: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler') } });
   const page = await app.firstWindow();
   page.on('response', response => {if(response.status()>=400)console.error('RESOURCE',response.status(),response.url());});
   page.on('requestfailed', request => console.error('REQUEST FAILED',request.url(),request.failure()));
@@ -163,7 +165,7 @@ try {
   await capture('chinese.bin', async () => { await page.keyboard.insertText('中文输入'); });
   assert.equal((await readFile(path.join(workspace, 'chinese.bin'), 'utf8')).replace(/\n$/, ''), '中文输入');
   await app.evaluate(({ clipboard }) => clipboard.writeText('PASTE_MARK'));
-  await capture('paste.bin', async () => { await page.keyboard.press('Meta+v'); await page.waitForTimeout(250); });
+  await capture('paste.bin', async () => { await page.keyboard.press(shortcut('v')); await page.waitForTimeout(250); });
   assert.match((await readFile(path.join(workspace, 'paste.bin'), 'utf8')).replace(/\n$/, ''), /PASTE_MARK/);
   await line("printf 'COPY_MARK_123\\n'");
   await waitRows('COPY_MARK_123');
@@ -174,7 +176,7 @@ try {
   await page.mouse.down();
   await page.mouse.move(copyBox.x + Math.min(copyBox.width, 400) - 2, copyBox.y + copyBox.height / 2, { steps: 8 });
   await page.mouse.up();
-  await page.keyboard.press('Meta+c');
+  await page.keyboard.press(shortcut('c'));
   await page.waitForTimeout(200);
   assert.match(await app.evaluate(({ clipboard }) => clipboard.readText()), /COPY_MARK_123/);
 

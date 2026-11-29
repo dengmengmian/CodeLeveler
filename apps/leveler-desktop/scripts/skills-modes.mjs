@@ -15,11 +15,12 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
+import os from 'node:os';
 const execFile = promisify(execFileCb);
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
-const temporary = await mkdtemp('/tmp/leveler-r3b-skills-modes-');
+const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-r3b-skills-modes-'));
 const home = path.join(temporary, 'home');
 const userHome = path.join(temporary, 'user-home');
 const workspace = path.join(temporary, 'workspace');
@@ -40,7 +41,7 @@ const leveler = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/d
 // removes the interactive confirm for an isolated fixture.
 await execFile(leveler, ['trust', 'allow', '--yes'], {
   cwd: workspace,
-  env: { ...process.env, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, HOME: userHome },
+  env: { ...process.env, LEVELER_HOME: home, HOME: userHome },
 });
 
 const chunk = (delta, finish) => JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] });
@@ -118,7 +119,7 @@ const errors = [];
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${profile}`],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
+    env: { ...process.env, LEVELER_HOME: home, HOME: userHome, USERPROFILE: undefined, LEVELER_BINARY: leveler, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '600' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
@@ -202,7 +203,7 @@ try {
 } finally {
   if (app) await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
   await new Promise(resolve => provider.close(resolve));
-  const isolatedEnv = { ...process.env, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, HOME: userHome };
+  const isolatedEnv = { ...process.env, LEVELER_HOME: home, HOME: userHome };
   await execFile(leveler, ['trust', 'revoke'], { cwd: workspace, env: isolatedEnv, timeout: 20000 }).catch(() => {});
   await execFile(leveler, ['runtime', 'stop'], { cwd: workspace, env: isolatedEnv, timeout: 20000 }).catch(() => {});
   await rm(temporary, { recursive: true, force: true }).catch(() => {});

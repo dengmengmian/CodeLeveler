@@ -4,8 +4,10 @@
 //! command actually produced. The test deliberately queries a call id that
 //! belongs to another session to prove the answer is bound to the session's
 //! own record, and queries an unknown id to prove absence is typed, not empty.
-
-#![cfg(unix)]
+//!
+//! The command is the platform's own shell so the artifact path is exercised on
+//! Windows too; assertions use the line-split content because the command
+//! runner normalizes the platform's line endings.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,6 +81,27 @@ fn finish_frame(reason: &str) -> String {
         "choices": [{ "index": 0, "delta": {}, "finish_reason": reason }]
     })
     .to_string()
+}
+
+/// A command whose stdout is far larger than one stream page, expressed with
+/// the platform's own shell. The assertions below split lines rather than
+/// assuming one platform's line ending.
+#[cfg(unix)]
+fn large_output_command() -> serde_json::Value {
+    serde_json::json!({
+        "program": "sh",
+        "args": ["-c", "seq 1 20000"],
+        "reason": "produce an output larger than one stream page"
+    })
+}
+
+#[cfg(windows)]
+fn large_output_command() -> serde_json::Value {
+    serde_json::json!({
+        "program": "powershell.exe",
+        "args": ["-NoProfile", "-NonInteractive", "-Command", "1..20000"],
+        "reason": "produce an output larger than one stream page"
+    })
 }
 
 fn write_config(root: &std::path::Path, base_url: &str) {
@@ -213,15 +236,7 @@ async fn query(
 async fn the_runtime_serves_the_full_recorded_result_and_its_artifacts() {
     let f = fixture(vec![
         sse(vec![
-            tool_call_frame(
-                BIG_CALL_ID,
-                "run_command",
-                serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "seq 1 20000"],
-                    "reason": "produce an output larger than one stream page"
-                }),
-            ),
+            tool_call_frame(BIG_CALL_ID, "run_command", large_output_command()),
             finish_frame("tool_calls"),
         ]),
         sse(vec![
@@ -305,11 +320,15 @@ async fn the_runtime_serves_the_full_recorded_result_and_its_artifacts() {
         offset = page.next_offset;
     }
     assert_eq!(paged.lines().count(), 20_000);
-    assert!(paged.starts_with("1\n"));
+    // The command runner normalizes line endings and PowerShell's host may pad
+    // each number; the artifact contract is the line-split content, not the
+    // platform's exact trailing bytes.
+    assert_eq!(paged.lines().next().unwrap_or_default().trim_end(), "1");
+    assert_eq!(paged.lines().last().unwrap_or_default().trim_end(), "20000");
+    let tail = &paged[paged.len().saturating_sub(20)..];
     assert!(
-        paged.ends_with("20000\n"),
-        "{:?}",
-        &paged[paged.len().saturating_sub(20)..]
+        tail.contains("20000"),
+        "the final line is missing: {tail:?}"
     );
 
     // A small result is served exactly as the model received it.

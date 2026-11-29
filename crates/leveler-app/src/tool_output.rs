@@ -263,7 +263,7 @@ fn part_label(part: &UiToolOutputPart) -> String {
 pub(crate) fn extract_references(content: &str) -> Vec<OutputReference> {
     let mut out = Vec::new();
     let mut push = |reference: OutputReference| {
-        if !reference.path.is_absolute()
+        if !reference.path.has_root()
             || out
                 .iter()
                 .any(|item: &OutputReference| item.path == reference.path)

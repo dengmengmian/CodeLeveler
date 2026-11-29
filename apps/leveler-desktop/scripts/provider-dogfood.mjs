@@ -12,11 +12,11 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import os, { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(output, { recursive: true });
 if (!process.env.LEVELER_BINARY) throw new Error("Set LEVELER_BINARY to this worktree's leveler build");
@@ -47,7 +47,7 @@ function realProviderKey() {
   return null;
 }
 const realKey = realProviderKey();
-const workspace = await mkdtemp('/tmp/leveler-r2a-dogfood-');
+const workspace = await mkdtemp(path.join(os.tmpdir(), 'leveler-r2a-dogfood-'));
 const evidence = {
   scope: 'real local HOME/profile, real Desktop/Runtime/providers/history; temp workspace; one new test session; default model restored',
   binary: { path: leveler, sha256: binarySha },
@@ -63,7 +63,7 @@ const errors = [];
 const consoleText = [];
 
 const launch = async () => {
-  const env = { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_BINARY: leveler };
+  const env = { ...process.env, LEVELER_BINARY: leveler };
   delete env.LEVELER_HOME;
   delete env.LEVELER_CONFIG_DIR;
   app = await electron.launch({ args: [root], env });

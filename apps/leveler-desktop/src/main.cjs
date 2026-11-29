@@ -195,6 +195,22 @@ app.whenReady().then(async()=>{
     if(typeof value.data_base64!=='string'||!value.data_base64||value.data_base64.length>(20*1024*1024*4)/3+8)throw new Error('Invalid pasted attachment');
     return attachments.importData(text(value.sessionId,'session'),{name:value.name,data_base64:value.data_base64});
   });
+  // Windows paste events do not expose an image as a renderer File; Chromium
+  // delivers an empty clipboardData. Main is the host clipboard authority, so
+  // the renderer asks for the image bytes and uploads them through the same
+  // bounded ingress. Null means the clipboard has no image.
+  handle('desktop:clipboard-image',async()=>{
+    const items=await clipboard.read();
+    for(const item of items){
+      const type=(item.types??[]).find(candidate=>typeof candidate==='string'&&candidate.startsWith('image/'));
+      if(!type)continue;
+      const blob=await item.getType(type);
+      const bytes=Buffer.from(await blob.arrayBuffer());
+      if(!bytes.length||bytes.length>20*1024*1024)throw new Error('剪贴板图片无法读取或超过 20 MiB');
+      return {name:`粘贴图片-${Date.now()}.png`,data_base64:bytes.toString('base64')};
+    }
+    return null;
+  });
   handle('desktop:discard-upload',value=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||!Object.hasOwn(value,'sessionId')||!Object.hasOwn(value,'importId'))throw new Error('Invalid upload discard');return attachments.discard(text(value.sessionId,'session'),text(value.importId,'import'));});
   handle('desktop:folder',async()=>{const result=await dialog.showOpenDialog(window,{title:'选择 Workspace 文件夹',properties:['openDirectory']});if(result.canceled)return null;const id=randomUUID();folders.set(id,result.filePaths[0]);return {id,path:result.filePaths[0]};});
   handle('desktop:create',async selection=>{let workspace=null;if(selection!==null){workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}attachments.activate(null);const connection=await bridge.request('connect',{workspace});selectedSource=connection.source_id;const result=await bridge.request('create',{goal:''});addRoot(workspace);trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
