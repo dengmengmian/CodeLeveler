@@ -25,9 +25,13 @@ import {
 } from './state.mjs';
 import { brandMark, fileIcon } from './icons.mjs';
 import {
-  scheduleState, runState, triggerLabel, filterLabel, wakeupLabel, formatDateTime,
-  runUsage, actionSummary, attentionLabel, modeLabel, policyLabel, overlapLabel, misfireLabel,
+  runState, triggerLabel, filterLabel, formatDateTime,
+  runUsage, attentionLabel, modeLabel, policyLabel, overlapLabel, misfireLabel,
   intentLabel, localInputValue, doctorCheckLabel, severityLabel,
+  wakeupLine, scheduleBadges, scheduleSummary, scheduleListMeta, matchesScheduleFilter,
+  actionKindLabel, actionBody, boundedPreview,
+  isNotify, isEmail, notificationPermissionLabel, notificationDeliveryLabel, notificationChannelLabel,
+  notificationResultText,
 } from './schedules.mjs';
 import { projectTrajectory, searchTrajectory, buildTimeline, formatDuration, trajectoryWindow } from './trajectory.mjs';
 import {
@@ -11325,6 +11329,7 @@ function emptyScheduleView() {
     items: [], filter: 'all', status: null, doctor: null, doctorPending: false,
     selected: null, detail: null, runs: [], runsLoaded: false,
     loading: false, loaded: false, busy: false, error: null, notice: null,
+    revealActionId: null, wakeupOpen: false,
   };
 }
 
@@ -11358,14 +11363,14 @@ function scheduleSendFailure(queryId, message) {
   paintSchedules();
 }
 
-async function sendScheduleRequest(request, { kind, id = null, queryId = crypto.randomUUID() } = {}) {
+async function sendScheduleRequest(request, { kind, id = null, queryId = crypto.randomUUID(), callback = null } = {}) {
   const sessionId = scheduleSession();
   if (!sessionId) {
     scheduleBoard.error = '先打开一个会话：定时任务通过该会话所属的运行时管理。';
     paintSchedules();
     return;
   }
-  schedulePending.set(queryId, { kind, id, queryId });
+  schedulePending.set(queryId, { kind, id, queryId, callback });
   if (kind === 'list' || kind === 'status') scheduleBulkOutstanding += 1;
   const command = {
     type: 'manage_schedule',
@@ -11388,7 +11393,8 @@ function readSchedules({ silent = false } = {}) {
     scheduleBoard.error = null;
     paintSchedules();
   }
-  sendScheduleRequest({ action: 'list', filter: scheduleBoard.filter }, { kind: 'list' });
+  // The page filters locally so the census stays the full runtime list.
+  sendScheduleRequest({ action: 'list' }, { kind: 'list' });
   sendScheduleRequest({ action: 'status' }, { kind: 'status' });
 }
 
@@ -11424,31 +11430,35 @@ function stopSchedulePolling() {
 }
 
 function setScheduleFilter(filter) {
-  if (scheduleBoard.filter === filter) return;
+  if (!SCHEDULE_FILTERS.includes(filter) || scheduleBoard.filter === filter) return;
   scheduleBoard.filter = filter;
+  const selected = scheduleBoard.items.find(item => item.id === scheduleBoard.selected);
+  if (scheduleBoard.selected && (!selected || !matchesScheduleFilter(filter, selected))) {
+    closeScheduleDetail();
+    return;
+  }
+  paintSchedules();
+}
+
+function closeScheduleDetail() {
   scheduleBoard.selected = null;
   scheduleBoard.detail = null;
   scheduleBoard.runs = [];
   scheduleBoard.runsLoaded = false;
-  schedulePending.clear();
-  scheduleBulkOutstanding = 0;
-  scheduleRefreshQueued = false;
-  readSchedules();
+  scheduleBoard.revealActionId = null;
+  paintSchedules();
 }
 
 function selectSchedule(id) {
   if (scheduleBoard.selected === id) {
-    scheduleBoard.selected = null;
-    scheduleBoard.detail = null;
-    scheduleBoard.runs = [];
-    scheduleBoard.runsLoaded = false;
-    paintSchedules();
+    closeScheduleDetail();
     return;
   }
   scheduleBoard.selected = id;
   scheduleBoard.detail = scheduleBoard.items.find(item => item.id === id) ?? null;
   scheduleBoard.runs = [];
   scheduleBoard.runsLoaded = false;
+  scheduleBoard.revealActionId = null;
   paintSchedules();
   loadScheduleDetail(id);
 }
@@ -11457,6 +11467,25 @@ function loadScheduleDetail(id) {
   if (!id) return;
   sendScheduleRequest({ action: 'show', id }, { kind: 'show', id });
   sendScheduleRequest({ action: 'runs', definition: id, limit: 50 }, { kind: 'runs', id });
+}
+
+/** Ask the host whether this exact message can be sent now. The answer never
+ *  creates a task; it names the provider, the sender accounts and every
+ *  refusal. */
+function preflightEmail(input) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = response => {
+      if (settled) return;
+      settled = true;
+      resolve(response);
+    };
+    sendScheduleRequest(
+      { action: 'email_preflight', ask_permission: true, ...input },
+      { kind: 'preflight', callback: finish },
+    );
+    setTimeout(() => finish({ kind: 'error', message: '邮件预检超时，运行时没有回答。' }), 20_000);
+  });
 }
 
 function manageSchedule(request, intent) {
@@ -11510,7 +11539,13 @@ function consumeScheduleEvent(frame) {
       mutation.reject(new Error(message));
     } else {
       scheduleBoard.error = null;
-      scheduleBoard.notice = intentLabel(mutation.intent);
+      // The wakeup line is the registration fact. A second "已启用系统唤醒"
+      // banner would repeat it and could be read as a task grant.
+      scheduleBoard.notice = mutation.intent === 'wakeup_enable' || mutation.intent === 'wakeup_disable'
+        ? null
+        : response?.kind === 'notification'
+          ? notificationResultText(response)
+          : intentLabel(mutation.intent);
       if (response?.kind === 'changed' && response.schedule) {
         if (mutation.intent === 'create') {
           scheduleBoard.selected = response.schedule.id;
@@ -11548,12 +11583,13 @@ function applyScheduleRead(pending, response) {
     scheduleBoard.loaded = true;
     if (scheduleBoard.selected) {
       const row = scheduleBoard.items.find(item => item.id === scheduleBoard.selected);
-      if (row) scheduleBoard.detail = row;
+      if (row && matchesScheduleFilter(scheduleBoard.filter, row)) scheduleBoard.detail = row;
       else {
         scheduleBoard.selected = null;
         scheduleBoard.detail = null;
         scheduleBoard.runs = [];
         scheduleBoard.runsLoaded = false;
+        scheduleBoard.revealActionId = null;
       }
     }
   } else if (pending.kind === 'status' && response.kind === 'status') {
@@ -11565,9 +11601,12 @@ function applyScheduleRead(pending, response) {
       scheduleBoard.runs = response.runs ?? [];
       scheduleBoard.runsLoaded = true;
     }
+  } else if (pending.kind === 'preflight') {
+    if (pending.callback) pending.callback(response);
   } else if (pending.kind === 'doctor') {
     if (response.kind === 'doctor') {
       scheduleBoard.doctor = { healthy: response.healthy, checks: response.checks ?? [] };
+      scheduleBoard.wakeupOpen = true;
     } else {
       scheduleBoard.error = response.message ?? '后台调度检查失败';
     }
@@ -11590,21 +11629,195 @@ function scheduleChip(label, tone) {
   return el('span', `schedule-chip tone-${tone}`, label);
 }
 
+function visibleSchedules() {
+  return scheduleBoard.items.filter(item => matchesScheduleFilter(scheduleBoard.filter, item));
+}
+
+function scheduleIconName(item) {
+  switch (item.action?.kind) {
+    case 'shell': return 'terminal';
+    case 'agent': return 'bot';
+    case 'native': return 'monitor';
+    default: return 'clock';
+  }
+}
+
+function scheduleBusyTitle() {
+  return scheduleBoard.busy ? '上一个定时任务操作还在处理中。' : '';
+}
+
+function toggleScheduleEnabled(item) {
+  runScheduleAction(() => manageSchedule(
+    { action: item.enabled ? 'pause' : 'resume', id: item.id },
+    item.enabled ? 'pause' : 'resume',
+  ));
+}
+
+function requestScheduleRun(item) {
+  runScheduleAction(() => manageSchedule({ action: 'run_now', id: item.id }, 'run_now'));
+}
+
+function requestTestNotification(item) {
+  const request = item?.id
+    ? { action: 'test_notification', id: item.id }
+    : { action: 'test_notification' };
+  runScheduleAction(() => manageSchedule(request, 'test_notification'));
+}
+
+function requestNotificationPermission() {
+  runScheduleAction(() => manageSchedule({ action: 'request_notification_permission' }, 'request_permission'));
+}
+
+async function confirmConvertSchedule(item) {
+  const parsed = item.convertible_notification;
+  if (!parsed) return;
+  const ok = await confirmDialog({
+    title: '转为系统提醒',
+    body: `把「${item.name}」从这条显示通知命令改成系统提醒。标题「${parsed.title}」，内容「${parsed.body}」。其它命令不会被转换。`,
+    confirm: '转换',
+  });
+  if (ok) {
+    runScheduleAction(() => manageSchedule({
+      action: 'convert_to_notification',
+      id: item.id,
+      expected_revision: item.revision,
+    }, 'convert'));
+  }
+}
+
+function scheduleNeedsGrant(item) {
+  return item.grant?.required !== false && (item.grant?.requires_regrant || !item.grant?.granted);
+}
+
+async function authorizeSchedule(item, { allowExternal = null } = {}) {
+  if (item.grant?.required === false) return;
+  const external = allowExternal ?? (
+    item.action?.kind === 'shell'
+    || item.action?.kind === 'agent'
+    || item.action_kind === 'shell'
+    || item.action_kind === 'agent'
+  );
+  const ok = await confirmDialog({
+    title: '授权无人值守执行',
+    body: external
+      ? `授权后，「${item.name}」会在后台按计划运行，不再逐次询问。这次授权包含外部副作用，例如命令、网络或工作目录之外的动作。修改动作、模型、工作目录或触发规则后需要重新授权。`
+      : `授权后，「${item.name}」会在后台按计划运行，不再逐次询问。外部副作用仍会在运行时被拒绝。修改动作、模型、工作目录或触发规则后需要重新授权。`,
+    confirm: '授权',
+  });
+  if (ok) {
+    runScheduleAction(() => manageSchedule({
+      action: 'grant',
+      id: item.id,
+      allow_external_side_effects: external,
+    }, 'grant'));
+  }
+}
+
+async function confirmRemoveSchedule(item) {
+  const ok = await confirmDialog({
+    title: '删除定时任务',
+    body: `删除「${item.name}」？已产生的运行记录会保留。`,
+    confirm: '删除',
+    danger: true,
+  });
+  if (ok) runScheduleAction(() => manageSchedule({ action: 'remove', id: item.id }, 'remove'));
+}
+
+function confirmWakeupChange(enabled) {
+  if (enabled) {
+    return confirmDialog({
+      title: '关闭后台唤醒',
+      body: '关闭后，全部定时任务仍会保留；但系统不会单独唤醒运行时，只有应用打开时才会检查待执行任务。',
+      confirm: '关闭唤醒',
+    });
+  }
+  return confirmDialog({
+    title: '启用后台唤醒',
+    body: '会在本机注册系统级计划任务，由系统按唤醒间隔检查待执行任务。这不会授权任何无人值守执行；每条任务仍需单独授权。',
+    confirm: '启用',
+  });
+}
+
+function openScheduleMenu(item, anchor, { primary = true } = {}) {
+  const items = [];
+  if (primary) {
+    items.push(
+      { label: '编辑', icon: 'edit', disabled: scheduleBoard.busy, title: scheduleBusyTitle(), onSelect: () => openScheduleEditor(item) },
+      {
+        label: '立即运行',
+        disabled: scheduleBoard.busy,
+        title: scheduleBoard.busy ? scheduleBusyTitle() : '立即运行不会授予永久无人值守权限',
+        onSelect: () => requestScheduleRun(item),
+      },
+      { label: item.enabled ? '暂停' : '恢复', disabled: scheduleBoard.busy, title: scheduleBusyTitle(), onSelect: () => toggleScheduleEnabled(item) },
+    );
+  }
+  if (item.running) {
+    items.push({
+      label: '取消执行',
+      disabled: scheduleBoard.busy,
+      title: scheduleBusyTitle(),
+      onSelect: () => runScheduleAction(() => manageSchedule({ action: 'cancel', id: item.id }, 'cancel')),
+    });
+  }
+  if (scheduleNeedsGrant(item)) {
+    items.push({
+      label: '授权无人值守',
+      disabled: scheduleBoard.busy,
+      title: scheduleBusyTitle(),
+      onSelect: () => authorizeSchedule(item),
+    });
+  }
+  if (isNotify(item)) {
+    items.push({
+      label: '发送测试通知',
+      disabled: scheduleBoard.busy,
+      title: scheduleBusyTitle(),
+      onSelect: () => requestTestNotification(item),
+    });
+  }
+  if (item.convertible_notification) {
+    items.push({
+      label: '转为系统提醒',
+      disabled: scheduleBoard.busy,
+      title: scheduleBusyTitle(),
+      onSelect: () => confirmConvertSchedule(item),
+    });
+  }
+  if (items.length) items.push({ divider: true });
+  items.push({
+    label: '删除',
+    danger: true,
+    disabled: scheduleBoard.busy,
+    title: scheduleBusyTitle(),
+    onSelect: () => confirmRemoveSchedule(item),
+  });
+  openMenu({ anchor, items, align: 'end', width: 220 });
+}
+
 function renderAutomationPage(page) {
+  const knownEmpty = scheduleBoard.loaded && scheduleBoard.items.length === 0;
+  page.classList.add('automation-page');
+  if (knownEmpty && scheduleSession()) page.classList.add('is-empty');
   const head = el('div', 'entry-head');
   const copy = el('div');
   copy.append(
     el('h1', undefined, '自动化任务'),
-    el('p', undefined, '按计划运行 Agent 任务。后台检查由本机运行时负责；关闭此页面不会删除或停止任何任务。'),
+    el('p', undefined, '系统提醒和按计划执行的任务，由同一个运行时保存'),
   );
+  const summary = scheduleSummary(scheduleBoard.status, scheduleBoard.items);
+  if (summary && scheduleBoard.items.length > 0) copy.append(el('p', 'schedule-summary', summary));
   const actions = el('div', 'settings-actions');
-  const refresh = el('button', 'button secondary', '刷新');
-  refresh.type = 'button';
+  const refresh = iconButton('refresh', '刷新', {
+    tooltip: '刷新',
+    onClick: () => readSchedules(),
+  });
   refresh.disabled = !scheduleSession() || scheduleBoard.loading;
-  refresh.addEventListener('click', () => readSchedules());
-  const create = el('button', 'button primary', '新建任务');
+  if (refresh.disabled) refresh.title = scheduleSession() ? '正在读取定时任务' : '先打开一个会话';
+  const create = el('button', knownEmpty ? 'button secondary' : 'button primary', '新建任务');
   create.type = 'button';
   create.disabled = !scheduleSession() || scheduleBoard.busy;
+  if (create.disabled) create.title = scheduleSession() ? scheduleBusyTitle() : '先打开一个会话';
   create.addEventListener('click', () => openScheduleEditor());
   actions.append(refresh, create);
   head.append(copy, actions);
@@ -11620,133 +11833,198 @@ function renderAutomationPage(page) {
     return;
   }
 
-  page.append(renderScheduleStatus());
+  const stage = el('div', 'schedule-stage');
+  const top = el('div', 'schedule-stage-top');
+  top.append(renderScheduleWakeup());
+  if (scheduleBoard.error) {
+    const banner = el('div', 'schedule-banner error', scheduleBoard.error);
+    banner.setAttribute('role', 'alert');
+    top.append(banner);
+  }
+  if (scheduleBoard.notice) {
+    const banner = el('div', 'schedule-banner notice', scheduleBoard.notice);
+    banner.setAttribute('role', 'status');
+    top.append(banner);
+  }
+  stage.append(top);
+  page.append(stage);
 
+  if (!scheduleBoard.loaded) {
+    if (!scheduleBoard.error) stage.append(el('div', 'schedule-empty', '正在读取定时任务…'));
+    return;
+  }
+  if (!scheduleBoard.items.length) {
+    stage.append(renderScheduleZero());
+    return;
+  }
+
+  const attention = scheduleBoard.items.some(item => item.needs_attention === true);
   const tabs = el('div', 'entry-tabs');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', '任务筛选');
   for (const filter of SCHEDULE_FILTERS) {
     const tab = el('button', 'entry-tab', filterLabel(filter));
     tab.type = 'button';
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-selected', String(scheduleBoard.filter === filter));
+    if (filter === 'needs_attention' && attention) tab.classList.add('has-attention');
     tab.addEventListener('click', () => setScheduleFilter(filter));
     tabs.append(tab);
   }
-  page.append(tabs);
+  top.append(tabs);
 
-  if (scheduleBoard.error) {
-    const banner = el('div', 'schedule-banner error', scheduleBoard.error);
-    banner.setAttribute('role', 'alert');
-    page.append(banner);
-  }
-  if (scheduleBoard.notice) {
-    const banner = el('div', 'schedule-banner notice', scheduleBoard.notice);
-    banner.setAttribute('role', 'status');
-    page.append(banner);
-  }
-
-  if (!scheduleBoard.loaded && scheduleBulkOutstanding > 0) {
-    page.append(el('div', 'schedule-empty', '正在读取定时任务…'));
-  } else if (!scheduleBoard.items.length) {
-    page.append(el('div', 'schedule-empty', '这个筛选下没有定时任务。可以在对话里用自然语言创建，也可以点“新建任务”。'));
+  const split = el('div', 'schedule-split');
+  split.dataset.detail = scheduleBoard.detail ? 'open' : 'closed';
+  const listPane = el('div', 'schedule-list-pane');
+  const visible = visibleSchedules();
+  if (!visible.length) {
+    const empty = el('div', 'schedule-filter-empty');
+    empty.append(el('p', undefined, `没有符合「${filterLabel(scheduleBoard.filter)}」的任务`));
+    const back = el('button', 'button ghost small', '查看全部');
+    back.type = 'button';
+    back.addEventListener('click', () => setScheduleFilter('all'));
+    empty.append(back);
+    listPane.append(empty);
   } else {
-    const list = el('div', 'entry-list schedule-list');
-    for (const item of scheduleBoard.items) list.append(renderScheduleRow(item));
-    page.append(list);
+    const list = el('div', 'schedule-list');
+    for (const item of visible) list.append(renderScheduleRow(item));
+    listPane.append(list);
   }
-
-  if (scheduleBoard.detail) page.append(renderScheduleDetail(scheduleBoard.detail));
+  split.append(listPane);
+  if (scheduleBoard.detail) split.append(renderScheduleDetail(scheduleBoard.detail));
+  stage.append(split);
 }
 
-function renderScheduleStatus() {
-  const card = el('div', 'entry-card schedule-status');
-  const status = scheduleBoard.status;
-  if (!status) {
-    card.append(el('div', 'schedule-muted', '正在读取后台调度状态…'));
-    return card;
-  }
-  const counts = el('div', 'schedule-counts');
-  for (const [label, value] of [
-    ['定义', status.definitions], ['启用', status.enabled], ['暂停', status.paused],
-    ['运行中', status.running], ['待处理', status.overdue_pending],
-  ]) {
-    const item = el('span', 'schedule-count');
-    item.append(el('strong', undefined, String(value)), el('span', undefined, label));
-    counts.append(item);
-  }
-  card.append(counts);
+function renderScheduleZero() {
+  const box = el('div', 'schedule-zero');
+  const mark = el('span', 'schedule-zero-icon');
+  mark.append(iconNode('clock', { size: 22 }));
+  const create = el('button', 'button primary', '新建任务');
+  create.type = 'button';
+  create.disabled = scheduleBoard.busy;
+  if (create.disabled) create.title = scheduleBusyTitle();
+  create.addEventListener('click', () => openScheduleEditor());
+  box.append(
+    mark,
+    el('h2', undefined, '还没有自动化任务'),
+    el('p', undefined, '可以在对话里直接说「两分钟后提醒我喝水」，也可以在这里新建提醒或定时任务。'),
+    create,
+    el('p', 'schedule-zero-hint', '系统提醒使用通知中心。需要跑命令或 Agent 的任务，会在创建后单独要求无人值守授权。'),
+  );
+  return box;
+}
 
-  const wakeup = wakeupLabel(status);
-  const row = el('div', 'schedule-wakeup');
-  row.append(scheduleChip(wakeup.label, wakeup.tone));
-  if (status.wakeup?.detail) row.append(el('span', 'schedule-muted', String(status.wakeup.detail)));
+function renderScheduleWakeup() {
+  const status = scheduleBoard.status;
+  const block = el('div', 'schedule-wakeup-block');
+  const line = el('div', 'schedule-wakeup-line schedule-status');
+  if (!status) {
+    line.classList.add('tone-muted');
+    line.append(el('span', 'schedule-wakeup-text', '正在读取后台调度状态…'));
+    block.append(line);
+    return block;
+  }
+  const wakeup = wakeupLine(status, scheduleBoard.items);
+  let text = wakeup.text;
+  if (status.next_occurrence) text += ` · 下次执行 ${formatDateTime(status.next_occurrence)}`;
+  const doctorProblem = scheduleBoard.doctor?.healthy === false;
+  if (doctorProblem) text += ' · 检查发现问题';
+  line.classList.add(`tone-${doctorProblem ? 'warn' : wakeup.tone}`);
+  line.append(el('span', 'schedule-wakeup-text', text));
   const check = el('button', 'button ghost small', '检查');
   check.type = 'button';
   check.disabled = scheduleBoard.doctorPending;
+  if (check.disabled) check.title = '正在检查后台调度';
   check.addEventListener('click', checkScheduleWakeup);
-  row.append(check);
-  if (wakeup.actionable) {
-    const toggle = el('button', 'button secondary small', wakeup.enabled ? '关闭后台唤醒' : '启用后台唤醒');
-    toggle.type = 'button';
-    toggle.disabled = scheduleBoard.busy;
-    toggle.addEventListener('click', async () => {
-      if (wakeup.enabled) {
-        const ok = await confirmDialog({
-          title: '关闭后台唤醒',
-          body: '关闭后，全部定时任务仍会保留；但系统不会单独唤醒运行时，只有应用打开时才会检查待执行任务。',
-          confirm: '关闭唤醒',
-        });
-        if (ok) runScheduleAction(() => manageSchedule({ action: 'wakeup_disable' }, 'wakeup_disable'));
-      } else {
-        const ok = await confirmDialog({
-          title: '启用后台唤醒',
-          body: '会在本机注册系统级计划任务，由系统每分钟唤醒一次检查待执行任务。这不会授权任何无人值守执行；每条任务仍需单独授权。',
-          confirm: '启用',
-        });
-        if (ok) runScheduleAction(() => manageSchedule({ action: 'wakeup_enable' }, 'wakeup_enable'));
-      }
+  line.append(check);
+  if (wakeup.actionable && !wakeup.enabled) {
+    const enable = el('button', 'button secondary small', '启用');
+    enable.type = 'button';
+    enable.disabled = scheduleBoard.busy;
+    if (enable.disabled) enable.title = scheduleBusyTitle();
+    enable.addEventListener('click', async () => {
+      const ok = await confirmWakeupChange(false);
+      if (ok) runScheduleAction(() => manageSchedule({ action: 'wakeup_enable' }, 'wakeup_enable'));
     });
-    row.append(toggle);
+    line.append(enable);
   }
-  card.append(row);
+  const canExpand = wakeup.enabled || Boolean(status.last_os_wake) || Boolean(scheduleBoard.doctor) || Boolean(status.wakeup?.detail);
+  if (canExpand) {
+    const toggle = el('button', 'button ghost small', scheduleBoard.wakeupOpen ? '收起' : '详情');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(scheduleBoard.wakeupOpen));
+    toggle.addEventListener('click', () => {
+      scheduleBoard.wakeupOpen = !scheduleBoard.wakeupOpen;
+      paintSchedules();
+    });
+    line.append(toggle);
+  }
+  block.append(line);
+  if (canExpand && scheduleBoard.wakeupOpen) block.append(renderWakeupExtra(status, wakeup));
+  return block;
+}
 
-  if (status.next_occurrence) {
-    card.append(el('div', 'schedule-line', `下次运行：${formatDateTime(status.next_occurrence)}`));
+function renderWakeupExtra(status, wakeup) {
+  const extra = el('div', 'schedule-wakeup-extra');
+  if (wakeup.enabled) {
+    const disable = el('button', 'button ghost small', '关闭后台唤醒');
+    disable.type = 'button';
+    disable.disabled = scheduleBoard.busy;
+    if (disable.disabled) disable.title = scheduleBusyTitle();
+    disable.addEventListener('click', async () => {
+      const ok = await confirmWakeupChange(true);
+      if (ok) runScheduleAction(() => manageSchedule({ action: 'wakeup_disable' }, 'wakeup_disable'));
+    });
+    extra.append(disable);
   }
+  if (status.wakeup?.detail) extra.append(el('div', 'schedule-muted', String(status.wakeup.detail)));
   if (status.last_os_wake) {
     const wake = status.last_os_wake;
-    card.append(el('div', 'schedule-line', `最近系统唤醒：${formatDateTime(wake.started_at)} · 触发 ${wake.claimed} / 成功 ${wake.succeeded} / 失败 ${wake.failed} / 未知 ${wake.unknown} / 跳过 ${wake.skipped} / 错过 ${wake.missed}`));
-    if (wake.error) card.append(el('div', 'schedule-error-text', `上次唤醒错误：${wake.error}`));
+    extra.append(el('div', 'schedule-line', `最近系统唤醒：${formatDateTime(wake.started_at)} · 触发 ${wake.claimed} / 成功 ${wake.succeeded} / 失败 ${wake.failed} / 未知 ${wake.unknown} / 跳过 ${wake.skipped} / 错过 ${wake.missed}`));
+    if (wake.error) extra.append(el('div', 'schedule-error-text', `上次唤醒错误：${wake.error}`));
   }
   if (scheduleBoard.doctor) {
     const doctor = el('div', 'schedule-doctor');
     doctor.append(el('div', 'schedule-doctor-head', scheduleBoard.doctor.healthy ? '后台调度检查：正常' : '后台调度检查：发现问题'));
     for (const check of scheduleBoard.doctor.checks) {
-      const line = el('div', 'schedule-doctor-row');
-      line.append(
+      const row = el('div', 'schedule-doctor-row');
+      row.append(
         el('span', `schedule-chip tone-${check.severity === 'fail' ? 'danger' : check.severity === 'warn' ? 'warn' : 'ok'}`, severityLabel(check.severity)),
         el('span', 'schedule-doctor-name', doctorCheckLabel(check.name)),
         el('span', 'schedule-muted', check.detail),
       );
-      doctor.append(line);
+      doctor.append(row);
     }
-    card.append(doctor);
+    extra.append(doctor);
   }
-  return card;
+  return extra;
 }
 
 function renderScheduleRow(item) {
-  const row = el('button', 'entry-row schedule-row');
+  const wrap = el('div', 'schedule-row-wrap');
+  if (scheduleBoard.selected === item.id) wrap.dataset.selected = 'true';
+  const row = el('button', 'schedule-row');
   row.type = 'button';
   row.setAttribute('aria-selected', String(scheduleBoard.selected === item.id));
   const mark = el('span', 'entry-row-icon');
-  mark.append(iconNode('clock', { size: 16 }));
-  const copy = el('span', 'entry-row-copy');
-  copy.append(el('span', 'entry-row-title', item.name));
-  copy.append(el('span', 'entry-row-desc', `${triggerLabel(item.trigger)} · 下次 ${formatDateTime(item.next_run_at)} · ${actionSummary(item.action)}`));
-  const state = scheduleState(item);
-  row.append(mark, copy, scheduleChip(state.label, state.tone));
+  mark.append(iconNode(scheduleIconName(item), { size: 16 }));
+  const main = el('span', 'schedule-row-main');
+  const titleLine = el('span', 'schedule-row-line');
+  titleLine.append(el('span', 'entry-row-title', item.name));
+  const badges = el('span', 'schedule-row-badges');
+  for (const badge of scheduleBadges(item)) badges.append(scheduleChip(badge.label, badge.tone));
+  titleLine.append(badges);
+  main.append(titleLine, el('span', 'entry-row-desc', scheduleListMeta(item)));
+  row.append(mark, main);
   row.addEventListener('click', () => selectSchedule(item.id));
-  return row;
+  const more = iconButton('more', '更多操作', { tooltip: '更多操作' });
+  more.classList.add('schedule-row-more');
+  more.addEventListener('click', event => {
+    event.stopPropagation();
+    openScheduleMenu(item, more);
+  });
+  wrap.append(row, more);
+  return wrap;
 }
 
 function scheduleField(label, value) {
@@ -11756,117 +12034,300 @@ function scheduleField(label, value) {
 }
 
 function renderScheduleDetail(item) {
-  const card = el('div', 'entry-card schedule-detail');
+  const card = el('aside', 'schedule-detail-pane schedule-detail');
+  card.setAttribute('aria-label', item.name);
   const head = el('div', 'schedule-detail-head');
-  const copy = el('div');
-  copy.append(
-    el('h2', undefined, item.name),
-    el('div', 'schedule-muted', `${actionSummary(item.action)} · ${item.workspace}`),
-  );
-  const state = scheduleState(item);
-  head.append(copy, scheduleChip(state.label, state.tone));
+  const back = el('button', 'button ghost small schedule-detail-back', '返回');
+  back.type = 'button';
+  back.addEventListener('click', closeScheduleDetail);
+  const title = el('div', 'schedule-detail-title');
+  title.append(el('h2', undefined, item.name));
+  const badges = el('div', 'schedule-detail-badges');
+  for (const badge of scheduleBadges(item)) badges.append(scheduleChip(badge.label, badge.tone));
+  title.append(badges);
+  const close = iconButton('close', '关闭详情', { tooltip: '关闭详情', onClick: closeScheduleDetail });
+  head.append(back, title, close);
   card.append(head);
 
-  const attention = attentionLabel(item);
-  if (attention) card.append(el('div', 'schedule-attention', attention));
-  if (item.last_run?.error) card.append(el('div', 'schedule-error-text', `上次错误：${item.last_run.error}`));
-
   const actions = el('div', 'schedule-actions');
-  const actionButton = (label, onClick, { disabled = false, danger = false } = {}) => {
-    const button = el('button', `button ${danger ? 'danger' : 'secondary'} small`, label);
+  const actionButton = (label, onClick) => {
+    const button = el('button', 'button secondary small', label);
     button.type = 'button';
-    button.disabled = disabled || scheduleBoard.busy;
+    button.disabled = scheduleBoard.busy;
+    if (button.disabled) button.title = scheduleBusyTitle();
     button.addEventListener('click', onClick);
     actions.append(button);
+    return button;
   };
-  actionButton(item.enabled ? '暂停' : '恢复', () => runScheduleAction(() => manageSchedule({ action: item.enabled ? 'pause' : 'resume', id: item.id }, item.enabled ? 'pause' : 'resume')));
-  actionButton('立即运行', () => runScheduleAction(() => manageSchedule({ action: 'run_now', id: item.id }, 'run_now')));
-  actionButton('取消执行', () => runScheduleAction(() => manageSchedule({ action: 'cancel', id: item.id }, 'cancel')), { disabled: !item.running });
   actionButton('编辑', () => openScheduleEditor(item));
-  actionButton('删除', async () => {
-    const ok = await confirmDialog({
-      title: '删除定时任务',
-      body: `删除「${item.name}」？已产生的运行记录会保留。`,
-      confirm: '删除',
-      danger: true,
-    });
-    if (ok) runScheduleAction(() => manageSchedule({ action: 'remove', id: item.id }, 'remove'));
-  }, { danger: true });
+  const run = actionButton(isNotify(item) ? '立即提醒' : '立即运行', () => requestScheduleRun(item));
+  if (!run.disabled) {
+    run.title = isNotify(item)
+      ? '再发送一次这条提醒，不改变下次计划时间'
+      : '立即运行不会授予永久无人值守权限';
+  }
+  actionButton(item.enabled ? '暂停' : '恢复', () => toggleScheduleEnabled(item));
+  if (isNotify(item)) actionButton('发送测试通知', () => requestTestNotification(item));
+  const more = iconButton('more', '更多操作', { tooltip: '更多操作' });
+  more.disabled = false;
+  more.addEventListener('click', () => openScheduleMenu(item, more, { primary: false }));
+  actions.append(more);
   card.append(actions);
 
-  const fields = el('div', 'schedule-fields');
-  fields.append(
-    scheduleField('动作', actionSummary(item.action)),
-    scheduleField('工作目录', item.workspace),
-    scheduleField('规则', triggerLabel(item.trigger)),
-    scheduleField('时区', item.timezone ?? '本机时区'),
-    scheduleField('下次运行', formatDateTime(item.next_run_at)),
-    scheduleField('权限模式', modeLabel(item.mode)),
-    scheduleField('会话策略', policyLabel(item.session_policy)),
-    scheduleField('重叠策略', overlapLabel(item.overlap)),
-    scheduleField('错过策略', misfireLabel(item.misfire)),
-    scheduleField('模型', item.model ?? '会话默认'),
-    scheduleField('超时', `${item.timeout_secs} 秒`),
-    scheduleField('无人值守', grantSummary(item.grant)),
+  const facts = el('section', 'schedule-section');
+  facts.append(el('h3', undefined, '计划'));
+  const factGrid = el('div', 'schedule-fields');
+  const lastAt = item.last_run?.finished_at || item.last_run?.started_at || null;
+  factGrid.append(
+    scheduleField('执行类型', actionKindLabel(item.action)),
+    scheduleField('执行周期', triggerLabel(item.trigger)),
+    scheduleField('下次执行', formatDateTime(item.next_run_at)),
+    scheduleField('上次执行', formatDateTime(lastAt)),
   );
-  card.append(fields);
+  facts.append(factGrid);
+  card.append(facts);
 
+  const attention = attentionLabel(item);
+  if (attention && item.grant?.required === false) card.append(el('div', 'schedule-attention', attention));
+  else if (attention && !item.grant?.requires_regrant) card.append(el('div', 'schedule-attention', attention));
+  if (isNotify(item)) card.append(renderReminderSection(item));
+  else if (isEmail(item)) card.append(renderEmailSection(item));
+  if (isNotify(item)) {
+    card.append(renderScheduleRuns());
+    return card;
+  }
+  if (isEmail(item) && item.email?.needs_account) {
+    card.append(renderScheduleRuns());
+    return card;
+  }
   card.append(renderScheduleGrant(item));
+
+  const work = el('section', 'schedule-section');
+  work.append(el('h3', undefined, '执行动作'));
+  const workGrid = el('div', 'schedule-fields');
+  workGrid.append(
+    scheduleField('工作目录', item.workspace),
+    scheduleField('模型', item.model || '会话默认'),
+    scheduleField('权限模式', modeLabel(item.mode)),
+  );
+  work.append(workGrid, renderScheduleActionBody(item));
   if (item.session_id) {
     const jump = el('button', 'button ghost small', '打开关联会话');
     jump.type = 'button';
     jump.addEventListener('click', () => openScheduleSession(item.session_id));
-    card.append(jump);
+    work.append(jump);
   }
+  card.append(work);
+
+  const advanced = el('details', 'schedule-advanced schedule-section');
+  advanced.append(el('summary', undefined, '更多设置'));
+  const advancedGrid = el('div', 'schedule-fields');
+  advancedGrid.append(
+    scheduleField('时区', item.timezone ?? '本机时区'),
+    scheduleField('会话策略', policyLabel(item.session_policy)),
+    scheduleField('重叠策略', overlapLabel(item.overlap)),
+    scheduleField('错过策略', misfireLabel(item.misfire)),
+    scheduleField('错过宽限', `${item.misfire_grace_secs ?? 0} 秒`),
+    scheduleField('超时', `${item.timeout_secs} 秒`),
+  );
+  advanced.append(advancedGrid);
+  card.append(advanced);
   card.append(renderScheduleRuns());
   return card;
 }
 
-function grantSummary(grant) {
-  if (!grant) return '—';
-  if (grant.requires_regrant) return grant.granted ? '授权已失效，需要重新授权' : '未授权';
-  if (grant.granted) return grant.external_side_effects ? '已授权（含外部副作用）' : '已授权';
-  return '未授权';
+function renderScheduleActionBody(item) {
+  const body = actionBody(item.action);
+  const preview = boundedPreview(body);
+  const open = scheduleBoard.revealActionId === item.id;
+  const wrap = el('div', 'schedule-action');
+  const label = item.action?.kind === 'agent' ? '任务内容'
+    : item.action?.kind === 'native' ? '操作内容'
+      : item.action?.kind === 'email' ? '邮件正文'
+        : '命令';
+  wrap.append(el('div', 'schedule-field-label', label));
+  const text = el('pre', 'schedule-action-body');
+  text.textContent = body ? (open || !preview.truncated ? body : preview.text) : '—';
+  wrap.append(text);
+  if (preview.truncated) {
+    const toggle = el('button', 'button ghost small', open ? '收起' : '查看完整内容');
+    toggle.type = 'button';
+    toggle.addEventListener('click', () => {
+      scheduleBoard.revealActionId = open ? null : item.id;
+      paintSchedules();
+    });
+    wrap.append(toggle);
+  }
+  return wrap;
+}
+
+function renderReminderSection(item) {
+  const box = el('section', 'schedule-reminder schedule-section');
+  box.append(el('h3', undefined, '系统提醒'));
+  const grid = el('div', 'schedule-fields');
+  const note = item.notification ?? {};
+  grid.append(
+    scheduleField('提醒内容', actionBody(item.action) || '—'),
+    scheduleField('通知渠道', notificationChannelLabel(note.channel)),
+    scheduleField('系统通知权限', notificationPermissionLabel(note.permission)),
+    scheduleField('投递方式', notificationDeliveryLabel(note.delivery)),
+  );
+  box.append(grid);
+  if (note.detail) box.append(el('div', 'schedule-muted', note.detail));
+  if (note.permission === 'denied') {
+    box.append(el('div', 'schedule-attention', '系统通知已关闭。请在系统设置中允许 CodeLeveler 的通知，然后点「请求通知权限」或「发送测试通知」。'));
+  } else if (note.permission === 'not_determined') {
+    box.append(el('div', 'schedule-muted', '系统尚未决定是否允许通知。点「请求通知权限」后，按系统提示允许。'));
+  }
+  const ask = el('button', 'button secondary small', '请求通知权限');
+  ask.type = 'button';
+  ask.disabled = scheduleBoard.busy;
+  ask.addEventListener('click', requestNotificationPermission);
+  box.append(ask);
+  box.append(el('div', 'schedule-muted', '系统提醒不执行命令，也不需要无人值守授权。是否显示给用户由系统决定，这里只记录系统是否接受。'));
+  return box;
+}
+
+function renderEmailSection(item) {
+  const email = item.email;
+  const box = el('section', 'schedule-email schedule-section');
+  box.append(el('h3', undefined, '定时邮件'));
+  const grid = el('div', 'schedule-fields');
+  grid.append(
+    scheduleField('发件账号', email.from || '未选择'),
+    scheduleField('收件人', email.to),
+    scheduleField('主题', String(email.subject ?? '').trim() || '（无主题）'),
+    scheduleField('邮件服务', email.provider || '—'),
+    scheduleField('已发送记录', emailSentLabel(email.sent_state)),
+    scheduleField('送达状态', emailDeliveryLabel(email.delivery_state)),
+  );
+  box.append(grid);
+  const body = el('div', 'schedule-email-body');
+  body.append(el('div', 'schedule-field-label', '正文'));
+  const text = el('pre', 'schedule-action-body');
+  text.textContent = email.body || '—';
+  body.append(text);
+  box.append(body);
+
+  if (email.needs_account) {
+    box.append(el('div', 'schedule-attention', '这封邮件还没有发件账号。选择本机邮件应用里的账号后，才能授权并安排发送。'));
+    const chooser = el('div', 'schedule-email-account');
+    const select = scheduleSelect([['', '（先读取发件账号）']], '');
+    const load = el('button', 'button secondary small', '读取发件账号');
+    load.type = 'button';
+    load.disabled = scheduleBoard.busy;
+    const save = el('button', 'button primary small', '保存并授权');
+    save.type = 'button';
+    save.disabled = true;
+    let provider = email.provider;
+    load.addEventListener('click', () => {
+      load.disabled = true;
+      runScheduleAction(async () => {
+        const response = await preflightEmail({
+          from: '',
+          to: email.to,
+          subject: email.subject,
+          body: email.body,
+        });
+        if (response?.kind !== 'email_preflight') {
+          throw new Error(response?.message || '邮件预检没有返回结果');
+        }
+        provider = response.provider || provider;
+        select.textContent = '';
+        for (const account of response.accounts) {
+          const option = el('option', undefined, account);
+          option.value = account;
+          select.append(option);
+        }
+        if (!response.accounts.length) {
+          select.append(el('option', undefined, '（没有可用账号）'));
+          select.disabled = true;
+          scheduleBoard.error = response.problems?.join('；') || response.detail || '没有可用发件账号。';
+        } else {
+          select.disabled = false;
+          save.disabled = false;
+          scheduleBoard.error = null;
+        }
+        paintSchedules();
+      });
+    });
+    save.addEventListener('click', () => {
+      if (!select.value) return;
+      runScheduleAction(async () => {
+        await manageSchedule(
+          { action: 'email_authorize', id: item.id, from: select.value, provider },
+          'grant',
+        );
+      });
+    });
+    chooser.append(select, load, save);
+    box.append(chooser);
+  }
+  box.append(el('div', 'schedule-muted', '邮件应用接受请求不等于收件人已收到。这里只记录应用返回的已发送记录；没有证据时不会显示为已送达。'));
+  return box;
+}
+
+function emailSentLabel(state) {
+  return {
+    confirmed_in_sent_mailbox: '已在“已发送”中找到匹配记录',
+    not_found_in_scan: '已发送记录里没有找到（不代表未发出）',
+    submitted: '邮件应用已接受，未核对已发送记录',
+    not_applicable: '—',
+    unknown: '未知',
+  }[state] ?? '—';
+}
+
+function emailDeliveryLabel(state) {
+  return {
+    not_verifiable: '无法验证最终送达',
+    not_applicable: '—',
+  }[state] ?? '—';
 }
 
 function renderScheduleGrant(item) {
-  const box = el('div', 'schedule-grant');
+  const box = el('section', 'schedule-grant schedule-section');
+  if (item.grant?.required === false) {
+    box.append(el('h3', undefined, '无人值守授权'));
+    box.append(el('div', 'schedule-muted', '系统提醒不需要无人值守授权。'));
+    return box;
+  }
   if (item.grant.granted && !item.grant.requires_regrant) {
+    box.append(el('h3', undefined, '无人值守授权'));
     const line = `已授权无人值守（${item.grant.external_side_effects ? '含外部副作用' : '不含外部副作用'}）${item.grant.granted_at ? ` · ${formatDateTime(item.grant.granted_at)}` : ''}`;
     box.append(el('div', 'schedule-muted', line));
     const revoke = el('button', 'button ghost small', '撤销授权');
     revoke.type = 'button';
     revoke.disabled = scheduleBoard.busy;
+    if (revoke.disabled) revoke.title = scheduleBusyTitle();
     revoke.addEventListener('click', () => runScheduleAction(() => manageSchedule({ action: 'revoke_grant', id: item.id }, 'revoke_grant')));
     box.append(revoke);
     return box;
   }
-  box.append(el('div', 'schedule-muted', item.grant.requires_regrant
-    ? '无人值守授权已失效；修改目标、动作、模型、工作目录、时区或执行频率后需要重新授权。'
-    : '尚未授权无人值守执行。'));
-  const requiresExternal = item.action_kind === 'shell' || item.action_kind === 'agent';
-  const label = el('label', 'schedule-check');
-  const external = el('input');
-  external.type = 'checkbox';
-  label.append(
-    external,
-    document.createTextNode(`允许外部副作用（例如发送消息、访问网络）${requiresExternal ? '（此类任务必须勾选）' : ''}`),
-  );
+  box.append(el('h3', undefined, '无人值守执行需要授权'));
+  if (item.grant.granted && item.grant.requires_regrant) {
+    box.append(el('div', 'schedule-muted', '无人值守授权已失效，需要重新授权。修改任务目标、动作、模型、工作目录、时区或执行频率后，原授权不再适用。'));
+  } else {
+    box.append(el('div', 'schedule-muted', '尚未授权无人值守执行。到点运行前需要在这里授权。立即运行不会授予永久无人值守权限。'));
+  }
+  const requiresExternal = item.action_kind === 'shell' || item.action_kind === 'agent'
+    || item.action_kind === 'email'
+    || item.action?.kind === 'shell' || item.action?.kind === 'agent' || item.action?.kind === 'email';
   const grant = el('button', 'button secondary small', '授权无人值守');
   grant.type = 'button';
-  grant.disabled = scheduleBoard.busy || (requiresExternal && !external.checked);
-  external.addEventListener('change', () => {
-    grant.disabled = scheduleBoard.busy || (requiresExternal && !external.checked);
-  });
-  grant.addEventListener('click', async () => {
-    const ok = await confirmDialog({
-      title: '授权无人值守执行',
-      body: `授权后，该任务会在后台按计划运行，不再逐次询问。${external.checked ? '这次授权同时包含外部副作用。' : '外部副作用仍会在运行时被拒绝。'}修改任务目标、动作、模型、工作目录、时区或执行频率会要求重新授权。`,
-      confirm: '授权',
-    });
-    if (ok) runScheduleAction(() => manageSchedule({ action: 'grant', id: item.id, allow_external_side_effects: external.checked }, 'grant'));
-  });
-  box.append(label, grant);
+  grant.disabled = scheduleBoard.busy;
+  if (grant.disabled) grant.title = scheduleBusyTitle();
+  if (requiresExternal) {
+    box.append(el('div', 'schedule-muted', '这条任务会执行命令或 Agent，授权时包含外部副作用。按钮可以直接授权，不必先勾选其它选项。'));
+    grant.addEventListener('click', () => authorizeSchedule(item, { allowExternal: true }));
+    box.append(grant);
+  } else {
+    const label = el('label', 'schedule-check');
+    const external = el('input');
+    external.type = 'checkbox';
+    label.append(external, document.createTextNode('允许外部副作用（例如发送消息、访问网络）'));
+    grant.addEventListener('click', () => authorizeSchedule(item, { allowExternal: external.checked }));
+    box.append(label, grant);
+  }
   return box;
 }
 
@@ -11996,17 +12457,76 @@ function openScheduleEditor(source = null) {
   body.append(scheduleEditorRow('工作目录', workspace, '由该目录所属的运行时执行任务。'));
 
   const actionKind = scheduleSelect(
-    [['agent', 'Agent 任务'], ['shell', 'Shell 命令'], ['native', '原生操作']],
+    [['notify', '系统提醒'], ['email', '定时邮件'], ['agent', 'Agent 任务'], ['shell', 'Shell 命令'], ['native', '原生操作']],
     declared.kind ?? 'agent',
   );
   body.append(scheduleEditorRow('动作类型', actionKind));
 
+  const notifyBody = scheduleTextarea(declared.kind === 'notify' ? (declared.body ?? '') : '', '通知正文，可以留空');
   const agentGoal = scheduleTextarea(declared.kind === 'agent' ? declared.goal : '', '描述这次运行要完成的目标');
   const shellCommand = scheduleTextarea(declared.kind === 'shell' ? declared.command : '', '例如：npm test');
   const nativeAction = scheduleInput('text', declared.kind === 'native' ? declared.action : '');
   nativeAction.placeholder = '例如：open-url';
   const nativeInput = scheduleTextarea(declared.kind === 'native' ? declared.input : '{}', 'JSON 对象，留空表示 {}');
+  const declaredEmail = declared.kind === 'email' ? declared : null;
+  const emailFrom = scheduleSelect(
+    declaredEmail?.from ? [[declaredEmail.from, declaredEmail.from]] : [['', '（选择发件账号）']],
+    declaredEmail?.from ?? '',
+  );
+  const emailTo = scheduleInput('text', declaredEmail?.to ?? '');
+  emailTo.placeholder = 'recipient@example.com';
+  const emailSubject = scheduleInput('text', declaredEmail?.subject ?? '');
+  emailSubject.placeholder = '可以留空；留空表示无主题';
+  const emailBody = scheduleTextarea(declaredEmail?.body ?? '', '邮件正文');
+  const emailStatus = el('div', 'schedule-muted', '定时邮件使用本机邮件应用发送。创建前会读取可用发件账号。');
+  let emailProvider = declaredEmail?.provider ?? '';
+  let emailAccountsLoaded = false;
+  const refreshEmailAccounts = async () => {
+    const response = await preflightEmail({
+      from: emailFrom.value,
+      to: emailTo.value.trim(),
+      subject: emailSubject.value,
+      body: emailBody.value,
+    });
+    if (response?.kind !== 'email_preflight') {
+      emailStatus.textContent = response?.message ?? '邮件预检没有返回结果。';
+      return;
+    }
+    emailProvider = response.provider || emailProvider;
+    const selected = emailFrom.value;
+    emailFrom.textContent = '';
+    const placeholder = el('option', undefined, response.accounts.length ? '（选择发件账号）' : '（没有可用账号）');
+    placeholder.value = '';
+    emailFrom.append(placeholder);
+    for (const account of response.accounts) {
+      const option = el('option', undefined, account);
+      option.value = account;
+      emailFrom.append(option);
+    }
+    emailFrom.value = response.accounts.includes(selected) ? selected : (response.accounts.length === 1 ? response.accounts[0] : '');
+    if (!response.accounts.length) {
+      emailFrom.value = '';
+    }
+    emailAccountsLoaded = response.accounts.length > 0;
+    const state = response.ready ? '可以安排' : '还不能安排';
+    const problems = response.problems?.length ? ` · ${response.problems.join(' · ')}` : '';
+    emailStatus.textContent = `${state} · ${response.provider_name || response.provider} · ${response.state}${problems}`;
+  };
+  const emailGroup = (() => {
+    const group = el('div', 'schedule-editor-group');
+    group.append(
+      scheduleEditorRow('发件账号', emailFrom, '用本机邮件应用里已配置的账号发送；不会读取密码。'),
+      scheduleEditorRow('收件人', emailTo, '一个纯邮箱地址。'),
+      scheduleEditorRow('主题', emailSubject, '留空表示无主题，不会替你编造主题。'),
+      scheduleEditorRow('正文', emailBody),
+      emailStatus,
+      el('div', 'schedule-muted', '创建即授权这一次定时发送。授权只覆盖这封邮件的发件账号、收件人、主题和正文；到期不会再弹出在线审批。'),
+    );
+    return group;
+  })();
   const actionGroups = {
+    notify: scheduleEditorRow('提醒内容', notifyBody, '标题使用上面的名称。系统提醒不执行命令，也不需要无人值守授权。'),
+    email: emailGroup,
     agent: scheduleEditorRow('任务目标', agentGoal),
     shell: scheduleEditorRow('命令', shellCommand),
     native: (() => {
@@ -12016,10 +12536,13 @@ function openScheduleEditor(source = null) {
     })(),
   };
   const actionDetail = el('div', 'schedule-editor-groups');
-  actionDetail.append(actionGroups.agent, actionGroups.shell, actionGroups.native);
+  actionDetail.append(actionGroups.notify, actionGroups.email, actionGroups.agent, actionGroups.shell, actionGroups.native);
   body.append(actionDetail);
+  let grantBox = null;
   const showAction = kind => {
     for (const [key, node] of Object.entries(actionGroups)) node.hidden = key !== kind;
+    if (grantBox) grantBox.hidden = kind === 'notify';
+    if (kind === 'email' && !emailAccountsLoaded) refreshEmailAccounts();
   };
   actionKind.addEventListener('change', () => showAction(actionKind.value));
   showAction(declared.kind ?? 'agent');
@@ -12118,7 +12641,7 @@ function openScheduleEditor(source = null) {
   let grantCheckbox = null;
   let externalCheckbox = null;
   if (!editing) {
-    const grantBox = el('div', 'schedule-editor-grant');
+    grantBox = el('div', 'schedule-editor-grant');
     const grantLabel = el('label', 'schedule-check');
     grantCheckbox = el('input');
     grantCheckbox.type = 'checkbox';
@@ -12138,6 +12661,7 @@ function openScheduleEditor(source = null) {
       el('small', 'schedule-muted', '授权只覆盖这一条定义的动作、工作目录、时区和执行频率；扩大范围后，运行时会要求重新授权。'),
     );
     body.append(grantBox);
+    showAction(actionKind.value);
   }
 
   const errorNode = el('div', 'schedule-error-text');
@@ -12151,6 +12675,22 @@ function openScheduleEditor(source = null) {
   footer.append(cancel, submit);
 
   const buildAction = () => {
+    if (actionKind.value === 'notify') {
+      return { kind: 'notify', title: name.value.trim(), body: notifyBody.value.trim() };
+    }
+    if (actionKind.value === 'email') {
+      if (!emailTo.value.trim()) throw new Error('请填写收件人');
+      if (!emailFrom.value) throw new Error('请选择发件账号');
+      if (!emailProvider) throw new Error('邮件预检没有返回可用邮件服务');
+      return {
+        kind: 'email',
+        from: emailFrom.value,
+        provider: emailProvider,
+        to: emailTo.value.trim(),
+        subject: emailSubject.value,
+        body: emailBody.value,
+      };
+    }
     if (actionKind.value === 'agent') {
       if (!agentGoal.value.trim()) throw new Error('请填写任务目标');
       return { kind: 'agent', goal: agentGoal.value.trim() };
@@ -12199,6 +12739,19 @@ function openScheduleEditor(source = null) {
     submit.disabled = true;
     try {
       const action = buildAction();
+      if (action.kind === 'email') {
+        const check = await preflightEmail({
+          from: action.from,
+          to: action.to,
+          subject: action.subject,
+          body: action.body,
+        });
+        if (check?.kind !== 'email_preflight' || check.ready !== true) {
+          const problems = check?.problems?.join('；') || check?.message || '邮件预检未通过';
+          throw new Error(problems);
+        }
+        action.provider = check.provider;
+      }
       const rule = buildTrigger();
       if (!name.value.trim()) throw new Error('请填写名称');
       if (!workspace.value.trim()) throw new Error('请填写工作目录');
@@ -12222,8 +12775,10 @@ function openScheduleEditor(source = null) {
         const patch = { ...common, model: model.value.trim() };
         await manageSchedule({ action: 'update', id: source.id, expected_revision: source.revision, patch }, 'update');
       } else {
-        const grantUnattended = Boolean(grantCheckbox?.checked);
-        const allowExternal = Boolean(externalCheckbox?.checked);
+        const notify = action.kind === 'notify';
+        const email = action.kind === 'email';
+        const grantUnattended = !notify && (email || Boolean(grantCheckbox?.checked));
+        const allowExternal = !notify && (email || Boolean(externalCheckbox?.checked));
         if (grantUnattended && (action.kind === 'shell' || action.kind === 'agent') && !allowExternal) {
           throw new Error('Shell 和 Agent 任务可能访问工作目录之外，授权时必须勾选外部副作用');
         }

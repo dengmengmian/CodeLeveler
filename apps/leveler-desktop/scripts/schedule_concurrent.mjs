@@ -43,7 +43,7 @@ const selectByName = async name => {
 };
 
 const createShellSchedule = async ({ name, command }) => {
-  await page.locator('#entry-page .entry-head .button.primary', { hasText: '新建任务' }).click();
+  await page.locator('#entry-page .button.primary', { hasText: '新建任务' }).click();
   const dialog = page.locator('dialog.schedule-editor');
   await dialog.waitFor();
   const row = label => dialog

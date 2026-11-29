@@ -81,7 +81,7 @@ const openAutomation = async () => {
 };
 
 const createShellSchedule = async ({ name, command }) => {
-  await page.locator('#entry-page .entry-head .button.primary', { hasText: '新建任务' }).click();
+  await page.locator('#entry-page .button.primary', { hasText: '新建任务' }).click();
   const dialog = page.locator('dialog.schedule-editor');
   await dialog.waitFor();
   const row = label => dialog
@@ -113,7 +113,7 @@ const grant = async () => {
 };
 
 const refresh = async () => {
-  await page.locator('#entry-page .entry-head .button.secondary', { hasText: '刷新' }).click();
+  await page.locator('#entry-page .entry-head button[aria-label="刷新"]').click();
 };
 
 const waitForDetail = async text => {
@@ -143,7 +143,7 @@ try {
   await openAutomation();
   const statusText = await page.locator('.schedule-status').innerText();
   assert.match(statusText, /后台唤醒未启用|系统唤醒已注册/);
-  assert.match(statusText, /待处理/);
+  assert.equal(await page.locator('.schedule-counts').count(), 0);
   evidence.wakeup_not_enabled_by_default = /后台唤醒未启用/.test(statusText);
   assert.equal(evidence.wakeup_not_enabled_by_default, true, 'adding schedules must not silently enable OS wakeup');
 
@@ -208,7 +208,10 @@ try {
   await editor.locator('.modal-actions .button.primary', { hasText: '保存' }).click();
   await editor.waitFor({ state: 'detached' });
   await waitForDetail('需要授权');
-  await page.waitForFunction(() => document.querySelector('.schedule-grant')?.innerText.includes('授权已失效'));
+  await page.waitForFunction(() => {
+    const text = document.querySelector('.schedule-grant')?.innerText ?? '';
+    return text.includes('尚未授权') || text.includes('授权已失效');
+  });
   const edited = (await cliList()).find(item => item.id === created.id);
   assert.equal(edited.action.command, 'printf DF54B > df54-desktop.txt');
   assert.equal(edited.unattended_grant, null, 'changing the action must revoke the old grant');
@@ -247,7 +250,10 @@ try {
   assert.equal(cliUpdated.unattended_grant, null, 'a CLI edit must drop the grant bound to the old action');
   await refresh();
   await waitForDetail('10:15');
-  await page.waitForFunction(() => document.querySelector('.schedule-grant')?.innerText.includes('授权已失效'));
+  await page.waitForFunction(() => {
+    const text = document.querySelector('.schedule-grant')?.innerText ?? '';
+    return text.includes('尚未授权') || text.includes('授权已失效');
+  });
   evidence.cli_update_visible_in_desktop = true;
   await grant();
 
