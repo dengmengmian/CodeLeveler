@@ -38,7 +38,9 @@ export function sourceErrorSummary(errors){
 export function relativeActivity(time,now=Date.now()){
  const value=Date.parse(time??'');if(!Number.isFinite(value))return '';const minutes=Math.max(0,Math.floor((now-value)/60000));if(minutes<1)return '刚刚';if(minutes<60)return `${minutes} 分钟前`;const hours=Math.floor(minutes/60);if(hours<24)return `${hours} 小时前`;return `${Math.floor(hours/24)} 天前`;
 }
-/** Pinned chats leave their group. Order follows the saved ids; unknown and duplicate ids are skipped. */
+/** Pinned chats leave their group. Order follows the saved ids; unknown and duplicate ids are skipped.
+ *  @param {NavigationTask[]} tasks @param {string[]|undefined} pinnedIds
+ *  @returns {{pinned:NavigationTask[],rest:NavigationTask[]}} */
 export function splitPinnedTasks(tasks,pinnedIds){
  const byId=new Map();
  for(const task of tasks) if(task&&typeof task.id==='string'&&!byId.has(task.id)) byId.set(task.id,task);
@@ -50,7 +52,8 @@ export function splitPinnedTasks(tasks,pinnedIds){
  }
  return {pinned,rest:tasks.filter(task=>!task||typeof task.id!=='string'||!seen.has(task.id))};
 }
-/** A new pin goes to the front of 置顶. Unpinning drops every copy of that id. */
+/** A new pin goes to the front of 置顶. Unpinning drops every copy of that id.
+ *  @param {string[]|undefined} pinnedIds @param {string} id @returns {string[]} */
 export function togglePinnedIds(pinnedIds,id){
  const current=[];const seen=new Set();
  for(const item of Array.isArray(pinnedIds)?pinnedIds:[]){
@@ -161,7 +164,7 @@ export function attachmentErrorPresentation(message){const label=message.include
 /** @param {{connected:boolean,visible:boolean,enabled:boolean,inWorkbench:boolean}[]} candidates @param {boolean} overlay */
 export function focusRestoreIndex(candidates,overlay){return candidates.findIndex(candidate=>candidate.connected&&candidate.visible&&candidate.enabled&&(!overlay||candidate.inWorkbench));}
 
-/** @typedef {{id:string,label:string,enabled:boolean,reason?:string,kind?:string,aliases?:string[],takesArgument?:boolean}} PaletteCommand */
+/** @typedef {{id:string,label:string,enabled:boolean,reason?:string,kind?:string,aliases?:string[],takesArgument?:boolean,terminalOnly?:boolean,group?:string}} PaletteCommand */
 /** @param {string} text @param {PaletteCommand[]} commands */
 export function slashIntent(text, commands) {
   const match = /^\/([A-Za-z0-9._:-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -195,6 +198,7 @@ const SESSION_SLASH_IDS = ['model', 'thinking', 'plan', 'review', 'diff', 'find'
 /** Bare `/` keeps the short list of product commands and appends skills the
  *  registry says can be invoked. A longer prefix searches the whole catalog,
  *  including a skill that is present but refused. */
+/** @param {string} query @param {PaletteCommand[]} commands @param {{hasSession?:boolean}} [options] @returns {PaletteCommand[]} */
 export function slashMenuCandidates(query, commands, { hasSession = false } = {}) {
   if (query === '/') {
     const shortlist = new Set(hasSession ? SESSION_SLASH_IDS : HOME_SLASH_IDS);
@@ -216,11 +220,13 @@ const COMMAND_GROUP_ORDER = ['add', 'agent', 'skills', 'view', 'session', 'syste
 /** The same product version the TUI prints. `leveler --version` is
  *  `1.0.29 (rev)`; a bare semver is accepted too. Anything else is not a
  *  version label. */
+/** @param {string|number|null|undefined} raw @returns {string|null} */
 export function productVersionLabel(raw) {
   const match = /^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)/.exec(String(raw ?? '').trim());
   return match ? `v${match[1]}` : null;
 }
 
+/** @param {string|undefined} text @param {PaletteCommand[]} commands @returns {{before:string,token:string,after:string,enabled:boolean}|null} */
 export function composerCommandSpan(text, commands) {
   const before = String(text ?? '').match(/^\s*/)?.[0] ?? '';
   const body = String(text ?? '').slice(before.length);
@@ -236,11 +242,13 @@ export function composerCommandSpan(text, commands) {
  *  Cut and copy need a selection. Select-all needs text. Undo, redo and paste
  *  stay enabled: the editing host no-ops on an empty stack or clipboard, and
  *  the clipboard cannot be read just to paint the menu. */
+/** @param {{value?:string,selectionStart?:number|null,selectionEnd?:number|null}|null|undefined} field */
 export function composerEditMenu(field) {
   const value = String(field?.value ?? '');
   const start = Number(field?.selectionStart);
   const end = Number(field?.selectionEnd);
   const selected = Number.isFinite(start) && Number.isFinite(end) && end > start;
+  /** @param {string} command @param {string} label @param {string} icon @param {boolean} [disabled] @returns {{command:string,label:string,icon:string,disabled:boolean}} */
   const item = (command, label, icon, disabled = false) => ({ command, label, icon, disabled });
   return [
     item('undo', '撤销', 'undo'),
@@ -254,8 +262,14 @@ export function composerEditMenu(field) {
   ];
 }
 
+/** @param {PaletteCommand[]} commands @returns {PaletteCommand[]} */
 export function orderCommandGroups(commands) {
-  const grouped = Object.groupBy(commands, command => command.group ?? '');
+  /** @type {Record<string, PaletteCommand[]>} */
+  const grouped = {};
+  for (const command of commands) {
+    const key = command.group ?? '';
+    (grouped[key] ??= []).push(command);
+  }
   const known = COMMAND_GROUP_ORDER.filter(key => grouped[key]);
   const rest = Object.keys(grouped).filter(key => !COMMAND_GROUP_ORDER.includes(key));
   return [...known, ...rest].flatMap(key => grouped[key]);
