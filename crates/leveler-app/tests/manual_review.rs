@@ -313,7 +313,11 @@ async fn next_review_finished(
     rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
     server: &MockServer,
 ) -> leveler_client_protocol::UiReviewSummary {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    // A bounded readiness wait, not a performance budget: the event arrives as
+    // soon as the runtime settles the review. Under a loaded machine the same
+    // review that settles in milliseconds can be scheduled later than 30s;
+    // failing there measures the host's load, not the product.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let event = match tokio::time::timeout(remaining, rx.recv()).await {
