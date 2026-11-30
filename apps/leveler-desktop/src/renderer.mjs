@@ -12047,13 +12047,13 @@ function renderScheduleRow(item) {
   const mark = el('span', 'entry-row-icon');
   mark.append(iconNode(scheduleIconName(item), { size: 16 }));
   const main = el('span', 'schedule-row-main');
-  const titleLine = el('span', 'schedule-row-line');
-  titleLine.append(el('span', 'entry-row-title', item.name));
+  main.append(el('span', 'entry-row-title', item.name), el('span', 'entry-row-desc', scheduleListMeta(item)));
+  // Status chips are a trailing column centered on the row's cross axis, not
+  // part of the title line. The row action is centered by the wrapper, so the
+  // chips, the enabled state and the action share one horizontal centerline.
   const badges = el('span', 'schedule-row-badges');
   for (const badge of scheduleBadges(item)) badges.append(scheduleChip(badge.label, badge.tone));
-  titleLine.append(badges);
-  main.append(titleLine, el('span', 'entry-row-desc', scheduleListMeta(item)));
-  row.append(mark, main);
+  row.append(mark, main, badges);
   row.addEventListener('click', () => selectSchedule(item.id));
   const more = iconButton('more', '更多操作', { tooltip: '更多操作' });
   more.classList.add('schedule-row-more');
