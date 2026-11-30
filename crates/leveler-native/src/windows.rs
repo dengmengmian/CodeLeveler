@@ -349,12 +349,13 @@ pub(super) async fn mail_accounts(
             "classic Outlook has no configured account with an SMTP address".into(),
         );
     }
+    let count = accounts.len();
     MailAccountsReport {
         provider: "windows.outlook.classic",
         provider_name: "Classic Outlook",
         state: "available".into(),
         accounts,
-        detail: format!("{} configured account(s)", accounts.len()),
+        detail: format!("{count} configured account(s)"),
     }
 }
 
