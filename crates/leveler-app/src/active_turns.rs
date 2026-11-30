@@ -89,6 +89,10 @@ pub(crate) struct ActiveSteering {
     // A wake-up hint for observation tools. The journal still owns pending state.
     pub(crate) input_signal: AtomicBool,
     pub(crate) changed: tokio::sync::Notify,
+    /// Signalled after this turn releases its admission slot. A promotion
+    /// driver waits on it so the next turn starts only once the stopped
+    /// turn's executor is gone — never as a concurrent sibling.
+    pub(crate) finished: tokio::sync::Notify,
     pub(crate) model_interrupt: Mutex<CancellationToken>,
 }
 
@@ -407,10 +411,18 @@ impl ActiveTurns {
             .get(&lease.session_id)
             .is_some_and(|turn| turn.generation == lease.generation);
         if owns_slot {
+            let finished = active
+                .get(&lease.session_id)
+                .map(|turn| turn.steering.clone());
             publish();
             active.remove(&lease.session_id);
+            drop(active);
+            if let Some(steering) = finished {
+                steering.finished.notify_waiters();
+            }
+            return true;
         }
-        owns_slot
+        false
     }
 
     pub(crate) fn cancel_all(&self) {

@@ -498,13 +498,16 @@ async fn full_access_still_injects_a_named_skill_before_its_pack_is_enabled() {
         !request.tools.iter().any(|tool| tool.name == "load_skill"),
         "the Skills catalog stays on demand; only the named procedure is injected"
     );
+    let index = block(&request, "skill_index");
     assert!(
-        !request
-            .control_context
-            .blocks
-            .iter()
-            .any(|block| block.name == "skill_index"),
-        "the full index stays on demand"
+        index.text.contains("demo"),
+        "the model must be able to discover the procedure by name: {}",
+        index.text
+    );
+    assert!(
+        !index.text.contains("SKILL_BODY_SENTINEL"),
+        "the index is metadata; the body stays behind load_skill: {}",
+        index.text
     );
 }
 
@@ -732,12 +735,16 @@ async fn a_user_slash_skill_loads_in_an_idle_assisted_turn() {
         assert!(!skill.text.contains("OTHER_PROCEDURE_SENTINEL"));
         assert_eq!(audit.injected_bytes, skill.text.len());
         assert!(!request.tools.iter().any(|tool| tool.name == "load_skill"));
+        let index = block(&request, "skill_index");
         assert!(
-            !request
-                .control_context
-                .blocks
-                .iter()
-                .any(|block| block.name == "skill_index")
+            index.text.contains("fanui"),
+            "the catalog is metadata and stays discoverable: {}",
+            index.text
+        );
+        assert!(
+            !index.text.contains("FANUI_PROCEDURE_SENTINEL"),
+            "the index must never carry the procedure body: {}",
+            index.text
         );
         let user = request
             .messages
@@ -1764,8 +1771,11 @@ async fn an_ordinary_turn_audits_discovery_without_a_selection() {
     assert_eq!(audit.injected_bytes, 0);
 }
 
+/// A fresh session discovers skill names and descriptions without the Skills
+/// pack being enabled. Nothing is loaded, nothing is blocked: the catalog is
+/// metadata, and the body needs the typed capability step the index names.
 #[tokio::test]
-async fn an_ordinary_turn_does_not_report_undisclosed_skills_as_blocked() {
+async fn an_ordinary_turn_reports_discovered_skills_without_loading_them() {
     use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
     let dir = tempfile::tempdir().unwrap();
     let capability = Arc::new(
@@ -1795,7 +1805,17 @@ async fn an_ordinary_turn_does_not_report_undisclosed_skills_as_blocked() {
             _ => None,
         })
         .expect("the turn records a skill delivery audit");
-    assert_eq!(*audit, leveler_skills::SkillDeliveryAudit::default());
+    assert_eq!(
+        audit.surface,
+        leveler_skills::SkillDeliverySurface::IndexOnly
+    );
+    assert!(
+        audit.discovered >= 1,
+        "the index advertised the catalog: {audit:?}"
+    );
+    assert!(audit.index_bytes > 0, "{audit:?}");
+    assert_eq!(audit.injected_bytes, 0, "{audit:?}");
+    assert_eq!(audit.blocked, None, "{audit:?}");
 }
 
 #[tokio::test]

@@ -510,71 +510,79 @@ pub fn validate_declaration(declaration: &ScopeDeclaration) -> Result<(), ScopeE
         return Err(ScopeError::TooManyOperations);
     }
     for operation in &declaration.operations {
-        let quote = operation.source_quote().trim();
-        if quote.is_empty() {
-            return Err(ScopeError::EmptySourceQuote);
-        }
-        let length = quote.chars().count();
-        if length > SCOPE_SOURCE_QUOTE_MAX_CHARS {
-            return Err(ScopeError::SourceQuoteTooLong {
+        validate_operation_shape(operation)?;
+    }
+    Ok(())
+}
+
+/// Validate one operation's own shape: quote bounds, text, target and registered
+/// verification. Shared with the tool layer so a refusal can name the exact
+/// operation index without re-deriving which field is missing.
+pub fn validate_operation_shape(operation: &ScopeOperation) -> Result<(), ScopeError> {
+    let quote = operation.source_quote().trim();
+    if quote.is_empty() {
+        return Err(ScopeError::EmptySourceQuote);
+    }
+    let length = quote.chars().count();
+    if length > SCOPE_SOURCE_QUOTE_MAX_CHARS {
+        return Err(ScopeError::SourceQuoteTooLong {
+            length,
+            max: SCOPE_SOURCE_QUOTE_MAX_CHARS,
+        });
+    }
+    if let Some(reason) = operation.reason() {
+        let length = reason.chars().count();
+        if length > REQUIREMENT_REASON_MAX_CHARS {
+            return Err(ScopeError::ReasonTooLong {
                 length,
-                max: SCOPE_SOURCE_QUOTE_MAX_CHARS,
+                max: REQUIREMENT_REASON_MAX_CHARS,
             });
         }
-        if let Some(reason) = operation.reason() {
-            let length = reason.chars().count();
-            if length > REQUIREMENT_REASON_MAX_CHARS {
-                return Err(ScopeError::ReasonTooLong {
-                    length,
-                    max: REQUIREMENT_REASON_MAX_CHARS,
+    }
+    match operation {
+        ScopeOperation::Add {
+            kind,
+            text,
+            target,
+            verification,
+            ..
+        }
+        | ScopeOperation::Replace {
+            kind,
+            text,
+            target,
+            verification,
+            ..
+        } => {
+            validate_text(text)?;
+            validate_target(*kind, target.as_deref())?;
+            validate_verification(*kind, verification.as_ref())?;
+        }
+        ScopeOperation::Amend {
+            requirement_id,
+            kind,
+            text,
+            target,
+            ..
+        } => {
+            if requirement_id.trim().is_empty() {
+                return Err(ScopeError::UnknownRequirement {
+                    id: requirement_id.clone(),
                 });
             }
-        }
-        match operation {
-            ScopeOperation::Add {
-                kind,
-                text,
-                target,
-                verification,
-                ..
-            }
-            | ScopeOperation::Replace {
-                kind,
-                text,
-                target,
-                verification,
-                ..
-            } => {
+            if let Some(text) = text {
                 validate_text(text)?;
+            }
+            if let Some(kind) = kind {
                 validate_target(*kind, target.as_deref())?;
-                validate_verification(*kind, verification.as_ref())?;
             }
-            ScopeOperation::Amend {
-                requirement_id,
-                kind,
-                text,
-                target,
-                ..
-            } => {
-                if requirement_id.trim().is_empty() {
-                    return Err(ScopeError::UnknownRequirement {
-                        id: requirement_id.clone(),
-                    });
-                }
-                if let Some(text) = text {
-                    validate_text(text)?;
-                }
-                if let Some(kind) = kind {
-                    validate_target(*kind, target.as_deref())?;
-                }
-            }
-            ScopeOperation::Waive { requirement_id, .. }
-            | ScopeOperation::Restore { requirement_id, .. } => {
-                if requirement_id.trim().is_empty() {
-                    return Err(ScopeError::UnknownRequirement {
-                        id: requirement_id.clone(),
-                    });
-                }
+        }
+        ScopeOperation::Waive { requirement_id, .. }
+        | ScopeOperation::Restore { requirement_id, .. } => {
+            if requirement_id.trim().is_empty() {
+                return Err(ScopeError::UnknownRequirement {
+                    id: requirement_id.clone(),
+                });
             }
         }
     }

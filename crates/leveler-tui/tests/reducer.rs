@@ -8535,8 +8535,9 @@ fn esc_interrupts_the_running_turn() {
     let first = reduce(&mut s, key(KeyCode::Esc));
     assert_eq!(
         first,
-        vec![Effect::Send(ClientCommand::CancelCurrentTurn {
+        vec![Effect::Send(ClientCommand::InterruptCurrentTurn {
             session_id: SessionId::new("s1"),
+            start_next: true,
         })]
     );
     assert!(s.cancel_armed);
@@ -14245,6 +14246,7 @@ fn ctrl_b_backgrounds_exactly_the_running_shell_and_never_cancels_it() {
             effect,
             Effect::Send(ClientCommand::CancelUserShell { .. })
                 | Effect::Send(ClientCommand::CancelCurrentTurn { .. })
+                | Effect::Send(ClientCommand::InterruptCurrentTurn { .. })
                 | Effect::Quit
         )),
         "Ctrl+B must not cancel, stop the agent, or quit: {effects:?}"

@@ -1,5 +1,5 @@
 const {SNAPSHOT_VERSIONED_COMMANDS}=require('./command-policy.gen.cjs');
-const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','cancel_task','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_agents','get_agent','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes']);
+const allowed=new Set(['btw','cancel_btw','recap','restore_checkpoint','acknowledge_crash_window','query_diagnostics','query_memory','read_memory_file','remember_memory','run_memory_dream','flush_memory','toggle_memory','forget_memory','query_budget','submit_message','submit_user_input','steer_current_turn','steer_user_input','cancel_current_turn','interrupt_current_turn','cancel_task','resume_task','approval_decision','answer_clarification','definition_trust_decision','capture_secret','revoke_secret','query_session_history','query_tool_output','request_diff','list_agents','get_agent','list_skills','get_skill','query_context','query_observability','select_model','set_permission_profile','set_product_axes','rename_session','run_goal','set_thinking_level','archive_session','unarchive_session','fork_session','compact_context','cancel_background_task','manage_schedule','manage_mcp','run_review','cancel_review','query_review_report','list_reviews','query_review_scopes']);
 const decisions=new Set(['approve_once','approve_session','approve_always','deny']);
 const {validRef}=require('./attachment-ingress.cjs');
 function string(value,max=256){return typeof value==='string'&&value.length>0&&value.length<=max;}
@@ -150,6 +150,11 @@ function validateEnvelope(envelope,authorizeAttachment){
     if(command.type==='resume_task'&&!string(command.content,100000))throw new Error('Invalid continuation');
   }
   if(command.type==='cancel_current_turn'&&command.session_id!==envelope.session_id)throw new Error('Invalid cancellation');
+  if(command.type==='interrupt_current_turn'
+    &&(!exactKeys(command,['type','session_id','start_next'])
+      ||!nonblank(command.session_id)
+      ||command.session_id!==envelope.session_id
+      ||typeof command.start_next!=='boolean'))throw new Error('Invalid interruption');
   // An explicit goal turn is a typed Runtime command. Its objective is user
   // text, bounded here; `require_new_turn` is the only optional field and is
   // a boolean, never inferred from prose.

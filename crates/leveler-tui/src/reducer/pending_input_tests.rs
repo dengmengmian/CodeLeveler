@@ -1324,3 +1324,86 @@ fn a_history_answer_does_not_erase_a_newer_pending_input() {
         user_messages(&s)
     );
 }
+
+/// Esc stops the turn while keeping the accepted append: the runtime reserves
+/// it, starts the next turn from it, and announces that turn's opening message
+/// under the SAME identity. The client must paint one row that moves from the
+/// pending area into the conversation — never a duplicate, never a vanishing
+/// message.
+#[test]
+fn a_promoted_steer_moves_into_the_next_turn_under_one_identity() {
+    let mut s = state();
+    let id = MessageId::new("promoted-steer");
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SteerUpdated {
+            steer: leveler_client_protocol::UiPendingSteer {
+                message_id: id.clone(),
+                text: "有一个快速发版的 skill".into(),
+                revision: 1,
+                edit_expires_ms: None,
+                priority: false,
+                promoted: true,
+            },
+        }),
+    );
+    let promoted = s
+        .transcript
+        .inputs()
+        .find(|row| row.id == id)
+        .expect("the carried row stays visible");
+    assert!(promoted.promoted);
+    assert_eq!(s.transcript.inputs().filter(|row| row.id == id).count(), 1);
+
+    // The runtime starts the next turn from this row: it is that turn's
+    // opening user message, announced with the same id.
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::UserMessageAdded {
+            message: leveler_client_protocol::UiMessage {
+                id: id.clone(),
+                role: leveler_client_protocol::UiRole::User,
+                text: "有一个快速发版的 skill".into(),
+                ordinal: None,
+                kind: Some(leveler_client_protocol::UiMessageKind::PendingInput),
+                images: 0,
+                image_refs: Vec::new(),
+            },
+        }),
+    );
+    assert_eq!(
+        s.transcript.inputs().filter(|row| row.id == id).count(),
+        1,
+        "the opening-message announcement must not add a second row"
+    );
+
+    // The seed append settles it: one conversation row, same identity, no
+    // pending copy left behind.
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::InputSettled {
+            message_id: id.clone(),
+            state: leveler_client_protocol::UiInputState::Delivered,
+            reason: String::new(),
+            ordinal: Some(4),
+        }),
+    );
+    assert_eq!(
+        s.transcript.input_state(&id),
+        Some(&crate::transcript::InputDelivery::Delivered)
+    );
+    let conversation_rows = s
+        .transcript
+        .items()
+        .iter()
+        .filter(|item| matches!(item, TranscriptItem::UserInput(block) if block.id == id))
+        .count();
+    assert_eq!(conversation_rows, 1);
+    assert_eq!(
+        user_messages(&s)
+            .iter()
+            .filter(|text| text.as_str() == "有一个快速发版的 skill")
+            .count(),
+        1
+    );
+}

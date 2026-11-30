@@ -307,9 +307,10 @@ pub trait TranscriptSink: Send {
     /// settle its journal row in the same persistence boundary.
     ///
     /// `Ok(Some(ordinal))` means the transcript row is durable and the input
-    /// is `consumed` at that ordinal. `Ok(None)` means the input was cancelled
-    /// or already consumed while the caller was preparing the round: nothing
-    /// was written, and the input must not enter the model's context.
+    /// is `consumed` at that ordinal. `Ok(None)` means the input was cancelled,
+    /// already consumed, or carried forward to a later turn while the caller
+    /// was preparing the round: nothing was written, and the input must not
+    /// enter the model's context.
     ///
     /// The default exists for non-journalled sinks (tests, in-memory
     /// harnesses); it has no journal ordinal to report. Durable sinks override
@@ -321,6 +322,20 @@ pub trait TranscriptSink: Send {
     ) -> Result<Option<u64>, PortError> {
         self.append(std::slice::from_ref(message)).await?;
         Ok(None)
+    }
+
+    /// Append the turn's opening user message, settling its journal row when
+    /// the host started this turn from an accepted input.
+    ///
+    /// Unlike [`Self::append_input`], this may consume an input a stopped turn
+    /// carried forward without a round binding: this turn is the delivery the
+    /// host chose. The default has no journal to settle.
+    async fn append_seed_input(
+        &mut self,
+        input_id: &str,
+        message: &Message,
+    ) -> Result<Option<u64>, PortError> {
+        self.append_input(input_id, message).await
     }
 
     /// Previously committed terminal results, including messages already

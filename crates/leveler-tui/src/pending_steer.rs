@@ -108,17 +108,23 @@ fn open(state: &mut AppState) -> Vec<Effect> {
 fn activate(state: &mut AppState, control: Control) -> Vec<Effect> {
     let id = match &control {
         Control::Details => return open(state),
-        Control::SendAll if state.runtime_connected && state.is_busy() => {
-            return send(state, SteerAction::PrioritizeAll);
+        Control::SendAll => {
+            return if !state.runtime_connected
+                || state.steer.starting.is_some()
+                || state.steer.edit.is_some()
+            {
+                Vec::new()
+            } else if state.is_busy() {
+                send(state, SteerAction::PrioritizeAll)
+            } else {
+                // Nothing is running: the explicit send action starts the
+                // carried-forward queue as the next turn.
+                send(state, SteerAction::ResumePromoted)
+            };
         }
-        Control::SendAll => return Vec::new(),
         Control::Send(id) | Control::Edit(id) | Control::Withdraw(id) => id,
     };
-    if !state.runtime_connected
-        || !state.is_busy()
-        || state.steer.starting.is_some()
-        || state.steer.edit.is_some()
-    {
+    if !state.runtime_connected || state.steer.starting.is_some() || state.steer.edit.is_some() {
         return Vec::new();
     }
     let Some(row) = waiting(state).find(|row| &row.id == id) else {
@@ -127,11 +133,16 @@ fn activate(state: &mut AppState, control: Control) -> Vec<Effect> {
     let message_id = row.id.clone();
     let revision = row.revision;
     let action = match control {
-        Control::Send(_) if !row.priority && !editing(row) => SteerAction::Prioritize {
-            message_id,
-            revision,
-        },
-        Control::Edit(_) if !editing(row) => {
+        // A carried-forward row is already committed to the next turn; it
+        // cannot be accelerated into the current one.
+        Control::Send(_) if !state.is_busy() => SteerAction::ResumePromoted,
+        Control::Send(_) if !row.promoted && !row.priority && !editing(row) => {
+            SteerAction::Prioritize {
+                message_id,
+                revision,
+            }
+        }
+        Control::Edit(_) if state.is_busy() && !row.promoted && !editing(row) => {
             let lease_id = leveler_core::new_uuid_string();
             state.steer.starting = Some(lease_id.clone());
             SteerAction::BeginEdit {

@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use leveler_core::{SessionId, ToolCallId, TurnId};
 use leveler_engine::{
     EngineError, EngineEvent, EventLog, ExecutionKind, TaskEngine, TaskOutcome, TurnKind,
-    TurnRunner,
+    TurnOutcome, TurnRunner,
 };
 use leveler_execution::{Approver, Clarifier, PermissionProfile};
 use leveler_lifecycle::{
@@ -2645,6 +2645,13 @@ impl CodingRuntime {
                         {
                             prior.push(note);
                         }
+                        if let Some(note) = self
+                            .previous_turn_stop_notice(session_id)
+                            .await
+                            .map_err(crate::coding::turn::seed_failure)?
+                        {
+                            prior.push(note);
+                        }
                         drive_turn(
                             &self.factory,
                             chat_profile(spec),
@@ -3823,6 +3830,83 @@ impl CodingRuntime {
         // Acknowledging starts no execution: whatever runs next acquires anew.
         self.engine.release_ownership(&token).await?;
         closed
+    }
+
+    /// The durable terminal of the previous turn, when it did not complete.
+    ///
+    /// A model that only sees the transcript can infer a cause that was never
+    /// recorded — the audited session claimed a new message interrupted a test
+    /// run, while the runtime had recorded a person's stop. This notice states
+    /// exactly what the log holds: the outcome, and whether the task terminal
+    /// recorded a user-requested stop. It never guesses at a physical gesture
+    /// or a causal link the runtime did not observe.
+    async fn previous_turn_stop_notice(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Option<Message>, EngineError> {
+        let events = self
+            .engine
+            .stores
+            .events
+            .load_by_types(session_id, &["turn_finished", "task_finished"])
+            .await?;
+        let Some(finish) = events
+            .iter()
+            .filter(|row| row.event_type == "turn_finished")
+            .max_by_key(|row| row.sequence)
+        else {
+            return Ok(None);
+        };
+        let Ok(EngineEvent::TurnFinished { outcome, .. }) =
+            EngineEvent::from_payload(&finish.payload)
+        else {
+            return Ok(None);
+        };
+        // The task terminal is session-level (no turn id). The engine appends
+        // it immediately after the turn terminal it settles, so the first
+        // task_finished following this turn_finished is this turn's task
+        // outcome. A missing one stays a plain interruption rather than
+        // borrowing a later task's stop.
+        let stopped_by_person = events
+            .iter()
+            .filter(|row| row.event_type == "task_finished" && row.sequence > finish.sequence)
+            .min_by_key(|row| row.sequence)
+            .is_some_and(|row| {
+                matches!(
+                    EngineEvent::from_payload(&row.payload),
+                    Ok(EngineEvent::TaskFinished {
+                        stop: Some(StopReason::Cancelled),
+                        ..
+                    })
+                )
+            });
+        let text = match (outcome, stopped_by_person) {
+            (TurnOutcome::Completed, _) => return Ok(None),
+            (TurnOutcome::Interrupted, true) => {
+                "## Previous turn stopped\n\
+                 A person stopped the previous turn before it finished. The transcript above \
+                 contains the work that completed before the stop. Continue from the actual \
+                 state; do not present a cause the runtime did not record."
+            }
+            (TurnOutcome::Interrupted, false) => {
+                "## Previous turn interrupted\n\
+                 The previous turn ended interrupted without a recorded user stop; the runtime \
+                 or process stopped it. The transcript above contains the work that completed \
+                 before the stop. Continue from the actual state."
+            }
+            (TurnOutcome::Failed, _) => {
+                "## Previous turn failed\n\
+                 The previous turn ended with an error. The transcript above ends at its last \
+                 completed step; inspect the actual state before repeating a side-effecting \
+                 action."
+            }
+        };
+        Ok(Some(Message::user(
+            text,
+            TranscriptOrigin::RuntimeNotice {
+                notice: RuntimeNoticeKind::PreviousTurnStop,
+            },
+        )))
     }
 
     /// The recovery context the model gets on the first turn after the user

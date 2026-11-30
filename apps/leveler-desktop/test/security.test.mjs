@@ -322,3 +322,16 @@ test('the epoch budget query is session-bound and exact',()=>{
    {type:'query_budget',session_id:'s1',query_id:'q1',extra:1},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),undefined,JSON.stringify(bad));
 });
+test('desktop stop is a scoped interrupt with an explicit continuation choice',()=>{
+ const interrupt=over=>({type:'interrupt_current_turn',session_id:'s1',start_next:true,...over});
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope(interrupt())));
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope(interrupt({start_next:false}))));
+ for(const bad of [
+   interrupt({session_id:'s2'}),
+   interrupt({start_next:'true'}),
+   interrupt({start_next:1}),
+   interrupt({start_next:null}),
+   interrupt({extra:true}),
+   {type:'interrupt_current_turn',session_id:'s1'},
+ ])assert.throws(()=>security.validateEnvelope(envelope(bad)));
+});

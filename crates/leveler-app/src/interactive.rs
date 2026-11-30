@@ -817,6 +817,10 @@ pub struct InProcessRuntimeClient {
     /// lets the RUNNING executor pick the declaration up at its next round
     /// instead of finishing as Chat and making the user type `继续`.
     goal_steering: Arc<Mutex<HashMap<SessionId, Arc<Mutex<GoalSteer>>>>>,
+    /// Sessions with a promotion driver running, so a repeated interrupt
+    /// cannot start two next turns. The durable promoted rows are the
+    /// authority; this only deduplicates the in-process starters.
+    promotion_drivers: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     /// The cancellation handle of every child running in a session's turn,
     /// by child id, so a user can stop one child without stopping the turn.
     child_cancels: ChildCancels,
@@ -1145,9 +1149,39 @@ impl leveler_agent::SteeringSource for SessionSteering {
         Result<Vec<leveler_agent::PendingUserInput>, leveler_engine::ports::PortError>,
     > {
         Box::pin(async {
-            let _admission = self.active.admission_closed.lock().await;
+            let admission = self.active.admission_closed.lock().await;
+            // Admission closed means this turn is being stopped. Nothing that
+            // arrives from here on may enter its model context: the message
+            // belongs to the next turn.
+            if *admission {
+                return Ok(Vec::new());
+            }
             *self.active.model_interrupt.lock().unwrap() = CancellationToken::new();
-            let rows = self.pending_rows().await?;
+            let mut rows = self.pending_rows().await?;
+            // Input a stopped turn carried forward belongs to THIS turn. Bind
+            // it before reading it so a crash leaves the same binding for the
+            // resumed round, and a dying executor (bound to the old turn) can
+            // never consume it.
+            let window = self.active.window.lock().unwrap().clone();
+            if let Some(window) = window {
+                let db = self.app.open_database().await.map_err(|error| {
+                    leveler_engine::ports::PortError::Persistence(error.to_string())
+                })?;
+                let promoted = SessionInputRepository::new(&db)
+                    .claim_promoted(&self.session_id, &window)
+                    .await
+                    .map_err(|error| {
+                        leveler_engine::ports::PortError::Persistence(error.to_string())
+                    })?;
+                rows.extend(
+                    promoted
+                        .into_iter()
+                        .filter(|row| self.seed.as_deref() != Some(row.id.as_str())),
+                );
+                // Admission order stays the FIFO the user created; the
+                // journal stores every row with the same timestamp format.
+                rows.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+            }
             self.active
                 .input_signal
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -1212,24 +1246,43 @@ impl leveler_agent::SteeringSource for SessionSteering {
                     return Ok(false);
                 }
                 let rows = self.pending_rows().await?;
-                let Some(head) = rows.first() else {
-                    *closed = true;
-                    return Ok(true);
-                };
-                let now = leveler_core::now();
-                let Some(deadline) = head.edit_expires_ms.filter(|_| head.editing_at(now)) else {
-                    return Ok(false);
-                };
-                // The turn can continue once the oldest steer becomes
-                // available. Avoid spending model rounds while it is reserved.
-                let changed = self.active.changed.notified();
-                drop(closed);
-                let remaining = (deadline - now.timestamp_millis()) as u64;
-                tokio::select! {
-                    _ = cancellation.cancelled() => return Ok(false),
-                    _ = changed => {},
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(remaining)) => {},
+                if let Some(head) = rows.first() {
+                    let now = leveler_core::now();
+                    let Some(deadline) = head.edit_expires_ms.filter(|_| head.editing_at(now))
+                    else {
+                        return Ok(false);
+                    };
+                    // The turn can continue once the oldest steer becomes
+                    // available. Avoid spending model rounds while it is reserved.
+                    let changed = self.active.changed.notified();
+                    drop(closed);
+                    let remaining = (deadline - now.timestamp_millis()) as u64;
+                    tokio::select! {
+                        _ = cancellation.cancelled() => return Ok(false),
+                        _ = changed => {},
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(remaining)) => {},
+                    }
+                    continue;
                 }
+                // No ordinary steer is waiting. A carried-forward input is
+                // owed to this turn too: keep admission open so the next round
+                // delivers it instead of leaving it for a turn that may never
+                // start.
+                let db = self.app.open_database().await.map_err(|error| {
+                    leveler_engine::ports::PortError::Persistence(error.to_string())
+                })?;
+                if !SessionInputRepository::new(&db)
+                    .promoted(&self.session_id)
+                    .await
+                    .map_err(|error| {
+                        leveler_engine::ports::PortError::Persistence(error.to_string())
+                    })?
+                    .is_empty()
+                {
+                    return Ok(false);
+                }
+                *closed = true;
+                return Ok(true);
             }
         })
     }
@@ -2204,6 +2257,7 @@ impl InProcessRuntimeClient {
             pending_trust: Arc::new(Mutex::new(HashMap::new())),
             durable_clarify: Arc::new(tokio::sync::Mutex::new(())),
             goal_steering: Arc::new(Mutex::new(HashMap::new())),
+            promotion_drivers: Arc::new(Mutex::new(std::collections::HashSet::new())),
             child_cancels: Arc::new(Mutex::new(HashMap::new())),
             review_cancels: Arc::new(Mutex::new(HashMap::new())),
             tool_call_cancels: Arc::new(Mutex::new(HashMap::new())),
@@ -4748,6 +4802,215 @@ impl InProcessRuntimeClient {
         }
     }
 
+    /// Explicit "cancel everything still awaiting delivery" in this session.
+    /// Unlike settling one cancelled lineage, this also reaches rows a
+    /// stopped turn carried forward and rows left by a dead process.
+    async fn cancel_awaiting_inputs(&self, session_id: &SessionId, reason: &str) {
+        let settled: anyhow::Result<_> = async {
+            let db = self.app.open_database().await?;
+            Ok(SessionInputRepository::new(&db)
+                .cancel_awaiting(session_id, reason, leveler_core::now())
+                .await?)
+        }
+        .await;
+        match settled {
+            Ok(rows) => {
+                for row in rows {
+                    self.app
+                        .plaintext_disclosures()
+                        .remove_input(session_id.as_str(), &row.id);
+                    self.emit_input_settled(
+                        session_id,
+                        &row.id,
+                        UiInputState::Cancelled,
+                        &row.reason,
+                        None,
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(
+                session = session_id.as_str(),
+                error = %error,
+                "could not settle every awaiting input after an explicit cancel"
+            ),
+        }
+    }
+
+    /// Stop a turn without discarding text the user already sent.
+    ///
+    /// The accepted-but-undelivered inputs of this turn are reserved durably
+    /// (`promoted`) under the same admission lock the round-top collector
+    /// takes, so the race with delivery settles on one side or the other:
+    /// already-collected input is settled by its consume transaction, and
+    /// everything still pending belongs to the next turn. `origin_turn_id`
+    /// stays untouched; only the delivery binding is cleared.
+    ///
+    /// With `start_next`, a driver starts the next turn from the oldest
+    /// carried-forward input once this turn has released its admission slot.
+    /// A client exit passes `false`: it stops work but must not open a task.
+    async fn promote_pending_inputs(
+        &self,
+        session_id: &SessionId,
+        start_next: bool,
+    ) -> Result<(), ClientError> {
+        let Some(active) = self.active.steering(session_id) else {
+            return Ok(());
+        };
+        let mut closed = active.admission_closed.lock().await;
+        *closed = true;
+        let promoted = async {
+            let steering = self.steering_for(session_id, active.clone());
+            let mut candidates = match steering.pending_rows().await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    // The turn was admitted but has no durable window yet.
+                    // Only the seed, if any, can have been accepted.
+                    tracing::debug!(
+                        session = session_id.as_str(),
+                        error = %error,
+                        "promotion found no durable steering window"
+                    );
+                    Vec::new()
+                }
+            };
+            if let Some(seed) = steering.seed.as_ref() {
+                let db = self
+                    .app
+                    .open_database()
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?;
+                if let Some(row) = SessionInputRepository::new(&db)
+                    .load(session_id, seed)
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?
+                    && row.state == SessionInputState::Pending
+                {
+                    candidates.push(row);
+                }
+            }
+            let ids: Vec<_> = candidates.iter().map(|row| row.id.as_str()).collect();
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            SessionInputRepository::new(&db)
+                .promote_scoped(session_id, &ids)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))
+        }
+        .await?;
+        drop(closed);
+        for row in promoted {
+            self.emit_pending_steer(session_id, row);
+        }
+        active
+            .input_signal
+            .store(true, std::sync::atomic::Ordering::Release);
+        active.changed.notify_waiters();
+        if start_next {
+            self.spawn_promotion_driver(session_id.clone(), active);
+        }
+        Ok(())
+    }
+
+    /// Start the next turn from carried-forward input once the stopped turn
+    /// has released its admission slot.
+    fn spawn_promotion_driver(
+        &self,
+        session_id: SessionId,
+        steering: Arc<crate::active_turns::ActiveSteering>,
+    ) {
+        if !self
+            .promotion_drivers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.clone())
+        {
+            return;
+        }
+        let client = self.clone();
+        tokio::spawn(async move {
+            let client = client;
+            loop {
+                if !client.active.is_running(&session_id) {
+                    break;
+                }
+                let finished = steering.finished.notified();
+                if !client.active.is_running(&session_id) {
+                    break;
+                }
+                finished.await;
+            }
+            let outcome = client.start_promoted_turn(&session_id).await;
+            client
+                .promotion_drivers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&session_id);
+            if let Err(error) = outcome {
+                // Another client may have started the next turn first; its
+                // round collector delivers the carried-forward input, so the
+                // promotion is not lost and this is not a failure.
+                if client.active.is_running(&session_id) {
+                    return;
+                }
+                let _ = client
+                    .events_for(&session_id)
+                    .send(RuntimeEvent::Notification {
+                        level: NotificationLevel::Warning,
+                        message: format!(
+                            "未能自动继续已提交的消息：{error}。消息仍保留在待发送中。"
+                        ),
+                    });
+            }
+        });
+    }
+
+    /// Start a turn whose opening message is the oldest carried-forward input.
+    ///
+    /// The seed path consumes the journal row atomically with the transcript
+    /// insert; a failed start leaves the row promoted, so a later turn or a
+    /// retry delivers it instead of losing it.
+    async fn start_promoted_turn(&self, session_id: &SessionId) -> Result<(), ClientError> {
+        if self.active.is_running(session_id) {
+            return Ok(());
+        }
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        let promoted = SessionInputRepository::new(&db)
+            .promoted(session_id)
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        let Some(seed) = promoted.into_iter().next() else {
+            return Ok(());
+        };
+        match self
+            .handle_submit_message(
+                session_id.clone(),
+                seed.content,
+                Vec::new(),
+                None,
+                Some(seed.id),
+                Vec::new(),
+                false,
+            )
+            .await
+        {
+            // Another client started the next turn between our idle check and
+            // admission. That turn's round collector delivers the carried
+            // input; this is not a failure and must not start a sibling.
+            Err(error) if self.active.is_running(session_id) => {
+                let _ = error;
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     /// Apply an explicit Goal declaration that arrived after the last round.
     async fn deliver_pending_goal_declaration(&self, session_id: &SessionId) {
         // Read the slot without creating one: a session that never declared a
@@ -4863,6 +5126,7 @@ impl InProcessRuntimeClient {
                     revision: row.revision,
                     edit_expires_ms: row.edit_expires_ms,
                     priority: row.priority,
+                    promoted: row.state == SessionInputState::Promoted,
                 },
             });
     }
@@ -4880,16 +5144,81 @@ impl InProcessRuntimeClient {
             .map_err(|error| ClientError::Runtime(error.to_string()))?;
         let journal = SessionInputRepository::new(&db);
         if action == SteerAction::List {
-            for row in journal
+            let mut rows = journal
                 .pending(&session_id)
                 .await
-                .map_err(|error| ClientError::Runtime(error.to_string()))?
-            {
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            rows.extend(
+                journal
+                    .promoted(&session_id)
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?,
+            );
+            rows.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+            for row in rows {
                 self.emit_pending_steer(&session_id, row);
             }
             return Ok(());
         }
         let unavailable = || ClientError::SteerConflict(SteerConflict::Unavailable);
+        if action == SteerAction::ResumePromoted {
+            // Starting work is a new turn, never a mutation of one. A turn
+            // that is already running delivers the carried-forward queue at
+            // its next round, so this action is only valid while idle.
+            if self.active.is_running(&session_id) {
+                return Err(unavailable());
+            }
+            let pending = journal
+                .pending(&session_id)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            let ids: Vec<_> = pending.iter().map(|row| row.id.as_str()).collect();
+            for row in journal
+                .promote_scoped(&session_id, &ids)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+            {
+                self.emit_pending_steer(&session_id, row);
+            }
+            return self.start_promoted_turn(&session_id).await;
+        }
+        if !self.active.is_running(&session_id) {
+            // Withdraw is the person deleting their own text; it does not
+            // need a live turn, and it is the least destructive way out of a
+            // queue whose automatic start failed.
+            if let SteerAction::Withdraw {
+                message_id,
+                revision,
+            } = &action
+            {
+                let now = leveler_core::now();
+                let updated = journal
+                    .mutate(
+                        &session_id,
+                        message_id.as_str(),
+                        *revision,
+                        SessionInputMutation::Withdraw,
+                        now,
+                    )
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?;
+                let Some(updated) = updated else {
+                    return Err(unavailable());
+                };
+                self.app
+                    .plaintext_disclosures()
+                    .remove_input(session_id.as_str(), &updated.id);
+                self.emit_input_settled(
+                    &session_id,
+                    &updated.id,
+                    UiInputState::Cancelled,
+                    &updated.reason,
+                    None,
+                );
+                return Ok(());
+            }
+            return Err(unavailable());
+        }
         if let SteerAction::Prioritize { message_id, .. } = &action
             && journal
                 .load(&session_id, message_id.as_str())
@@ -4982,14 +5311,26 @@ impl InProcessRuntimeClient {
                 } => (message_id, *revision, SessionInputMutation::Prioritize),
                 _ => return Err(ClientError::Runtime("无效的追加指令操作".into())),
             };
-            let index = rows
-                .iter()
-                .position(|row| row.id == id.as_str())
-                .ok_or_else(unavailable)?;
-            if matches!(mutation, SessionInputMutation::Prioritize) && rows[index].priority {
+            let index = rows.iter().position(|row| row.id == id.as_str());
+            let row = match index {
+                Some(index) => rows[index].clone(),
+                // A carried-forward row is not part of the live lineage, but
+                // the person may still withdraw it.
+                None => journal
+                    .load(&session_id, id.as_str())
+                    .await
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?
+                    .ok_or_else(unavailable)?,
+            };
+            if matches!(mutation, SessionInputMutation::Prioritize) && row.priority {
                 return Ok(());
             }
-            if rows[index].revision != revision {
+            if row.state == SessionInputState::Promoted
+                && !matches!(mutation, SessionInputMutation::Withdraw)
+            {
+                return Err(unavailable());
+            }
+            if row.revision != revision {
                 return Err(ClientError::SteerConflict(SteerConflict::StaleRevision));
             }
             // Only prioritization keeps the exact text the person authorized.
@@ -5029,7 +5370,9 @@ impl InProcessRuntimeClient {
                     .remove_input(session_id.as_str(), id.as_str());
             }
             if updated.state == SessionInputState::Cancelled {
-                rows.remove(index);
+                if let Some(index) = index {
+                    rows.remove(index);
+                }
                 self.emit_input_settled(
                     &session_id,
                     &updated.id,
@@ -5038,7 +5381,9 @@ impl InProcessRuntimeClient {
                     None,
                 );
             } else {
-                rows[index] = updated.clone();
+                if let Some(index) = index {
+                    rows[index] = updated.clone();
+                }
                 self.emit_pending_steer(&session_id, updated);
             }
         }
@@ -7915,7 +8260,7 @@ impl InProcessRuntimeClient {
                 );
                 return Ok(());
             }
-            SessionInputState::Pending => {}
+            SessionInputState::Pending | SessionInputState::Promoted => {}
         }
         // Announce the durable row before making it available to an
         // executor. Another subscribed client has no optimistic row;
@@ -8987,8 +9332,31 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 }
                 Ok(())
             }
+            ClientCommand::InterruptCurrentTurn {
+                session_id,
+                start_next,
+            } => {
+                // Esc stops the current execution, not the text the user
+                // already sent. The reservation and the stop share the
+                // admission lock, so delivery and promotion settle on exactly
+                // one side. A client exit reserves the same input but starts
+                // no new task.
+                let promotion = self.promote_pending_inputs(&session_id, start_next).await;
+                // The stop is owed even if the reservation failed: admission
+                // is already closed, and the person asked for this turn to
+                // end.
+                let cancelled = self.cancel_active(&session_id);
+                if !cancelled {
+                    self.cancel_orphaned(&session_id).await?;
+                }
+                promotion?;
+                Ok(())
+            }
             ClientCommand::CancelTask { session_id } => {
                 self.cancel_pending_inputs(&session_id, "任务已取消").await;
+                // The task itself is over: nothing accepted for it may run
+                // later, including input a stopped turn carried forward.
+                self.cancel_awaiting_inputs(&session_id, "任务已取消").await;
                 // A running turn carries the flag to its terminal, so the
                 // engine records `cancelled` (not resumable `interrupted`).
                 // With nothing running, commit that terminal here.
@@ -10113,7 +10481,9 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             .map_err(|e| ClientError::Runtime(e.to_string()))?;
         for row in journal {
             let kind = match row.state {
-                SessionInputState::Pending => UiMessageKind::PendingInput,
+                SessionInputState::Pending | SessionInputState::Promoted => {
+                    UiMessageKind::PendingInput
+                }
                 SessionInputState::Cancelled => UiMessageKind::CancelledInput,
                 // Its transcript row already carries this identity.
                 SessionInputState::Consumed => continue,

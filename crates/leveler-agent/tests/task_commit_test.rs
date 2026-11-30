@@ -777,7 +777,7 @@ async fn a_refused_declaration_buys_a_continuation_and_does_not_create_a_goal() 
             .find(|content| content.contains("source_quote"))
             .expect("the model sees the refusal");
         assert!(
-            refusal.contains("does not occur in the user's message"),
+            refusal.contains("does not occur in a user message"),
             "{refusal}"
         );
         assert!(refusal.contains("Fix:"), "{refusal}");
@@ -2577,7 +2577,7 @@ async fn an_ordinary_tool_result_cannot_authorize_a_requirement() {
             .expect("the model sees the refusal")
     };
     assert!(
-        refusal.contains("does not occur in the user's message"),
+        refusal.contains("does not occur in a user message"),
         "{refusal}"
     );
     assert!(
@@ -2789,10 +2789,10 @@ async fn a_durable_answer_cannot_restore_a_requirement_after_the_user_changed_it
                 ContentPart::ToolResult { result } => Some(result.content.clone()),
                 _ => None,
             })
-            .find(|content| content.contains("answer received after it"))
+            .find(|content| content.contains("answer received after"))
             .expect("the refusal tells the model why the old answer is stale")
     };
-    assert!(refusal.contains("newest user message"), "{refusal}");
+    assert!(refusal.contains("Newest user message"), "{refusal}");
 }
 
 /// A live answer still authorizes a scope amendment in the same window: it was
@@ -5642,7 +5642,7 @@ async fn a_declaration_that_quotes_an_older_message_is_refused() {
                 ContentPart::ToolResult { result } => Some(result.content.clone()),
                 _ => None,
             })
-            .find(|content| content.contains("does not occur in the user's newest message"))
+            .find(|content| content.contains("does not occur in a user message"))
             .expect("the model sees the provenance refusal");
         assert!(
             refusal.contains("do not invent an instruction"),

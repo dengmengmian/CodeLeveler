@@ -376,8 +376,15 @@ pub(crate) struct Drive<'a> {
     /// that a tool call followed is not this, and neither is [`Self::last_text`].
     terminal_answer: Option<String>,
     /// The newest user directive this window has delivered to the model.
-    /// A structured intent declaration must quote a span of it.
+    /// Diagnostics and span resolution use it; authority checks use the whole
+    /// [`Self::delivered_user_inputs`] scope.
     latest_user_input: String,
+    /// Every user message this execution has delivered to the model, oldest
+    /// first: the turn seed plus each append that reached a round. A person's
+    /// intent can span several consecutive messages, so a declaration may
+    /// quote any of them; the runtime validates identity and scope, and leaves
+    /// the reading of how the messages relate to the model.
+    delivered_user_inputs: Vec<String>,
     /// Clarification answers a person gave in this session (seeded from the
     /// durable request/answer pair, plus the answers this window receives).
     /// Only these tool results carry user authority for a requirement quote.
@@ -1243,6 +1250,11 @@ impl Executor {
             settled_goal: None,
             settled_rounds: 0,
             terminal_answer: None,
+            delivered_user_inputs: if latest_user_input.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![latest_user_input.clone()]
+            },
             latest_user_input,
             scope_answers_from: self.seeded_clarification_answers.len(),
             clarification_answers: self.seeded_clarification_answers.clone(),
@@ -2915,14 +2927,14 @@ impl Drive<'_> {
             if goal.user_paused_at.is_some() {
                 text.push_str(
                     "  state: PAUSED by the user; no work on it continues until the user's \
-                     newest message authorizes it\n",
+                     message in this turn authorizes it\n",
                 );
             } else {
                 text.push_str("  state: running; it still owes work\n");
             }
         }
         text.push_str(
-            "If the newest user message continues, amends, pauses or cancels one of these \
+            "If the user's message in this turn continues, amends, pauses or cancels one of these \
              goals, call declare_intent with a verbatim source_quote or a source_span naming the \
              message's lines before acting; the runtime \
              will not resume a paused goal from your own reading. If the message asks a \
@@ -2942,17 +2954,35 @@ impl Drive<'_> {
         Ok(())
     }
 
+    /// Whether a quote is the user's own text from a message this execution
+    /// delivered to the model. Identity and scope only; the runtime does not
+    /// classify how the messages relate.
+    fn delivered_input_authorizes(&self, quote: &str) -> bool {
+        self.delivered_user_inputs
+            .iter()
+            .any(|text| leveler_lifecycle::quote_is_in_input(quote, text))
+    }
+
+    /// The delivered message a quote comes from, newest first.
+    fn delivered_input_containing(&self, quote: &str) -> Option<&str> {
+        self.delivered_user_inputs
+            .iter()
+            .rev()
+            .find(|text| leveler_lifecycle::quote_is_in_input(quote, text))
+            .map(String::as_str)
+    }
+
     /// Apply one `declare_intent` call.
     ///
-    /// Three mechanical checks and nothing else: the quote exists in the
-    /// newest user input, the named goal is a running goal of this task, and
-    /// the operation sequence is legal over the durable state. The model's
-    /// reading of the message is the input; the runtime never re-derives it
-    /// from keywords.
+    /// Three mechanical checks and nothing else: the quote exists in a user
+    /// message delivered to this execution, the named goal is a running goal
+    /// of this task, and the operation sequence is legal over the durable
+    /// state. The model's reading of the messages is the input; the runtime
+    /// never re-derives it from keywords.
     async fn apply_user_intent(&mut self, call: &ToolCall) -> Result<String, IntentCall> {
         use leveler_lifecycle::{
             IntentError, IntentProjection, UserIntentDeclaration, UserIntentOperation,
-            project_intent, quote_is_in_input,
+            project_intent,
         };
 
         let Some(arguments) = call.arguments.as_object() else {
@@ -2973,9 +3003,10 @@ impl Drive<'_> {
         if quote.is_empty() {
             return Err(IntentCall::Refused(IntentError::EmptyQuote.to_string()));
         }
-        if !quote_is_in_input(quote, &self.latest_user_input) {
+        if !self.delivered_input_authorizes(quote) {
             return Err(IntentCall::Refused(format!(
-                "{} Newest user message: \"{}\"",
+                "{} Quote only a user message delivered in this turn (the opening message or an \
+                 append). Newest user message: \"{}\"",
                 IntentError::QuoteNotInInput,
                 leveler_core::truncate_head_bytes(&self.latest_user_input, 400, "…")
             )));
@@ -3102,16 +3133,22 @@ impl Drive<'_> {
             .record_intent(&declaration, &projection)
             .await
             .map_err(intent_fatal)?;
-        // The model's reading is what makes the newest user message an
-        // amendment. This short window feeds the goal prompt; the ordered,
-        // quoted authority remains the `goal_intents` log written above.
+        // The model's reading is what makes the cited user message an
+        // amendment. Quote the message the declaration actually cites, not
+        // whichever message happened to arrive last. This short window feeds
+        // the goal prompt; the ordered, quoted authority remains the
+        // `goal_intents` log written above.
         if declaration
             .operations
             .iter()
             .any(|operation| matches!(operation, UserIntentOperation::AmendCurrentTask))
         {
+            let amendment = self
+                .delivered_input_containing(quote)
+                .unwrap_or(self.latest_user_input.as_str())
+                .trim();
             binder
-                .append_amendment(self.latest_user_input.trim())
+                .append_amendment(amendment)
                 .await
                 .map_err(intent_fatal)?;
         }
@@ -3157,10 +3194,11 @@ impl Drive<'_> {
 
     /// Apply one `declare_scope` call.
     ///
-    /// Mechanical checks only: every operation quotes the newest user input,
-    /// the target is the goal bound to this turn, and the sequence is legal
-    /// over the recorded requirement history. The model supplies the reading;
-    /// the runtime supplies identity, order and durability.
+    /// Mechanical checks only: every operation quotes a user message
+    /// delivered to this execution, the target is the goal bound to this
+    /// turn, and the sequence is legal over the recorded requirement history.
+    /// The model supplies the reading; the runtime supplies identity, order
+    /// and durability.
     async fn apply_scope_change(&mut self, call: &ToolCall) -> Result<String, IntentCall> {
         use leveler_lifecycle::ScopeDeclaration;
 
@@ -3217,10 +3255,18 @@ impl Drive<'_> {
                      `op`, `source_quote` or `source_span`, and the fields its op requires."
             ))
         })?;
+        // The durable store validates the same shape again. Doing it here first
+        // lets the refusal name the exact operation and the fix; the store
+        // error alone says which field but not which operation.
+        for (index, operation) in declaration.operations.iter().enumerate() {
+            if let Err(error) = leveler_lifecycle::validate_operation_shape(operation) {
+                return Err(IntentCall::Refused(scope_shape_refusal(index, &error)));
+            }
+        }
         let objective = self.objective.text();
         let authority = super::UserAuthority::new(
             objective,
-            &self.latest_user_input,
+            &self.delivered_user_inputs,
             &self.clarification_answers,
             &self.clarification_answers[self.scope_answers_from..],
         );
@@ -3228,11 +3274,12 @@ impl Drive<'_> {
             let quote = operation.source_quote().trim();
             if !authority.authorizes_scope_change(quote) {
                 return Err(IntentCall::Refused(format!(
-                    "the scope operation quotes text that is in neither the newest user message \
-                     nor an answer received after it. An answer given before the newest message \
-                     may already have been reversed, so it cannot authorize this change. Fix: \
-                     quote the user's own words exactly, or set `source_span` to the 1-based line \
-                     range that contains them. Newest user message: \"{}\"",
+                    "the scope operation quotes text that is in neither a user message delivered \
+                     in this turn nor an answer received after the newest one. An answer given \
+                     before the newest message may already have been reversed, so it cannot \
+                     authorize this change. Fix: quote the user's own words exactly, or set \
+                     `source_span` to the 1-based line range of the newest message that contains \
+                     them. Newest user message: \"{}\"",
                     leveler_core::truncate_head_bytes(&self.latest_user_input, 400, "…")
                 )));
             }
@@ -4298,7 +4345,8 @@ impl AgentHarness for Drive<'_> {
             let model_declaration = source
                 .goal_declaration_model_text(&declaration)
                 .unwrap_or_else(|| leveler_core::scrub_registered_secrets(session, &declaration));
-            // A `/goal` declaration is itself the newest user input.
+            // A `/goal` declaration is itself a delivered user input.
+            self.delivered_user_inputs.push(model_declaration.clone());
             self.latest_user_input = model_declaration.clone();
             // An answer given before this declaration is no longer current:
             // a scope change now needs words from the declaration or from a
@@ -4386,6 +4434,7 @@ impl AgentHarness for Drive<'_> {
                             .await?;
                     }
                 }
+                self.delivered_user_inputs.push(model_text.clone());
                 self.latest_user_input = model_text;
                 self.scope_answers_from = self.clarification_answers.len();
                 // A user message during a running goal becomes scope only
@@ -5877,8 +5926,8 @@ impl AgentHarness for Drive<'_> {
                                          owes {} running goal(s):\n{owed}\nTo change what one of \
                                          them must deliver, first call declare_intent with \
                                          `amend_current_task` (or `continue_task` to release a \
-                                         pause) and a verbatim `source_quote` from the user's \
-                                         newest message; that goal is then bound to this turn and \
+                                         pause) and a verbatim `source_quote` from a user \
+                                         message in this turn; that goal is then bound to this turn and \
                                          get_goal_scope / declare_scope address it. Requirements \
                                          are never extracted from prose.",
                                         running.len()
@@ -5969,7 +6018,7 @@ impl AgentHarness for Drive<'_> {
                     let objective = self.objective.text();
                     let authority = super::UserAuthority::new(
                         objective,
-                        &self.latest_user_input,
+                        &self.delivered_user_inputs,
                         &self.clarification_answers,
                         &self.clarification_answers[self.scope_answers_from..],
                     );
@@ -10543,6 +10592,20 @@ fn declared_source_quote(
     }
 }
 
+/// The refusal text for one malformed `declare_scope` operation. The store
+/// validates the same shape again; this is presentation, and it names the
+/// operation index the store error alone cannot.
+fn scope_shape_refusal(index: usize, error: &leveler_lifecycle::ScopeError) -> String {
+    let fix = match error {
+        leveler_lifecycle::ScopeError::TargetRequired { purpose, .. } => format!(
+            "Fix: set `target` to {purpose}; use kind `named` only when the user stated a \
+             deliverable with no checkable path or command. Do not drop the requirement."
+        ),
+        _ => "Fix: correct the named field and retry.".to_string(),
+    };
+    format!("`operations[{index}]` is invalid: {error}. {fix}")
+}
+
 /// Resolve every `declare_scope` operation's `source_span` before serde parses
 /// the declaration.
 ///
@@ -10702,7 +10765,7 @@ fn parse_commit_declaration(
 
     let raw_requirements = arguments.get("requirements");
     if user_objective.is_empty()
-        && !authority.has_answers()
+        && !authority.has_user_text()
         && raw_requirements
             .and_then(serde_json::Value::as_array)
             .is_some_and(|items| !items.is_empty())
@@ -10719,12 +10782,13 @@ fn parse_commit_declaration(
         for (index, seed) in requirements.iter().enumerate() {
             if !authority.authorizes_requirement(&seed.source_quote) {
                 return Err(format!(
-                    "`requirements[{index}].source_quote` does not occur in the user's message \
-                     or in an answer you received from the user. The quote proves the requirement \
-                     comes from the user; it must be copied verbatim. Fix: quote the exact user \
-                     words that state this requirement, or set `source_quote` to a shorter \
-                     verbatim fragment, or set `source_span` to the 1-based line range that \
-                     contains them so the runtime extracts the quote."
+                    "`requirements[{index}].source_quote` does not occur in a user message \
+                     delivered in this turn or in an answer you received from the user. The quote \
+                     proves the requirement comes from the user; it must be copied verbatim. \
+                     Fix: quote the exact user words that state this requirement, or set \
+                     `source_quote` to a shorter verbatim fragment, or set `source_span` to the \
+                     1-based line range of the newest message that contains them so the runtime \
+                     extracts the quote."
                 ));
             }
             if let Some(check) = &seed.check
@@ -10901,7 +10965,7 @@ mod commit_declaration_tests {
     ) -> Result<CommitDeclaration, String> {
         super::parse_commit_declaration(
             arguments,
-            &UserAuthority::new(user_message, user_message, &[], &[]),
+            &UserAuthority::new(user_message, &[user_message.to_string()], &[], &[]),
         )
     }
 
@@ -11213,7 +11277,7 @@ mod commit_declaration_tests {
         )
         .expect_err("the ASCII exclamation is not the user's text");
         assert!(
-            error.contains("does not occur in the user's message"),
+            error.contains("does not occur in a user message"),
             "{error}"
         );
         assert!(error.contains("`source_span`"), "{error}");
@@ -11282,6 +11346,24 @@ mod commit_declaration_tests {
         assert!(unknown.contains("`task_relation`"), "{unknown}");
         assert!(unknown.contains("continue"), "{unknown}");
         assert!(unknown.contains("new"), "{unknown}");
+    }
+
+    /// A missing `target` on one scope operation is the store's typed error;
+    /// the tool refusal adds the operation index and the same fix the
+    /// `commit_task` path already gives.
+    #[test]
+    fn a_targetless_scope_operation_names_its_index_and_fix() {
+        let error = leveler_lifecycle::ScopeError::TargetRequired {
+            kind: "content",
+            purpose: "the file that must contain the literal text",
+        };
+        let message = super::scope_shape_refusal(3, &error);
+        assert!(message.contains("operations[3]"), "{message}");
+        assert!(message.contains("`content`"), "{message}");
+        assert!(message.contains("target"), "{message}");
+        assert!(message.contains("Fix:"), "{message}");
+        assert!(message.contains("`named`"), "{message}");
+        assert!(message.contains("Do not drop"), "{message}");
     }
 }
 

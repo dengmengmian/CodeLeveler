@@ -270,6 +270,7 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_desktop_memory_hash(content_hash) => {}
         ClientCommand::SteerCurrentTurn { .. }
         | ClientCommand::CancelCurrentTurn { .. }
+        | ClientCommand::InterruptCurrentTurn { .. }
         | ClientCommand::CancelTask { .. }
         | ClientCommand::QuerySessionHistory { .. }
         | ClientCommand::SelectModel { .. }
@@ -661,11 +662,7 @@ fn valid_desktop_schedule_request(request: &ScheduleRequest) -> bool {
         }
         ScheduleRequest::RequestNotificationPermission
         | ScheduleRequest::NotificationPermission => true,
-        ScheduleRequest::EmailAuthorize {
-            id,
-            from,
-            provider,
-        } => {
+        ScheduleRequest::EmailAuthorize { id, from, provider } => {
             valid_desktop_schedule_id(id)
                 && !from.trim().is_empty()
                 && from.len() <= 320

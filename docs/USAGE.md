@@ -48,6 +48,8 @@ configuration guidance, not a claim of live compatibility verification.
 
 ## Input and results
 
+- While a turn runs, Enter steers it: the text is delivered at the next safe boundary. Tab holds it for after the turn. Esc stops the current execution but keeps accepted, undelivered text and starts the next turn from it without retyping; Ctrl+C treats the stop as an abort and settles that text cancelled. Exiting the client stops work without opening a new task.
+- Skills in the workspace are listed by name, scope and description even before the Skills capability is enabled. `load_skill` (and the procedure body) is added by enabling that capability; `/name` still delivers an explicitly named procedure.
 - `Ctrl+R` searches input history. Enter restores an entry to the draft without sending it.
 - `Ctrl+Z` undoes input; `Ctrl+Shift+Z` or `Alt+Z` redoes it.
 - Click a tool group for details, use `Ctrl+O` for the latest execution, or `Ctrl+G` for the final answer.

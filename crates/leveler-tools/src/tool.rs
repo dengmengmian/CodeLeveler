@@ -832,8 +832,10 @@ impl ToolContext {
             {
                 return Some(format!(
                     "`{path}` is approval-bound skill instruction content. Read the skill by \
-                     name with `load_skill` or invoke it explicitly. Only reference files listed in the \
-                     loaded skill can be read through `read_file`."
+                     name with `load_skill`, or invoke it explicitly. If `load_skill` is not on \
+                     your tool surface, enable the `skills` capability first \
+                     (capability(action=\"enable\", id=\"skills\")), then load the skill. Only \
+                     reference files listed in the loaded skill can be read through `read_file`."
                 ));
             }
         }

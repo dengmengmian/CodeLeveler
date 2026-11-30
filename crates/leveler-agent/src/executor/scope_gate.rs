@@ -581,7 +581,8 @@ fn check_mechanical<'a>(
                 )),
                 RunCheck::Missing => Mechanical::Failed(format!(
                     "`{}` [command] `{target}` is accounted done, but no successful run after \
-                     the last change matches it",
+                     the last change matches it. Run the declared command exactly as written; a \
+                     different or compound command is not its execution record.",
                     item.id
                 )),
             }

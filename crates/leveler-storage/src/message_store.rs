@@ -121,6 +121,24 @@ pub trait MessageStore: Send + Sync {
         payload: &str,
         now: Timestamp,
     ) -> Result<Option<u64>, crate::OwnershipError>;
+
+    /// Fenced append of a turn's opening message. A turn may open with an
+    /// input a stopped turn carried forward, so this accepts a journal row
+    /// that a later turn has reserved but not yet bound.
+    ///
+    /// Stores without a journal settle it like any other accepted input.
+    async fn append_seed_input_in_turn_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        input_id: &str,
+        payload: &str,
+        now: Timestamp,
+    ) -> Result<Option<u64>, crate::OwnershipError> {
+        self.append_input_in_turn_owned(token, session_id, turn_id, input_id, payload, now)
+            .await
+    }
 }
 
 /// The engine-facing model-request telemetry contract.
@@ -267,6 +285,20 @@ impl MessageStore for Database {
     ) -> Result<Option<u64>, crate::OwnershipError> {
         MessageRepository::new(self)
             .append_input_in_turn_owned(token, session_id, turn_id, input_id, payload, now)
+            .await
+    }
+
+    async fn append_seed_input_in_turn_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        input_id: &str,
+        payload: &str,
+        now: Timestamp,
+    ) -> Result<Option<u64>, crate::OwnershipError> {
+        MessageRepository::new(self)
+            .append_seed_input_in_turn_owned(token, session_id, turn_id, input_id, payload, now)
             .await
     }
 }

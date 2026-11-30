@@ -1284,6 +1284,11 @@ pub struct UiPendingSteer {
     pub revision: i64,
     pub edit_expires_ms: Option<i64>,
     pub priority: bool,
+    /// The turn this input belonged to stopped before delivery. The runtime
+    /// reserved it for the session's next turn; it is not editable, and a
+    /// repeat stop no longer discards it.
+    #[serde(default)]
+    pub promoted: bool,
 }
 
 /// Deserialize a runtime event, treating **unknown** `type` tags as

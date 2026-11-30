@@ -45,6 +45,12 @@ pub enum RestartReason {
     RestartRequested,
 }
 
+/// Default for [`ClientCommand::InterruptCurrentTurn::start_next`]: a client
+/// that interrupts without saying otherwise asked for Esc semantics.
+fn default_start_next() -> bool {
+    true
+}
+
 /// A command from a UI client to the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -290,8 +296,27 @@ pub enum ClientCommand {
     /// this same command and produces the same terminal. There is no separate
     /// force-cancel capability to escalate to, so the protocol must not imply
     /// one.
+    ///
+    /// Input the runtime accepted for this turn but never delivered is
+    /// settled cancelled with it. A person stopping the current execution
+    /// sends [`Self::InterruptCurrentTurn`] instead; text they already sent
+    /// is not part of what they asked to stop.
     #[serde(alias = "force_cancel_current_turn")]
     CancelCurrentTurn { session_id: SessionId },
+    /// Stop the running turn but carry its accepted, undelivered input into
+    /// the session's next turn.
+    ///
+    /// With `start_next`, the runtime settles the current turn first and then
+    /// starts the next one from that input, without another user action
+    /// (Esc). Without it, the input is reserved durably but no new task is
+    /// opened (client exit). Distinct from [`Self::CancelCurrentTurn`]: that
+    /// is an abort and settles the input cancelled. Distinct from
+    /// [`Self::CancelTask`]: the logical task stays resumable.
+    InterruptCurrentTurn {
+        session_id: SessionId,
+        #[serde(default = "default_start_next")]
+        start_next: bool,
+    },
     /// Cancel the logical task, not just the running turn.
     ///
     /// Distinct from [`Self::CancelCurrentTurn`]: that interrupts the current
@@ -901,6 +926,11 @@ pub enum SteerAction {
         revision: i64,
     },
     PrioritizeAll,
+    /// Start the session's carried-forward input as the next turn, oldest
+    /// first. Only valid while no turn is running. This is the explicit
+    /// recovery action for input a stopped turn reserved but no next turn has
+    /// delivered yet.
+    ResumePromoted,
 }
 
 impl ClientCommand {
@@ -936,6 +966,7 @@ impl ClientCommand {
             | ClientCommand::AddAttachmentData { session_id, .. }
             | ClientCommand::AddClipboardImage { session_id }
             | ClientCommand::CancelCurrentTurn { session_id }
+            | ClientCommand::InterruptCurrentTurn { session_id, .. }
             | ClientCommand::CancelTask { session_id }
             | ClientCommand::CancelChild { session_id, .. }
             | ClientCommand::CancelToolCall { session_id, .. }
@@ -1217,6 +1248,13 @@ mod tests {
                 session_id: SessionId::new("s1"),
             },
             "cancel_current_turn",
+        );
+        roundtrip(
+            ClientCommand::InterruptCurrentTurn {
+                session_id: SessionId::new("s1"),
+                start_next: true,
+            },
+            "interrupt_current_turn",
         );
     }
 

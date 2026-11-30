@@ -14034,7 +14034,7 @@ function boot() {
     else openCommandMenu();
   });
   $('send').addEventListener('click', () => submitComposer(false));
-  $('stop').addEventListener('click', () => action(() => deliver({ type: 'cancel_current_turn', session_id: current.session.id })));
+  $('stop').addEventListener('click', () => action(() => deliver({ type: 'interrupt_current_turn', session_id: current.session.id, start_next: true })));
   $('header-right-toggle').addEventListener('click', () => (rightbarOpen ? closeRightbar() : openRightbar()));
   $('floating-right-toggle').addEventListener('click', () => (rightbarOpen ? closeRightbar() : openRightbar()));
   $('find-input').addEventListener('input', () => { findSelected = 0; updateFind(true); });

@@ -52,7 +52,8 @@ pub use registry::{
 };
 pub use render::{
     MAX_SKILL_INDEX_BYTES, SKILLS_HOW_TO_USE, parse_skill_mentions, render_capped_index,
-    render_capped_index_with_pending, render_index, render_skill_package, render_turn_injection,
+    render_capped_index_with_pending, render_capped_index_with_pending_state, render_index,
+    render_skill_package, render_turn_injection,
 };
 pub use reserved::{RESERVED_SLASH_NAMES, is_reserved_slash_name};
 pub use store::{

@@ -191,9 +191,9 @@ impl fmt::Display for IntentError {
             ),
             IntentError::QuoteNotInInput => write!(
                 f,
-                "`source_quote` does not occur in the user's newest message. Quote the user's own \
-                 words exactly (whitespace differences are tolerated); do not paraphrase and do \
-                 not invent an instruction."
+                "`source_quote` does not occur in a user message delivered in this turn. Quote \
+                 the user's own words exactly (whitespace differences are tolerated); do not \
+                 paraphrase and do not invent an instruction."
             ),
             IntentError::NoOperations => write!(
                 f,

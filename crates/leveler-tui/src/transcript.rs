@@ -664,6 +664,9 @@ pub struct UserInputBlock {
     pub revision: i64,
     pub edit_expires_ms: Option<i64>,
     pub priority: bool,
+    /// The turn this input was accepted for stopped before delivery; the
+    /// runtime reserved it for the session's next turn. It is not editable.
+    pub promoted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -915,6 +918,7 @@ impl TranscriptState {
             revision: 0,
             edit_expires_ms: None,
             priority: false,
+            promoted: false,
         };
         if block.state == InputDelivery::Delivered {
             self.close_tool_group();
@@ -946,6 +950,7 @@ impl TranscriptState {
             row.text = steer.text;
             row.edit_expires_ms = steer.edit_expires_ms;
             row.priority |= steer.priority;
+            row.promoted |= steer.promoted;
             row.revision = steer.revision;
             self.bump();
         }

@@ -131,6 +131,11 @@ pub enum RuntimeNoticeKind {
     /// The session's model is told which interrupted calls the user
     /// acknowledged as outcome-unknown, and that they were not replayed.
     CrashRecovery,
+    /// The previous turn ended without completing. The row states the durable
+    /// terminal fact (and, when recorded, that a person requested the stop);
+    /// it is a runtime fact about the transcript boundary, not a message the
+    /// person wrote and not a guess at why they pressed a key.
+    PreviousTurnStop,
     /// The runtime is continuing an owed goal after a transient provider
     /// failure ended the previous window. The row is a runtime fact about
     /// where execution resumes, not a message the person wrote.
@@ -396,6 +401,7 @@ fn classify_runtime_notice(notice: RuntimeNoticeKind) -> OriginClass {
         | RuntimeNoticeKind::ChildRecovery
         | RuntimeNoticeKind::CrashRecovery
         | RuntimeNoticeKind::GoalRecovery
+        | RuntimeNoticeKind::PreviousTurnStop
         | RuntimeNoticeKind::ObjectivePin
         | RuntimeNoticeKind::GoalCheckpoint => (PromptAuthority::RuntimeFact, false),
     };

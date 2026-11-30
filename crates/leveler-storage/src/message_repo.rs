@@ -15,6 +15,18 @@ async fn begin_immediate(
     Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
 }
 
+/// Which journaled input this append may consume.
+///
+/// A round input may consume a pending row, or a carried-forward row the host
+/// bound to exactly this turn. A turn's opening (seed) input may also consume
+/// a carried-forward row that has no binding yet: the turn starting now is the
+/// delivery the host chose, and no older executor is alive to race it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JournaledInputScope {
+    Round,
+    Seed,
+}
+
 /// A stored message payload with its position and record time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimedMessage {
@@ -215,9 +227,10 @@ impl<'a> MessageRepository<'a> {
     /// both out of the transcript and out of the pending queue.
     ///
     /// Returns the row's ordinal, or `None` when the input is no longer
-    /// pending (already consumed or cancelled), or when its admitted text no
-    /// longer matches the journal (an editor changed it after this round read
-    /// it). `None` stores nothing.
+    /// awaiting this turn (already consumed, cancelled, or carried forward by
+    /// a stopped turn), or when its admitted text no longer matches the
+    /// journal (an editor changed it after this round read it). `None` stores
+    /// nothing.
     pub async fn append_input_in_turn_owned(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -226,6 +239,55 @@ impl<'a> MessageRepository<'a> {
         input_id: &str,
         payload: &str,
         now: Timestamp,
+    ) -> Result<Option<u64>, crate::OwnershipError> {
+        self.append_journaled_input_owned(
+            token,
+            session_id,
+            turn_id,
+            input_id,
+            payload,
+            now,
+            JournaledInputScope::Round,
+        )
+        .await
+    }
+
+    /// Fenced append of the turn's opening user message.
+    ///
+    /// A turn may be started from an input a stopped turn carried forward
+    /// (`promoted`). The seed is consumed exactly like a pending input, but it
+    /// needs no round binding: the turn that is starting is the one the host
+    /// chose to deliver it, and no older executor can be alive to race it.
+    pub async fn append_seed_input_in_turn_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &leveler_core::TurnId,
+        input_id: &str,
+        payload: &str,
+        now: Timestamp,
+    ) -> Result<Option<u64>, crate::OwnershipError> {
+        self.append_journaled_input_owned(
+            token,
+            session_id,
+            turn_id,
+            input_id,
+            payload,
+            now,
+            JournaledInputScope::Seed,
+        )
+        .await
+    }
+
+    async fn append_journaled_input_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &leveler_core::TurnId,
+        input_id: &str,
+        payload: &str,
+        now: Timestamp,
+        scope: JournaledInputScope,
     ) -> Result<Option<u64>, crate::OwnershipError> {
         // The journal is the identity authority: it stores the admitted text,
         // while the transcript stores a redacted projection of it. A secret
@@ -257,21 +319,38 @@ impl<'a> MessageRepository<'a> {
             drop(tx);
             return Err(crate::ownership_store::sqlite_stale_error(self.db, token).await);
         }
-        let eligible: Option<i64> = sqlx::query_scalar(
+        // A carried-forward input is eligible only for the turn the host
+        // bound it to, or for the seed append of the turn that starts it.
+        // The turn id is placeholder 5 in the SELECT and 3 in the UPDATE, so
+        // the two spellings are kept next to each other rather than bound
+        // twice.
+        let (select_eligibility, update_eligibility) = match scope {
+            JournaledInputScope::Round => (
+                "state = 'pending' OR (state = 'promoted' AND turn_id = ?5)",
+                "state = 'pending' OR (state = 'promoted' AND turn_id = ?3)",
+            ),
+            JournaledInputScope::Seed => (
+                "state = 'pending' OR state = 'promoted'",
+                "state = 'pending' OR state = 'promoted'",
+            ),
+        };
+        let eligible: Option<i64> = sqlx::query_scalar(&format!(
             "SELECT 1 FROM session_inputs WHERE session_id = ?1 AND id = ?2 \
-             AND state = 'pending' AND (edit_expires_ms IS NULL OR edit_expires_ms <= ?3) \
+             AND ({select_eligibility}) AND (edit_expires_ms IS NULL OR edit_expires_ms <= ?3) \
              AND content = json_extract(?4, '$.content[0].text')",
-        )
+        ))
         .bind(session_id.as_str())
         .bind(input_id)
         .bind(now.timestamp_millis())
         .bind(payload)
+        .bind(turn_id.as_str())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| crate::OwnershipError::Storage(e.into()))?;
         if eligible.is_none() {
-            // An editor may have taken or changed the input after it was read.
-            // Only the current unreserved text can cross the context boundary.
+            // An editor may have taken or changed the input after it was read,
+            // or a stopped turn carried it forward. Only text still addressed
+            // to this turn can cross the context boundary.
             tx.commit()
                 .await
                 .map_err(|e| crate::OwnershipError::Storage(e.into()))?;
@@ -298,12 +377,12 @@ impl<'a> MessageRepository<'a> {
         .execute(&mut *tx)
         .await
         .map_err(|e| crate::OwnershipError::Storage(e.into()))?;
-        let settled = sqlx::query(
+        let settled = sqlx::query(&format!(
             "UPDATE session_inputs \
              SET state = 'consumed', turn_id = ?3, ordinal = ?4, settled_at = ?5, \
                  edit_id = NULL, edit_expires_ms = NULL \
-             WHERE session_id = ?1 AND id = ?2 AND state = 'pending'",
-        )
+             WHERE session_id = ?1 AND id = ?2 AND ({update_eligibility})"
+        ))
         .bind(session_id.as_str())
         .bind(input_id)
         .bind(turn_id.as_str())
@@ -315,7 +394,7 @@ impl<'a> MessageRepository<'a> {
         .rows_affected();
         if settled != 1 {
             return Err(crate::OwnershipError::Storage(StorageError::InvalidData(
-                "input left pending inside its consume transaction".into(),
+                "input left awaiting delivery inside its consume transaction".into(),
             )));
         }
         tx.commit()
@@ -1132,6 +1211,120 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay, None);
+        assert_eq!(repo.load(&session).await.unwrap().len(), 1);
+    }
+
+    /// A turn carried forward from a stopped turn is consumed by the SEED
+    /// path; a round input may consume it only after the host binds it to that
+    /// exact turn. This is what keeps a dying executor from stealing text the
+    /// person meant for the next turn.
+    #[tokio::test]
+    async fn a_promoted_input_is_consumed_by_its_next_turn_and_no_one_else() {
+        use crate::{SessionInputRepository, SessionInputState};
+
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/r", "g", "m", leveler_core::now());
+        SessionRepository::new(&db).create(&record).await.unwrap();
+        let session = SessionId::new(record.id.clone());
+        let task = crate::TaskStore::ensure_for_session(&db, &session, leveler_core::now())
+            .await
+            .unwrap();
+        let token = crate::OwnershipStore::acquire(
+            &db,
+            &task,
+            &leveler_core::RuntimeId::new("rt-promoted"),
+            &leveler_core::BootId::new("boot-promoted"),
+            leveler_core::OwnerEpoch::UNOWNED,
+        )
+        .await
+        .unwrap();
+        let first = crate::TurnRepository::new(&db)
+            .start(&session, "chat", None, leveler_core::now())
+            .await
+            .unwrap();
+        let second = crate::TurnRepository::new(&db)
+            .start(&session, "chat", None, leveler_core::now())
+            .await
+            .unwrap();
+        let first_id = leveler_core::TurnId::new(first.id);
+        let second_id = leveler_core::TurnId::new(second.id.clone());
+        let repo = MessageRepository::new(&db);
+        let inputs = SessionInputRepository::new(&db);
+        let payload = r#"{"role":"user","content":[{"type":"text","text":"carry me"}]}"#;
+        inputs
+            .admit(
+                "carried",
+                &session,
+                Some(&first_id),
+                "carry me",
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        inputs.promote_scoped(&session, &["carried"]).await.unwrap();
+
+        // A round of the next turn cannot take it before the host claims it.
+        let unclaimed = repo
+            .append_input_in_turn_owned(
+                &token,
+                &session,
+                &second_id,
+                "carried",
+                payload,
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unclaimed, None);
+
+        // The seed path may consume it: this turn is the delivery the host
+        // chose, and the settled row records the transcript ordinal.
+        let ordinal = repo
+            .append_seed_input_in_turn_owned(
+                &token,
+                &session,
+                &second_id,
+                "carried",
+                payload,
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ordinal, Some(0));
+        let row = inputs.load(&session, "carried").await.unwrap().unwrap();
+        assert_eq!(row.state, SessionInputState::Consumed);
+        assert_eq!(row.ordinal, Some(0));
+        assert_eq!(
+            row.turn_id.as_ref().map(|turn| turn.as_str()),
+            Some(second.id.as_str())
+        );
+
+        // Exactly once: neither path can consume it again.
+        for seed in [true, false] {
+            let replay = if seed {
+                repo.append_seed_input_in_turn_owned(
+                    &token,
+                    &session,
+                    &second_id,
+                    "carried",
+                    payload,
+                    leveler_core::now(),
+                )
+                .await
+            } else {
+                repo.append_input_in_turn_owned(
+                    &token,
+                    &session,
+                    &second_id,
+                    "carried",
+                    payload,
+                    leveler_core::now(),
+                )
+                .await
+            }
+            .unwrap();
+            assert_eq!(replay, None);
+        }
         assert_eq!(repo.load(&session).await.unwrap().len(), 1);
     }
 

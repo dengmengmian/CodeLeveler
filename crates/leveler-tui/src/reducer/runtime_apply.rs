@@ -2886,6 +2886,7 @@ fn restore_history(
                     revision: row.revision,
                     edit_expires_ms: row.edit_expires_ms,
                     priority: row.priority,
+                    promoted: false,
                 });
         } else if !state.transcript.has_input(&row.id) {
             state.transcript.push_input(row.id, row.text, row.state);

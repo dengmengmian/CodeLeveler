@@ -447,19 +447,19 @@ pub(crate) fn parse_requirement_verification(
     })
 }
 
-/// Declare what the user's newest message changes about the goal's
+/// Declare what the user's messages in this turn change about the goal's
 /// requirements.
 ///
-/// The runtime validates that each operation's `source_quote` occurs in the
-/// newest user input, that referenced requirement ids exist in this goal, and
-/// that the operation sequence is legal over the recorded history. It never
-/// interprets the text: the model supplies the reading, the runtime supplies
-/// identity, order and durability.
+/// The runtime validates that each operation's `source_quote` occurs in a user
+/// message delivered in this turn, that referenced requirement ids exist in
+/// this goal, and that the operation sequence is legal over the recorded
+/// history. It never interprets the text: the model supplies the reading, the
+/// runtime supplies identity, order and durability.
 pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
     let description = String::from(
-        "Change this goal's recorded requirements when the user's newest message adds, \
+        "Change this goal's recorded requirements when a user message in this turn adds, \
             amends, replaces, waives or restores something. Every operation needs \
-            `source_quote` or `source_span` naming the part of the user's newest message or \
+            `source_quote` or `source_span` naming the part of a user message in this turn or \
             of their answer to your question that \
             carries the change — the runtime checks the quote really occurs there (a span is \
             extracted from the message itself), so never paraphrase or invent one. Use \
@@ -518,7 +518,7 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                             },
                             "source_quote": {
                                 "type": ["string", "null"],
-                                "description": "Verbatim span of the user's newest message or of their answer to your question that states this change. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
+                                "description": "Verbatim span of a user message in this turn or of their answer to your question that states this change. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
                             },
                             "source_span": {
                                 "type": "object",
@@ -569,10 +569,10 @@ pub(crate) const DECLARE_INTENT_TOOL: &str = "declare_intent";
 /// valid — the model supplies the meaning, the runtime supplies the mechanics.
 pub(crate) fn declare_intent_tool_definition() -> ToolDefinition {
     let description = String::from(
-        "State what the user's newest message means for the task lifecycle. Call this \
+        "State what the user's messages in this turn mean for the task lifecycle. Call this \
             BEFORE continuing, pausing, changing or cancelling an existing goal, from any \
             language or phrasing. `source_quote` or `source_span` must name the part of the \
-            user's newest message that carries the instruction — the runtime checks the quote \
+            user message in this turn that carries the instruction — the runtime checks the quote \
             really occurs there (a span is extracted from the message itself), so never \
             paraphrase or invent one. Put the operations in the order the \
             user meant them: `continue_task` releases a pause, `pause_task` stops at a \
@@ -595,7 +595,7 @@ pub(crate) fn declare_intent_tool_definition() -> ToolDefinition {
             "properties": {
                 "source_quote": {
                     "type": ["string", "null"],
-                    "description": "Verbatim span of the user's newest message that this declaration interprets. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
+                    "description": "Verbatim span of a user message in this turn that this declaration interprets. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
                 },
                 "source_span": {
                     "type": "object",
@@ -729,11 +729,11 @@ pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
                             },
                             "source_quote": {
                                 "type": ["string", "null"],
-                                "description": "Verbatim span of the user's message or of their answer to your question that states it; the runtime checks it occurs there. Required: write the quote, or `null` only when you use `source_span`."
+                                "description": "Verbatim span of a user message in this turn or of their answer to your question that states it; the runtime checks it occurs there. Required: write the quote, or `null` only when you use `source_span`."
                             },
                             "source_span": {
                                 "type": "object",
-                                "description": "1-based inclusive line range in the user's message; the runtime cuts that text itself. Count only the text the user typed: a host-pinned objective block or any other runtime notice is a separate message, not part of it. Use instead of `source_quote`, not both.",
+                                "description": "1-based inclusive line range in the user's newest message; the runtime cuts that text itself. Count only the text the user typed: a host-pinned objective block or any other runtime notice is a separate message, not part of it. Use instead of `source_quote`, not both.",
                                 "properties": {
                                     "start_line": {"type": "integer", "minimum": 1},
                                     "end_line": {"type": "integer", "minimum": 1}

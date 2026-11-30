@@ -262,6 +262,77 @@ async fn wait_for_terminal(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEven
     }
 }
 
+async fn wait_for_running_turn(app: &Application, session: &leveler_core::SessionId) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let db = app.open_database().await.unwrap();
+        let turns = leveler_storage::TurnRepository::new(&db)
+            .list(session)
+            .await
+            .unwrap();
+        if turns.iter().any(|turn| turn.status == "running") {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no turn started in time: {turns:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_for_tool_completion(
+    rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    tool: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut wanted: Option<leveler_core::ToolCallId> = None;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::ToolCallStarted { id, name, .. })) if name == tool => {
+                wanted = Some(id);
+            }
+            Ok(Ok(RuntimeEvent::ToolCallCompleted { id, .. })) if wanted.as_ref() == Some(&id) => {
+                return;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("no {tool} completion: {other:?}"),
+        }
+    }
+}
+
+async fn wait_for_assistant_text(
+    rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    needle: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::AssistantTextDelta { delta, .. })) if delta.contains(needle) => {
+                return;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("no assistant text {needle:?}: {other:?}"),
+        }
+    }
+}
+
+/// The first model response has been turned into a running tool call. Only
+/// then is the turn genuinely "inside" the long command this test stops.
+async fn wait_for_tool_start(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, tool: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::ToolCallStarted { name, .. })) if name == tool => return,
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("no {tool} start: {other:?}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_steer_during_the_last_answer_is_consumed_in_the_original_turn() {
     let release = Arc::new(tokio::sync::Notify::new());
@@ -706,7 +777,7 @@ async fn another_subscriber_sees_admission_before_an_idle_steer_starts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_admitted_append_keeps_its_id_from_ack_to_transcript() {
     let (_tmp, _server, client, session) = client_with(vec![
-        tool_call("shell_command", serde_json::json!({"cmd": "sleep 10"})),
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 2"})),
         text("done"),
         text("done"),
     ])
@@ -770,7 +841,7 @@ async fn an_admitted_append_keeps_its_id_from_ack_to_transcript() {
 async fn a_goal_turn_delivers_an_append_under_the_same_identity() {
     let harness = harness_in(
         vec![
-            tool_call("shell_command", serde_json::json!({"cmd": "sleep 10"})),
+            tool_call("shell_command", serde_json::json!({"cmd": "sleep 2"})),
             text("done"),
             text("done"),
         ],
@@ -848,7 +919,7 @@ async fn a_pending_input_from_a_previous_process_is_in_the_snapshot() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_delivered_append_reopens_under_its_own_identity() {
     let harness = harness(vec![
-        tool_call("shell_command", serde_json::json!({"cmd": "sleep 10"})),
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 2"})),
         text("done"),
         text("done"),
         text("done"),
@@ -902,7 +973,7 @@ async fn a_delivered_append_reopens_under_its_own_identity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_ordinary_submit_is_durable_when_the_command_answers() {
     let harness = harness(vec![
-        tool_call("shell_command", serde_json::json!({"cmd": "sleep 10"})),
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 2"})),
         text("done"),
     ])
     .await;
@@ -948,7 +1019,7 @@ async fn an_ordinary_submit_is_durable_when_the_command_answers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn another_client_reads_the_same_input_state_from_the_runtime() {
     let harness = harness(vec![
-        tool_call("shell_command", serde_json::json!({"cmd": "sleep 10"})),
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 2"})),
         text("done"),
         text("done"),
     ])
@@ -1019,12 +1090,745 @@ async fn another_client_reads_the_same_input_state_from_the_runtime() {
     );
 }
 
+/// Esc is "stop this execution", not "throw away what I just typed": the
+/// accepted append is carried into a new turn with the same durable identity,
+/// and that turn starts without another user action.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_turn_promotes_its_pending_append_into_the_next_turn() {
+    let h = harness(vec![
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 30"})),
+        text("found it"),
+    ])
+    .await;
+    let mut events = h.client.subscribe();
+    let mut replies = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "run the slow command".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+    let id = MessageId::new("promote-me");
+    let mut admission = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "有一个快速发版的 skill".into(),
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admission, &id).await;
+
+    h.client
+        .send(ClientCommand::InterruptCurrentTurn {
+            session_id: h.session.clone(),
+            start_next: true,
+        })
+        .await
+        .unwrap();
+
+    // The SAME identity reaches the model in the next turn. No second
+    // submission is made by the test or by the client.
+    settle_event(&mut events, &id, UiInputState::Delivered).await;
+    wait_for_terminal(&mut events).await;
+
+    // The next turn's model request carries the durable stop fact, so the
+    // model cannot fill the gap with an invented cause.
+    let bodies = h._server.request_bodies().await;
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("Previous turn stopped")),
+        "the interrupted turn's terminal must reach the next request: {bodies:?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("A person stopped the previous turn")),
+        "the recorded user stop is stated as it happened: {bodies:?}"
+    );
+
+    let db = h.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        2,
+        "one interrupted turn and one continuation: {turns:?}"
+    );
+    assert_eq!(turns[0].status, "interrupted");
+    assert_eq!(turns[1].status, "completed");
+    assert!(
+        turns[1]
+            .payload
+            .as_deref()
+            .is_some_and(|payload| payload.contains("有一个快速发版的 skill")),
+        "the next turn must open with the carried message: {:?}",
+        turns[1].payload
+    );
+    let row = leveler_storage::SessionInputRepository::new(&db)
+        .load(&h.session, id.as_str())
+        .await
+        .unwrap()
+        .expect("the promoted input keeps its journal row");
+    assert_eq!(row.state, leveler_storage::SessionInputState::Consumed);
+    assert!(
+        row.ordinal.is_some(),
+        "delivery writes its transcript ordinal"
+    );
+    assert_eq!(
+        row.origin_turn_id
+            .as_ref()
+            .map(leveler_core::TurnId::as_str),
+        Some(turns[0].id.as_str()),
+        "admission lineage stays auditable"
+    );
+
+    let after = snapshot(&h.client, &mut replies, &h.session).await;
+    let delivered: Vec<_> = after
+        .messages
+        .iter()
+        .filter(|message| message.id == id)
+        .collect();
+    assert_eq!(delivered.len(), 1, "{after:?}");
+    assert_eq!(delivered[0].kind, Some(UiMessageKind::DeliveredInput));
+    assert_eq!(delivered[0].ordinal, row.ordinal);
+}
+
+/// Two clients share the session authority. Concurrent appends are admitted
+/// once each, and two simultaneous stops produce ONE next turn: the journal is
+/// the single queue, and the in-process starter is single-flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_clients_promote_once_into_one_next_turn() {
+    let h = harness(vec![
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 30"})),
+        text("done"),
+    ])
+    .await;
+    // Two client handles to the SAME runtime, which is how two UIs attach to
+    // one daemon. A second runtime instance would have its own admission map.
+    let other = h.client.clone();
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "run the slow command".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+
+    let first = MessageId::new("client-a-append");
+    let second = MessageId::new("client-b-append");
+    let mut admissions = h.client.subscribe();
+    let mut first_events = h.client.subscribe();
+    let mut second_events = other.subscribe();
+    h.client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "来自客户端 A".into(),
+            message_id: Some(first.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admissions, &first).await;
+    other
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "来自客户端 B".into(),
+            message_id: Some(second.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admissions, &second).await;
+
+    let a = h.client.send(ClientCommand::InterruptCurrentTurn {
+        session_id: h.session.clone(),
+        start_next: true,
+    });
+    let b = other.send(ClientCommand::InterruptCurrentTurn {
+        session_id: h.session.clone(),
+        start_next: true,
+    });
+    let (a, b) = tokio::join!(a, b);
+    a.unwrap();
+    b.unwrap();
+
+    settle_event(&mut first_events, &first, UiInputState::Delivered).await;
+    settle_event(&mut second_events, &second, UiInputState::Delivered).await;
+    wait_for_terminal(&mut events).await;
+    // Let a late duplicate stop land before asserting absence of a third turn.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while h.client.has_live_turn(&h.session) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let db = h.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        2,
+        "two clients stopping the same turn produce one continuation: {turns:?}"
+    );
+    let repo = leveler_storage::SessionInputRepository::new(&db);
+    for id in [&first, &second] {
+        let row = repo.load(&h.session, id.as_str()).await.unwrap().unwrap();
+        assert_eq!(row.state, leveler_storage::SessionInputState::Consumed);
+    }
+}
+
+/// A normal Enter append must not cancel the model attempt that is already
+/// streaming. It waits for the next safe boundary, then the same turn carries
+/// both messages; a prioritized "send now" is the only append that supersedes
+/// an in-flight attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_normal_append_does_not_cancel_an_in_flight_model_attempt() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gated = MockResponse::GatedSse {
+        first: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"THINKING\"}}]}\n\n"
+            .to_string(),
+        tail: "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            .to_string(),
+        release: release.clone(),
+    };
+    let h = harness(vec![gated, text("CONTINUED-WITH-APPEND")]).await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "编译一份 TUI 覆盖本地".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_assistant_text(&mut events, "THINKING").await;
+
+    let id = MessageId::new("normal-append-continuity");
+    let mut admission = h.client.subscribe();
+    let mut delivered = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "完事之后，启动桌面端".into(),
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admission, &id).await;
+    // The attempt is still streaming: release it only after the append was
+    // accepted. A normal append must not have cancelled this stream.
+    release.notify_one();
+    settle_event(&mut delivered, &id, UiInputState::Delivered).await;
+    wait_for_terminal(&mut events).await;
+
+    let db = h.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        1,
+        "a normal append continues the same turn: {turns:?}"
+    );
+    let row = leveler_storage::SessionInputRepository::new(&db)
+        .load(&h.session, id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, leveler_storage::SessionInputState::Consumed);
+    let bodies = h._server.request_bodies().await;
+    assert!(
+        bodies.len() >= 2,
+        "the turn must reach another round after the append: {bodies:?}"
+    );
+    assert!(
+        bodies[1].contains("编译一份 TUI 覆盖本地"),
+        "the next request keeps the prior user intent"
+    );
+    assert!(
+        bodies[1].contains("完事之后，启动桌面端"),
+        "the append must be in the next request of the SAME turn"
+    );
+    assert!(
+        !bodies[1].contains("Previous turn stopped"),
+        "a normal append injects no stop notice"
+    );
+    let attempts = leveler_storage::ModelRequestRepository::new(&db)
+        .load_for_session(&h.session)
+        .await
+        .unwrap();
+    assert!(
+        attempts
+            .iter()
+            .all(|attempt| attempt.error_kind.as_deref() != Some("superseded_by_steer")),
+        "a normal append must not supersede the stream: {:?}",
+        attempts
+            .iter()
+            .map(|attempt| (&attempt.error_kind, &attempt.finish_reason))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        attempts
+            .iter()
+            .all(|attempt| attempt.error_kind.as_deref() != Some("cancelled")),
+        "a normal append must not cancel the attempt: {:?}",
+        attempts
+            .iter()
+            .map(|attempt| (&attempt.error_kind, &attempt.finish_reason))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Two normal appends during one in-flight attempt are delivered in order in
+/// the SAME turn; neither cancels the stream, and the second request carries
+/// both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiple_normal_appends_share_the_same_turn() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gated = MockResponse::GatedSse {
+        first: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"THINKING\"}}]}\n\n"
+            .to_string(),
+        tail: "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            .to_string(),
+        release: release.clone(),
+    };
+    let h = harness(vec![gated, text("MULTI-APPEND-ANSWER")]).await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "先做第一步".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_assistant_text(&mut events, "THINKING").await;
+
+    let first = MessageId::new("append-one");
+    let second = MessageId::new("append-two");
+    let mut admission = h.client.subscribe();
+    let mut first_delivery = h.client.subscribe();
+    let mut second_delivery = h.client.subscribe();
+    for (id, text) in [(&first, "再做第二步"), (&second, "并确认第二步结果")] {
+        h.client
+            .send(ClientCommand::SteerCurrentTurn {
+                session_id: h.session.clone(),
+                content: text.into(),
+                message_id: Some(id.clone()),
+            })
+            .await
+            .unwrap();
+        wait_for_admission(&mut admission, id).await;
+    }
+    release.notify_one();
+    settle_event(&mut first_delivery, &first, UiInputState::Delivered).await;
+    settle_event(&mut second_delivery, &second, UiInputState::Delivered).await;
+    wait_for_terminal(&mut events).await;
+
+    let db = h.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 1, "both appends stay in one turn: {turns:?}");
+    let repo = leveler_storage::SessionInputRepository::new(&db);
+    let one = repo
+        .load(&h.session, first.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    let two = repo
+        .load(&h.session, second.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(one.state, leveler_storage::SessionInputState::Consumed);
+    assert_eq!(two.state, leveler_storage::SessionInputState::Consumed);
+    assert!(
+        one.ordinal < two.ordinal,
+        "admission order is delivery order"
+    );
+    let bodies = h._server.request_bodies().await;
+    assert!(
+        bodies.len() >= 2
+            && bodies[1].contains("再做第二步")
+            && bodies[1].contains("并确认第二步结果"),
+        "both appends reach the same turn's next request: {bodies:?}"
+    );
+    assert!(!bodies[1].contains("Previous turn stopped"));
+}
+
+/// A message the person withdrew before Esc is their decision to delete it,
+/// not pending text waiting for a next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_withdrawn_append_is_not_promoted() {
+    let h = harness(vec![
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 30"})),
+        text("should not run"),
+    ])
+    .await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "run the slow command".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+    let id = MessageId::new("withdraw-me");
+    let mut admission = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "remove this again".into(),
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admission, &id).await;
+    let db = h.app.open_database().await.unwrap();
+    let revision = leveler_storage::SessionInputRepository::new(&db)
+        .load(&h.session, id.as_str())
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    h.client
+        .send(ClientCommand::ManageSteer {
+            session_id: h.session.clone(),
+            action: leveler_client_protocol::SteerAction::Withdraw {
+                message_id: id.clone(),
+                revision,
+            },
+        })
+        .await
+        .unwrap();
+    h.client
+        .send(ClientCommand::InterruptCurrentTurn {
+            session_id: h.session.clone(),
+            start_next: true,
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        1,
+        "a withdrawn message starts no next turn: {turns:?}"
+    );
+    let row = leveler_storage::SessionInputRepository::new(&db)
+        .load(&h.session, id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, leveler_storage::SessionInputState::Cancelled);
+}
+
+/// A requirement may quote an older user message that was delivered in the
+/// same turn. The runtime checks the quote is real text in this execution
+/// scope; it does not force the model to quote only whichever message arrived
+/// last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
+    let h = harness(vec![
+        tool_call("shell_command", serde_json::json!({"cmd": "true"})),
+        tool_call(
+            "commit_task",
+            serde_json::json!({
+                "acceptance": ["快速发版完成"],
+                "requirements": [{
+                    "kind": "named",
+                    "text": "快速发版",
+                    "source_quote": "快速发版"
+                }]
+            }),
+        ),
+        text("done"),
+    ])
+    .await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "提交并推送然后快速发版".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+
+    let id = MessageId::new("release-skill-append");
+    let mut admission = h.client.subscribe();
+    let mut delivery = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "有一个快速发版的 skill".into(),
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admission, &id).await;
+    settle_event(&mut delivery, &id, UiInputState::Delivered).await;
+    wait_for_tool_completion(&mut events, "commit_task").await;
+
+    let db = h.app.open_database().await.unwrap();
+    let stores = leveler_storage::EngineStores::from_database(&db);
+    let task = stores
+        .tasks
+        .task_for_session(&h.session)
+        .await
+        .unwrap()
+        .expect("the session has a task");
+    let goals = stores.goals.for_task(&task).await.unwrap();
+    assert_eq!(
+        goals.len(),
+        1,
+        "the commit that quoted the older in-scope message must be accepted: {goals:?}"
+    );
+    assert!(
+        goals[0].objective.contains("快速发版"),
+        "the durable objective is the user's seed message: {}",
+        goals[0].objective
+    );
+
+    h.client
+        .send(ClientCommand::CancelCurrentTurn {
+            session_id: h.session.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+}
+
+/// Several accepted appends keep the user's order across the stop: the oldest
+/// opens the next turn and the rest are delivered at its first round, each
+/// under its original identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn multiple_appends_are_promoted_in_admission_order() {
+    let h = harness(vec![
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 30"})),
+        text("done"),
+    ])
+    .await;
+    let mut events = h.client.subscribe();
+    let mut replies = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "run the slow command".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+    let first = MessageId::new("first-append");
+    let second = MessageId::new("second-append");
+    let mut admission = h.client.subscribe();
+    let mut first_events = h.client.subscribe();
+    let mut second_events = h.client.subscribe();
+    for (id, text) in [(&first, "先做这一步"), (&second, "再做这一步")] {
+        h.client
+            .send(ClientCommand::SteerCurrentTurn {
+                session_id: h.session.clone(),
+                content: text.into(),
+                message_id: Some(id.clone()),
+            })
+            .await
+            .unwrap();
+        wait_for_admission(&mut admission, id).await;
+    }
+    h.client
+        .send(ClientCommand::InterruptCurrentTurn {
+            session_id: h.session.clone(),
+            start_next: true,
+        })
+        .await
+        .unwrap();
+    settle_event(&mut first_events, &first, UiInputState::Delivered).await;
+    settle_event(&mut second_events, &second, UiInputState::Delivered).await;
+    wait_for_terminal(&mut events).await;
+
+    let db = h.app.open_database().await.unwrap();
+    let repo = leveler_storage::SessionInputRepository::new(&db);
+    let first_row = repo
+        .load(&h.session, first.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    let second_row = repo
+        .load(&h.session, second.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_row.state,
+        leveler_storage::SessionInputState::Consumed
+    );
+    assert_eq!(
+        second_row.state,
+        leveler_storage::SessionInputState::Consumed
+    );
+    assert!(
+        first_row.ordinal < second_row.ordinal,
+        "admission order is the delivery order: {first_row:?} {second_row:?}"
+    );
+    let after = snapshot(&h.client, &mut replies, &h.session).await;
+    let texts: Vec<_> = after
+        .messages
+        .iter()
+        .filter(|message| message.id == first || message.id == second)
+        .map(|message| (message.id.clone(), message.text.clone()))
+        .collect();
+    assert_eq!(texts.len(), 2, "{after:?}");
+    assert_eq!(texts[0].0, first, "the oldest opens the turn: {texts:?}");
+    assert_eq!(texts[1].0, second, "{texts:?}");
+}
+
+/// A client exit reserves the accepted append without opening a task. The
+/// next user-initiated turn in that session delivers it, so nothing had to be
+/// retyped; the row keeps its original identity and stays promoted meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exit_interrupt_keeps_the_append_for_the_next_turn() {
+    let h = harness(vec![
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 30"})),
+        text("next session answer"),
+    ])
+    .await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "run the slow command".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+    let id = MessageId::new("exit-kept-append");
+    let mut admission = h.client.subscribe();
+    let mut delivered = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: h.session.clone(),
+            content: "保留到下次会话".into(),
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_admission(&mut admission, &id).await;
+
+    h.client
+        .send(ClientCommand::InterruptCurrentTurn {
+            session_id: h.session.clone(),
+            start_next: false,
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+    let db = h.app.open_database().await.unwrap();
+    let repo = leveler_storage::SessionInputRepository::new(&db);
+    let row = repo.load(&h.session, id.as_str()).await.unwrap().unwrap();
+    assert_eq!(
+        row.state,
+        leveler_storage::SessionInputState::Promoted,
+        "exit keeps the accepted text without delivering it"
+    );
+    assert!(row.turn_id.is_none(), "{row:?}");
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 1, "exit starts no next task: {turns:?}");
+
+    // The next user-initiated turn (a later session) delivers the kept text.
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "继续做".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    settle_event(&mut delivered, &id, UiInputState::Delivered).await;
+    wait_for_terminal(&mut events).await;
+    let row = repo.load(&h.session, id.as_str()).await.unwrap().unwrap();
+    assert_eq!(row.state, leveler_storage::SessionInputState::Consumed);
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+}
+
+/// With no accepted input waiting, an interrupt is a plain stop: no next turn
+/// is invented.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupt_without_pending_input_starts_no_next_turn() {
+    let h = harness(vec![tool_call(
+        "shell_command",
+        serde_json::json!({"cmd": "sleep 2"}),
+    )])
+    .await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "run the slow command".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_running_turn(&h.app, &h.session).await;
+    h.client
+        .send(ClientCommand::InterruptCurrentTurn {
+            session_id: h.session.clone(),
+            start_next: true,
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while h.client.has_live_turn(&h.session) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Observe absence over a bounded window: a second turn would have to
+    // appear here, and nothing but the stopped turn was ever accepted.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let db = h.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&h.session)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].status, "interrupted");
+}
+
 /// Cancel settles the pending append under its own id. A later, unrelated turn
 /// must not run it or resurrect it as a fresh message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_append_is_settled_and_never_resurrects() {
     let (_tmp, _server, client, session) = client_with(vec![
-        tool_call("shell_command", serde_json::json!({"cmd": "sleep 10"})),
+        tool_call("shell_command", serde_json::json!({"cmd": "sleep 2"})),
         text("done"),
         text("later"),
     ])

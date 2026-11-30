@@ -837,6 +837,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 command,
                 ClientCommand::CancelTask { .. }
                     | ClientCommand::CancelCurrentTurn { .. }
+                    | ClientCommand::InterruptCurrentTurn { .. }
                     | ClientCommand::CancelToolCall { .. }
                     | ClientCommand::CancelChild { .. }
             );
@@ -3176,7 +3177,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         // a keypress the user reached for to *stay* would be a trap. This arm
         // is reachable only on the MAIN surface; the side thread consumed Esc
         // above, so a side-thread Esc can never cancel the main run.
-        KeyCode::Esc if state.is_busy() => return request_cancel(state),
+        KeyCode::Esc if state.is_busy() => return request_cancel(state, true),
         KeyCode::Esc => {
             state.notification = None;
         }
@@ -3547,11 +3548,14 @@ fn clear_quit_confirm_notification(state: &mut AppState) {
 /// Cancel the running turn; a repeat press only restates that the runtime is
 /// already stopping it.
 ///
-/// Shared by Esc and Ctrl+C. There is no second cancel command to send: the
-/// first `CancelCurrentTurn` is durable and idempotent, so a repeat press must
-/// not promise a stronger "force" stop that does not exist. Ctrl+C alone
-/// escalates into quitting the client; Esc never quits.
-fn request_cancel(state: &mut AppState) -> Vec<Effect> {
+/// `interrupt` is the product distinction between the two stop gestures:
+/// Esc stops the current execution but keeps input the person already sent
+/// (`InterruptCurrentTurn`), while Ctrl+C is an abort and settles that input
+/// cancelled (`CancelCurrentTurn`). Neither promises a stronger "force" stop:
+/// the first command is durable and idempotent, so a repeat press must not
+/// invent one. Ctrl+C alone escalates into quitting the client; Esc never
+/// quits.
+fn request_cancel(state: &mut AppState, interrupt: bool) -> Vec<Effect> {
     if state.cancel_repeat_armed {
         // Already asked once; nothing stronger exists to send.
         return Vec::new();
@@ -3570,9 +3574,17 @@ fn request_cancel(state: &mut AppState) -> Vec<Effect> {
         level: NotificationLevel::Warning,
         message: "正在停止当前任务…".to_string(),
     });
-    vec![Effect::Send(ClientCommand::CancelCurrentTurn {
-        session_id: state.session_id.clone(),
-    })]
+    let command = if interrupt {
+        ClientCommand::InterruptCurrentTurn {
+            session_id: state.session_id.clone(),
+            start_next: true,
+        }
+    } else {
+        ClientCommand::CancelCurrentTurn {
+            session_id: state.session_id.clone(),
+        }
+    };
+    vec![Effect::Send(command)]
 }
 
 /// Move keyboard focus to the `/btw` side thread.
@@ -3720,7 +3732,7 @@ fn handle_ctrl_c(state: &mut AppState) -> Vec<Effect> {
             state.notification = None;
             return request_exit(state);
         }
-        request_cancel(state)
+        request_cancel(state, false)
     } else {
         // A draft on screen makes Ctrl+C "clear what I typed", not "leave" —
         // arming a quit here turns a routine erase into a two-key exit.

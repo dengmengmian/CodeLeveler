@@ -535,13 +535,22 @@ async fn current_prompt_surface_inventory() {
             "{name} still advertises ask_user"
         );
     }
+    // Discovery is independent of activation: the metadata index is present
+    // even when `load_skill` is not on the surface.
     assert!(
         minimal_baseline
             .control_context
             .blocks
             .iter()
-            .all(|segment| segment.name != "skill_index"),
-        "minimal_baseline has no load_skill, so it does not get the skill catalog"
+            .any(|segment| segment.name == "skill_index"),
+        "the skill catalog is metadata and does not require load_skill"
+    );
+    assert!(
+        minimal_baseline
+            .tools
+            .iter()
+            .all(|tool| tool.name != "load_skill"),
+        "the body tool stays gated behind the capability"
     );
     for (name, request) in [("explorer", &explorer), ("reviewer", &reviewer)] {
         for absent in ["request_user_input", "request_permissions", "spawn_agent"] {
@@ -1209,9 +1218,16 @@ async fn full_access_uses_the_progressive_initial_surface() {
             .map(|block| block.name.as_str())
             .collect::<Vec<_>>()
     };
+    assert!(
+        segments(0).contains(&"skill_index"),
+        "FullAccess must still let the model discover a matching procedure"
+    );
+    assert!(
+        !names(0).contains(&"load_skill"),
+        "discovery does not expose the body tool"
+    );
     for absent in [
         "agent_catalog",
-        "skill_index",
         "multi_agent_hint",
         "skills_guidance",
         "multi_agent_guidance",

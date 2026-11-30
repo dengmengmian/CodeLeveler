@@ -783,11 +783,15 @@ async fn observe_session_cleanup(
             // A cancelling turn may still launch a final background process;
             // the loop re-enumerates after it settles. Known tasks are stopped
             // in the same pass so a hung turn cannot delay their exit.
+            // Exit stops work without opening a new task, but accepted input
+            // it never delivered is reserved for the session's next turn
+            // rather than silently discarded.
             issue_quit_command(
                 client,
                 session_id,
-                ClientCommand::CancelCurrentTurn {
+                ClientCommand::InterruptCurrentTurn {
                     session_id: session_id.clone(),
+                    start_next: false,
                 },
             )
             .await
@@ -2103,7 +2107,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(runtime.inner.commands().as_slice(), [ClientCommand::CancelCurrentTurn {session_id}] if session_id.as_str()=="s1")
+            matches!(runtime.inner.commands().as_slice(), [ClientCommand::InterruptCurrentTurn {session_id, start_next}] if session_id.as_str()=="s1" && !start_next)
         );
         let mut late = quit_snapshot().await;
         late.active_background_tasks[0].task_id = "bg-late".into();
@@ -2112,7 +2116,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(runtime.inner.commands().as_slice(), [ClientCommand::CancelCurrentTurn {..}, ClientCommand::CancelBackgroundTask {session_id, task_id}] if session_id.as_str()=="s1" && task_id=="bg-late")
+            matches!(runtime.inner.commands().as_slice(), [ClientCommand::InterruptCurrentTurn {session_id: turn_session, start_next}, ClientCommand::CancelBackgroundTask {session_id, task_id}] if turn_session.as_str()=="s1" && session_id.as_str()=="s1" && !start_next && task_id=="bg-late")
         );
         late.active_background_tasks.clear();
         runtime.publish(late);

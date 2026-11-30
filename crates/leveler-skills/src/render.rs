@@ -50,11 +50,16 @@ pub fn parse_skill_mentions(text: &str) -> Vec<String> {
 }
 
 /// What the catalog is, and what loading one entry returns.
+///
+/// The wording stays true in both disclosure states: only the `load_skill`
+/// prerequisite differs, and the inactive header states it. When the user
+/// names a skill explicitly, the host decides whether that selection can be
+/// delivered (a `/name` is available; a `$name` may need the capability).
 pub const SKILLS_HOW_TO_USE: &str = "\
 How to use skills:\n\
 - The list above is name, scope, and description. `load_skill(name)` returns \
-  that procedure. When the user names `$skill`, the procedure is already in \
-  the turn injection.\n\
+  that procedure. When the user explicitly names a skill, the host may deliver \
+  its procedure in the turn injection.\n\
 - A named skill is a procedure the user selected for this turn. It does not \
   carry to a later turn unless it is named again.\n\
 - Loading a skill because its description matches the task is a relevance \
@@ -136,11 +141,31 @@ pub fn render_capped_index_with_pending(
     pending: &[UntrustedSkillSummary],
     max_bytes: usize,
 ) -> String {
+    render_capped_index_with_pending_state(skills, pending, max_bytes, true)
+}
+
+/// The same index, told whether `load_skill` is currently on the surface.
+///
+/// Discovery is deliberately independent of activation: a fresh session sees
+/// the names and descriptions it could use, and the header states the one
+/// capability step that makes a body readable. Withholding the catalog until
+/// the pack is enabled made the model unable to discover a procedure whose
+/// description matched the task at all.
+pub fn render_capped_index_with_pending_state(
+    skills: &[SkillSummary],
+    pending: &[UntrustedSkillSummary],
+    max_bytes: usize,
+    loadable: bool,
+) -> String {
     if skills.is_empty() && pending.is_empty() {
         return String::new();
     }
     let reserve = SKILLS_HOW_TO_USE.len() + 256;
-    let mut s = String::from(INDEX_HEADER);
+    let mut s = String::from(if loadable {
+        INDEX_HEADER
+    } else {
+        INDEX_HEADER_INACTIVE
+    });
     for (shown, skill) in skills.iter().enumerate() {
         let line = index_line(skill);
         if s.len() + line.len() + reserve > max_bytes {
@@ -184,6 +209,14 @@ pub fn render_capped_index_with_pending(
 const INDEX_HEADER: &str = "Available skills — name, scope, and what each procedure is for. \
      `load_skill(name)` returns the selected procedure. A `$skill` the user \
      named is already in the turn injection:\n";
+
+/// The catalog when the Skills capability exists but is not enabled. The
+/// names and descriptions are still discoverable; the body is not, and the
+/// header names the typed capability step that changes that.
+const INDEX_HEADER_INACTIVE: &str = "Available skills — name, scope, and what each procedure is \
+     for. The `skills` capability is not enabled yet: call \
+     capability(action=\"enable\", id=\"skills\") to add `load_skill(name)`, \
+     which returns the selected procedure:\n";
 
 /// Stable marker prepended to every full `SKILL.md` body that reaches the
 /// model context (the `load_skill` result and the `$skill` turn injection).
@@ -386,6 +419,30 @@ mod tests {
         assert!(capped.contains("more skills not listed"), "{capped}");
         assert!(capped.contains("How to use skills"), "{capped}");
         assert!(!capped.contains("skill-199"), "{capped}");
+    }
+
+    /// Discovery does not wait for activation. The model sees the name and
+    /// description and the one typed step that makes the body loadable; the
+    /// body itself is never in the index.
+    #[test]
+    fn an_inactive_catalog_is_discoverable_and_names_the_capability_step() {
+        let skills = vec![SkillSummary {
+            name: "quick-release".into(),
+            description: "cut and publish a release".into(),
+            scope: SkillScope::Project,
+            source: SkillSource::Native,
+        }];
+        let index = render_capped_index_with_pending_state(&skills, &[], 4096, false);
+        assert!(index.contains("quick-release"), "{index}");
+        assert!(index.contains("cut and publish a release"), "{index}");
+        assert!(
+            index.contains("capability(action=\"enable\", id=\"skills\")"),
+            "the header names the typed activation step: {index}"
+        );
+        assert!(index.contains("load_skill"), "{index}");
+        assert!(index.contains("do not override"), "{index}");
+        let active = render_capped_index_with_pending_state(&skills, &[], 4096, true);
+        assert!(!active.contains("capability(action="), "{active}");
     }
 
     #[test]

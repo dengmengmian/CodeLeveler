@@ -3690,7 +3690,7 @@ impl Executor {
             && let Some(id) = self.seed_input_id.as_deref()
         {
             if let Some(ordinal) = sink
-                .append_input(id, message)
+                .append_seed_input(id, message)
                 .await
                 .map_err(AgentError::from)?
             {
@@ -3782,12 +3782,17 @@ impl Executor {
     /// delivery audit's "discovered" fact; a capped index still advertised
     /// that many entries to the model.
     fn skill_index_delivery(&self) -> Option<(String, usize)> {
-        // The catalog names skills `load_skill` can open. Without that tool
-        // the names are not a capability this turn has.
-        if !self.capability_exposed(crate::capability::CapabilityId::Skills, true) {
+        // Discovery is independent of activation: a fresh session must be
+        // able to see that a matching procedure exists. Only the body stays
+        // gated behind `load_skill`, which the header tells the model how to
+        // enable when it is not on the surface.
+        if self.capabilities.as_ref().is_some_and(|state| {
+            !state.available(crate::capability::CapabilityId::Skills)
+                || !state.is_permitted(crate::capability::CapabilityId::Skills)
+        }) {
             return None;
         }
-        self.registry.get("load_skill")?;
+        let loadable = self.capability_exposed(crate::capability::CapabilityId::Skills, true);
         let root = self.tool_context.execution.workspace.as_ref()?.root();
         let environment = &self.tool_context.execution.environment;
         let registry = leveler_skills::SkillRegistry::load(
@@ -3801,10 +3806,11 @@ impl Executor {
         let summaries = registry.model_summaries();
         let untrusted = registry.untrusted_summaries();
         let discovered = summaries.len() + untrusted.len();
-        let index = leveler_skills::render_capped_index_with_pending(
+        let index = leveler_skills::render_capped_index_with_pending_state(
             &summaries,
             &untrusted,
             leveler_skills::MAX_SKILL_INDEX_BYTES,
+            loadable,
         );
         (!index.is_empty()).then_some((index, discovered))
     }

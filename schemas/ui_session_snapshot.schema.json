@@ -9534,6 +9534,11 @@
         "priority": {
           "type": "boolean"
         },
+        "promoted": {
+          "description": "The turn this input belonged to stopped before delivery. The runtime reserved it for the session's next turn; it is not editable, and a repeat stop no longer discards it.",
+          "default": false,
+          "type": "boolean"
+        },
         "revision": {
           "type": "integer",
           "format": "int64"

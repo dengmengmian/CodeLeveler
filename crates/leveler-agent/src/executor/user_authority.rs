@@ -28,7 +28,12 @@ pub(crate) struct ClarificationAnswer {
 /// The text a requirement or scope declaration may quote, by source.
 pub(crate) struct UserAuthority<'a> {
     objective: &'a str,
-    latest_input: &'a str,
+    /// Every user message delivered in this execution scope, oldest first: the
+    /// turn's opening message plus each append that reached the model. A
+    /// person's intent can span several messages ("有一个快速发版的 skill",
+    /// "你能找到吗？"); the runtime validates that a quote is real and in
+    /// scope, and leaves the reading of how the messages relate to the model.
+    delivered_inputs: &'a [String],
     answers: &'a [ClarificationAnswer],
     /// Answers received after the newest user input. A scope change needs the
     /// user's current words: an answer the newest message may already have
@@ -40,13 +45,13 @@ pub(crate) struct UserAuthority<'a> {
 impl<'a> UserAuthority<'a> {
     pub(crate) fn new(
         objective: &'a str,
-        latest_input: &'a str,
+        delivered_inputs: &'a [String],
         answers: &'a [ClarificationAnswer],
         answers_after_input: &'a [ClarificationAnswer],
     ) -> Self {
         Self {
             objective,
-            latest_input,
+            delivered_inputs,
             answers,
             answers_after_input,
         }
@@ -56,29 +61,47 @@ impl<'a> UserAuthority<'a> {
         self.objective
     }
 
+    /// Whether this turn carries any user-authored text at all.
+    pub(crate) fn has_user_text(&self) -> bool {
+        !self.objective.trim().is_empty()
+            || self
+                .delivered_inputs
+                .iter()
+                .any(|text| !text.trim().is_empty())
+            || self.has_answers()
+    }
+
     pub(crate) fn has_answers(&self) -> bool {
         !self.answers.is_empty()
     }
 
     /// Whether a `commit_task` requirement quote is the user's own text: from
-    /// the request that anchors the task, or from an answer to the model's
-    /// question.
+    /// the request that anchors the task, any message delivered in this
+    /// execution scope, or an answer to the model's question.
     pub(crate) fn authorizes_requirement(&self, quote: &str) -> bool {
-        quote_is_in_input(quote, self.objective) || self.answers_authorize(quote)
+        quote_is_in_input(quote, self.objective)
+            || self.delivered_inputs_authorize(quote)
+            || self.answers_authorize(quote)
     }
 
-    /// Whether a scope-operation quote is the user's current text: from the
-    /// newest message governing this window, or from an answer received after
-    /// it. The objective anchor is deliberately absent — an older request
-    /// cannot authorize a scope change that the newest message may already
-    /// have reversed. Answers given before the newest message are absent for
-    /// the same reason.
+    /// Whether a scope-operation quote is the user's current text: from a
+    /// message delivered in this execution scope, or from an answer received
+    /// after the newest one. The objective anchor is deliberately absent — an
+    /// older request cannot authorize a scope change that the newest message
+    /// may already have reversed. Answers given before the newest message are
+    /// absent for the same reason.
     pub(crate) fn authorizes_scope_change(&self, quote: &str) -> bool {
-        quote_is_in_input(quote, self.latest_input)
+        self.delivered_inputs_authorize(quote)
             || self
                 .answers_after_input
                 .iter()
                 .any(|answer| quote_is_in_input(quote, &answer.text))
+    }
+
+    fn delivered_inputs_authorize(&self, quote: &str) -> bool {
+        self.delivered_inputs
+            .iter()
+            .any(|text| quote_is_in_input(quote, text))
     }
 
     fn answers_authorize(&self, quote: &str) -> bool {
@@ -92,6 +115,10 @@ impl<'a> UserAuthority<'a> {
 mod tests {
     use super::*;
 
+    fn inputs(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|text| (*text).to_string()).collect()
+    }
+
     fn answer(text: &str) -> ClarificationAnswer {
         ClarificationAnswer {
             id: leveler_core::ClarificationId::new("c1"),
@@ -104,7 +131,8 @@ mod tests {
     #[test]
     fn an_answer_authorizes_a_requirement_but_only_a_current_answer_changes_scope() {
         let answers = vec![answer("媒体来源：外链 URL 字段")];
-        let authority = UserAuthority::new("接入媒体库", "继续", &answers, &[]);
+        let delivered = inputs(&["继续"]);
+        let authority = UserAuthority::new("接入媒体库", &delivered, &answers, &[]);
         assert!(authority.authorizes_requirement("外链 URL 字段"));
         // The answer predates the newest message ("继续"). It remains what
         // the person said, but a scope change needs words that are current.
@@ -120,7 +148,8 @@ mod tests {
     #[test]
     fn an_answer_received_after_the_newest_input_authorizes_a_scope_change() {
         let answers = vec![answer("标题字段使用英文")];
-        let authority = UserAuthority::new("接入媒体库", "继续", &answers, &answers);
+        let delivered = inputs(&["继续"]);
+        let authority = UserAuthority::new("接入媒体库", &delivered, &answers, &answers);
         assert!(authority.authorizes_scope_change("标题字段使用英文"));
     }
 
@@ -128,7 +157,8 @@ mod tests {
     fn skipped_or_absent_answers_are_not_authority() {
         // The loader only produces answered rows with text; an empty list is
         // what a skip or an unattended run leaves behind.
-        let authority = UserAuthority::new("接入媒体库", "继续", &[], &[]);
+        let delivered = inputs(&["继续"]);
+        let authority = UserAuthority::new("接入媒体库", &delivered, &[], &[]);
         assert!(!authority.has_answers());
         assert!(!authority.authorizes_requirement("媒体来源：外链 URL 字段"));
         assert!(!authority.authorizes_scope_change("媒体来源：外链 URL 字段"));
@@ -149,9 +179,10 @@ mod tests {
             text: "改用文件上传".into(),
         };
         let answers = vec![old, new.clone()];
+        let delivered = inputs(&["改为文件上传，不再使用之前的来源方案"]);
         let authority = UserAuthority::new(
             "接入媒体库",
-            "改为文件上传，不再使用之前的来源方案",
+            &delivered,
             &answers,
             std::slice::from_ref(&new),
         );
@@ -163,5 +194,20 @@ mod tests {
         // It remains what the person said, so it can still anchor a
         // requirement declaration; only scope changes need current words.
         assert!(authority.authorizes_requirement("外链 URL 字段"));
+    }
+
+    /// A person's intent can span consecutive messages. The runtime validates
+    /// that the quoted words are real and belong to this execution scope; how
+    /// the messages refine or correct each other is the model's reading, not a
+    /// keyword rule here.
+    #[test]
+    fn an_older_message_in_the_same_scope_is_the_users_own_text() {
+        let delivered = inputs(&["有一个快速发版的 skill", "你能找到吗？"]);
+        let authority = UserAuthority::new("发布", &delivered, &[], &[]);
+        assert!(authority.authorizes_requirement("快速发版"));
+        assert!(authority.authorizes_scope_change("快速发版"));
+        assert!(authority.authorizes_scope_change("你能找到吗"));
+        assert!(!authority.authorizes_scope_change("删除生产数据库"));
+        assert!(!authority.authorizes_requirement("删除生产数据库"));
     }
 }

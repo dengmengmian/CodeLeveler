@@ -7,9 +7,15 @@
 //!
 //! `pending` --(transcript append, same transaction)--> `consumed`
 //! `pending` --(explicit cancel)--> `cancelled`
+//! `pending` --(turn stopped, input carried forward)--> `promoted`
+//! `promoted` --(next turn claims and appends it)--> `consumed`
 //!
 //! A row is never deleted. A terminal row is the audit trail of what happened
-//! to text the user typed.
+//! to text the user typed. `promoted` is not terminal: it records that the
+//! turn the input was accepted into ended before the model saw it, and the
+//! input now belongs to the session's next turn. Its admission window stays
+//! in `origin_turn_id`; `turn_id` is the delivery binding and may be cleared
+//! or rebound as turns come and go.
 
 use leveler_core::{SessionId, Timestamp, TurnId};
 
@@ -24,6 +30,10 @@ pub enum SessionInputState {
     Consumed,
     /// Settled without delivery. Never resurrected.
     Cancelled,
+    /// The turn this input belonged to stopped before delivery. The input is
+    /// durably reserved for the session's next turn; it is still user text,
+    /// not a terminal settlement.
+    Promoted,
 }
 
 /// One compare-and-set operation on a still-pending instruction.
@@ -61,6 +71,7 @@ impl SessionInputState {
             Self::Pending => "pending",
             Self::Consumed => "consumed",
             Self::Cancelled => "cancelled",
+            Self::Promoted => "promoted",
         }
     }
 
@@ -69,6 +80,7 @@ impl SessionInputState {
             "pending" => Ok(Self::Pending),
             "consumed" => Ok(Self::Consumed),
             "cancelled" => Ok(Self::Cancelled),
+            "promoted" => Ok(Self::Promoted),
             other => Err(StorageError::InvalidData(format!(
                 "unknown session input state {other:?}"
             ))),
@@ -273,8 +285,18 @@ impl<'a> SessionInputRepository<'a> {
             .push(" AND id = ")
             .push_bind(id)
             .push(" AND revision = ")
-            .push_bind(revision)
-            .push(" AND state = 'pending'");
+            .push_bind(revision);
+        match action {
+            // Withdraw is the user deleting their own text. A carried-forward
+            // input is still theirs and may be withdrawn before the next turn
+            // claims it.
+            SessionInputMutation::Withdraw => {
+                query.push(" AND state IN ('pending', 'promoted')");
+            }
+            _ => {
+                query.push(" AND state = 'pending'");
+            }
+        }
         match action {
             SessionInputMutation::BeginEdit { .. } | SessionInputMutation::Withdraw => {
                 query
@@ -323,6 +345,9 @@ impl<'a> SessionInputRepository<'a> {
     }
 
     /// Settle only the inputs the caller resolved to this execution lineage.
+    /// A row carried forward by an earlier stop (`promoted`) is still
+    /// user-owned text with no turn left to deliver it; an explicit cancel of
+    /// this lineage settles it too.
     pub async fn cancel_scoped(
         &self,
         session_id: &SessionId,
@@ -335,11 +360,125 @@ impl<'a> SessionInputRepository<'a> {
         let rows = sqlx::query(&format!(
             "UPDATE session_inputs SET state = 'cancelled', reason = ?3, settled_at = ?4,
              edit_id = NULL, edit_expires_ms = NULL WHERE session_id = ?1
-             AND state = 'pending' AND id IN (SELECT value FROM json_each(?2))
+             AND state IN ('pending', 'promoted') AND id IN (SELECT value FROM json_each(?2))
              RETURNING {COLUMNS}"
         ))
         .bind(session_id.as_str())
         .bind(ids)
+        .bind(reason)
+        .bind(now.to_rfc3339())
+        .fetch_all(self.db.pool())
+        .await?;
+        rows.iter().map(decode).collect()
+    }
+
+    /// Reserve accepted inputs for the session's next turn.
+    ///
+    /// This is the durable form of "Esc stops this turn, not the messages I
+    /// already sent": the rows leave this turn's delivery eligibility but keep
+    /// their identity, text and admission order. `origin_turn_id` is never
+    /// rewritten; the delivery binding is cleared so no dying executor can
+    /// consume them.
+    pub async fn promote_scoped(
+        &self,
+        session_id: &SessionId,
+        ids: &[&str],
+    ) -> Result<Vec<SessionInputRecord>, StorageError> {
+        let ids = serde_json::to_string(ids)
+            .map_err(|error| StorageError::InvalidData(error.to_string()))?;
+        let rows = sqlx::query(&format!(
+            "UPDATE session_inputs SET state = 'promoted', turn_id = NULL,
+             revision = revision + 1, edit_id = NULL, edit_expires_ms = NULL
+             WHERE session_id = ?1 AND state = 'pending'
+             AND id IN (SELECT value FROM json_each(?2))
+             RETURNING {COLUMNS}"
+        ))
+        .bind(session_id.as_str())
+        .bind(ids)
+        .fetch_all(self.db.pool())
+        .await?;
+        rows.iter().map(decode).collect()
+    }
+
+    /// Inputs carried forward by a stopped turn, oldest first.
+    pub async fn promoted(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<SessionInputRecord>, StorageError> {
+        self.rows_where(
+            session_id,
+            "SELECT {columns} FROM session_inputs \
+             WHERE session_id = ?1 AND state = 'promoted' ORDER BY created_at, rowid",
+        )
+        .await
+    }
+
+    /// Bind every carried-forward input to the turn that is about to deliver
+    /// it, and return them oldest first. Rebinding is idempotent and also
+    /// reclaims rows left bound to an earlier, dead turn.
+    pub async fn claim_promoted(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<Vec<SessionInputRecord>, StorageError> {
+        // This runs at the top of every model round. An IMMEDIATE transaction
+        // takes the database write lock even when it writes nothing, so the
+        // overwhelmingly common "no carried-forward input" case is answered
+        // by one read first. A row promoted concurrently after this read is
+        // delivered on the next round (the closure check keeps one open).
+        let any: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM session_inputs WHERE session_id = ?1 AND state = 'promoted' LIMIT 1",
+        )
+        .bind(session_id.as_str())
+        .fetch_optional(self.db.pool())
+        .await?;
+        if any.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.db.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sqlx::query(&format!(
+            "SELECT {COLUMNS} FROM session_inputs \
+             WHERE session_id = ?1 AND state = 'promoted' ORDER BY created_at, rowid"
+        ))
+        .bind(session_id.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut claimed = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut record = decode(row)?;
+            if record.turn_id.as_ref() != Some(turn_id) {
+                sqlx::query(
+                    "UPDATE session_inputs SET turn_id = ?2, revision = revision + 1 \
+                     WHERE session_id = ?1 AND id = ?3 AND state = 'promoted'",
+                )
+                .bind(session_id.as_str())
+                .bind(turn_id.as_str())
+                .bind(&record.id)
+                .execute(&mut *tx)
+                .await?;
+                record.turn_id = Some(turn_id.clone());
+                record.revision += 1;
+            }
+            claimed.push(record);
+        }
+        tx.commit().await?;
+        Ok(claimed)
+    }
+
+    /// Explicit "cancel everything still awaiting delivery": every pending or
+    /// carried-forward input of the session, whether or not a turn is live.
+    pub async fn cancel_awaiting(
+        &self,
+        session_id: &SessionId,
+        reason: &str,
+        now: Timestamp,
+    ) -> Result<Vec<SessionInputRecord>, StorageError> {
+        let rows = sqlx::query(&format!(
+            "UPDATE session_inputs SET state = 'cancelled', reason = ?2, settled_at = ?3,
+             edit_id = NULL, edit_expires_ms = NULL WHERE session_id = ?1
+             AND state IN ('pending', 'promoted') RETURNING {COLUMNS}"
+        ))
+        .bind(session_id.as_str())
         .bind(reason)
         .bind(now.to_rfc3339())
         .fetch_all(self.db.pool())
@@ -386,7 +525,7 @@ impl<'a> SessionInputRepository<'a> {
         rows.iter().map(decode).collect()
     }
 
-    /// Settle one pending input as cancelled. Returns `None` when it was
+    /// Settle one awaiting input as cancelled. Returns `None` when it was
     /// already consumed or cancelled: a late cancel must not rewrite history.
     pub async fn cancel(
         &self,
@@ -397,7 +536,7 @@ impl<'a> SessionInputRepository<'a> {
     ) -> Result<Option<SessionInputRecord>, StorageError> {
         let changed = sqlx::query(
             "UPDATE session_inputs SET state = 'cancelled', reason = ?3, settled_at = ?4 \
-             WHERE session_id = ?1 AND id = ?2 AND state = 'pending'",
+             WHERE session_id = ?1 AND id = ?2 AND state IN ('pending', 'promoted')",
         )
         .bind(session_id.as_str())
         .bind(id)
@@ -543,6 +682,214 @@ mod tests {
         let pending = repo.pending(&session_id).await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "input-1");
+    }
+
+    /// Esc stops a turn, not the text it already accepted. Promotion clears
+    /// the delivery binding without rewriting admission identity, and the next
+    /// turn can claim the row exactly once.
+    #[tokio::test]
+    async fn promotion_reserves_pending_input_for_the_next_turn() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let session_id = session(&db).await;
+        let repo = SessionInputRepository::new(&db);
+        let now = leveler_core::now();
+        let first_turn = TurnId::new("turn-1");
+        repo.admit("a", &session_id, Some(&first_turn), "first", now)
+            .await
+            .unwrap();
+        repo.admit("b", &session_id, None, "second", now)
+            .await
+            .unwrap();
+
+        let escalated = repo.promote_scoped(&session_id, &["a", "b"]).await.unwrap();
+        assert_eq!(
+            escalated.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert!(
+            escalated
+                .iter()
+                .all(|r| r.state == SessionInputState::Promoted)
+        );
+        assert!(
+            escalated.iter().all(|r| r.turn_id.is_none()),
+            "the stopped turn's delivery binding is cleared"
+        );
+        assert_eq!(
+            escalated[0]
+                .origin_turn_id
+                .as_ref()
+                .map(leveler_core::TurnId::as_str),
+            Some("turn-1"),
+            "admission lineage is immutable audit, not a delivery slot"
+        );
+        assert!(repo.pending(&session_id).await.unwrap().is_empty());
+        assert_eq!(
+            repo.promoted(&session_id)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"],
+            "the next turn gets the user's own admission order"
+        );
+
+        let second_turn = TurnId::new("turn-2");
+        let claimed = repo
+            .claim_promoted(&session_id, &second_turn)
+            .await
+            .unwrap();
+        assert_eq!(
+            claimed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert!(
+            claimed
+                .iter()
+                .all(|r| { r.turn_id.as_ref().is_some_and(|turn| turn == &second_turn) })
+        );
+        // Claiming is idempotent for the same turn and does not bump the
+        // revision a second time.
+        let again = repo
+            .claim_promoted(&session_id, &second_turn)
+            .await
+            .unwrap();
+        assert_eq!(
+            again.iter().map(|r| r.revision).collect::<Vec<_>>(),
+            claimed.iter().map(|r| r.revision).collect::<Vec<_>>()
+        );
+
+        // The user may still delete their own carried-forward text.
+        let withdrawn = repo
+            .mutate(
+                &session_id,
+                "a",
+                claimed[0].revision,
+                SessionInputMutation::Withdraw,
+                now,
+            )
+            .await
+            .unwrap()
+            .expect("withdraw applies to a promoted row");
+        assert_eq!(withdrawn.state, SessionInputState::Cancelled);
+        assert_eq!(
+            repo.promoted(&session_id)
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b"]
+        );
+    }
+
+    /// Promotion is durable in the journal itself, not in the runtime that
+    /// decided it. A process restart finds the same identity, text, order and
+    /// stop lineage, ready for the next turn.
+    #[tokio::test]
+    async fn promoted_input_survives_a_process_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("promotion.db");
+        let session_id = {
+            let db = Database::connect(&path).await.unwrap();
+            let session_id = session(&db).await;
+            let repo = SessionInputRepository::new(&db);
+            let now = leveler_core::now();
+            let first_turn = TurnId::new("turn-before-stop");
+            repo.admit("a", &session_id, Some(&first_turn), "first", now)
+                .await
+                .unwrap();
+            repo.admit("b", &session_id, Some(&first_turn), "second", now)
+                .await
+                .unwrap();
+            repo.promote_scoped(&session_id, &["a", "b"]).await.unwrap();
+            repo.claim_promoted(&session_id, &TurnId::new("next-turn"))
+                .await
+                .unwrap();
+            session_id
+        };
+
+        let db = Database::connect(&path).await.unwrap();
+        let repo = SessionInputRepository::new(&db);
+        let recovered = repo.promoted(&session_id).await.unwrap();
+        assert_eq!(
+            recovered
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert!(recovered.iter().all(|row| {
+            row.state == SessionInputState::Promoted
+                && row
+                    .origin_turn_id
+                    .as_ref()
+                    .map(leveler_core::TurnId::as_str)
+                    == Some("turn-before-stop")
+                && row.turn_id.as_ref().map(leveler_core::TurnId::as_str) == Some("next-turn")
+        }));
+    }
+
+    /// Explicit "cancel everything" reaches both states, including rows a
+    /// stopped turn carried forward.
+    #[tokio::test]
+    async fn cancel_awaiting_settles_pending_and_promoted() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let session_id = session(&db).await;
+        let repo = SessionInputRepository::new(&db);
+        let now = leveler_core::now();
+        repo.admit("a", &session_id, None, "first", now)
+            .await
+            .unwrap();
+        repo.admit("b", &session_id, None, "second", now)
+            .await
+            .unwrap();
+        repo.promote_scoped(&session_id, &["b"]).await.unwrap();
+        let settled = repo
+            .cancel_awaiting(&session_id, "task cancelled", now)
+            .await
+            .unwrap();
+        assert_eq!(
+            settled
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert!(
+            settled
+                .iter()
+                .all(|row| row.state == SessionInputState::Cancelled)
+        );
+        assert!(repo.pending(&session_id).await.unwrap().is_empty());
+        assert!(repo.promoted(&session_id).await.unwrap().is_empty());
+    }
+
+    /// A pending input belongs to the turn it was admitted for; a different
+    /// turn's round cannot claim a carried-forward row until it binds it.
+    #[tokio::test]
+    async fn only_the_claiming_turn_consumes_a_promoted_row() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let session_id = session(&db).await;
+        let repo = SessionInputRepository::new(&db);
+        let now = leveler_core::now();
+        repo.admit("a", &session_id, None, "first", now)
+            .await
+            .unwrap();
+        repo.promote_scoped(&session_id, &["a"]).await.unwrap();
+        let owner = TurnId::new("owner");
+        repo.claim_promoted(&session_id, &owner).await.unwrap();
+
+        // The storage-level consume guard is in MessageRepository, which owns
+        // the transaction; here we assert the journal still says "promoted"
+        // until that consume commits, so a crash leaves it recoverable.
+        let row = repo.load(&session_id, "a").await.unwrap().unwrap();
+        assert_eq!(row.state, SessionInputState::Promoted);
+        assert_eq!(
+            row.turn_id.as_ref().map(leveler_core::TurnId::as_str),
+            Some("owner")
+        );
     }
 
     /// Cancel is a terminal settlement, not a delete. A cancelled row must
