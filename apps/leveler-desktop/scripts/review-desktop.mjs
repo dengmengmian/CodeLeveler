@@ -302,17 +302,63 @@ try {
   // D02/D18: an ordinary turn does not start a review, and no card exists.
   assert.equal(await cards().count(), 0, 'a chat turn must not start a review');
   assert.equal((await reviewEvents()).filter(item => item.type === 'review_started').length, 0);
+  const [reviewIcon, searchIcon] = await page.evaluate(() =>
+    ['#review-entry', '#session-search'].map(selector =>
+      [...document.querySelectorAll(`${selector} svg path`)].map(path => path.getAttribute('d'))));
+  assert.ok(reviewIcon.length && searchIcon.length);
+  assert.notDeepEqual(reviewIcon, searchIcon, 'review entry should have its own icon');
   record('D02', { entry: 'composer 审查 button + /review command', autoStarted: 0 });
 
   // D01/D03: the entry opens a dialog whose facts come from the runtime.
   await openDialog();
   await page.waitForFunction(() => document.querySelector('#review-dialog').textContent.includes('工作区有未提交变更'));
+  const size = await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    const currentSize = win.getSize();
+    win.setSize(520, 520);
+    return currentSize;
+  });
+  await page.waitForFunction(() => innerWidth <= 520 && innerHeight <= 520);
+  const narrowLayout = await page.evaluate(() => {
+    const dialog = document.querySelector('#review-dialog');
+    const title = dialog.querySelector('h2').getBoundingClientRect();
+    const close = dialog.querySelector('.modal-head button').getBoundingClientRect();
+    const submit = dialog.querySelector('#review-submit');
+    const submitBox = submit.getBoundingClientRect();
+    const body = dialog.querySelector('.review-dialog-body');
+    const submitReachable = () => submit.contains(document.elementFromPoint(
+      submitBox.x + submitBox.width / 2, submitBox.y + submitBox.height / 2,
+    ));
+    const reachableBefore = submitReachable();
+    body.scrollTop = body.scrollHeight;
+    return {
+      titleAndCloseAligned: title.right <= close.left && title.y < close.bottom && close.y < title.bottom,
+      horizontallyContained: body.scrollWidth === body.clientWidth,
+      bodyScrolls: body.scrollTop > 0,
+      submitRemainsReachable: reachableBefore && submitReachable(),
+    };
+  });
+  assert.equal(narrowLayout.titleAndCloseAligned, true, 'close button should share the title row');
+  assert.equal(narrowLayout.horizontallyContained, true, 'review body should fit a minimum-width window');
+  assert.equal(narrowLayout.bodyScrolls, true, 'review body should scroll in a short window');
+  assert.equal(narrowLayout.submitRemainsReachable, true, 'submit should stay reachable while the review body scrolls');
+  assert.match(await page.locator('.review-model-note').textContent(), /fixture\/m/);
+  await page.screenshot({ path: path.join(output, 'r3c-review-picker-narrow.png') });
+  await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setSize(width, height), size);
+  await page.waitForFunction(() => innerWidth > 580);
+  await page.locator('.review-dialog-body').evaluate(node => { node.scrollTop = 0; });
+  await page.screenshot({ path: path.join(output, 'r3c-review-picker.png') });
+  record('D01', narrowLayout);
   const recommended = await page.locator('.review-option[data-scope="workspace"]').getAttribute('data-selected');
   assert.equal(recommended, 'true', 'dirty workspace must be the runtime recommendation');
   const businessVisible = await page.locator('.review-option[data-scope="current_task"]').count();
   assert.equal(businessVisible, 1);
   // Opening the picker is a query, not a review.
   assert.equal((await reviewEvents()).filter(item => item.type === 'review_started').length, 0);
+  await page.locator('.review-option[data-scope="current_task"] input').focus();
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.locator('.review-option[data-scope="session"] input').isChecked(), true);
+  assert.equal(await page.locator('.review-option[data-scope="session"] input').evaluate(node => node === document.activeElement), true);
   await chooseScope('workspace');
   await fillFocus('R3C_CODE 检查平均值的边界条件');
   await startReview();
@@ -443,6 +489,22 @@ try {
   await page.locator(`.session-row[data-session-id="${firstSession}"]`).click();
   await page.waitForFunction(() => document.querySelectorAll('.review-card').length >= 4, null, { timeout: 90000 });
   record('D13', { first: firstSession, second: secondSession });
+
+  await git('branch', 'baseline');
+  await git('add', 'calc.mjs');
+  await git('commit', '-qm', 'record workspace change');
+  await git('branch', '--set-upstream-to=baseline');
+  await openDialog();
+  await page.locator('.review-option[data-scope="branch"][data-selected="true"]').waitFor();
+  assert.equal(await page.locator('#review-base').inputValue(), 'baseline', 'the recommended branch is populated from the runtime');
+  assert.equal(await page.locator('.review-option[data-scope="workspace"] input').isDisabled(), true);
+  await page.locator('#review-base').fill('');
+  await page.locator('#review-submit').click();
+  assert.match(await page.locator('.review-dialog-footer [role="alert"]').textContent(), /请输入比较基线/);
+  assert.equal(await page.locator('#review-base').inputValue(), '');
+  await page.keyboard.press('Escape');
+  await page.locator('#review-dialog').waitFor({ state: 'detached' });
+  assert.equal(reviewRequests.length, beforeSecond, 'closing the picker must not start the recommended review');
 
   assert.deepEqual(errors, [], 'renderer errors');
   assert.deepEqual(providerErrors, [], 'provider errors');

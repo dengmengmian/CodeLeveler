@@ -1,9 +1,9 @@
 import {SNAPSHOT_VERSIONED_COMMANDS} from '../src/command-policy.gen.mjs';
 // Real Electron Main/preload -> Rust bridge -> isolated Runtime acceptance.
-// A test-only provider is configured, but no inference or tools are invoked.
+// A test-only provider holds one turn open to verify the delete guard.
 import {_electron as electron} from 'playwright';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rename as moveFolder} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
@@ -16,7 +16,7 @@ const output=process.env.LEVELER_ACCEPTANCE_OUTPUT||path.join(root, '../../test-
 const fixture=await provider();
 const config=`default_model = "fixture/first"\n[providers.fixture]\nprotocol = "openai_chat"\nbase_url = "${fixture.baseURL}"\napi_key = "test-only-fixture"\n[models.first]\nprovider = "fixture"\nmodel_id = "first-model"\ncontext_window = 131072\n[models.second]\nprovider = "fixture"\nmodel_id = "second-model"\ncontext_window = 131072\n`;
 await writeFile(path.join(home,'config.toml'),config,{mode:0o600});
-let application,page,runtime;
+let application,page,runtime,otherRuntime;
 const errors=[];
 async function launch(){
  application=await electron.launch({args:[root,`--user-data-dir=${path.join(temporary,'electron-profile')}`],env:{...process.env,LEVELER_BINARY:process.env.LEVELER_BINARY??path.resolve(root,'../../target/debug/leveler'),LEVELER_HOME:home,LEVELER_DAEMON_IDLE_TIMEOUT_SECS:'10'}});
@@ -85,12 +85,93 @@ assert.equal(renamed.title,'Isolated renamed acceptance task');assert.equal(rena
  await page.locator('#view-options').click();await page.getByRole('menuitemradio',{name:'默认（不含归档）',exact:true}).click();
  await page.locator(`.session-row[data-session-id="${id}"]`).waitFor();
  assert.equal((await index()).tasks.some(t=>t.id===id),true);
+ assert.equal(fixture.requests.length,0);
+ const workspace=path.join(temporary,'workspace');
+ await mkdir(workspace);
+ await writeFile(path.join(workspace,'untouched.txt'),'User file');
+ await application.evaluate(({dialog},folder)=>{
+  dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]});
+ },workspace);
+ const other=await page.evaluate(async requestId=>{
+  const folder=await window.desktop.chooseFolder();
+  return await window.desktop.createTask(folder.id,requestId);
+ },randomUUID());
+ otherRuntime=await page.evaluate(()=>window.desktop.runtimeInfo());
+ const otherSource=(await index()).tasks.find(task=>task.id===other.session.id)?.source_id;
+ assert.ok(otherSource);
+ assert.notEqual(otherSource,task.source_id);
+ const longTitle=`Long title ${'x'.repeat(200)}`;
+ assert.equal((await command(other.session.id,{type:'rename_session',session_id:other.session.id,name:longTitle})).ok,true);
  await close();await launch();assert.equal((await index()).tasks.find(t=>t.id===id)?.title,renamed.title);
- assert.equal(await readFile(path.join(home,'config.toml'),'utf8'),config,'SelectModel must not rewrite the user default');assert.deepEqual(errors,[]);assert.equal(fixture.requests.length,0);
- const evidence={creation_request_id:creationId,same_creation_id_returned_original_session:true,durable_sessions:1,durable_tasks:1,same_snapshot_rename_replies:race,rename_winner:raceInputs[winner].command.name,duplicate_command_id:renameInput.command_id,duplicate_command_no_new_version:true,scope:'real Electron Main/preload + Rust bridge + Runtime; no inference, test-only isolated configuration',temporary_home:home,session_id:id,source_id:task.source_id,runtime_pid:runtime.pid,rename_snapshot_and_index:true,desktop_reopen_rename_persisted:true,select_model_observed:restored.model,invalid_model_rejected:invalid.error.message,invalid_model_preserved_previous:true,default_config_unchanged:true,archive_hidden_from_default_index:true,archive_session_record_retained:true,archive_reattach_possible_with_known_source_and_id:true,archive_still_hidden_after_reattach:true,unarchive_menu_and_restart_verified:true,provider_requests:fixture.requests.length,page_errors:errors,passed:true};
+ const deleteRow=page.locator(`.session-row[data-session-id="${id}"]`);
+ await deleteRow.click();
+ await page.waitForFunction(title=>document.querySelector('#conversation-title')?.textContent===title,renamed.title);
+ async function openDelete(id){
+  const row=page.locator(`.session-row[data-session-id="${id}"]`);
+  await row.hover();
+  await row.locator('.session-more').click();
+  await page.getByRole('menuitem',{name:'删除会话',exact:true}).click({timeout:2500});
+  return page.getByRole('dialog',{name:'删除会话？',exact:true});
+ }
+ const canceled=await openDelete(other.session.id);
+ const confirmBody=await canceled.locator('.confirm-body').evaluate(body=>({
+  text:body.textContent,
+  fits:body.scrollWidth===body.clientWidth,
+ }));
+ assert.ok(confirmBody.text.includes(longTitle));
+ assert.equal(confirmBody.fits,true);
+ await canceled.getByRole('button',{name:'取消',exact:true}).click();
+ assert.equal((await index()).tasks.some(task=>task.id===other.session.id),true);
+ await application.evaluate((_electron,scriptPath)=>{
+  const {Bridge}=process.getBuiltinModule('module').createRequire(scriptPath)(scriptPath);
+  const request=Bridge.prototype.request;
+  Bridge.prototype.request=function(method,...args){
+   if(method!=='delete_session')return request.call(this,method,...args);
+   Bridge.prototype.request=request;
+   return Promise.reject(Object.assign(new Error('Fixture dropped the reply'),{kind:'outcome_unknown'}));
+  };
+ },path.join(root,'src/bridge.cjs'));
+ const unknown=await openDelete(other.session.id);
+ await unknown.getByRole('button',{name:'删除',exact:true}).click();
+ await page.getByText('未收到删除确认。连接恢复后可刷新会话列表。',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'刷新会话列表',exact:true}).click();
+ assert.equal((await index()).tasks.some(task=>task.id===other.session.id),true);
+ await assert.rejects(
+  ()=>page.evaluate(task=>window.desktop.deleteTask(task),{id:other.session.id,source_id:task.source_id}),
+  /无法读取会话来源/,
+ );
+ await moveFolder(workspace,`${workspace}-moved`);
+ try{
+  const missing=await openDelete(other.session.id);
+  await missing.getByRole('button',{name:'删除',exact:true}).click();
+  await page.locator('#error-banner').filter({hasText:'工作区文件夹不可用'}).waitFor();
+  assert.equal((await index()).tasks.some(task=>task.id===other.session.id),true);
+ }finally{await moveFolder(`${workspace}-moved`,workspace);}
+ const deleteOther=await openDelete(other.session.id);
+ await deleteOther.getByRole('button',{name:'删除',exact:true}).click();
+ await page.waitForFunction(id=>!document.querySelector(`.session-row[data-session-id="${id}"]`),other.session.id);
+ assert.equal(await page.locator('#conversation-title').textContent(),renamed.title);
+ assert.equal(rows(otherSource,'SELECT COUNT(*) AS count FROM sessions WHERE id = ?',other.session.id)[0].count,0);
+ assert.equal(await readFile(path.join(workspace,'untouched.txt'),'utf8'),'User file');
+ await page.locator('#message').fill('fixture-turn-hold');
+ await page.locator('#message').press('Enter');
+ await page.getByText('fixture-held-answer',{exact:true}).waitFor();
+ const runningDelete=await openDelete(id);
+ await runningDelete.getByRole('button',{name:'删除',exact:true}).click();
+ await page.locator('#error-banner').filter({hasText:'会话仍然存在'}).waitFor();
+ assert.equal(rows(task.source_id,'SELECT COUNT(*) AS count FROM sessions WHERE id = ?',id)[0].count,1);
+ const canceledTurn=await command(id,{type:'cancel_task',session_id:id});
+ assert.equal(canceledTurn.ok,true);
+ await page.waitForFunction(id=>window.desktop.listTasks().then(index=>index.tasks.some(task=>task.id===id&&task.status==='cancelled')),id);
+ const deleteCurrent=await openDelete(id);
+ await deleteCurrent.getByRole('button',{name:'删除',exact:true}).click();
+ await page.waitForFunction(id=>!document.querySelector(`.session-row[data-session-id="${id}"]`)&&!document.querySelector('.session-row[aria-selected="true"]'),id);
+ assert.equal(rows(task.source_id,'SELECT COUNT(*) AS count FROM sessions WHERE id = ?',id)[0].count,0);
+ assert.equal(await readFile(path.join(home,'config.toml'),'utf8'),config,'SelectModel must not rewrite the user default');assert.deepEqual(errors,[]);assert.deepEqual(fixture.errors,[]);
+ const evidence={creation_request_id:creationId,same_creation_id_returned_original_session:true,durable_sessions:1,durable_tasks:1,same_snapshot_rename_replies:race,rename_winner:raceInputs[winner].command.name,duplicate_command_id:renameInput.command_id,duplicate_command_no_new_version:true,scope:'real Electron Main/preload + Rust bridge + Runtime, isolated fixture provider',temporary_home:home,session_id:id,source_id:task.source_id,runtime_pid:runtime.pid,rename_snapshot_and_index:true,desktop_reopen_rename_persisted:true,select_model_observed:restored.model,invalid_model_rejected:invalid.error.message,invalid_model_preserved_previous:true,default_config_unchanged:true,archive_hidden_from_default_index:true,archive_session_record_retained:true,archive_reattach_possible_with_known_source_and_id:true,archive_still_hidden_after_reattach:true,unarchive_menu_and_restart_verified:true,delete_cancel_preserved_session:true,delete_other_source_preserved_selection_and_files:true,delete_running_preserved_session:true,delete_current_cleared_selection_and_storage:true,provider_requests:fixture.requests.length,page_errors:errors,passed:true};
  await writeFile(path.join(output,'session-actions-evidence.json'),JSON.stringify(evidence,null,2)+'\n');console.log(JSON.stringify(evidence,null,2));
 }catch(error){await writeFile(path.join(output,'session-actions-evidence.json'),JSON.stringify({passed:false,error:error.message,page_errors:errors},null,2)+'\n');throw error;}
 finally{
  if(application)await close();await fixture.close();
- if(runtime?.pid)await recordIdleExit(runtime.pid);
+ await Promise.all([runtime?.pid&&recordIdleExit(runtime.pid),otherRuntime?.pid&&awaitIdleExit(otherRuntime.pid)]);
 }

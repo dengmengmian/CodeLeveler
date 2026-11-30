@@ -992,13 +992,14 @@ fn describe_action(action: &ScheduleActionWire) -> String {
         ScheduleActionWire::Agent { goal } => format!("agent: {goal}"),
         ScheduleActionWire::Notify { title, body } => format!("notify `{title}` — {body}"),
         ScheduleActionWire::Email {
-            from,
-            to,
-            subject,
-            ..
+            from, to, subject, ..
         } => format!(
             "email from={} to={to} subject={}",
-            if from.is_empty() { "(unresolved)" } else { from },
+            if from.is_empty() {
+                "(unresolved)"
+            } else {
+                from
+            },
             if subject.is_empty() {
                 "(no subject)"
             } else {

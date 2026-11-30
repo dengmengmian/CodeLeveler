@@ -5,7 +5,7 @@ import { _electron as electron } from 'playwright';
 import { shortcut } from './shortcut.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -14,11 +14,26 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-commands-settings-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
+const runtime = process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler');
+const wrapper = path.join(temporary, 'runtime-fixture');
+const updateCalls = path.join(temporary, 'update-calls');
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
 await mkdir(home, { recursive: true });
 await mkdir(workspace, { recursive: true });
 await mkdir(output, { recursive: true });
 await writeFile(path.join(workspace, 'a.txt'), 'alpha\n');
+await writeFile(wrapper, `#!/bin/sh
+if [ "$1" = "update" ]; then
+  printf '%s\\n' "$*" >> ${quote(updateCalls)}
+  if [ "$#" -eq 2 ] && [ "$2" = "--check" ]; then
+    printf 'current: v1.0.0\\nlatest: v1.0.0\\n'
+    exit 0
+  fi
+  exit 1
+fi
+exec ${quote(runtime)} "$@"
+`, { mode: 0o700 });
 const server = createServer(async (request, response) => {
   for await (const _chunk of request) { /* drain */ }
   response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -50,7 +65,7 @@ const chooseMenu = async (rowText, option) => {
 try {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: home, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: wrapper, LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(15000);
@@ -62,34 +77,81 @@ try {
     [],
   );
   evidence.removed_surfaces_absent = true;
-  // "未接入" is reserved for commands the product has not implemented; a
-  // command that only needs a session states that in its tooltip.
+  await page.waitForFunction(() => !document.querySelector('#model-picker')?.disabled);
+  const composer = page.locator('#message');
+  const catalogRows = () => page.locator('#command-popover .menu-item').evaluateAll(rows => rows.map(row => ({
+    id: row.dataset.commandId, disabled: row.disabled, badge: row.querySelector('.badge-unconnected')?.textContent ?? null,
+  })));
+  await composer.fill('/');
+  const homeQuick = await catalogRows();
+  const homeIds = homeQuick.map(item => item.id);
+  for (const id of ['file', 'help', 'model', 'new', 'plan', 'settings', 'skills']) assert.ok(homeIds.includes(id), id);
+  assert.ok(!homeIds.includes('doctor'));
+  assert.ok(homeQuick.filter(item => ['file', 'help', 'model', 'new', 'plan', 'settings', 'skills'].includes(item.id)).every(item => !item.disabled));
+  await composer.fill('/model');
+  const slashModel = page.locator('#command-popover [data-command-id="model"]');
+  await slashModel.waitFor();
+  assert.equal(await slashModel.isEnabled(), true, '/model can choose a pending model before the first session');
+  await slashModel.click();
+  const pendingModel = page.locator('.menu .menu-item').filter({ hasText: /^n/ });
+  await pendingModel.first().click();
+  await composer.fill('/plan');
+  await page.locator('#command-popover [data-command-id="plan"]').click();
+  await page.locator('.menu .menu-item').filter({ hasText: /^计划$/ }).click();
+  assert.equal((await page.evaluate(() => window.desktop.listTasks())).tasks.length, 0);
+  assert.match(await page.locator('#model-picker').innerText(), /n/);
+  assert.match(await page.locator('#mode-picker').innerText(), /计划/);
+  await page.locator('#mode-picker').click();
+  await page.locator('.menu .menu-item').filter({ hasText: /^对话$/ }).click();
+  await page.locator('#model-picker').click();
+  await page.locator('.menu .menu-item').filter({ hasText: /^m/ }).first().click();
+  evidence.home_launch_choices_without_creation = true;
+  await composer.fill('/goal Home task');
+  await composer.press('Enter');
+  await page.locator('#composer-error').filter({ hasText: '在协作模式中选择「目标」' }).waitFor();
+  assert.equal(await composer.inputValue(), '/goal Home task');
+  await composer.fill('/resume-codex a-session');
+  await composer.press('Enter');
+  await page.locator('#composer-error').filter({ hasText: '/resume-codex [session-id]' }).waitFor();
+  assert.equal(await composer.inputValue(), '/resume-codex a-session');
+  assert.equal((await page.evaluate(() => window.desktop.listTasks())).tasks.length, 0);
+  await composer.fill('/upgrade');
+  await composer.press('Enter');
+  await page.locator('#settings-dialog[open] .desktop-update-indicator').filter({ hasText: '已是最新' }).waitFor();
+  assert.deepEqual((await readFile(updateCalls, 'utf8')).trim().split('\n'), ['update --check']);
+  await closeSettings();
+  evidence.update_only_checks_runtime = true;
+  // Both broad menus contain Desktop commands. Terminal-only entries have
+  // instructions when explicitly requested by name or alias.
   await page.locator('#attachment-add').click();
   await page.waitForSelector('#command-popover');
-  const commandBadges = await page.evaluate(() => [...document.querySelectorAll('#command-popover .menu-item')].map(item => ({
-    id: item.dataset.commandId,
-    badge: item.querySelector('.badge-unconnected')?.textContent ?? null,
-  })));
+  const desktopCommands = await catalogRows();
+  assert.ok(desktopCommands.some(item => item.id === 'file' && !item.disabled));
+  assert.equal(await page.locator('#command-popover').getAttribute('data-selected'), 'file');
   await page.keyboard.press('Escape');
-  // Every Runtime/TUI command is discoverable; only the ones with no Desktop
-  // surface carry 未接入, and they say why in the tooltip.
-  const unimplemented = ['clean', 'exit', 'export', 'resume-claude', 'resume-codex', 'update'];
-  assert.deepEqual(commandBadges.filter(item => item.badge).map(item => item.id).sort(), unimplemented);
-  for (const id of ['compact', 'permission', 'model', 'thinking', 'plan', 'review', 'diff', 'skills', 'agents', 'trace', 'usage', 'find', 'tasks', 'new', 'rename', 'fork', 'copy', 'settings', 'mcp', 'schedules', 'theme', 'reload', 'help', 'memory', 'remember', 'dream', 'flush']) {
-    assert.equal(commandBadges.find(item => item.id === id)?.badge, null, `${id} must not claim 未接入`);
+  await composer.fill('/help');
+  await composer.press('Enter');
+  assert.deepEqual(await catalogRows(), desktopCommands);
+  await page.keyboard.press('Escape');
+  const terminalOnly = { clean: 'clean', save: 'export', 'resume-claude': 'resume-claude', 'resume-codex': 'resume-codex' };
+  for (const [token, id] of Object.entries(terminalOnly)) {
+    assert.ok(!desktopCommands.some(item => item.id === id));
+    await composer.fill(`/${token}`);
+    const option = (await catalogRows()).find(item => item.id === id);
+    assert.deepEqual(option, { id, disabled: true, badge: '终端专属' });
   }
-  // A bare `/` is the short discovery list; typing searches the full catalog.
-  await page.locator('#message').fill('/');
-  await page.waitForSelector('#command-popover');
-  const quick = await page.evaluate(() => [...document.querySelectorAll('#command-popover .menu-item')].map(item => item.dataset.commandId));
-  assert.ok(quick.includes('help') && quick.includes('thinking') && !quick.includes('doctor'), JSON.stringify(quick));
+  await composer.fill('/res');
+  assert.ok((await catalogRows()).some(item => item.id === 'restore'));
+  assert.ok(!(await catalogRows()).some(item => item.id.startsWith('resume-')));
+  for (const id of ['compact', 'permission', 'model', 'thinking', 'plan', 'review', 'diff', 'skills', 'agents', 'trace', 'usage', 'find', 'tasks', 'new', 'rename', 'fork', 'copy', 'settings', 'mcp', 'schedules', 'theme', 'reload', 'help', 'memory', 'remember', 'dream', 'flush']) {
+    assert.equal(desktopCommands.find(item => item.id === id)?.badge, null, `${id} must not claim 未接入`);
+  }
   await page.locator('#message').fill('/doct');
   await page.waitForFunction(() => [...document.querySelectorAll('#command-popover .menu-item')].some(item => item.dataset.commandId === 'doctor'));
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#message').inputValue(), '/doct', 'Escape must keep the draft');
   await page.locator('#message').fill('');
-  evidence.command_badges_truthful = commandBadges;
-  evidence.command_quick_menu = quick;
+  evidence.desktop_discovery = { count: desktopCommands.length, terminal_only_requires_exact_search: true, home_quick: homeQuick.map(item => item.id) };
   await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
   await page.locator('#add-workspace').click();
   await page.waitForFunction(() => document.querySelector('#workspace-picker')?.textContent.includes('workspace'));
@@ -97,6 +159,16 @@ try {
   await page.locator('#send').click();
   await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.textContent.includes('SETTINGS_OK'));
   const sessionId = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
+  assert.equal((await page.evaluate(id => window.desktop.snapshot(id), sessionId)).model.model, 'm');
+  await page.waitForFunction(() => !document.querySelector('#review-entry')?.disabled && !document.querySelector('#model-picker')?.disabled);
+  await composer.fill('/');
+  const sessionQuick = await catalogRows();
+  assert.ok(sessionQuick.length >= 6 && sessionQuick.length <= 9);
+  assert.ok(sessionQuick.every(item => !item.disabled));
+  assert.ok(['model', 'review', 'diff', 'find', 'help'].every(id => sessionQuick.some(item => item.id === id)));
+  assert.ok(!sessionQuick.some(item => item.id === 'memory' || item.id === 'thinking'));
+  await composer.fill('');
+  evidence.desktop_discovery.session_quick = sessionQuick.map(item => item.id);
 
   // The workspace card promises ⌘P; the shortcut must actually open the files
   // view for the selected session.
@@ -145,7 +217,7 @@ try {
   await closeSettings();
   await page.locator('#model-picker').click();
   await page.waitForSelector('.menu .menu-item');
-  await page.getByRole('menuitemradio', { name: /^n\b/ }).first().click();
+  await page.locator('.menu [role="menuitemradio"]').filter({ has: page.getByText('n', { exact: true }) }).click();
   await page.waitForFunction(async id => (await window.desktop.snapshot(id)).model.model === 'n', sessionId);
   evidence.model_switch = (await page.evaluate(id => window.desktop.snapshot(id), sessionId)).model;
   await openSettings();
@@ -233,6 +305,36 @@ try {
   assert.equal(await page.evaluate(() => document.querySelector('#at-popover')), null);
   assert.equal(await page.locator('#message').inputValue(), '@');
   evidence.at_reference_is_a_plain_draft = true;
+  const appClosed = page.waitForEvent('close');
+  await composer.fill('/quit');
+  await page.keyboard.press('Enter').catch(error => {
+    if (!page.isClosed()) throw error;
+  });
+  await appClosed;
+  evidence.slash_quit_closed_window = true;
+  const unconfiguredHome = path.join(temporary, 'unconfigured-home');
+  await mkdir(unconfiguredHome);
+  app = await electron.launch({
+    args: [root, `--user-data-dir=${path.join(temporary, 'unconfigured-profile')}`],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, LEVELER_HOME: unconfiguredHome, LEVELER_CONFIG_DIR: undefined, LEVELER_BINARY: wrapper },
+  });
+  page = await app.firstWindow();
+  page.setDefaultTimeout(15000);
+  page.on('pageerror', error => errors.push(error.message));
+  await page.locator('#provider-setup:not([hidden])').waitFor();
+  await page.waitForFunction(() => !document.querySelector('#model-picker')?.disabled);
+  const unconfiguredComposer = page.locator('#message');
+  await unconfiguredComposer.fill('/settings');
+  await unconfiguredComposer.press('Escape');
+  await unconfiguredComposer.press('Enter');
+  await page.locator('#settings-dialog[open]').waitFor();
+  await closeSettings();
+  await unconfiguredComposer.fill('ordinary message');
+  await unconfiguredComposer.press('Enter');
+  await page.locator('#composer-error').filter({ hasText: '尚未配置可用的模型' }).waitFor();
+  assert.equal(await unconfiguredComposer.inputValue(), 'ordinary message');
+  assert.equal((await page.evaluate(() => window.desktop.listTasks())).tasks.length, 0);
+  evidence.local_commands_work_without_provider = true;
   assert.deepEqual(errors, []);
   evidence.page_errors = errors;
   evidence.passed = true;

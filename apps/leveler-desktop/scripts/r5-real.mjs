@@ -183,7 +183,7 @@ try {
 
   // ---- Goal + Plan -------------------------------------------------------
   await waitIdle();
-  const modeBefore = await page.locator('#header-preset').innerText().catch(() => '');
+  const modeBefore = await page.locator('#mode-picker .trigger-label').innerText().catch(() => '');
   const goalAnswersBefore = await page.locator('.message.assistant .markdown').count();
   const dirtyBefore = gitStatus();
   await send('/goal 只读分析 DevOrder：阅读 README.md 与 package.json，列出 3 条项目事实；先制定计划再执行，不要修改任何文件。');

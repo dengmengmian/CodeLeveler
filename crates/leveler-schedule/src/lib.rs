@@ -386,7 +386,12 @@ impl ScheduleAction {
             }
             Self::Agent { goal } => validate_text(goal, "the agent goal", MAX_GOAL_BYTES, false),
             Self::Notify { title, body } => {
-                validate_text(title, "the notification title", MAX_NOTIFY_TITLE_BYTES, true)?;
+                validate_text(
+                    title,
+                    "the notification title",
+                    MAX_NOTIFY_TITLE_BYTES,
+                    true,
+                )?;
                 if body.len() > MAX_NOTIFY_BODY_BYTES {
                     return Err(ScheduleError::Invalid(format!(
                         "the notification body exceeds {MAX_NOTIFY_BODY_BYTES} bytes"
@@ -409,10 +414,7 @@ impl ScheduleAction {
     pub fn command(&self) -> &str {
         match self {
             Self::Shell { command } => command,
-            Self::Native { .. }
-            | Self::Agent { .. }
-            | Self::Notify { .. }
-            | Self::Email(_) => "",
+            Self::Native { .. } | Self::Agent { .. } | Self::Notify { .. } | Self::Email(_) => "",
         }
     }
 
@@ -1523,7 +1525,6 @@ pub(crate) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, ScheduleError>
         .map_err(|error| ScheduleError::Invalid(format!("invalid timestamp `{raw}`: {error}")))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1541,9 +1542,21 @@ mod tests {
     #[test]
     fn an_email_draft_may_omit_its_sender_but_every_other_field_is_validated() {
         assert!(ScheduleAction::Email(email("")).validate().is_ok());
-        assert!(ScheduleAction::Email(email("me@example.com")).validate().is_ok());
-        assert!(ScheduleAction::Email(email("Alice <me@example.com>")).validate().is_err());
-        assert!(ScheduleAction::Email(email("me@example.com\nBcc: x@example.com")).validate().is_err());
+        assert!(
+            ScheduleAction::Email(email("me@example.com"))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            ScheduleAction::Email(email("Alice <me@example.com>"))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ScheduleAction::Email(email("me@example.com\nBcc: x@example.com"))
+                .validate()
+                .is_err()
+        );
         let mut bad = email("me@example.com");
         bad.to = "not-an-address".into();
         assert!(ScheduleAction::Email(bad).validate().is_err());
@@ -1560,11 +1573,26 @@ mod tests {
         let base = email("me@example.com");
         let fingerprint = ScheduleAction::Email(base.clone()).fingerprint().unwrap();
         for changed in [
-            EmailAction { from: "other@example.com".into(), ..base.clone() },
-            EmailAction { to: "other@example.com".into(), ..base.clone() },
-            EmailAction { subject: "other".into(), ..base.clone() },
-            EmailAction { body: "other".into(), ..base.clone() },
-            EmailAction { provider: "windows.outlook.classic".into(), ..base.clone() },
+            EmailAction {
+                from: "other@example.com".into(),
+                ..base.clone()
+            },
+            EmailAction {
+                to: "other@example.com".into(),
+                ..base.clone()
+            },
+            EmailAction {
+                subject: "other".into(),
+                ..base.clone()
+            },
+            EmailAction {
+                body: "other".into(),
+                ..base.clone()
+            },
+            EmailAction {
+                provider: "windows.outlook.classic".into(),
+                ..base.clone()
+            },
         ] {
             assert_ne!(
                 fingerprint,

@@ -52,7 +52,7 @@ use tokio_util::sync::CancellationToken;
 /// running is released immediately.
 const SHELL_ADMIT_WINDOW: Duration = Duration::from_secs(2);
 
-use crate::notify::{plan_owns_occurrence, sync_notification, NotificationDelivery};
+use crate::notify::{NotificationDelivery, plan_owns_occurrence, sync_notification};
 use crate::{
     ActionKind, Claim, HandedOffRun, NotificationGateway, NotificationRequest, OccurrenceId,
     OverlapPolicy, RunFacts, RunId, RunOutcome, RunState, ScheduleAction, ScheduleDefinition,
@@ -523,19 +523,12 @@ impl Dispatcher {
                 .map(|plan| plan.detail.clone())
                 .filter(|detail| !detail.is_empty())
                 .unwrap_or_else(|| "this reminder was not accepted by the system".into());
-            self.settle(
-                &claim.run_id,
-                RunOutcome::Blocked { error: detail },
-            )
-            .await?
+            self.settle(&claim.run_id, RunOutcome::Blocked { error: detail })
+                .await?
         };
         if let Some(current) = self.store.definition(&definition.id).await?
-            && let Err(error) = sync_notification(
-                &self.store,
-                self.notifications.as_deref(),
-                &current,
-            )
-            .await
+            && let Err(error) =
+                sync_notification(&self.store, self.notifications.as_deref(), &current).await
         {
             tracing::warn!(%error, "could not register the next reminder");
         }
@@ -578,10 +571,7 @@ impl Dispatcher {
                 receipt.detail
             };
             return self
-                .settle(
-                    &claim.run_id,
-                    RunOutcome::Blocked { error: detail },
-                )
+                .settle(&claim.run_id, RunOutcome::Blocked { error: detail })
                 .await;
         }
         self.settle_notify(
@@ -652,8 +642,7 @@ impl Dispatcher {
             if !matches!(definition.action, ScheduleAction::Notify { .. }) {
                 continue;
             }
-            sync_notification(&self.store, self.notifications.as_deref(), &definition)
-            .await?;
+            sync_notification(&self.store, self.notifications.as_deref(), &definition).await?;
         }
         Ok(())
     }
@@ -1057,9 +1046,7 @@ impl Dispatcher {
                 )
                 .await;
         }
-        if let Err(reason) =
-            current.unattended_authorization(kind, class.external_side_effects)
-        {
+        if let Err(reason) = current.unattended_authorization(kind, class.external_side_effects) {
             return self
                 .settle(&claim.run_id, RunOutcome::Blocked { error: reason })
                 .await;

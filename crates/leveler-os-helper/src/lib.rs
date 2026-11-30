@@ -159,10 +159,7 @@ fn install_macos_helper() -> Result<PathBuf, String> {
         .join("CodeLeveler")
         .join("Helper");
     let app = base.join("CodeLeveler Helper.app");
-    let binary = app
-        .join("Contents")
-        .join("MacOS")
-        .join("leveler-helper");
+    let binary = app.join("Contents").join("MacOS").join("leveler-helper");
     let plist = app.join("Contents").join("Info.plist");
     let current_binary = std::fs::read(&binary).ok();
     let current_plist = std::fs::read(&plist).ok();
@@ -194,11 +191,8 @@ fn install_macos_helper() -> Result<PathBuf, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            &staging_binary,
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .map_err(|error| format!("could not make the OS helper executable: {error}"))?;
+        std::fs::set_permissions(&staging_binary, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("could not make the OS helper executable: {error}"))?;
     }
     std::fs::write(
         staging.join("Contents").join("Info.plist"),
@@ -256,7 +250,10 @@ fn register_macos_helper(app: &Path) -> Result<(), String> {
             .map_err(|error| format!("could not register the OS helper: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("could not register the OS helper: {}", stderr.trim()));
+            return Err(format!(
+                "could not register the OS helper: {}",
+                stderr.trim()
+            ));
         }
     }
     Ok(())

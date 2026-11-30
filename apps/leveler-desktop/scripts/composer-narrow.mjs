@@ -26,9 +26,17 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'NARROW_ACCEPTED' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1200, completion_tokens: 80, total_tokens: 1280 } }));
     return;
   }
+  const latestMessage = body.messages?.findLast(message => message.role === 'user');
+  const second = JSON.stringify(latestMessage?.content ?? '').includes('second token sample');
+  const usage = {
+    prompt_tokens: second ? 2345 : 1200,
+    completion_tokens: 80,
+    prompt_tokens_details: { cached_tokens: 240 },
+    ...(second ? {} : { completion_tokens_details: { reasoning_tokens: 25 } }),
+  };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
-  res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { content: 'NARROW_ACCEPTED' }, finish_reason: null }] })}\n\n`);
-  res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1200, completion_tokens: 80, total_tokens: 1280 } })}\n\n`);
+  res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { content: second ? 'LATEST_USAGE_ACCEPTED' : 'NARROW_ACCEPTED' }, finish_reason: null }] })}\n\n`);
+  res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage })}\n\n`);
   res.end('data: [DONE]\n\n');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -138,17 +146,17 @@ try {
   assert.equal(await page.getAttribute('#model-picker', 'aria-label'), `选择模型，当前：${longModel}`, 'the full selection stays in the accessible name');
   assert.match(await page.getAttribute('#model-picker', 'data-tooltip'), new RegExp(longModel), 'the full selection stays in the tooltip');
   assert.ok(narrow.send.width >= 34, 'send stays visible and full size');
-  assert.equal(narrow.usage.display, 'none', 'narrow composer hides the cumulative usage pill');
+  assert.equal(narrow.usage.display, 'none', 'narrow composer hides the separate usage pill');
   assert.ok(narrow.compact.width > 0 && narrow.full.width === 0, 'narrow composer shows the compact reading');
   assert.equal(narrow.stats.height, 28, 'context stats keep a stable 28px row');
   const accounting = narrow.accountings.at(-1);
   const percent = expectedPercent(accounting);
   assert.notEqual(percent, null, 'the Runtime must have reported Context Accounting');
   assert.equal(narrow.compact.text.trim(), `${percent}%`, 'the compact reading must come from Context Accounting');
-  // The compact reading must not be the cumulative usage ratio: the fixture's
+  // The compact reading comes from accounting: the fixture's
   // prompt_tokens are small while the real request is large.
   const usage = narrow.usages.at(-1);
-  evidence.context = { accounting, cumulative_usage: usage ?? null, percent, compact_text: narrow.compact.text.trim() };
+  evidence.context = { accounting, latest_request_usage: usage ?? null, percent, compact_text: narrow.compact.text.trim() };
   assertNoOverflow(narrow, 'narrow');
   // A statistics refresh must not resize the composer. Ask the Runtime for a
   // fresh accounting snapshot and compare the card's box before and after.
@@ -161,16 +169,39 @@ try {
   const heightAfter = await page.evaluate(() => document.querySelector('#composer-card').getBoundingClientRect().height);
   assert.equal(heightAfter, heightBefore, `composer height changed while statistics updated: ${heightBefore} -> ${heightAfter}`);
   evidence.statistics_refresh = { height_before: heightBefore, height_after: heightAfter };
-  // The detail panel keeps every number the compact pill dropped.
+  // The narrow composer opens the same structured details as the slash command.
   await page.locator('#context-stats .context-pill').first().click();
-  await page.waitForFunction(() => !!document.querySelector('.menu'));
-  const menu = await page.locator('.menu').innerText();
-  assert.match(menu, new RegExp(`上下文占用：${percent}%`));
-  assert.match(menu, /有效输入容量|模型窗口/);
-  assert.match(menu, /已用输入/);
-  assert.match(menu, /Token 用量/);
-  assert.match(menu, /输入：/);
-  evidence.detail_menu = menu;
+  const stats = page.locator('#token-stats-dialog');
+  const activeTab = () => stats.getByRole('tab', { selected: true });
+  const detail = () => stats.locator('[role="tabpanel"]:visible');
+  await stats.waitFor({ timeout: 4000 });
+  assert.match(await activeTab().innerText(), /上下文/);
+  const contextSummary = await detail().innerText();
+  assert.match(contextSummary, new RegExp(`${percent}%`));
+  assert.match(contextSummary, /有效输入容量/);
+  assert.match(contextSummary, /已用输入/);
+  assert.match(contextSummary, /模型窗口/);
+  const geometry = await stats.evaluate(dialog => {
+    const title = dialog.querySelector('h2').getBoundingClientRect();
+    const close = dialog.querySelector('.token-stats-head button').getBoundingClientRect();
+    return { aligned: title.right <= close.left && title.y < close.bottom && close.y < title.bottom, width: dialog.getBoundingClientRect().width };
+  });
+  assert.equal(geometry.aligned, true, 'close should align with the title');
+  assert.ok(geometry.width <= 440, 'statistics use a compact width');
+  await page.screenshot({ path: path.join(output, 'token-context-dialog.png') });
+  await stats.getByRole('tab', { name: 'Token 用量' }).click();
+  const requestSummary = await detail().innerText();
+  assert.match(requestSummary, /最近一次模型请求/);
+  assert.match(requestSummary, /1,200/);
+  assert.match(requestSummary, /240/);
+  assert.match(requestSummary, /推理（计入输出）\s+25/);
+  await page.screenshot({ path: path.join(output, 'token-usage-dialog.png') });
+  await page.keyboard.press('Escape');
+  await page.locator('#message').fill('/context');
+  await page.locator('#message').press('Enter');
+  assert.match(await activeTab().innerText(), /上下文/);
+  assert.equal(await detail().innerText(), contextSummary);
+  evidence.context_detail = { same_on_click_and_slash: true, ...geometry };
   await page.keyboard.press('Escape');
   // Back to the same window with the pane closed: the full layout returns.
   await page.locator('#header-right-toggle:visible').click();
@@ -182,6 +213,25 @@ try {
   assert.notEqual(restored.permissionLabel.display, 'none');
   assert.ok(restored.usage.width > 0);
   assertNoOverflow(restored, 'restored');
+  await page.locator('.usage-pill').click();
+  assert.equal(await activeTab().innerText(), 'Token 用量');
+  assert.equal(await detail().innerText(), requestSummary);
+  await page.keyboard.press('Escape');
+
+  // The next provider request omits reasoning. That unknown must not inherit 25.
+  await page.locator('#message').fill('second token sample');
+  await page.locator('#send').click();
+  await page.waitForFunction(() => globalThis.__narrowUsage?.at(-1)?.input_tokens === 2345);
+  await page.waitForFunction(() => document.querySelector('#conversation')?.textContent.includes('LATEST_USAGE_ACCEPTED')
+    && ['已回答', '已完成'].includes(document.querySelector('#conversation-status')?.textContent));
+  await page.locator('#message').fill('/usage');
+  await page.locator('#message').press('Enter');
+  assert.equal(await activeTab().innerText(), 'Token 用量');
+  const latestRequest = await detail().innerText();
+  assert.match(latestRequest, /2,345/);
+  assert.match(latestRequest, /推理（计入输出）\s+未上报/);
+  evidence.usage_detail = { click_and_slash: true, omitted_reasoning: true };
+  await page.keyboard.press('Escape');
   Object.assign(evidence, { window_width: wide.innerWidth, wide, narrow, restored, page_errors: pageErrors, provider_requests: requests.length, passed: pageErrors.length === 0 });
   assert.deepEqual(pageErrors, []);
 } catch (error) {

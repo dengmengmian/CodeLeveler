@@ -58,7 +58,10 @@ impl NotificationGateway for FakeOs {
     }
 
     async fn cancel(&self, identifier: &str) -> Result<(), String> {
-        self.cancels.lock().expect("cancels").push(identifier.to_string());
+        self.cancels
+            .lock()
+            .expect("cancels")
+            .push(identifier.to_string());
         Ok(())
     }
 }
@@ -205,9 +208,7 @@ async fn a_near_reminder_is_registered_once_and_does_not_need_a_grant() {
         .await
     {
         ScheduleResponse::Notification {
-            accepted,
-            delivery,
-            ..
+            accepted, delivery, ..
         } => {
             assert!(accepted);
             assert_eq!(delivery, "submitted");
@@ -264,7 +265,10 @@ async fn a_far_reminder_stays_unregistered_and_a_grant_is_refused() {
         .await
     {
         ScheduleResponse::Error { message } => {
-            assert!(message.contains("does not use an unattended grant"), "{message}");
+            assert!(
+                message.contains("does not use an unattended grant"),
+                "{message}"
+            );
         }
         other => panic!("a reminder must not accept an unattended grant, got {other:?}"),
     }

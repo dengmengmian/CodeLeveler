@@ -359,7 +359,11 @@ pub(super) async fn helper_automation_permission(
     Ok((permission, detail))
 }
 
-async fn helper_run_script(script: &str, payload_dir: Option<&str>, timeout: Duration) -> Result<leveler_execution::ProcessOutput, String> {
+async fn helper_run_script(
+    script: &str,
+    payload_dir: Option<&str>,
+    timeout: Duration,
+) -> Result<leveler_execution::ProcessOutput, String> {
     let payload = serde_json::json!({
         "op": "mail.run",
         "script": script,
@@ -435,7 +439,7 @@ pub(super) async fn mail_accounts(runner: &CommandRunner) -> crate::discover::Ma
             return unavailable(
                 "requires_application",
                 format!("could not observe whether Mail is running: {error}"),
-            )
+            );
         }
     };
     if !running {
@@ -512,7 +516,8 @@ pub(super) fn parse_accounts(stdout: &str) -> Vec<String> {
     accounts
 }
 
-fn system_tools() -> Vec<SystemToolReport> {    [
+fn system_tools() -> Vec<SystemToolReport> {
+    [
         (
             "osascript",
             OSASCRIPT,
@@ -650,10 +655,7 @@ mod tests {
     fn user_text_reaches_private_files_but_never_the_argv() {
         let payload = message();
         let Payload::Message {
-            to,
-            subject,
-            body,
-            ..
+            to, subject, body, ..
         } = payload.clone()
         else {
             unreachable!("message payload");
@@ -741,5 +743,4 @@ mod tests {
         assert!(plan.cwd().join("subject.txt").is_file());
         assert!(!plan.cwd().join("body.txt").exists());
     }
-
 }

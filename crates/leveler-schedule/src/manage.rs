@@ -20,19 +20,17 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use leveler_client_protocol::schedule::{
     ConvertibleNotification, ScheduleActionWire, ScheduleCheck, ScheduleDraft, ScheduleEmailView,
     ScheduleFilter, ScheduleGrantView, ScheduleNotificationView, SchedulePatch, ScheduleRequest,
-    ScheduleResponse,
-    ScheduleRunView, ScheduleStatusView, ScheduleTriggerWire, ScheduleUsageView, ScheduleView,
-    ScheduleWakeView, ScheduleWakeupView,
+    ScheduleResponse, ScheduleRunView, ScheduleStatusView, ScheduleTriggerWire, ScheduleUsageView,
+    ScheduleView, ScheduleWakeView, ScheduleWakeupView,
 };
 use leveler_client_protocol::{ModelRef, PermissionProfile};
 
-use crate::notify::{sync_notification, NotificationGateway, NotificationPermission};
+use crate::notify::{NotificationGateway, NotificationPermission, sync_notification};
 use crate::{
     DefinitionUpdate, EmailAction, LocalTime, MisfirePolicy, NewScheduleDefinition,
-    NotificationPlan,
-    Occurrence, OccurrenceId, OverlapPolicy, RunState, ScheduleAction, ScheduleDefinition,
-    ScheduleError, ScheduleId, ScheduleRun, ScheduleStore, ScheduleTrigger, SessionPolicy,
-    UnattendedRequest, WeekdaySet, host_timezone, parse_cron, parse_timezone,
+    NotificationPlan, Occurrence, OccurrenceId, OverlapPolicy, RunState, ScheduleAction,
+    ScheduleDefinition, ScheduleError, ScheduleId, ScheduleRun, ScheduleStore, ScheduleTrigger,
+    SessionPolicy, UnattendedRequest, WeekdaySet, host_timezone, parse_cron, parse_timezone,
     simple_display_notification, wakeup,
 };
 
@@ -70,12 +68,10 @@ impl ScheduleManager {
         config_dir: Option<PathBuf>,
     ) -> Result<Self, ScheduleError> {
         let store = ScheduleStore::open(&home.schedules_database()).await?;
-        Ok(Self::new(
-            Arc::new(store),
-            home.root().to_path_buf(),
-            config_dir,
+        Ok(
+            Self::new(Arc::new(store), home.root().to_path_buf(), config_dir)
+                .with_notifications(crate::notify_host::platform_gateway()),
         )
-        .with_notifications(crate::notify_host::platform_gateway()))
     }
 
     pub fn new(store: Arc<ScheduleStore>, home: PathBuf, config_dir: Option<PathBuf>) -> Self {
@@ -144,21 +140,24 @@ impl ScheduleManager {
             ScheduleRequest::WakeupDisable => self.wakeup_disable().await,
             ScheduleRequest::WakeupDoctor => self.wakeup_doctor().await,
             ScheduleRequest::TestNotification { id } => self.test_notification(id).await,
-            ScheduleRequest::RequestNotificationPermission => self.request_notification_permission().await,
+            ScheduleRequest::RequestNotificationPermission => {
+                self.request_notification_permission().await
+            }
             ScheduleRequest::NotificationPermission => self.notification_permission().await,
             ScheduleRequest::ConvertToNotification {
                 id,
                 expected_revision,
-            } => self.convert_to_notification(&id, expected_revision.as_deref()).await,
+            } => {
+                self.convert_to_notification(&id, expected_revision.as_deref())
+                    .await
+            }
             // Preflight needs the host's live mail capability, which the
             // schedule store does not own. The runtime intercepts this request
             // before it reaches the manager; a direct caller gets a clear
             // refusal instead of a fabricated answer.
-            ScheduleRequest::EmailAuthorize {
-                id,
-                from,
-                provider,
-            } => self.authorize_email(&id, &from, &provider).await,
+            ScheduleRequest::EmailAuthorize { id, from, provider } => {
+                self.authorize_email(&id, &from, &provider).await
+            }
             ScheduleRequest::EmailPreflight { .. } => Err(ScheduleError::Invalid(
                 "email preflight is answered by the runtime, not the schedule store".into(),
             )),
@@ -668,7 +667,9 @@ impl ScheduleManager {
         let active = self.store.active_run_count(&definition.id).await?;
         let occurrence = self.store.next_pending_occurrence(&definition.id).await?;
         let plan = self.store.notification_plan(&definition.id).await?;
-        let live = self.live_notification_permission(std::slice::from_ref(definition)).await;
+        let live = self
+            .live_notification_permission(std::slice::from_ref(definition))
+            .await;
         project(
             definition,
             run.as_ref(),
@@ -733,10 +734,7 @@ impl ScheduleManager {
         }
     }
 
-    async fn notification_result(
-        &self,
-        receipt: crate::NotificationReceipt,
-    ) -> ScheduleResponse {
+    async fn notification_result(&self, receipt: crate::NotificationReceipt) -> ScheduleResponse {
         ScheduleResponse::Notification {
             permission: receipt.permission.as_str().to_string(),
             accepted: receipt.accepted,
@@ -773,10 +771,7 @@ impl ScheduleManager {
         };
         let receipt = gateway
             .submit(crate::NotificationRequest {
-                identifier: format!(
-                    "leveler-notify-test-{}",
-                    leveler_core::new_uuid_string()
-                ),
+                identifier: format!("leveler-notify-test-{}", leveler_core::new_uuid_string()),
                 title,
                 body,
                 deliver_at: None,
@@ -793,7 +788,9 @@ impl ScheduleManager {
                 ))
                 .await);
         };
-        Ok(self.notification_result(gateway.request_permission().await).await)
+        Ok(self
+            .notification_result(gateway.request_permission().await)
+            .await)
     }
 
     async fn notification_permission(&self) -> Result<ScheduleResponse, ScheduleError> {
@@ -906,26 +903,28 @@ fn project(
         Some("选择发件账号后才能授权这封定时邮件".to_string())
     } else {
         match run.map(|run| run.state) {
-        Some(RunState::WaitingApproval) => {
-            Some("the last run stopped because an unattended approval is missing".to_string())
+            Some(RunState::WaitingApproval) => {
+                Some("the last run stopped because an unattended approval is missing".to_string())
+            }
+            Some(RunState::Blocked) => Some(
+                run.and_then(|run| run.error.clone())
+                    .unwrap_or_else(|| "the last run was blocked".into()),
+            ),
+            Some(RunState::Unknown) => {
+                Some("the last run's result could not be confirmed".to_string())
+            }
+            Some(RunState::Failed) => Some(
+                run.and_then(|run| run.error.clone())
+                    .unwrap_or_else(|| "the last run failed".into()),
+            ),
+            _ if grant.requires_regrant && !grant.granted => Some(
+                "unattended execution is not authorized; the next run needs a grant".to_string(),
+            ),
+            _ if grant.requires_regrant => {
+                Some("the stored unattended grant no longer matches this schedule".to_string())
+            }
+            _ => None,
         }
-        Some(RunState::Blocked) => Some(
-            run.and_then(|run| run.error.clone())
-                .unwrap_or_else(|| "the last run was blocked".into()),
-        ),
-        Some(RunState::Unknown) => Some("the last run's result could not be confirmed".to_string()),
-        Some(RunState::Failed) => Some(
-            run.and_then(|run| run.error.clone())
-                .unwrap_or_else(|| "the last run failed".into()),
-        ),
-        _ if grant.requires_regrant && !grant.granted => {
-            Some("unattended execution is not authorized; the next run needs a grant".to_string())
-        }
-        _ if grant.requires_regrant => {
-            Some("the stored unattended grant no longer matches this schedule".to_string())
-        }
-        _ => None,
-    }
     };
     Ok(ScheduleView {
         id: definition.id.to_string(),
@@ -1064,7 +1063,8 @@ fn convertible_notification(action: &ScheduleAction) -> Option<ConvertibleNotifi
     let ScheduleAction::Shell { command } = action else {
         return None;
     };
-    simple_display_notification(command).map(|(title, body)| ConvertibleNotification { title, body })
+    simple_display_notification(command)
+        .map(|(title, body)| ConvertibleNotification { title, body })
 }
 
 fn matches_filter(filter: ScheduleFilter, schedule: &ScheduleView) -> bool {

@@ -74,13 +74,19 @@ pub async fn cmd_schedule(
             print_json(&serde_json::to_value(&readiness)?)?;
         } else {
             println!("ready:  {}", readiness.ready);
-            println!("provider: {} ({})", readiness.provider, readiness.provider_name);
+            println!(
+                "provider: {} ({})",
+                readiness.provider, readiness.provider_name
+            );
             println!("state:  {}", readiness.state);
-            println!("accounts: {}", if readiness.accounts.is_empty() {
-                "none".to_string()
-            } else {
-                readiness.accounts.join(", ")
-            });
+            println!(
+                "accounts: {}",
+                if readiness.accounts.is_empty() {
+                    "none".to_string()
+                } else {
+                    readiness.accounts.join(", ")
+                }
+            );
             println!("detail: {}", readiness.detail);
             for problem in &readiness.problems {
                 println!("problem: {problem}");

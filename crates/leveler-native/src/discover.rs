@@ -247,7 +247,6 @@ pub struct MailAccountsReport {
     pub detail: String,
 }
 
-
 /// One client-facing answer: can this exact message be sent now?
 #[derive(Debug, Clone, Serialize)]
 pub struct MailReadiness {

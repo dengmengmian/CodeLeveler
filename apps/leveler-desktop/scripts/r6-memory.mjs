@@ -190,23 +190,27 @@ try {
   const firstSession = await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');
   evidence.session = firstSession;
 
-  // Discovery: a bare `/` lists the four memory commands as usable, with no
-  // "unconnected" claim.
-  await page.locator('#attachment-add').click();
+  // Memory operations stay discoverable by prefix outside the quick list.
+  const memoryCommands = { memory: '/mem', remember: '/rem', dream: '/dre', flush: '/flu' };
+  await page.locator('#message').fill('/');
   await page.waitForSelector('#command-popover');
-  const catalog = await page.evaluate(() => [...document.querySelectorAll('#command-popover .menu-item')].map(item => ({
-    id: item.dataset.commandId,
-    disabled: item.disabled,
-    badge: item.querySelector('.badge-unconnected')?.textContent ?? null,
-  })));
-  await page.keyboard.press('Escape');
-  const byId = Object.fromEntries(catalog.map(item => [item.id, item]));
-  for (const id of ['memory', 'remember', 'dream', 'flush']) {
-    assert.ok(byId[id], `${id} is listed under a bare slash`);
-    assert.equal(byId[id].disabled, false, `${id} is usable`);
-    assert.equal(byId[id].badge, null, `${id} claims no unavailable badge`);
+  const byId = {};
+  for (const id of Object.keys(memoryCommands)) {
+    const candidate = page.locator(`#command-popover [data-command-id="${id}"]`);
+    assert.equal(await candidate.count(), 0, `${id} is outside the quick list`);
   }
-  evidence.catalog = Object.fromEntries(['memory', 'remember', 'dream', 'flush'].map(id => [id, byId[id]]));
+  for (const [id, prefix] of Object.entries(memoryCommands)) {
+    await page.locator('#message').fill(prefix);
+    const candidate = page.locator(`#command-popover [data-command-id="${id}"]`);
+    await candidate.waitFor();
+    const disabled = await candidate.isDisabled();
+    const badge = await candidate.locator('.badge-unconnected').count();
+    assert.equal(disabled, false, `${id} is usable`);
+    assert.equal(badge, 0, `${id} claims no unavailable badge`);
+    byId[id] = { id, disabled, badge: null };
+  }
+  await page.keyboard.press('Escape');
+  evidence.catalog = byId;
 
   // `/remember` writes exactly the note; the file on disk is the evidence that
   // the UI text was not the only thing that happened.

@@ -25,12 +25,13 @@ const corpusDir = path.join(repoRoot, 'testdata', 'context_statistics', 'v1');
 
 const renderer = readFileSync(path.join(desktopRoot, 'src', 'renderer.mjs'), 'utf8');
 
-/** The composer context meter: the reference-owned surface for accounting. */
-function contextBlock() {
-  const start = renderer.indexOf('function contextMeterPanel()');
-  assert.ok(start >= 0, 'the desktop context meter no longer exists');
+/** One renderer function. The detail page moved out of the pill, so the
+ *  contract follows the function that actually paints the accounting. */
+function functionBlock(name) {
+  const start = renderer.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `${name} is missing`);
   const end = renderer.indexOf('\nfunction ', start + 1);
-  assert.ok(end > start, 'cannot delimit the desktop context meter');
+  assert.ok(end > start, `cannot delimit ${name}`);
   return renderer.slice(start, end);
 }
 
@@ -46,7 +47,7 @@ function cases() {
 }
 
 test('the desktop context page reads the runtime accounting, field by field', () => {
-  const block = contextBlock();
+  const block = functionBlock('tokenContextPanel');
   for (const field of [
     'used_tokens',
     'input_capacity_tokens',
@@ -61,16 +62,34 @@ test('the desktop context page reads the runtime accounting, field by field', ()
 });
 
 test('the desktop never derives a compaction percentage from the model window', () => {
-  const block = contextBlock();
+  const block = functionBlock('tokenContextPanel');
+  const percent = functionBlock('contextUtilizationPercent');
   // No arithmetic over used/window: both axes are printed as raw runtime facts.
   assert.ok(!/used_tokens\s*[*/]/.test(block), 'compaction must not be computed in the UI');
   assert.ok(
     !/context_window_tokens\s*[*/]/.test(block),
     'the window must not become a computed denominator',
   );
+  assert.ok(!/context_window_tokens/.test(percent), 'occupancy uses effective input capacity only');
+  assert.match(percent, /input_capacity_tokens/);
   // The window is explicitly the display-only axis.
   assert.ok(block.includes('模型窗口（仅展示口径）'), 'the window axis must be named as such');
   assert.ok(block.includes('有效输入容量（压缩口径）'), 'the compaction axis must be named as such');
+});
+
+test('context and the latest request are separate, and a usage snapshot does not keep the previous reasoning count', () => {
+  assert.equal(renderer.includes('function openUsageDialog'), false);
+  assert.match(renderer, /id === 'context'\)[\s\S]{0,160}openTokenStats\('context'\)/);
+  assert.match(renderer, /id === 'usage'\)[\s\S]{0,240}openTokenStats\('usage'\)/);
+  const usageEntry = renderer.slice(
+    renderer.indexOf("['view', 'usage'"),
+    renderer.indexOf("['view', 'usage'") + 280,
+  );
+  assert.equal(usageEntry.includes("'context'"), false);
+  const handlerAt = renderer.indexOf("if (event.type === 'token_usage')");
+  const handler = renderer.slice(handlerAt, handlerAt + 700);
+  assert.equal(handler.includes('current.usage ??'), false);
+  assert.match(handler, /reasoning_tokens: event\.reasoning_tokens \?\? null/);
 });
 
 test('the shared corpus pins the semantics the desktop consumes', () => {

@@ -553,8 +553,7 @@ mod tests {
 
     #[test]
     fn a_plain_display_notification_converts() {
-        let command =
-            "/usr/bin/osascript -e 'display notification \"喝水\" with title \"提醒\"'";
+        let command = "/usr/bin/osascript -e 'display notification \"喝水\" with title \"提醒\"'";
         assert_eq!(
             simple_display_notification(command),
             Some(("提醒".into(), "喝水".into()))
@@ -567,10 +566,10 @@ mod tests {
             "/usr/bin/osascript -e 'display notification \"喝水\" with title \"提醒\"' ; rm -rf /"
         )
         .is_none());
-        assert!(simple_display_notification(
-            "/usr/bin/osascript -e 'do shell script \"echo hi\"'"
-        )
-        .is_none());
+        assert!(
+            simple_display_notification("/usr/bin/osascript -e 'do shell script \"echo hi\"'")
+                .is_none()
+        );
         assert!(simple_display_notification(
             "osascript -e 'display notification \"a\" with title \"b\"' -e 'do shell script \"id\"'"
         )

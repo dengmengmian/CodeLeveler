@@ -94,16 +94,15 @@ try {
   // The catalog states each command's real status.
   const catalog = await openCatalog();
   const byId = Object.fromEntries(catalog.map(entry => [entry.id, entry]));
-  for (const id of ['btw', 'recap', 'restore', 'recover', 'doctor', 'jump', 'trust', 'permission-contract', 'memory', 'remember', 'dream', 'flush']) {
+  for (const id of ['btw', 'recap', 'restore', 'doctor', 'jump', 'trust', 'permission-contract', 'memory', 'remember', 'dream', 'flush', 'update', 'exit']) {
     assert.equal(byId[id]?.disabled, false, `${id} must be usable`);
     assert.equal(byId[id]?.badge, null, `${id} must not claim an unavailable badge`);
   }
-  // Memory moved from a stated gap to a real surface after R5; its four
-  // commands are expected to be usable now (R6), so only the commands that
-  // still have no Desktop surface carry a badge.
-  for (const [id, badge] of [['clean', '终端专属'], ['update', '终端专属'], ['exit', '等效入口'], ['resume-claude', '未接入']]) {
+  assert.equal(byId.recover?.disabled, true, 'a healthy session has no interrupted calls to confirm');
+  assert.equal(byId.recover?.badge, null, 'recover availability depends on the session');
+  for (const id of ['clean', 'export', 'resume-claude', 'resume-codex']) {
     assert.equal(byId[id]?.disabled, true, `${id} stays unavailable`);
-    assert.equal(byId[id]?.badge, badge, `${id} names its real status`);
+    assert.equal(byId[id]?.badge, '终端专属', `${id} names its real status`);
   }
   evidence.catalog = Object.fromEntries(catalog.filter(entry => entry.badge || ['btw', 'recap', 'restore', 'recover', 'doctor', 'jump', 'trust', 'permission-contract'].includes(entry.id)).map(entry => [entry.id, entry.badge]));
 
