@@ -62,6 +62,19 @@ test('trajectory accepts live token usage without backfilling earlier requests',
   assert.deepEqual(projected.records.at(-1).usage,{input:120,output:7,cached:80});
 });
 
+test('unreported reasoning stays absent and a measured zero stays zero',()=>{
+  const base=[
+    entry(0,{type:'user_message_added',message:{id:'u1',text:'hello'}},true),
+    entry(5,{type:'assistant_message_started',message_id:'a1'}),
+    entry(6,{type:'assistant_text_delta',message_id:'a1',delta:'hi'}),
+    entry(7,{type:'assistant_message_completed',message_id:'a1'}),
+  ];
+  const omitted=projectTrajectory(base,{usage:{input_tokens:10,output_tokens:2,cached_input_tokens:0,reasoning_tokens:null}});
+  assert.equal('reasoning' in omitted.records.at(-1).usage,false);
+  const zero=projectTrajectory(base,{usage:{input_tokens:10,output_tokens:2,cached_input_tokens:0,reasoning_tokens:0}});
+  assert.equal(zero.records.at(-1).usage.reasoning,0);
+});
+
 test('trajectory search matches recorded text, arguments, and results only',()=>{
   const projected=projectTrajectory([
     entry(0,{type:'user_message_added',message:{id:'u1',text:'find auth'}},true),

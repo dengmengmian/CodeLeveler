@@ -262,11 +262,26 @@ export function closeMenu() {
   if ((restoreFocus || hadFocus) && anchor?.isConnected) anchor.focus();
 }
 
+/** Place a context menu at the pointer, flipping when the edge has no room. */
+export function menuAtPoint(point, size, viewport, margin = 8) {
+  const width = size.width;
+  const height = size.height;
+  let left = point.x;
+  let top = point.y;
+  if (left + width > viewport.width - margin) left = point.x - width;
+  if (top + height > viewport.height - margin) top = point.y - height;
+  const maxLeft = Math.max(margin, viewport.width - width - margin);
+  left = Math.min(Math.max(margin, left), maxLeft);
+  top = Math.max(margin, top);
+  return { left: Math.round(left), top: Math.round(top) };
+}
+
 /**
  * @param {{anchor:HTMLElement, items:MenuItem[], align?:'start'|'end'|'center',
- *   width?:number, side?:'bottom'|'top', className?:string}} options
+ *   width?:number, side?:'bottom'|'top', className?:string,
+ *   point?:{x:number,y:number}|null}} options
  */
-export function openMenu({ anchor, items, align = 'start', width = 220, side = 'bottom', className = '' }) {
+export function openMenu({ anchor, items, align = 'start', width = 220, side = 'bottom', className = '', point = null }) {
   closePopover();
   closeMenu();
   const node = el('div', `menu ${className}`.trim());
@@ -336,24 +351,42 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
     document.addEventListener('pointerdown', onPointer, true);
   }, 0);
   anchor.setAttribute('aria-expanded', 'true');
-  const rect = anchor.getBoundingClientRect();
   const box = node.getBoundingClientRect();
-  let left = align === 'end' ? rect.right - box.width : align === 'center' ? rect.left + rect.width / 2 - box.width / 2 : rect.left;
-  let top = side === 'top' ? rect.top - box.height - 6 : rect.bottom + 6;
-  if (side === 'bottom' && top + box.height > innerHeight - 8) { top = rect.top - box.height - 6; node.dataset.side = 'top'; }
-  if (top < 8) top = 8;
-  left = Math.max(8, Math.min(innerWidth - box.width - 8, left));
-  node.style.left = `${Math.round(left)}px`;
-  node.style.top = `${Math.round(top)}px`;
-  const selected = focusable.find(button => button.getAttribute('aria-checked') === 'true') ?? focusable[0];
-  selected?.focus({ preventScroll: true });
+  let left;
+  let top;
+  if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+    ({ left, top } = menuAtPoint(point, box, { width: innerWidth, height: innerHeight }));
+  } else {
+    const rect = anchor.getBoundingClientRect();
+    left = align === 'end' ? rect.right - box.width : align === 'center' ? rect.left + rect.width / 2 - box.width / 2 : rect.left;
+    top = side === 'top' ? rect.top - box.height - 6 : rect.bottom + 6;
+    if (side === 'bottom' && top + box.height > innerHeight - 8) { top = rect.top - box.height - 6; node.dataset.side = 'top'; }
+    if (top < 8) top = 8;
+    left = Math.max(8, Math.min(innerWidth - box.width - 8, left));
+    left = Math.round(left);
+    top = Math.round(top);
+  }
+  node.style.left = `${left}px`;
+  node.style.top = `${top}px`;
+  // A pointer menu stays under the cursor. Focusing the first row would draw
+  // the accent ring before the pointer has chosen anything. Arrow keys still
+  // move, because the menu itself holds focus until a row takes it.
+  if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+    node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+  } else {
+    const selected = focusable.find(button => button.getAttribute('aria-checked') === 'true') ?? focusable[0];
+    selected?.focus({ preventScroll: true });
+  }
   node.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(); anchor.focus(); return; }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const at = focusable.indexOf(document.activeElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? focusable.length - 1
-      : (at + (event.key === 'ArrowDown' ? 1 : -1) + focusable.length) % focusable.length;
+    const next = at < 0
+      ? (event.key === 'ArrowUp' || event.key === 'End' ? focusable.length - 1 : 0)
+      : event.key === 'Home' ? 0 : event.key === 'End' ? focusable.length - 1
+        : (at + (event.key === 'ArrowDown' ? 1 : -1) + focusable.length) % focusable.length;
     focusable[next]?.focus();
   });
   return node;
@@ -365,6 +398,7 @@ export function openMenu({ anchor, items, align = 'start', width = 220, side = '
 export function confirmDialog({ title, body, confirm = '确认', cancel = '取消', danger = false }) {
   return new Promise(resolve => {
     const dialog = el('dialog', 'modal confirm-modal');
+    dialog.setAttribute('aria-label', title);
     const form = el('form', 'modal-card');
     form.method = 'dialog';
     const head = el('div', 'modal-head');

@@ -60,7 +60,7 @@
           <nav id="header-crumbs" class="header-crumbs" aria-label="会话层级">
             <h1 id="conversation-title"></h1>
           </nav>
-          <span id="header-preset" class="header-preset">默认模式</span>
+          <span id="header-mode-slot" class="header-mode-slot"></span>
           <div id="header-session-actions" class="header-session-actions"></div>
           <span id="conversation-status" class="conversation-status" role="status"></span>
         </div>
@@ -102,8 +102,10 @@
       <div id="composer-stack" class="composer-stack">
         <div id="home-hero" class="home-hero">
           <span id="hero-mark" class="hero-mark" aria-hidden="true"></span>
-          <span class="hero-title">让模型把任务做完</span>
-          <span class="preview-badge">本地运行时</span>
+          <span class="hero-copy">
+            <span class="hero-title">让每个模型发挥最大能力</span>
+            <span class="hero-ready">准备就绪，描述你的目标即可开始</span>
+          </span>
         </div>
         <div id="home-context" class="home-context">
           <button id="workspace-picker" class="context-trigger" type="button" aria-label="选择工作区"></button>
@@ -125,6 +127,7 @@
             <span class="drop-hint-detail">PNG、JPEG、GIF 或 WebP</span>
           </div>
           <div class="composer-input-wrap">
+            <div id="composer-highlight" class="composer-highlight" aria-hidden="true"></div>
             <textarea id="message" class="composer-input" rows="1" placeholder="描述任务，/ 调用指令" aria-label="消息"></textarea>
           </div>
           <div id="attachment-chips" class="attachment-chips" aria-label="待发送附件" hidden></div>

@@ -178,20 +178,10 @@ impl Application {
         }
     }
 
-    /// The resolved registry for this project.
+    /// The resolved registry for this project, or the user registry when the
+    /// session has no workspace.
     pub fn skill_registry(&self) -> SkillRegistry {
-        let project = self.layout.primary_workspace();
-        let roots = project
-            .map(|root| SkillRoots::for_project_in(root, &|key| self.environment.var_os(key)))
-            .unwrap_or_else(SkillRoots::empty);
-        SkillRegistry::load(
-            &roots,
-            &self.definition_trust_for(project),
-            &leveler_skills::PreferencesState::load(
-                &leveler_core::LevelerHome::resolve(&self.environment),
-                project,
-            ),
-        )
+        registry_for(self.layout.primary_workspace(), &self.environment)
     }
 
     /// Every entry with its status here, plus the directory entries that are not
@@ -204,40 +194,9 @@ impl Application {
     /// later authorization request) needs. A trusted entry with the same name
     /// wins, exactly as it does in resolution.
     pub fn list_skills(&self) -> (Vec<UiSkillEntry>, Vec<UiSkillProblem>) {
-        let registry = self.skill_registry();
-        let mut entries: Vec<UiSkillEntry> = registry.entries().iter().map(ui_entry).collect();
-        let mut seen: std::collections::HashSet<&str> = registry
-            .entries()
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect();
-        let untrusted_locations: std::collections::HashSet<&std::path::Path> = registry
-            .untrusted_skills()
-            .iter()
-            .map(|package| package.location.as_path())
-            .collect();
-        for package in registry.untrusted_skills() {
-            if !seen.insert(package.name.as_str()) {
-                continue;
-            }
-            entries.push(untrusted_entry(package));
-        }
-        entries.sort_by(|left, right| {
-            left.name
-                .cmp(&right.name)
-                .then(scope_rank(left.scope).cmp(&scope_rank(right.scope)))
-        });
-        // The registry also reports a refused package as "not loaded" so no
-        // caller mistakes it for usable. The list already carries it with its
-        // own state; showing the same directory again as a scan problem would
-        // present trust as a parse failure.
-        let problems = registry
-            .problems()
-            .iter()
-            .filter(|problem| !untrusted_locations.contains(problem.location.as_path()))
-            .map(ui_problem)
-            .collect();
-        (entries, problems)
+        // A refused package stays an entry. Reporting the same directory again
+        // as a scan problem would present trust as a parse failure.
+        listed(self.skill_registry())
     }
 
     /// One skill with its body and bundled files. An invalid skill still
@@ -463,11 +422,143 @@ fn scope_rank(scope: UiSkillScope) -> u8 {
     }
 }
 
+fn registry_for(
+    project: Option<&std::path::Path>,
+    environment: &leveler_core::EnvSnapshot,
+) -> SkillRegistry {
+    let lookup = |key: &str| environment.var_os(key);
+    let roots = match project {
+        Some(root) => SkillRoots::for_project_in(root, &lookup),
+        None => SkillRoots::for_user_in(&lookup),
+    };
+    let home = leveler_core::LevelerHome::resolve(environment);
+    SkillRegistry::load(
+        &roots,
+        &leveler_definition_trust::DefinitionTrustView::load(home.root(), project),
+        &leveler_skills::PreferencesState::load(&home, project),
+    )
+}
+
+/// The skill list a client can show before a session exists. It is the same
+/// registry [`Application::list_skills`] serves once a session is open.
+pub fn catalog(
+    project: Option<&std::path::Path>,
+    environment: &leveler_core::EnvSnapshot,
+) -> (Vec<UiSkillEntry>, Vec<UiSkillProblem>) {
+    listed(registry_for(project, environment))
+}
+
+fn listed(registry: SkillRegistry) -> (Vec<UiSkillEntry>, Vec<UiSkillProblem>) {
+    let mut entries: Vec<UiSkillEntry> = registry.entries().iter().map(ui_entry).collect();
+    let mut seen: std::collections::HashSet<&str> = registry
+        .entries()
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let untrusted_locations: std::collections::HashSet<&std::path::Path> = registry
+        .untrusted_skills()
+        .iter()
+        .map(|package| package.location.as_path())
+        .collect();
+    for package in registry.untrusted_skills() {
+        if !seen.insert(package.name.as_str()) {
+            continue;
+        }
+        entries.push(untrusted_entry(package));
+    }
+    entries.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then(scope_rank(left.scope).cmp(&scope_rank(right.scope)))
+    });
+    let problems = registry
+        .problems()
+        .iter()
+        .filter(|problem| !untrusted_locations.contains(problem.location.as_path()))
+        .map(ui_problem)
+        .collect();
+    (entries, problems)
+}
+
 fn ui_problem(problem: &SkillProblem) -> UiSkillProblem {
     UiSkillProblem {
         scope: ui_scope(problem.scope),
         source: ui_source(problem.source),
         location: problem.location.display().to_string(),
         error: problem.error.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catalog;
+    use leveler_client_protocol::UiSkillStatus;
+    use std::fs;
+    use std::path::Path;
+
+    fn environment(home: &Path, user: &Path) -> leveler_core::EnvSnapshot {
+        leveler_core::EnvSnapshot::new(
+            [
+                (
+                    std::ffi::OsString::from("LEVELER_HOME"),
+                    home.as_os_str().to_os_string(),
+                ),
+                (
+                    std::ffi::OsString::from("HOME"),
+                    user.as_os_str().to_os_string(),
+                ),
+            ],
+            std::env::temp_dir(),
+            std::env::temp_dir(),
+        )
+    }
+
+    fn write_skill(dir: &Path, name: &str) {
+        let package = dir.join(name);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Fixture {name}.\n---\n\nbody\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn catalog_lists_user_skills_without_a_workspace() {
+        let root = std::env::temp_dir().join(format!(
+            "leveler-skill-catalog-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let user = root.join("user");
+        let project = root.join("project");
+        write_skill(&home.join("skills"), "user-skill");
+        write_skill(&project.join(".leveler/skills"), "project-skill");
+        fs::create_dir_all(&user).unwrap();
+        let environment = environment(&home, &user);
+
+        let (skills, _) = catalog(None, &environment);
+        let names: Vec<_> = skills.iter().map(|skill| skill.name.as_str()).collect();
+        assert!(names.contains(&"user-skill"), "{names:?}");
+        assert!(names.contains(&"skill-creator"), "{names:?}");
+        assert!(!names.contains(&"project-skill"), "{names:?}");
+        assert_eq!(
+            skills
+                .iter()
+                .find(|skill| skill.name == "user-skill")
+                .unwrap()
+                .status,
+            UiSkillStatus::Untrusted
+        );
+
+        let (with_project, _) = catalog(Some(project.as_path()), &environment);
+        let project_names: Vec<_> = with_project.iter().map(|skill| skill.name.as_str()).collect();
+        assert!(
+            project_names.contains(&"project-skill"),
+            "{project_names:?}"
+        );
+        assert!(project_names.contains(&"user-skill"), "{project_names:?}");
+        let _ = fs::remove_dir_all(&root);
     }
 }

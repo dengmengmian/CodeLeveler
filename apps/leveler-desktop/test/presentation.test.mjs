@@ -223,17 +223,170 @@ test('a resolved Skill is sent as a message, takes arguments, and a refused one 
    {id:'deploy',label:'deploy',enabled:true,kind:'skill'},
    {id:'off',label:'off',enabled:false,kind:'skill',reason:'技能已禁用'},
    {id:'pdf2',label:'pdf2',enabled:true,kind:'skill'},
+   {id:'project:tools_v2',label:'tools_v2',enabled:false,kind:'skill',reason:'项目技能已禁用'},
  ];
  assert.equal(slashIntent('/deploy',commands).kind,'skill');
  assert.equal(slashIntent('/deploy staging',commands).kind,'skill');
  assert.equal(slashIntent('/off',commands).kind,'blocked');
  assert.equal(slashIntent('/off',commands).reason,'技能已禁用');
  assert.equal(slashIntent('/unknown',commands).kind,'blocked');
- // Names outside the product-command alphabet never become a client action;
- // the Runtime resolves a real Skill there and unchanged prose stays prose.
- assert.equal(slashIntent('/pdf2 report.pdf',commands).kind,'message');
+ assert.deepEqual(slashIntent('/pdf2 report.pdf',commands),{kind:'skill',id:'pdf2'});
+ assert.deepEqual(slashIntent('/project:tools_v2 report.pdf',commands),{kind:'blocked',reason:'项目技能已禁用'});
+ assert.equal(slashIntent('/unknown2 report.pdf',commands).kind,'message');
  assert.equal(commandCandidates('/pdf2',commands).length,1);
  assert.equal(commandCandidates('/project:help',[{id:'project:help',label:'help',enabled:true,kind:'skill'}]).length,1);
+});
+
+test('a bare slash lists enabled skills after the quick commands', async () => {
+  const { slashMenuCandidates } = await import('../src/presentation.mjs');
+  const commands = [
+    { id: 'file', enabled: true },
+    { id: 'model', enabled: true },
+    { id: 'plan', enabled: true },
+    { id: 'skills', enabled: true },
+    { id: 'new', enabled: true },
+    { id: 'settings', enabled: true },
+    { id: 'help', enabled: true },
+    { id: 'doctor', enabled: true },
+    { id: 'thinking', enabled: true },
+    { id: 'review', enabled: true },
+    { id: 'diff', enabled: true },
+    { id: 'find', enabled: true },
+    { id: 'context', enabled: true },
+    { id: 'usage', enabled: true },
+    { id: 'deploy', enabled: true, kind: 'skill' },
+    { id: 'off', enabled: false, kind: 'skill', reason: '技能已禁用' },
+  ];
+  assert.deepEqual(
+    slashMenuCandidates('/', commands, { hasSession: false }).map(item => item.id),
+    ['file', 'model', 'plan', 'skills', 'new', 'settings', 'help', 'deploy'],
+  );
+  assert.deepEqual(
+    slashMenuCandidates('/', commands, { hasSession: true }).map(item => item.id),
+    ['model', 'plan', 'help', 'thinking', 'review', 'diff', 'find', 'context', 'usage', 'deploy'],
+  );
+  assert.deepEqual(slashMenuCandidates('/dep', commands).map(item => item.id), ['deploy']);
+  assert.deepEqual(slashMenuCandidates('/off', commands).map(item => item.id), ['off']);
+  const { orderCommandGroups } = await import('../src/presentation.mjs');
+  assert.deepEqual(
+    orderCommandGroups([
+      { id: 'file', group: 'add' },
+      { id: 'model', group: 'agent' },
+      { id: 'new', group: 'session' },
+      { id: 'settings', group: 'system' },
+      { id: 'fanui', group: 'skills' },
+    ]).map(item => item.id),
+    ['file', 'model', 'fanui', 'new', 'settings'],
+  );
+  assert.deepEqual(slashMenuCandidates('/doct', commands).map(item => item.id), ['doctor']);
+});
+
+test('a typed command or skill name is highlighted in the composer and the conversation', async () => {
+  const { composerCommandSpan } = await import('../src/presentation.mjs');
+  const commands = [
+    { id: 'btw', enabled: true, aliases: [] },
+    { id: 'file', enabled: true, aliases: ['image'] },
+    { id: 'fanui', enabled: true, kind: 'skill', aliases: [] },
+    { id: 'off', enabled: false, kind: 'skill', aliases: [] },
+  ];
+  assert.deepEqual(composerCommandSpan('/btw', commands), { before: '', token: '/btw', after: '', enabled: true });
+  assert.deepEqual(composerCommandSpan('/btw 这是什么', commands), { before: '', token: '/btw', after: ' 这是什么', enabled: true });
+  assert.equal(composerCommandSpan('/fanui 做一版', commands)?.token, '/fanui');
+  assert.equal(composerCommandSpan('/image', commands)?.token, '/image');
+  assert.equal(composerCommandSpan('/off', commands)?.enabled, false);
+  assert.equal(composerCommandSpan('/nope', commands), null);
+  assert.equal(composerCommandSpan('/bt', commands), null);
+  assert.equal(composerCommandSpan('普通消息 /btw', commands), null);
+  assert.equal(composerCommandSpan('https://example.com/btw', commands), null);
+  assert.equal(composerCommandSpan('看路径 /usr/bin', commands), null);
+  assert.deepEqual(composerCommandSpan('  /fanui', commands), { before: '  ', token: '/fanui', after: '', enabled: true });
+  assert.deepEqual(composerCommandSpan('/btw 11112222', commands), { before: '', token: '/btw', after: ' 11112222', enabled: true });
+  assert.equal(composerCommandSpan('/btw\n第二行仍是参数', commands)?.token, '/btw');
+  assert.equal(composerCommandSpan('/btw\n第二行仍是参数', commands)?.after, '\n第二行仍是参数');
+  assert.equal(
+    composerCommandSpan('/remember 记录一下：R6-A 已完成', [{ id: 'remember', enabled: true, aliases: [] }])?.token,
+    '/remember',
+  );
+  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(renderer, /composerCommandSpan\(input\.value, commandCatalog\(\)\)/);
+  assert.match(renderer, /composerCommandSpan\(message\.text, commandCatalog\(\)\)/);
+  assert.match(renderer, /const painted = !!span && !composingCommand/);
+  assert.match(renderer, /layer\.scrollTop = input\.scrollTop/);
+  assert.match(html, /id="composer-highlight"/);
+  assert.match(css, /\.composer-input\.command-painted/);
+  assert.match(css, /\.composer-highlight \{[^}]*pointer-events: none/);
+  assert.match(css, /--command-token: #7545DE;/);
+  assert.match(css, /--command-token-bg: #F2EDFF;/);
+  assert.match(css, /--command-token: #E4D9FF;/);
+  assert.match(css, /--command-token-bg: #3B2C5A;/);
+  const tokenRule = css.match(/(?:^|\n)\.slash-token \{[^}]*\}/)?.[0] ?? '';
+  assert.match(tokenRule, /background: var\(--command-token-bg\)/);
+  assert.match(tokenRule, /color: var\(--command-token\)/);
+  assert.match(tokenRule, /border-radius: 5px/);
+  // Horizontal padding is cancelled by the matching negative margin so the
+  // overlay glyphs stay on the textarea caret. Weight stays off this rule.
+  assert.match(tokenRule, /padding: 1px 3px/);
+  assert.match(tokenRule, /margin: 0 -3px/);
+  assert.doesNotMatch(tokenRule, /font-weight|text-decoration|box-shadow|underline|border:/);
+  assert.match(css, /\.message\.user \.slash-token \{ font-weight: 600; \}/);
+  assert.doesNotMatch(tokenRule, /var\(--accent/);
+  const menuToken = css.match(/(?:^|\n)\.command-token \{[^}]*\}/)?.[0] ?? '';
+  assert.match(menuToken, /background: var\(--command-token-bg\)/);
+  assert.match(menuToken, /color: var\(--command-token\)/);
+});
+
+test('right-clicking the composer offers undo through select-all', async () => {
+  const { composerEditMenu } = await import('../src/presentation.mjs');
+  const { menuAtPoint } = await import('../src/ui.mjs');
+  const shape = field => composerEditMenu(field).map(item => item.divider ? '|' : item.command);
+  assert.deepEqual(shape({ value: '你好', selectionStart: 0, selectionEnd: 2 }), [
+    'undo', 'redo', '|', 'cut', 'copy', 'paste', '|', 'selectAll',
+  ]);
+  const empty = composerEditMenu({ value: '', selectionStart: 0, selectionEnd: 0 });
+  assert.deepEqual(empty.filter(item => !item.divider).map(item => [item.label, item.icon, !!item.disabled]), [
+    ['撤销', 'undo', false],
+    ['重做', 'redo', false],
+    ['剪切', 'scissors', true],
+    ['复制', 'copy', true],
+    ['粘贴', 'clipboard', false],
+    ['全选', 'selectAll', true],
+  ]);
+  const caret = composerEditMenu({ value: '你好', selectionStart: 1, selectionEnd: 1 });
+  assert.equal(caret.find(item => item.command === 'cut').disabled, true);
+  assert.equal(caret.find(item => item.command === 'copy').disabled, true);
+  assert.equal(caret.find(item => item.command === 'selectAll').disabled, false);
+  const icons = readFileSync(new URL('../src/icons.mjs', import.meta.url), 'utf8');
+  for (const name of ['undo', 'redo', 'scissors', 'clipboard', 'selectAll']) {
+    assert.match(icons, new RegExp(`(?:^|\\n)  ${name}:`));
+  }
+  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  assert.match(renderer, /\$\('message'\)\.addEventListener\('contextmenu'/);
+  assert.match(renderer, /composerEditMenu\(input\)/);
+  assert.match(renderer, /document\.execCommand\(command\)/);
+  const viewport = { width: 800, height: 600 };
+  assert.deepEqual(menuAtPoint({ x: 20, y: 30 }, { width: 180, height: 220 }, viewport), { left: 20, top: 30 });
+  assert.deepEqual(menuAtPoint({ x: 760, y: 560 }, { width: 180, height: 220 }, viewport), { left: 580, top: 340 });
+});
+
+test('the desktop version and home copy match the TUI, and a bare slash does not cover the title', async () => {
+  const { productVersionLabel } = await import('../src/presentation.mjs');
+  assert.equal(productVersionLabel('1.0.29 (79a57da62d22)'), 'v1.0.29');
+  assert.equal(productVersionLabel('v1.0.29'), 'v1.0.29');
+  assert.equal(productVersionLabel(''), null);
+  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../src/main.cjs', import.meta.url), 'utf8');
+  assert.match(html, /让每个模型发挥最大能力/);
+  assert.match(html, /准备就绪，描述你的目标即可开始/);
+  assert.doesNotMatch(html, /让模型把任务做完|本地运行时/);
+  assert.match(renderer, /productVersionLabel\(info\?\.version\)/);
+  assert.doesNotMatch(renderer, /· 桌面|模式切换接口尚未接入/);
+  assert.match(renderer, /执行模式在顶栏或输入区切换，只影响之后的回合/);
+  assert.match(main, /'--version'/);
+  assert.match(css, /body\.home:has\(#command-popover\) \.home-hero/);
 });
 
 test('the public Settings shortcut opens once and respects composition and an existing modal without replacing its focus',async()=>{
@@ -412,4 +565,58 @@ test('memory commands keep their real argument vocabulary local until the runtim
   assert.equal(slashIntent('/remember', commands).kind, 'action');
   const disabled = [{ id: 'memory', enabled: false, reason: '请先选择或新建会话' }];
   assert.deepEqual(slashIntent('/memory', disabled), { kind: 'blocked', reason: '请先选择或新建会话' });
+});
+
+import { readFileSync } from 'node:fs';
+import { splitPinnedTasks, togglePinnedIds } from '../src/presentation.mjs';
+
+test('pinned sessions leave their group and keep the saved pin order', () => {
+  const tasks = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const split = splitPinnedTasks(tasks, ['c', 'missing', 'a', 'a']);
+  assert.deepEqual(split.pinned.map(task => task.id), ['c', 'a']);
+  assert.deepEqual(split.rest.map(task => task.id), ['b']);
+  assert.deepEqual(splitPinnedTasks(tasks, []).pinned, []);
+  assert.deepEqual(splitPinnedTasks(tasks, null).rest.map(task => task.id), ['a', 'b', 'c']);
+});
+
+test('pinning prepends and unpinning removes every copy', () => {
+  assert.deepEqual(togglePinnedIds(['a'], 'b'), ['b', 'a']);
+  assert.deepEqual(togglePinnedIds(['b', 'a', 'b'], 'b'), ['a']);
+  assert.deepEqual(togglePinnedIds(['a', 'a'], 'b'), ['b', 'a']);
+  assert.deepEqual(togglePinnedIds(null, 'b'), ['b']);
+});
+
+test('the sidebar renders pinned sessions in a top section instead of their workspace group', () => {
+  const source = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  assert.match(source, /splitPinnedTasks\(visible,\s*settings\.pinnedSessions\)/);
+  assert.match(source, /const key = '\(pinned\)'/);
+  assert.match(source, /group\.tasks\.filter\(task => !pinnedIds\.has\(task\.id\)\)/);
+  assert.match(source, /togglePinnedIds\(settings\.pinnedSessions,\s*id\)/);
+  assert.doesNotMatch(source, /session-pin-mark/);
+});
+
+test('the side question renders its answer as markdown and the home slash menu loads skills', () => {
+  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../src/main.cjs', import.meta.url), 'utf8');
+  const preload = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8');
+  assert.match(renderer, /function renderBtw\(\) \{[\s\S]*?renderMarkdown\(body, text\)/);
+  assert.match(renderer, /el\('p', 'btw-status'/);
+  assert.match(css, /\.btw-answer \.markdown strong/);
+  assert.match(css, /\.btw-answer \.markdown code/);
+  assert.match(renderer, /slashMenuCandidates\(query, commandCatalog\(\), \{ hasSession: !!current \}\)/);
+  assert.match(renderer, /api\.skillCatalog\(/);
+  assert.match(renderer, /orderCommandGroups\(candidates\)/);
+  assert.match(preload, /skillCatalog:selection=>invoke\('desktop:skills',selection\)/);
+  assert.match(main, /desktop:skills/);
+  assert.match(main, /'skills','list','--json'/);
+});
+
+test('the execution-mode control advertises a menu only when it can open one', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
+  assert.match(css, /\.header-mode-slot\s*\{[^}]*-webkit-app-region:\s*no-drag/);
+  assert.match(css, /#mode-picker:disabled \.trigger-chevron\s*\{[^}]*display:\s*none/);
+  assert.match(renderer, /if \(frozen\) modePicker\.removeAttribute\('aria-haspopup'\)/);
+  assert.match(renderer, /else modePicker\.setAttribute\('aria-haspopup', 'menu'\)/);
 });

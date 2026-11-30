@@ -5,6 +5,10 @@
 `代码水獭欢迎挥手 mascots-2.png`. It is 1312×1199 and has a real alpha channel.
 Reference screenshots are layout references, not image assets.
 
+`codeleveler-app-icon-*.png` is the square app-icon artwork supplied by the
+user, derived from the same character. The PNG set carries a transparent
+surround so the icon sits on light and dark surfaces without a baked tile.
+
 The TUI embeds the original PNG at compile time and displays it using a native
 terminal image protocol when the terminal is supported. It does not convert the
 illustration to colored character art. A small terminal, a monochrome theme, or

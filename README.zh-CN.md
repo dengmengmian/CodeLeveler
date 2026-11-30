@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/codeleveler-app-icon.svg" width="88" alt="CodeLeveler 标志">
+  <img src="assets/brand/codeleveler-app-icon-512.png" width="88" alt="CodeLeveler 标志">
 </p>
 
 <h1 align="center">CodeLeveler</h1>

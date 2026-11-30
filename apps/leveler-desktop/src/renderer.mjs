@@ -3,8 +3,9 @@ import { renderMarkdown } from './markdown.mjs';
 import {
   modelLabel, workspaceLabel, toolLabel, toolTarget, browserActivity, sourceErrorSummary,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
+  splitPinnedTasks, togglePinnedIds,
   historyQuestions, planStepLabel, browserChrome, browserSurfaceBounds, workspaceTaskGroups,
-  attachmentErrorPresentation, slashIntent, commandCandidates,
+  attachmentErrorPresentation, slashIntent, commandCandidates, slashMenuCandidates, orderCommandGroups, composerCommandSpan, composerEditMenu, productVersionLabel,
   contractToolStatus, failureReason, displayPreview,
   confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
@@ -23,7 +24,7 @@ import {
   beginDiffQuery, expireDiffQuery, retainInterruptedThoughts, mergeRestoredConversation,
   reconcileBackgroundJobs, settledJobState,
 } from './state.mjs';
-import { brandMark, fileIcon } from './icons.mjs';
+import { fileIcon } from './icons.mjs';
 import {
   runState, triggerLabel, filterLabel, formatDateTime,
   runUsage, attentionLabel, modeLabel, policyLabel, overlapLabel, misfireLabel,
@@ -167,6 +168,9 @@ let agentsRead = null;
 // answer feeds the settings page and the composer's slash catalog, so a Skill
 // offered in `/` and one listed in settings cannot disagree.
 let skillRead = null;
+// Home composer catalog. A session reads the runtime; the home screen has no
+// session yet, so it reads the same registry through the host CLI.
+let homeSkills = { key: '', status: 'idle', skills: [], at: 0 };
 let skillDetail = null;
 let scheduleBoard = emptyScheduleView();
 const schedulePending = new Map();
@@ -370,6 +374,7 @@ function loadSettings() {
     linkOpen: 'side', busySend: 'queue', performance: 'detailed', codingView: true,
     defaultPermission: 'assisted', archivedFilter: 'default', groupMode: 'workspace',
     sortMode: 'updated', manualOrder: { sessions: [], groups: [] },
+    pinnedSessions: [], workspacePreferences: {},
   };
   try {
     const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -377,6 +382,10 @@ function loadSettings() {
     if (merged.performance === 'off') merged.performance = 'compact';
     if (!['compact', 'detailed'].includes(merged.performance)) merged.performance = 'detailed';
     if (!['queue', 'steer'].includes(merged.busySend)) merged.busySend = 'queue';
+    if (!Array.isArray(merged.pinnedSessions)) merged.pinnedSessions = [];
+    if (!merged.workspacePreferences || typeof merged.workspacePreferences !== 'object' || Array.isArray(merged.workspacePreferences)) {
+      merged.workspacePreferences = {};
+    }
     merged.fontSize = Math.max(10, Math.min(22, Number(merged.fontSize) || 14));
     merged.codeFontSize = Math.max(10, Math.min(16, Number(merged.codeFontSize) || 11));
     merged.terminalFontSize = Math.max(10, Math.min(20, Number(merged.terminalFontSize) || 13));
@@ -439,7 +448,10 @@ function controls() {
   $('send').disabled = frozen || !hasContent;
   $('attachment-add').disabled = frozen;
   $('model-picker').disabled = frozen;
-  $('mode-picker').disabled = frozen;
+  const modePicker = $('mode-picker');
+  modePicker.disabled = frozen;
+  if (frozen) modePicker.removeAttribute('aria-haspopup');
+  else modePicker.setAttribute('aria-haspopup', 'menu');
   $('permission-picker').disabled = frozen;
   paintReviewEntry();
   $('workspace-picker').disabled = frozen;
@@ -462,6 +474,7 @@ function controls() {
   $('conversation-status').textContent = loading ? '连接 Runtime…'
     : current ? (current.approvals.length || current.clarifications.length || (current.definitionTrust?.length ?? 0)
       ? '等待你处理' : current.activity || LABELS[current.status] || current.status) : '';
+  refreshCommandMenu();
 }
 
 // One visible state, sourced from the bridge's real transport lifecycle.
@@ -489,6 +502,7 @@ function applyConnection(frame) {
     // A reconnect invalidates every in-flight answer; re-read the registry
     // rather than leaving a stale list or an unanswered query.
     if (current) requestSkills({ force: true });
+    else requestHomeSkills({ force: true });
     if (memoryView.dialog) requestMemoryStatus({ silent: true });
   }
   // Old drafts are rescanned only once the host bridge answers; retry on a
@@ -548,6 +562,103 @@ function composerError(message) {
 
 /* --------------------------------------------------------------- sidebar */
 
+function workspacePreference(path) {
+  const key = workspaceKey(path);
+  return Object.hasOwn(settings.workspacePreferences, key) ? settings.workspacePreferences[key] : null;
+}
+
+function workspaceDisplayName(path) {
+  const name = workspacePreference(path)?.name;
+  return typeof name === 'string' && name ? name : workspaceLabel(path);
+}
+
+function updateWorkspacePreference(path, changes) {
+  settings.workspacePreferences = {
+    ...settings.workspacePreferences,
+    [workspaceKey(path)]: { ...workspacePreference(path), ...changes },
+  };
+  saveSettings();
+}
+
+function renameWorkspace(group, anchor) {
+  const dialog = el('dialog', 'modal confirm-modal');
+  const form = el('form', 'modal-card');
+  form.method = 'dialog';
+  const head = el('div', 'modal-head');
+  const heading = el('h2', undefined, '重命名工作区');
+  heading.id = 'rename-workspace-title';
+  head.append(heading);
+  dialog.setAttribute('aria-labelledby', heading.id);
+  const label = el('label', 'workspace-rename-field');
+  const input = el('input', 'settings-input');
+  input.required = true;
+  input.maxLength = 120;
+  input.value = group.name;
+  label.append(el('span', undefined, '工作区名称'), input);
+  const actions = el('div', 'modal-actions');
+  const cancel = el('button', 'button secondary', '取消');
+  cancel.type = 'button';
+  cancel.addEventListener('click', () => dialog.close());
+  const save = el('button', 'button primary', '保存名称');
+  save.type = 'submit';
+  actions.append(cancel, save);
+  form.append(head, label, actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  input.addEventListener('input', () => input.setCustomValidity(''));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const name = input.value.trim();
+    if (!name) {
+      input.setCustomValidity('请输入工作区名称');
+      input.reportValidity();
+      return;
+    }
+    if (name !== group.name) updateWorkspacePreference(group.path, { name });
+    dialog.close();
+    renderSidebar();
+    renderComposerMeta();
+    document.querySelector(`.workspace-group[data-workspace-path="${CSS.escape(group.path)}"] .group-more`)?.focus();
+  });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (anchor.isConnected) anchor.focus();
+    window.dispatchEvent(new Event('ui-overlay-change'));
+  }, { once: true });
+  dialog.showModal();
+  window.dispatchEvent(new Event('ui-overlay-change'));
+  input.select();
+}
+
+async function removeWorkspace(group, anchor) {
+  const ok = await confirmDialog({
+    title: '删除工作区？',
+    body: `将「${group.name}」从工作区列表和最近工作区移除。文件与会话记录会保留，仍可在平铺视图或搜索中打开会话。重新打开该文件夹可恢复工作区。`,
+    confirm: '删除工作区',
+    danger: true,
+  });
+  if (!ok) { anchor.focus(); return; }
+  updateWorkspacePreference(group.path, { removed: true });
+  foldedGroups.delete(group.path);
+  renderSidebar();
+  $('view-options').focus();
+}
+
+function toggleSessionPin(id, focusSelector) {
+  settings.pinnedSessions = togglePinnedIds(settings.pinnedSessions, id);
+  saveSettings();
+  renderSidebar();
+  const row = document.querySelector(`.session-row[data-session-id="${CSS.escape(id)}"]`);
+  if (row) {
+    row.focus();
+    row.querySelector(focusSelector)?.focus();
+  } else {
+    const task = tasks.find(item => item.id === id);
+    const key = task?.primary_workspace || '(loose)';
+    document.querySelector(`.workspace-group[data-group-key="${CSS.escape(key)}"] .group-overflow`)?.focus();
+  }
+}
+
 function manualSessionIds() {
   return Array.isArray(settings.manualOrder?.sessions) ? settings.manualOrder.sessions : [];
 }
@@ -578,7 +689,7 @@ function visibleTasks() {
     const isArchived = task.archived === true || !!task.archived_at;
     if (archived === 'default' && isArchived) return false;
     if (archived === 'only' && !isArchived) return false;
-    if (sidebarQuery && !`${task.title ?? ''} ${task.primary_workspace ?? ''}`.toLowerCase().includes(sidebarQuery.toLowerCase())) return false;
+    if (sidebarQuery && !`${task.title ?? ''} ${task.primary_workspace ?? ''} ${task.primary_workspace ? workspaceDisplayName(task.primary_workspace) : ''}`.toLowerCase().includes(sidebarQuery.toLowerCase())) return false;
     return true;
   });
 }
@@ -602,7 +713,7 @@ function treeGroups(tasks) {
     const path = typeof task.primary_workspace === 'string' && task.primary_workspace ? task.primary_workspace : null;
     if (!path) continue;
     if (!byPath.has(path)) {
-      byPath.set(path, { path, name: workspaceLabel(path), depth: 0, tasks: [], children: [], parent: null });
+      byPath.set(path, { path, name: workspaceDisplayName(path), depth: 0, tasks: [], children: [], parent: null });
       pathOrder.push(path);
     }
     byPath.get(path).tasks.push(task);
@@ -664,6 +775,46 @@ function reorderManualGroup(draggedPath, targetPath) {
   saveSettings();
 }
 
+function appendPinnedGroup(list, tasks) {
+  if (!tasks.length) return;
+  const key = '(pinned)';
+  const collapsed = foldedGroups.has(key);
+  const section = el('section', 'workspace-group pinned-group');
+  section.dataset.groupKey = key;
+  const head = el('div', 'workspace-group-head');
+  const fold = el('button', 'group-fold');
+  fold.type = 'button';
+  fold.setAttribute('aria-label', `${collapsed ? '展开' : '折叠'} 置顶`);
+  fold.setAttribute('aria-expanded', String(!collapsed));
+  fold.append(iconNode('chevronRight', { size: 12, className: 'group-chevron' }));
+  fold.style.display = 'inline-flex';
+  fold.style.alignItems = 'center';
+  fold.style.width = '16px';
+  fold.style.color = 'var(--text-tertiary)';
+  fold.style.transform = collapsed ? 'none' : 'rotate(90deg)';
+  fold.addEventListener('click', event => { event.stopPropagation(); toggleGroup(key); });
+  const label = el('button', 'group-name');
+  label.type = 'button';
+  label.setAttribute('aria-expanded', String(!collapsed));
+  label.setAttribute('aria-label', '置顶');
+  label.style.display = 'flex';
+  label.style.alignItems = 'center';
+  label.style.flex = '1';
+  label.style.minWidth = '0';
+  label.style.overflow = 'hidden';
+  label.style.color = 'inherit';
+  label.append(el('span', 'group-name-text', '置顶'));
+  label.addEventListener('click', () => toggleGroup(key));
+  head.append(fold, label);
+  section.append(head);
+  if (!collapsed) {
+    const sessions = el('div', 'workspace-sessions');
+    for (const task of tasks) sessions.append(sessionRow(task, null));
+    section.append(sessions);
+  }
+  list.append(section);
+}
+
 function renderSidebar() {
   const list = $('workspace-list');
   list.replaceChildren();
@@ -694,13 +845,14 @@ function renderSidebar() {
     }
     return;
   }
+  const groupedTasks = mode === 'flat' ? visible : visible.filter(task => !workspacePreference(task.primary_workspace)?.removed);
   let groups = [];
   if (mode === 'flat') {
     groups.push({ path: null, name: '全部会话', tasks: visible, flat: true });
   } else if (mode === 'tree') {
-    const loose = visible.filter(task => !task.primary_workspace);
+    const loose = groupedTasks.filter(task => !task.primary_workspace);
     if (loose.length) groups.push({ path: null, name: '无工作区', tasks: loose });
-    groups.push(...treeGroups(visible));
+    groups.push(...treeGroups(groupedTasks));
     const manual = manualGroupPaths();
     if (manual.length) {
       const rank = new Map(manual.map((path, index) => [path, index]));
@@ -711,9 +863,9 @@ function renderSidebar() {
       });
     }
   } else {
-    const grouped = workspaceTaskGroups(visible);
+    const grouped = workspaceTaskGroups(groupedTasks);
     if (grouped.loose.length) groups.push({ path: null, name: '无工作区', tasks: grouped.loose });
-    for (const space of grouped.spaces) groups.push({ path: space.path, name: space.name, tasks: space.tasks });
+    for (const space of grouped.spaces) groups.push({ ...space, name: workspaceDisplayName(space.path) });
     const manual = manualGroupPaths();
     if (manual.length) {
       const rank = new Map(manual.map((path, index) => [path, index]));
@@ -724,13 +876,17 @@ function renderSidebar() {
       });
     }
   }
-  if (!visible.length) list.append(el('p', 'workspace-empty', '暂无会话'));
+  const { pinned: pinnedTasks } = splitPinnedTasks(visible, settings.pinnedSessions);
+  const pinnedIds = new Set(pinnedTasks.map(task => task.id));
+  if (!groupedTasks.length && !pinnedTasks.length) list.append(el('p', 'workspace-empty', visible.length ? '当前视图没有会话' : '暂无会话'));
+  appendPinnedGroup(list, pinnedTasks);
   for (const group of groups) {
     if (mode === 'tree' && group.path && [...foldedGroups].some(key => key !== group.path && group.path.startsWith(`${key}/`))) continue;
     const section = el('section', 'workspace-group');
     if (group.path) section.dataset.workspacePath = group.path;
     if (group.depth) section.style.paddingLeft = `${Math.min(group.depth, 6) * 14}px`;
     const key = group.path ?? '(loose)';
+    section.dataset.groupKey = key;
     const collapsed = foldedGroups.has(key) || (mode === 'tree' && group.path ? groupIsHidden(group.path) : false);
     const head = el('div', 'workspace-group-head');
     head.draggable = !!group.path && mode !== 'flat';
@@ -783,8 +939,8 @@ function renderSidebar() {
           anchor: more, width: 240, align: 'end',
           items: [
             { label: '复制工作区路径', icon: 'copy', onSelect: () => copyText(api, group.path) },
-            { label: '重命名工作区', icon: 'edit', disabled: true, badge: '未接入', title: 'Runtime 未提供工作区重命名命令' },
-            { label: '删除工作区', icon: 'trash', disabled: true, badge: '未接入', title: 'Runtime 未提供工作区删除命令' },
+            { label: '重命名工作区', icon: 'edit', onSelect: () => renameWorkspace(group, more) },
+            { label: '删除工作区', icon: 'trash', danger: true, onSelect: () => removeWorkspace(group, more) },
           ],
         });
       });
@@ -817,16 +973,17 @@ function renderSidebar() {
     section.append(head);
     if (!collapsed) {
       const sessions = el('div', 'workspace-sessions');
+      const unpinned = group.tasks.filter(task => !pinnedIds.has(task.id));
       const limit = groupLimits.get(key) ?? SIDEBAR_SESSION_LIMIT;
-      const expanded = limit >= group.tasks.length;
-      const shown = group.tasks.slice(0, limit);
+      const expanded = limit >= unpinned.length;
+      const shown = unpinned.slice(0, limit);
       for (const task of shown) sessions.append(sessionRow(task, group));
-      if (!group.tasks.length && group.depth === undefined) sessions.append(el('p', 'workspace-empty', '暂无会话'));
-      if (group.tasks.length > SIDEBAR_SESSION_LIMIT) {
+      if (!unpinned.length && !group.tasks.length && group.depth === undefined) sessions.append(el('p', 'workspace-empty', '暂无会话'));
+      if (unpinned.length > SIDEBAR_SESSION_LIMIT) {
         const rest = el('button', 'group-overflow');
         rest.type = 'button';
         rest.setAttribute('aria-expanded', String(expanded));
-        rest.textContent = expanded ? '收起' : `展开其余 ${group.tasks.length - limit} 个会话`;
+        rest.textContent = expanded ? '收起' : `展开其余 ${unpinned.length - limit} 个会话`;
         rest.addEventListener('click', () => {
           if (expanded) groupLimits.delete(key);
           else groupLimits.set(key, limit + SIDEBAR_SESSION_LIMIT);
@@ -941,20 +1098,23 @@ function sessionRow(task, group = null) {
   const title = el('span', 'session-title', task.title || '未命名会话');
   if (archived) title.style.color = 'var(--text-caption)';
   const meta = el('span', 'session-meta', archived ? '已归档' : relativeActivity(task.last_activity_at ?? task.updated_at));
+  const pinned = settings.pinnedSessions.includes(task.id);
+  if (pinned) row.setAttribute('aria-description', '已置顶');
   const actions = el('span', 'session-row-actions');
-  const pin = el('button', 'icon-button session-action');
-  pin.type = 'button';
-  pin.disabled = true;
-  pin.title = '置顶未接入：Runtime 未提供置顶命令';
-  pin.setAttribute('aria-label', '置顶（未接入）');
-  pin.append(iconNode('pin', { size: 14 }));
+  const pinLabel = pinned ? '取消置顶' : '置顶会话';
+  const pin = iconButton('pin', pinLabel, {
+    size: 14, className: 'icon-button session-action session-pin',
+    tooltip: pinLabel,
+    onClick: event => { event.stopPropagation(); toggleSessionPin(task.id, '.session-pin'); },
+  });
+  pin.setAttribute('aria-pressed', String(pinned));
   const archive = el('button', 'icon-button session-action');
   archive.type = 'button';
   archive.setAttribute('aria-label', `${archived ? '取消归档' : '归档'} ${task.title || '未命名会话'}`);
   archive.title = archived ? '取消归档' : '归档会话';
   archive.append(iconNode('archive', { size: 14 }));
   archive.addEventListener('click', event => { event.stopPropagation(); archived ? unarchiveTask(task) : archiveTask(task); });
-  actions.append(archive, pin);
+  actions.append(pin, archive);
   const more = el('button', 'icon-button session-more');
   more.type = 'button';
   more.setAttribute('aria-label', `会话操作：${task.title || '未命名会话'}`);
@@ -986,7 +1146,7 @@ function sessionRow(task, group = null) {
     begin();
   });
   row.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
     event.preventDefault();
     row.click();
   });
@@ -1076,7 +1236,7 @@ function openSessionMenu(task, anchor) {
     anchor,
     width: 220,
     items: [
-      { label: '置顶', icon: 'pin', disabled: true, badge: '未接入' },
+      { label: settings.pinnedSessions.includes(task.id) ? '取消置顶' : '置顶', icon: 'pin', onSelect: () => toggleSessionPin(task.id, '.session-more') },
       // The title editor refuses to start while an action owns the loading
       // guard, so open the task first and enter editing only after it clears.
       { label: '重命名', icon: 'edit', onSelect: () => action(async () => { await openTask(task); }).then(() => { if (current?.session.id === task.id) beginTitleEdit(); }) },
@@ -1085,6 +1245,7 @@ function openSessionMenu(task, anchor) {
         ? { label: '取消归档', icon: 'archive', onSelect: () => unarchiveTask(task) }
         : { label: '归档', icon: 'archive', onSelect: () => archiveTask(task) },
       { label: '复制会话 ID', icon: 'copy', onSelect: () => copyText(api, task.id) },
+      { label: '删除会话', icon: 'trash', danger: true, disabled: loading || !!uncertain, onSelect: () => deleteTask(task) },
     ],
   });
 }
@@ -1152,6 +1313,55 @@ function archiveCurrent() {
   const task = tasks.find(item => item.id === current.session.id)
     ?? { id: current.session.id, title: current.session.title || current.session.goal, source_id: currentSource };
   archiveTask(task);
+}
+
+async function deleteTask(task) {
+  if (loading || uncertain) return;
+  const ok = await confirmDialog({
+    title: '删除会话？',
+    body: `将永久删除“${task.title || '未命名会话'}”的会话记录。此操作无法撤销。`,
+    confirm: '删除',
+    danger: true,
+  });
+  if (!ok || loading || uncertain) return;
+  await action(async () => {
+    const result = await api.deleteTask({ id: task.id, source_id: task.source_id });
+    if (result.status === 'unknown') {
+      toast('未收到删除确认。连接恢复后可刷新会话列表。', {
+        tone: 'warning',
+        holdMs: 6500,
+        action: { label: '刷新会话列表', onClick: () => action(refreshTasks) },
+      });
+      return;
+    }
+    if (settings.pinnedSessions.includes(task.id)) {
+      settings.pinnedSessions = settings.pinnedSessions.filter(id => id !== task.id);
+      saveSettings();
+    }
+    drafts.delete(task.id);
+    cleanDrafts.delete(task.id);
+    legacyDrafts.delete(task.id);
+    attachmentDrafts.delete(task.id);
+    saveDrafts();
+    if (current?.session.id === task.id && currentSource === task.source_id) {
+      current = null;
+      currentSource = null;
+      history = [];
+      activeView = 'chat';
+      resetScheduleProjection();
+      resetMcpForSessionChange();
+      resetMemoryForSessionChange();
+      resetSkillsForSessionChange();
+      draftScanSeq += 1;
+      $('message').value = drafts.get('new-session') ?? '';
+      queueDraftScan('new-session', $('message').value);
+      composerError('');
+      $('conversation').replaceChildren();
+      render();
+    }
+    await refreshTasks();
+    toast('已删除会话', { tone: 'success', holdMs: 1800 });
+  });
 }
 
 function openAccountMenu(anchor) {
@@ -1498,8 +1708,6 @@ function openJobsPopover(anchor) {
 }
 
 function ensureHeaderActions() {
-  const preset = $('header-preset');
-  if (preset && !preset.querySelector('svg')) preset.replaceChildren(iconNode('shield', { size: 14 }), el('span', undefined, '默认模式'));
   const sessionActions = $('header-session-actions');
   headerSubagentButton = headerCountButton();
   headerJobsButton = headerCountButton();
@@ -1934,12 +2142,27 @@ async function flushQueuedMessage(attempt = 0) {
   }
 }
 
+/** Keep one collaboration-mode control, placed where the decision belongs:
+ *  the composer before a session exists, the conversation header once the
+ *  Runtime has a session. Moving the same element keeps its listener and
+ *  prevents two pickers from disagreeing. */
+function placeModePicker() {
+  const trigger = $('mode-picker');
+  const headerSlot = $('header-mode-slot');
+  const composerTools = document.querySelector('.composer-tools');
+  if (!trigger || !headerSlot || !composerTools) return;
+  const target = current ? headerSlot : composerTools;
+  if (trigger.parentElement === target) return;
+  if (current) headerSlot.append(trigger);
+  else composerTools.insertBefore(trigger, $('permission-picker'));
+}
+
 function renderComposerMeta() {
   const workspacePath = current?.session.repository || selection?.path || '';
   const workspace = $('workspace-picker');
   workspace.replaceChildren(
     iconNode('folder', { size: 16 }),
-    el('span', 'trigger-label', workspacePath ? workspaceLabel(workspacePath) : '选择工作区'),
+    el('span', 'trigger-label', workspacePath ? workspaceDisplayName(workspacePath) : '选择工作区'),
     iconNode('chevronDown', { size: 12, className: 'trigger-chevron' }),
   );
   workspace.dataset.tooltip = workspacePath || '选择或打开工作区';
@@ -1995,37 +2218,19 @@ function renderComposerMeta() {
   const action = running ? (settings.busySend === 'steer' ? '插入当前回合' : '排队发送') : '发送消息';
   $('send').dataset.tooltip = action;
   $('send').setAttribute('aria-label', action);
+  placeModePicker();
 }
 
 function formatTokenCount(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('en-US') : '未提供';
 }
 
-/** Context occupancy from the Runtime accounting, never cumulative usage:
- *  the compaction capacity is the authoritative denominator; the declared
- *  model window is a different axis and only fills in when capacity is
- *  unknown. */
+/** The effective input capacity is the denominator for context occupancy. */
 function contextUtilizationPercent(accounting) {
   const used = accounting?.used_tokens;
-  if (!Number.isFinite(used)) return null;
-  const total = [accounting.input_capacity_tokens, accounting.context_window_tokens]
-    .find(value => Number.isFinite(value) && value > 0);
-  return total === undefined ? null : Math.min(100, Math.floor(used * 100 / total));
-}
-
-/** Usage totals for the context detail panel, so the compact pill loses no
- *  information when the separate usage pill is hidden. */
-function usageDetailItems(usage) {
-  if (!usage) return [];
-  const rows = [];
-  const add = (label, value) => {
-    if (value !== undefined && value !== null) rows.push({ label: `${label}：${formatTokenCount(value)}`, disabled: true });
-  };
-  add('输入', usage.input_tokens);
-  add('输出', usage.output_tokens);
-  add('缓存读', usage.cached_input_tokens);
-  add('推理', usage.reasoning_tokens);
-  return rows.length ? [{ divider: true }, { heading: 'Token 用量' }, ...rows] : [];
+  const capacity = accounting?.input_capacity_tokens;
+  return Number.isFinite(used) && Number.isFinite(capacity) && capacity > 0
+    ? Math.min(100, Math.floor(used * 100 / capacity)) : null;
 }
 
 function contextMeterPanel() {
@@ -2035,36 +2240,16 @@ function contextMeterPanel() {
   button.type = 'button';
   const percent = contextUtilizationPercent(accounting);
   const used = formatTokenCount(accounting.used_tokens);
-  const denominator = Number.isFinite(accounting.input_capacity_tokens) && accounting.input_capacity_tokens > 0
-    ? accounting.input_capacity_tokens
-    : Number.isFinite(accounting.context_window_tokens) && accounting.context_window_tokens > 0
-      ? accounting.context_window_tokens
-      : null;
-  const full = denominator === null
+  const full = percent === null
     ? `上下文 ${used}`
-    : `上下文 ${used} / ${formatTokenCount(denominator)}${percent === null ? '' : ` · ${percent}%`}`;
+    : `上下文 ${used} / ${formatTokenCount(accounting.input_capacity_tokens)} · ${percent}%`;
   const compact = percent === null ? `上下文 ${used}` : `${percent}%`;
   button.append(iconNode('layers', { size: 14 }));
   button.append(el('span', 'context-full', full), el('span', 'context-compact', compact));
   button.dataset.tooltip = percent === null ? '上下文统计' : `上下文占用 ${percent}%（点击查看明细）`;
   button.setAttribute('aria-label', percent === null ? '上下文统计' : `上下文占用 ${percent}%`);
-  button.setAttribute('aria-haspopup', 'menu');
-  button.addEventListener('click', () => openMenu({
-    anchor: button, width: 340, side: 'top', align: 'start',
-    items: [
-      { heading: '上下文统计' },
-      ...(percent === null ? [] : [{ label: `上下文占用：${percent}%`, disabled: true }]),
-      { label: `已用输入：${ formatTokenCount(accounting.used_tokens) }`, disabled: true },
-      { label: `有效输入容量（压缩口径）：${ formatTokenCount(accounting.input_capacity_tokens) }`, disabled: true },
-      { label: `模型窗口（仅展示口径）：${ formatTokenCount(accounting.context_window_tokens) }`, disabled: true },
-      { label: `软压缩阈值：${ formatTokenCount(accounting.compact_at_tokens) }`, disabled: true },
-      { label: `输出预留：${ formatTokenCount(accounting.output_reservation_tokens) }`, disabled: true },
-      { label: `安全余量：${ formatTokenCount(accounting.headroom_tokens) }`, disabled: true },
-      { label: `压缩状态：${ ({ none: '正常', soft: '软压缩', hard_required: '已达硬容量' })[accounting.fold_state] ?? accounting.fold_state ?? '未提供' }`, disabled: true },
-      { label: `统计方式：${ ({ exact: '精确分词', estimated: '估计', mixed: '模型报告总量，分类为估计' })[accounting.token_count_kind] ?? accounting.token_count_kind ?? '未提供' }`, disabled: true },
-      ...usageDetailItems(current?.usage),
-    ],
-  }));
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.addEventListener('click', () => openTokenStats('context'));
   return button;
 }
 
@@ -2074,6 +2259,8 @@ function renderContextMeter() {
   const pills = [contextMeterPanel(), usagePill()].filter(Boolean);
   host.hidden = pills.length === 0;
   host.replaceChildren(...pills);
+  const dialog = $('token-stats-dialog');
+  if (dialog?.open) paintTokenStats(dialog);
 }
 
 function refreshContextUsage() {
@@ -2174,6 +2361,7 @@ function render() {
   renderRightbar();
   controls();
   layout();
+  paintComposerCommand();
 }
 
 /* ---------------------------------------------------------- conversation */
@@ -2325,9 +2513,17 @@ function userMessageNode(existing, message) {
     row.append(el('div', 'bubble'), el('div', 'message-actions'));
   }
   const bubble = row.querySelector('.bubble');
-  if (renderedSources.get(bubble) !== message.text) {
-    renderedSources.set(bubble, message.text);
-    bubble.textContent = message.text;
+  const span = composerCommandSpan(message.text, commandCatalog());
+  const source = span ? `${message.text}\0${span.token}\0${span.enabled}` : message.text;
+  if (renderedSources.get(bubble) !== source) {
+    renderedSources.set(bubble, source);
+    if (!span) bubble.textContent = message.text;
+    else {
+      bubble.replaceChildren();
+      if (span.before) bubble.append(span.before);
+      bubble.append(el('span', 'slash-token', span.token));
+      if (span.after) bubble.append(span.after);
+    }
   }
   decorateMessageActions(row, message);
   const images = Number(message.images ?? 0);
@@ -3519,37 +3715,160 @@ function usagePill() {
   const usage = current?.usage;
   if (!usage) return null;
   if (!usage.input_tokens && !usage.output_tokens) return null;
-  const parts = [`输入 ${usage.input_tokens ?? 0}`, `输出 ${usage.output_tokens ?? 0}`];
-  if (usage.cached_input_tokens) parts.push(`缓存 ${usage.cached_input_tokens}`);
-  if (settings.performance === 'detailed' && usage.reasoning_tokens) parts.push(`推理 ${usage.reasoning_tokens}`);
+  const parts = [`输入 ${formatTokenCount(usage.input_tokens)}`, `输出 ${formatTokenCount(usage.output_tokens)}`];
+  if (usage.cached_input_tokens) parts.push(`缓存 ${formatTokenCount(usage.cached_input_tokens)}`);
+  if (settings.performance === 'detailed' && usage.reasoning_tokens) parts.push(`推理 ${formatTokenCount(usage.reasoning_tokens)}`);
   const button = el('button', 'context-pill usage-pill');
   button.type = 'button';
   button.append(el('span', undefined, parts.join(' · ')));
-  button.dataset.tooltip = 'Token 用量';
-  button.setAttribute('aria-label', '查看 Token 用量');
-  button.addEventListener('click', () => openUsageDialog(usage));
+  button.dataset.tooltip = '最近一次模型请求的 Token 用量';
+  button.setAttribute('aria-label', '查看最近一次模型请求的 Token 用量');
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.addEventListener('click', () => openTokenStats('usage'));
   return button;
 }
 
-function openUsageDialog(usage) {
-  const dialog = el('dialog', 'modal usage-dialog');
+function tokenStatsRows(rows, className = 'token-stats-values') {
+  const list = el('dl', className);
+  for (const [label, value] of rows) {
+    const row = el('div', 'token-stats-row');
+    row.append(el('dt', undefined, label), el('dd', undefined, value));
+    list.append(row);
+  }
+  return list;
+}
+
+function tokenContextPanel(accounting) {
+  if (!accounting) return [el('p', 'token-stats-empty', '暂无上下文统计。组装模型请求时会生成输入占用数据。')];
+  const percent = contextUtilizationPercent(accounting);
+  const countKind = { exact: '精确分词', estimated: '估算', mixed: '总量由模型报告，分类为估算' }[accounting.token_count_kind];
+  const fold = { none: '正常', soft: '达到软压缩阈值', hard_required: '达到硬容量' }[accounting.fold_state];
+  const summary = el('div', 'token-stats-summary');
+  const label = el('div', 'token-context-label');
+  label.append(el('span', undefined, '输入占用'));
+  if (percent !== null) {
+    label.append(el('strong', undefined, `${percent}%`));
+    const meter = el('progress', 'token-context-meter');
+    meter.max = accounting.input_capacity_tokens;
+    meter.value = accounting.used_tokens;
+    meter.setAttribute('aria-label', '有效输入容量占用');
+    summary.append(label, meter);
+  } else {
+    label.append(el('span', 'token-stats-note', '有效输入容量未提供'));
+    summary.append(label);
+  }
+  summary.append(tokenStatsRows([
+    ['已用输入', formatTokenCount(accounting.used_tokens)],
+    ['有效输入容量（压缩口径）', formatTokenCount(accounting.input_capacity_tokens)],
+  ], 'token-stats-primary'));
+  return [
+    summary,
+    tokenStatsRows([
+      ['模型窗口（仅展示口径）', formatTokenCount(accounting.context_window_tokens)],
+      ['软压缩阈值', formatTokenCount(accounting.compact_at_tokens)],
+      ['输出预留', formatTokenCount(accounting.output_reservation_tokens)],
+      ['安全余量', formatTokenCount(accounting.headroom_tokens)],
+      ['压缩状态', fold ?? accounting.fold_state ?? '未提供'],
+      ['统计方式', countKind ?? accounting.token_count_kind ?? '未提供'],
+    ]),
+  ];
+}
+
+function tokenUsagePanel(usage) {
+  if (!usage) return [el('p', 'token-stats-empty', '暂无模型用量。当前窗口收到一次模型请求的用量后会显示明细。')];
+  return [
+    el('p', 'token-stats-note', '最近一次模型请求'),
+    tokenStatsRows([
+      ['输入', formatTokenCount(usage.input_tokens)],
+      ['输出', formatTokenCount(usage.output_tokens)],
+    ], 'token-stats-primary'),
+    tokenStatsRows([
+      ['缓存读（计入输入）', formatTokenCount(usage.cached_input_tokens)],
+      ['推理（计入输出）', usage.reasoning_tokens == null ? '未上报' : formatTokenCount(usage.reasoning_tokens)],
+    ]),
+  ];
+}
+
+function paintTokenStats(dialog) {
+  if (dialog.dataset.owner !== current?.session.id) { dialog.close(); return; }
+  const mode = dialog.dataset.section;
+  for (const tab of dialog.querySelectorAll('[role="tab"]')) {
+    const active = tab.dataset.section === mode;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  const panel = dialog.querySelector('[role="tabpanel"]');
+  panel.setAttribute('aria-labelledby', `token-stats-tab-${mode}`);
+  panel.replaceChildren(...(mode === 'context' ? tokenContextPanel(current.contextUsage) : tokenUsagePanel(current.usage)));
+}
+
+function openTokenStats(section) {
+  if (!current) return;
+  const existing = $('token-stats-dialog');
+  if (existing?.open) {
+    if (existing.dataset.owner !== current.session.id) existing.close();
+    else {
+      existing.dataset.section = section;
+      paintTokenStats(existing);
+      $(`token-stats-tab-${section}`).focus();
+      return;
+    }
+  }
+  const anchor = document.activeElement;
+  const dialog = el('dialog', 'modal token-stats-dialog');
+  dialog.id = 'token-stats-dialog';
+  dialog.dataset.owner = current.session.id;
+  dialog.dataset.section = section;
+  dialog.setAttribute('aria-labelledby', 'token-stats-title');
   const card = el('div', 'modal-card');
-  const head = el('div', 'modal-head');
-  head.append(el('h2', undefined, 'Token 用量'));
-  const close = iconButton('close', '关闭用量', { size: 16, tooltip: '关闭' });
-  head.append(close);
-  const body = el('div', 'usage-rows');
-  const add = (label, value) => { const row = el('div', 'usage-row'); row.append(el('span', undefined, label), el('span', undefined, String(value))); body.append(row); };
-  add('输入', usage.input_tokens ?? '未知');
-  add('输出', usage.output_tokens ?? '未知');
-  add('缓存读', usage.cached_input_tokens ?? 0);
-  if (usage.reasoning_tokens !== undefined) add('推理', usage.reasoning_tokens);
-  card.append(head, body);
+  const head = el('header', 'modal-head token-stats-head');
+  const title = el('h2', undefined, '模型统计');
+  title.id = 'token-stats-title';
+  const close = iconButton('close', '关闭模型统计', { size: 16 });
+  head.append(title, close);
+  const tabs = el('div', 'token-stats-tabs');
+  tabs.setAttribute('role', 'tablist');
+  tabs.setAttribute('aria-label', '统计类型');
+  const panel = el('section', 'token-stats-panel');
+  panel.id = 'token-stats-panel';
+  panel.setAttribute('role', 'tabpanel');
+  panel.tabIndex = 0;
+  const select = mode => {
+    dialog.dataset.section = mode;
+    paintTokenStats(dialog);
+    panel.scrollTop = 0;
+  };
+  for (const [mode, label] of [['context', '上下文'], ['usage', 'Token 用量']]) {
+    const tab = el('button', undefined, label);
+    tab.type = 'button';
+    tab.id = `token-stats-tab-${mode}`;
+    tab.dataset.section = mode;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    tab.addEventListener('click', () => select(mode));
+    tabs.append(tab);
+  }
+  tabs.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const mode = event.key === 'Home' || (event.key !== 'End' && dialog.dataset.section === 'usage') ? 'context' : 'usage';
+    select(mode);
+    $(`token-stats-tab-${mode}`).focus();
+  });
+  card.append(head, tabs, panel);
   dialog.append(card);
   document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (anchor?.isConnected) anchor.focus();
+    else $('message').focus();
+    window.dispatchEvent(new Event('ui-overlay-change'));
+  }, { once: true });
   close.addEventListener('click', () => dialog.close());
+  paintTokenStats(dialog);
   dialog.showModal();
+  $(`token-stats-tab-${section}`).focus();
+  window.dispatchEvent(new Event('ui-overlay-change'));
 }
 
 /** Read the runtime's structured health report. The event is the answer; a
@@ -4244,12 +4563,17 @@ function renderBtw() {
   if (!btw) return;
   $('btw-question').textContent = btw.question || '侧边提问';
   const answer = $('btw-answer');
+  answer.replaceChildren();
+  const body = el('div', 'markdown');
+  const text = btw.text || (btw.status === 'running' ? '' : '（无回答）');
+  if (text) renderMarkdown(body, text);
+  answer.append(body);
   const status = btw.status === 'running' ? '思考中…'
     : btw.status === 'cancelled' ? '已停止（保留已有回答）'
       : btw.status === 'failed' ? `失败：${btw.error ?? '未知错误'}` : '';
+  if (status) answer.append(el('p', 'btw-status', status));
   const tools = (btw.tools ?? []).map(tool => `${tool.tool}${tool.status === 'running' ? ' · 运行中' : tool.status === 'failed' ? ' · 失败' : ''}`).join('，');
-  const text = btw.text || (btw.status === 'running' ? '' : '（无回答）');
-  answer.textContent = [text, status, tools ? `工具：${tools}` : ''].filter(Boolean).join('\n\n');
+  if (tools) answer.append(el('p', 'btw-tools', `工具：${tools}`));
   $('btw-stop').hidden = btw.status !== 'running';
 }
 
@@ -5377,13 +5701,13 @@ function openDirectoryPicker(onPicked = selectWorkspace) {
 }
 
 function openWorkspaceMenu(anchor) {
-  const spaces = recentWorkspaces(tasks);
+  const spaces = recentWorkspaces(tasks).filter(space => !workspacePreference(space.path)?.removed);
   const items = [];
   if (spaces.length) {
     items.push({ heading: '最近工作区' });
     for (const space of spaces.slice(0, 12)) {
       items.push({
-        label: space.name,
+        label: workspaceDisplayName(space.path),
         icon: 'folder',
         checked: current?.session.repository === space.path,
         onSelect: () => action(async () => {
@@ -5395,7 +5719,7 @@ function openWorkspaceMenu(anchor) {
     items.push({ divider: true });
   }
   items.push({ label: '打开本地文件夹…', icon: 'folderPlus', onSelect: () => openDirectoryPicker() });
-  items.push({ label: '不使用工作区', icon: 'chat', checked: !selection && !hasWorkspace(), onSelect: () => { selection = null; if (current && isHome()) current = null; render(); } });
+  items.push({ label: '不使用工作区', icon: 'chat', checked: !selection && !hasWorkspace(), onSelect: () => { selection = null; if (current && isHome()) current = null; requestHomeSkills({ force: true }); render(); } });
   openMenu({ anchor, items, width: 280, side: 'top' });
 }
 
@@ -5409,7 +5733,11 @@ function selectWorkspace(folder) {
     $('conversation').replaceChildren();
   }
   selection = folder;
-  if (folder?.path) chosenWorkspaces.set(workspaceKey(folder.path), folder);
+  requestHomeSkills({ force: true });
+  if (folder?.path) {
+    chosenWorkspaces.set(workspaceKey(folder.path), folder);
+    if (workspacePreference(folder.path)?.removed) updateWorkspacePreference(folder.path, { removed: false });
+  }
   currentSource = null;
   void refreshProviders();
   $('message').value = text;
@@ -5576,193 +5904,364 @@ function skillRowsForSession() {
   return skillRead.data?.skills ?? [];
 }
 
+function composerSkillRows() {
+  if (current?.session.id) return skillRowsForSession();
+  return homeSkills.key === (selection?.id ?? '') ? homeSkills.skills : [];
+}
+
+function lastToolWithOutput() {
+  return current?.tools.findLast(item => item.output || item.status === 'completed' || item.status === 'failed');
+}
+
+function thinkingUnavailableReason() {
+  if (!current) return '请先选择或新建会话';
+  const thinking = current.session.thinking;
+  if (!thinking) return 'Runtime 未返回 Thinking 状态';
+  if (thinking.access === 'unsupported') return '当前模型不进行思考';
+  if (thinking.access === 'fixed' || !thinking.choices?.length) return '当前模型不能调整思考强度';
+  return null;
+}
+
 function commandCatalog() {
-  const frozen = loading || !!uncertain || uploadPending();
   const session = !!current;
   const workspace = hasWorkspace();
-  // Every product command the runtime or the terminal exposes. `quick` is the
-  // bare `/` list; the rest is reachable by typing. An unavailable command
-  // keeps the real reason so a typed `/name` is refused with a fact, never
-  // with a generic "unknown command".
+  const running = ['running', 'waiting_user'].includes(current?.status);
+  const review = reviewEntry();
+  const thinkingReason = thinkingUnavailableReason();
+  const sessionReason = '请先选择或新建会话';
+  const idleReason = '等当前回合结束或停止后再试';
+  const workspaceReason = session ? '当前会话没有工作区' : '请先打开有工作区的会话';
+  const frozenReason = uncertain ? '上一个操作结果未知，请先刷新确认'
+    : uploadPending() ? '请先处理当前的附件上传'
+    : loading ? '请等待当前操作完成' : null;
+  const usage = {
+    goal: '/goal <任务> · /goal status · /goal clear',
+    btw: '/btw <问题>',
+    remember: '/remember <笔记>',
+    dream: '/dream [batch]',
+    jump: '/jump <轮次>',
+    'permission-contract': '/permission-contract v2',
+  };
+  // Commands implemented here remain discoverable even when their context
+  // requirements are unmet. Terminal-only commands keep their instructions.
   const entries = [
-    ['add', 'file', '添加图片', true, 'paperclip', null, null, true, ['image', 'attach']],
-    ['add', 'reference', '引用工作区文件', workspace, 'file', null, '请先打开有工作区的会话', false],
-    ['add', 'secret', '安全粘贴凭据', session, 'shield', null, '请先选择或新建会话', true],
-    ['agent', 'model', '模型', session, 'layers', null, '请先选择或新建会话', true],
-    ['agent', 'permission', '权限', session, 'shield', null, '请先选择或新建会话', true, ['mode']],
-    ['agent', 'thinking', 'Thinking', session, 'sparkle', null, '请先选择或新建会话', true],
-    ['agent', 'plan', '协作模式', session, 'compass', null, '请先选择或新建会话', true, ['collab']],
-    ['agent', 'goal', '目标', true, 'compass', null, null, true],
-    ['agent', 'review', '审查', !!current, 'review', null, '请先选择或新建会话', true],
-    ['agent', 'compact', '压缩', session, 'archive', null, '请先选择或新建会话', true],
-    ['agent', 'skills', '技能', true, 'sparkle', null, null, false],
-    ['agent', 'agents', 'Agent 定义', true, 'bot', null, null, false],
-    ['view', 'diff', '工作区变更', !!current?.session.repository, 'diff', null, '当前会话没有工作区', true],
-    ['view', 'trace', '执行轨迹', !!current, 'activity', null, '请先选择或新建会话', false],
-    ['view', 'usage', 'Token 用量', session, 'chart', null, '请先选择或新建会话', false, ['context']],
-    ['view', 'find', '查找对话', session, 'search', null, '请先选择或新建会话', true, ['search']],
-    ['view', 'tasks', '会话列表', true, 'list', null, null, false, ['sessions']],
-    ['session', 'new', '新会话', true, 'plus', null, null, true],
-    ['session', 'rename', '重命名会话', session, 'edit', null, '请先选择或新建会话', false],
-    ['session', 'fork', '分叉会话', session, 'branch', null, '请先选择或新建会话', false],
-    ['session', 'copy', '复制最后回答', session, 'copy', null, '请先选择或新建会话', false],
-    ['session', 'output', '完整工具输出', !!current?.tools?.length, 'terminal', null, '当前会话还没有工具调用', false],
-    ['session', 'export', '下载日志', false, 'download', '终端专属', '终端中 /export 将对话导出为 Markdown；桌面端尚无保存文件入口', false, ['save']],
-    ['system', 'settings', '设置', true, 'settings', null, null, false],
-    ['system', 'mcp', 'MCP 服务', true, 'plugins', null, null, false],
-    ['system', 'schedules', '自动化任务', true, 'automation', null, null, false],
-    ['system', 'theme', '外观', true, 'sun', null, null, false],
-    ['system', 'reload', '重新加载配置', true, 'refresh', null, null, false],
-    ['system', 'help', '命令与快捷键', true, 'help', null, null, true],
-    // Runtime/TUI capabilities with no Desktop surface yet. They are real
-    // commands; the Desktop states that instead of pretending they ran.
-    ['system', 'btw', '侧边提问', true, 'chat', null, '用法：/btw <问题>', true, [], true],
-    ['system', 'recap', '目标回顾', true, 'bookmark', null, '请先选择或新建会话', true],
-    ['system', 'restore', '恢复检查点', true, 'history', null, '请先选择或新建会话', false, ['checkpoint', 'rewind']],
-    ['system', 'recover', '恢复中断调用', true, 'refresh', null, '请先选择或新建会话', false],
-    ['system', 'doctor', '诊断', true, 'stethoscope', null, null, false],
-    ['system', 'clean', '清理本地存储', false, 'trash', '终端专属', '清理由 leveler clean 在终端执行；桌面端不直接删除本地存储', false],
-    ['system', 'trust', '定义信任', true, 'shield', null, null, false],
+    ['add', 'file', '添加图片', true, 'paperclip', null, null, ['image', 'attach']],
+    ['add', 'reference', '引用工作区文件', workspace, 'file', null, '请先打开有工作区的会话'],
+    ['add', 'secret', '安全粘贴凭据', session, 'shield', null, '请先选择或新建会话'],
+    ['agent', 'model', '模型', true, 'layers', null, null],
+    ['agent', 'permission', '权限', session, 'shield', null, '请先选择会话，或在设置中调整新会话的默认权限', ['mode']],
+    ['agent', 'thinking', 'Thinking', !thinkingReason, 'sparkle', null, thinkingReason],
+    ['agent', 'plan', '协作模式', true, 'compass', null, null, ['collab']],
+    ['agent', 'goal', '目标', session, 'compass', null, '请先选择会话，或在协作模式中选择「目标」后发送首条任务', [], true],
+    ['agent', 'review', '审查', review.enabled, 'review', null, review.reason],
+    ['agent', 'compact', '压缩', session && !running, 'archive', null, session ? idleReason : sessionReason],
+    ['agent', 'skills', '技能', true, 'sparkle', null, null],
+    ['agent', 'agents', 'Agent 定义', true, 'bot', null, null],
+    ['view', 'diff', '工作区变更', workspace, 'diff', null, workspaceReason],
+    ['view', 'trace', '执行轨迹', session, 'pulse', null, sessionReason],
+    ['view', 'context', '上下文占用', session, 'layers', null, sessionReason],
+    ['view', 'usage', 'Token 用量', !!current?.usage, 'pulse', null, session ? '当前会话还没有用量数据' : sessionReason],
+    ['view', 'find', '查找对话', session, 'search', null, sessionReason, ['search']],
+    ['view', 'tasks', '会话列表', true, 'list', null, null, ['sessions']],
+    ['session', 'new', '新会话', true, 'plus', null, null],
+    ['session', 'rename', '重命名会话', session, 'edit', null, '请先选择或新建会话'],
+    ['session', 'fork', '分叉会话', session, 'branch', null, '请先选择或新建会话'],
+    ['session', 'copy', '复制最后回答', session, 'copy', null, '请先选择或新建会话'],
+    ['session', 'output', '完整工具输出', !!lastToolWithOutput(), 'terminal', null, session ? '当前会话还没有可查看的工具输出' : sessionReason],
+    ['session', 'export', '导出会话', false, 'download', true, '在终端打开对应会话后运行 /export [path]，可导出为 Markdown', ['save']],
+    ['system', 'settings', '设置', true, 'settings', null, null],
+    ['system', 'mcp', 'MCP 服务', true, 'plugins', null, null],
+    ['system', 'schedules', '自动化任务', true, 'automation', null, null],
+    ['system', 'theme', '外观', true, 'sun', null, null],
+    ['system', 'reload', '重新加载配置', true, 'refresh', null, null],
+    ['system', 'help', '命令与快捷键', true, 'question', null, null],
+    ['system', 'feedback', '意见反馈', true, 'feedback', null, null],
+    ['system', 'btw', '侧边提问', session, 'chat', null, sessionReason, [], true],
+    ['system', 'recap', '目标回顾', session, 'history', null, sessionReason],
+    ['system', 'restore', '恢复检查点', !running && !!current?.session.checkpoints?.length, 'history', null,
+      !session ? sessionReason : running ? idleReason : '当前会话没有可恢复的检查点', ['checkpoint', 'rewind']],
+    ['system', 'recover', '确认中断调用', !running && !!current?.session.interrupted_tool_calls?.length, 'refresh', null,
+      !session ? sessionReason : running ? idleReason : '当前没有需要确认的中断调用'],
+    ['system', 'doctor', '诊断', session, 'pulse', null, sessionReason],
+    ['system', 'clean', '清理本地存储', false, 'trash', true, '在终端运行 leveler clean 查看清理计划'],
+    ['system', 'trust', '定义信任', true, 'shield', null, null],
     // Cross-session memory. The runtime owns the store, the capture queue and
-    // Dream; this page only projects its answers and sends typed management
-    // commands. They are listed under a bare `/` because the same four typed
-    // forms are part of the product contract.
-    ['view', 'memory', '跨会话记忆', session, 'book', null, '请先选择或新建会话', true],
-    ['session', 'remember', '记住一条笔记', session, 'book', null, '请先选择或新建会话', true, [], true],
-    ['session', 'dream', '立即整理记忆', session, 'book', null, '请先选择或新建会话', true, [], true],
-    ['session', 'flush', '刷新记忆索引', session, 'book', null, '请先选择或新建会话', true],
-    ['system', 'update', '更新运行时', false, 'download', '终端专属', '桌面端只检查更新；安装请运行 leveler update', false, ['upgrade']],
-    ['system', 'jump', '跳转回合', true, 'arrow', null, '用法：/jump <轮次>', false, [], true],
-    ['system', 'resume-claude', '继续 Claude 会话', false, 'download', '未接入', '外部会话导入目前是终端能力；桌面端本轮未提供', false],
-    ['system', 'resume-codex', '继续 Codex 会话', false, 'download', '未接入', '外部会话导入目前是终端能力；桌面端本轮未提供', false],
-    ['system', 'permission-contract', '权限契约', true, 'shield', null, '用法：/permission-contract v2', false, [], true],
-    ['system', 'exit', '退出桌面', false, 'close', '等效入口', '关闭窗口请使用系统关闭或 ⌘Q；桌面端不提供静默退出命令', false, ['quit']],
+    // Dream; this page only projects its answers and sends typed commands.
+    ['view', 'memory', '跨会话记忆', session, 'fileText', null, sessionReason],
+    ['session', 'remember', '记住一条笔记', session, 'edit', null, sessionReason, [], true],
+    ['session', 'dream', '立即整理记忆', session && !running, 'sparkle', null,
+      session ? '回合运行中不能运行记忆整理，请先等待或停止' : sessionReason, [], true],
+    ['session', 'flush', '刷新记忆索引', session && !running, 'refresh', null,
+      session ? '回合运行中不能刷新记忆索引，请先等待或停止' : sessionReason],
+    ['system', 'update', '检查 Runtime 更新', true, 'download', null, null, ['upgrade']],
+    ['system', 'jump', '跳转回合', session, 'arrowDown', null, sessionReason, [], true],
+    ['system', 'resume-claude', '继续 Claude 会话', false, 'download', true, '在 CodeLeveler 终端界面运行 /resume-claude [session-id]'],
+    ['system', 'resume-codex', '继续 Codex 会话', false, 'download', true, '在 CodeLeveler 终端界面运行 /resume-codex [session-id]'],
+    ['system', 'permission-contract', '权限契约', session, 'shield', null, sessionReason, [], true],
+    ['system', 'exit', '退出桌面', true, 'logout', null, null, ['quit']],
   ];
-  const base = entries.map(([group, id, label, available, icon, badge, reason, quick, aliases, takesArgument]) => ({
-    group, id, label, icon, badge, aliases: aliases ?? [], quick: !!quick, takesArgument: !!takesArgument,
-    enabled: available && !frozen,
-    reason: frozen ? '请先处理当前未完成操作' : reason ?? '请先选择或新建会话',
+  const base = entries.map(([group, id, label, available, icon, terminalOnly, reason, aliases, takesArgument]) => ({
+    group, id, label, icon, terminalOnly: terminalOnly === true, badge: terminalOnly ? '终端专属' : null,
+    aliases: aliases ?? [], takesArgument: !!takesArgument,
+    optionalArgument: id === 'dream', usage: usage[id],
+    enabled: available && !frozenReason,
+    reason: available ? frozenReason : reason,
   }));
   // Skills come from the Runtime's own registry. A disabled Skill keeps its
   // reason so a typed `/name` is refused with the fact that made it unusable,
   // never with a generic "unknown command".
   const owned = new Set(base.flatMap(entry => [entry.id, ...entry.aliases]));
-  const skills = skillCommandEntries(skillRowsForSession(), owned).map(skill => ({
+  const skills = skillCommandEntries(composerSkillRows(), owned).map(skill => ({
     ...skill,
-    quick: false,
     aliases: skill.aliases ?? [],
     // The composer is frozen while another send is unresolved, exactly like
     // every product command; the Runtime still re-resolves on submit.
-    enabled: skill.enabled && !frozen,
-    reason: frozen ? '请先处理当前未完成操作' : skill.reason,
+    enabled: skill.enabled && !frozenReason,
+    reason: skill.enabled ? frozenReason : skill.reason,
   }));
   return [...base, ...skills];
 }
 
-function openCommandMenu(candidates = commandCatalog()) {
+let commandPaletteEvents = null;
+let composingCommand = false;
+
+function positionCommandMenu(node) {
+  const card = $('composer-card').getBoundingClientRect();
+  const gap = 6;
+  const viewportInset = 8;
+  const above = Math.max(0, card.top - gap - viewportInset);
+  const below = Math.max(0, innerHeight - card.bottom - gap - viewportInset);
+  const placeBelow = above < 140 && below > above;
+  const width = Math.min(364, card.width - 16, innerWidth - viewportInset * 2);
+  node.style.width = `${Math.floor(width)}px`;
+  node.style.maxHeight = `${Math.floor(Math.min(320, innerHeight * .44, placeBelow ? below : above))}px`;
+  const left = Math.max(viewportInset, Math.min(card.left + 8, innerWidth - width - viewportInset));
+  const top = placeBelow ? card.bottom + gap : card.top - gap - node.offsetHeight;
+  node.style.left = `${Math.round(left)}px`;
+  node.style.top = `${Math.round(top)}px`;
+}
+
+function completeCommandToken(command, withArgument) {
   closeComposerPopovers();
-  if (!candidates.length) return;
+  const input = $('message');
+  input.value = `/${command.id}${withArgument ? ' ' : ''}`;
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(input.value.length, input.value.length);
+  syncComposerDraft();
+}
+
+function desktopCommandCandidates() {
+  return commandCatalog().filter(command => !command.terminalOnly && command.kind !== 'skill');
+}
+
+function slashCandidates(query) {
+  return slashMenuCandidates(query, commandCatalog(), { hasSession: !!current });
+}
+
+function commandMenuSignature(candidates) {
+  return JSON.stringify(candidates.map(command => [command.id, command.enabled, command.reason]));
+}
+
+function commandToken(command, query) {
+  const canonical = `/${command.id}`;
+  const prefix = query && query.length > 1 ? query : '';
+  const alias = prefix && !canonical.startsWith(prefix)
+    ? command.aliases?.find(name => `/${name}`.startsWith(prefix))
+    : null;
+  const value = alias ? `/${alias}` : canonical;
+  const token = el('code', 'command-token');
+  if (prefix && value.startsWith(prefix)) {
+    token.append(el('mark', undefined, value.slice(0, prefix.length)), value.slice(prefix.length));
+  } else token.textContent = value;
+  return token;
+}
+
+function openCommandMenu(candidates = desktopCommandCandidates(), { query = null, previousId = null } = {}) {
+  closeComposerPopovers({ notify: false });
+  closeMenu();
+  const input = $('message');
   const node = el('div', 'menu command-popover');
   node.id = 'command-popover';
-  node.dataset.selected = candidates.find(item => item.enabled)?.id ?? candidates[0].id;
-  node.setAttribute('role', 'listbox');
-  let group = null;
+  node.dataset.signature = commandMenuSignature(candidates);
+  candidates = orderCommandGroups(candidates);
+  if (query !== null) node.dataset.query = query;
+  const list = el('div', 'command-options');
+  list.id = 'command-options';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', '指令候选');
+  list.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown Home End');
+  const footer = el('div', 'command-footer');
+  const detail = el('div', 'command-detail');
+  detail.setAttribute('role', 'status');
+  const shortcuts = el('div', 'command-shortcuts');
+  const navigate = el('span', undefined, '↑↓ 选择');
+  const accept = el('span');
+  shortcuts.append(navigate, accept, el('span', undefined, 'Esc 关闭'));
+  footer.append(detail, shortcuts);
+  node.append(list, footer);
+
+  const exact = candidates.find(command => query === `/${command.id}` || command.aliases?.some(alias => query === `/${alias}`));
+  let selected = candidates.find(command => command.id === previousId) ?? exact ?? candidates.find(command => command.enabled) ?? candidates[0];
+  const buttons = new Map();
+  let section;
+  let group;
+  const requiresArgument = command => command.kind === 'skill' || (command.takesArgument && !command.optionalArgument);
+  const apply = (command, keyboard) => {
+    if (!command.enabled) return;
+    const matchedName = command.id === exact?.id;
+    if (requiresArgument(command) || (command.takesArgument && !(keyboard && matchedName))) {
+      completeCommandToken(command, true);
+      return;
+    }
+    closeComposerPopovers();
+    void executeCommand(command.id, '', { preserveDraft: query === null });
+  };
+
   for (const command of candidates) {
     if (command.group !== group) {
       group = command.group;
-      node.append(el('div', 'menu-heading', ({ add: '添加', agent: 'Agent', view: '查看', session: '会话', system: '系统', skills: '技能' })[group] ?? '指令'));
+      const label = ({ add: '添加', agent: 'Agent', view: '查看', session: '会话', system: '系统', skills: '技能' })[group] ?? '指令';
+      section = el('div');
+      section.setAttribute('role', 'group');
+      section.setAttribute('aria-label', label);
+      const heading = el('div', 'menu-heading', label);
+      heading.setAttribute('aria-hidden', 'true');
+      section.append(heading);
+      list.append(section);
     }
     const button = el('button', 'menu-item');
     button.type = 'button';
+    button.tabIndex = -1;
+    button.id = `command-option-${buttons.size}`;
     button.dataset.commandId = command.id;
     button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', String(command.id === node.dataset.selected));
-    button.append(iconNode(command.icon ?? 'command', { size: 14 }), el('span', 'menu-label', command.label));
+    button.setAttribute('aria-label', command.label);
+    button.disabled = !command.enabled;
+    const copy = el('span', 'command-copy');
+    const label = el('span', 'command-label');
+    const token = commandToken(command, query);
+    token.id = `${button.id}-token`;
+    button.setAttribute('aria-describedby', token.id);
+    label.append(el('span', 'menu-label', command.label), token);
+    copy.append(label);
     if (!command.enabled) {
-      button.disabled = true;
-      // "未接入" is a capability claim: show it only where the command itself
-      // is unimplemented. A command that merely needs a session or workspace
-      // states its reason in the tooltip instead.
-      if (command.badge) button.append(el('span', 'badge-unconnected', command.badge));
       button.title = command.reason ?? '当前不可用';
+      button.setAttribute('aria-disabled', 'true');
+      const reason = el('span', 'command-unavailable', button.title);
+      reason.id = `${button.id}-reason`;
+      button.setAttribute('aria-describedby', `${token.id} ${reason.id}`);
+      copy.append(reason);
+      if (command.badge) label.append(el('span', 'badge-unconnected', command.badge));
     }
-    button.addEventListener('click', () => executeCommand(command.id));
-    node.append(button);
+    button.append(iconNode(command.icon ?? 'command', { size: 14 }), copy);
+    button.addEventListener('mousedown', event => event.preventDefault());
+    button.addEventListener('pointermove', () => {
+      if (selected !== command) select(command);
+    });
+    button.addEventListener('click', () => apply(command, false));
+    section.append(button);
+    buttons.set(command, button);
   }
-  node.append(el('div', 'menu-note', '↑↓ 选择 · Enter 执行 · Esc 关闭'));
-  // One document-level handler: the menu stays usable even when focus is on
-  // an anchor button, and a keystroke cannot race the input's own listener.
-  const onKey = event => {
-    if (!node.isConnected) { document.removeEventListener('keydown', onKey, true); return; }
-    if (event.isComposing || event.keyCode === 229) return;
-    // A modal dialog or another control owns its own keyboard. The discovery
-    // menu only steers keys typed in the composer it belongs to, so Tab is
-    // never stolen from a settings dialog or a sidebar control.
-    const target = event.target;
+  if (!candidates.length) list.append(el('p', 'command-empty', '没有匹配的指令'));
+
+  function select(command, scroll = false) {
+    selected = command;
+    const active = buttons.get(command);
+    node.dataset.selected = command?.id ?? '';
+    for (const button of buttons.values()) button.setAttribute('aria-selected', String(button === active));
+    if (active) input.setAttribute('aria-activedescendant', active.id);
+    else input.removeAttribute('aria-activedescendant');
+    detail.textContent = command?.enabled
+      ? command.description || command.usage || (requiresArgument(command) ? `补全 /${command.id} 后输入内容` : `已选中 ${command.label}`)
+      : command ? `/${command.id} 当前不可用` : '输入命令名称以搜索全部指令';
+    accept.textContent = command?.enabled
+      ? requiresArgument(command) ? 'Tab / Enter 补全' : 'Tab 补全 · Enter 执行'
+      : '';
+    navigate.hidden = candidates.length < 2;
+    positionCommandMenu(node);
+    if (scroll && command === candidates[0]) list.scrollTop = 0;
+    else if (scroll) active?.scrollIntoView({ block: 'nearest' });
+  }
+
+  commandPaletteEvents = new AbortController();
+  const { signal } = commandPaletteEvents;
+  document.addEventListener('keydown', event => {
+    if (event.target !== input || composingCommand || event.isComposing || event.keyCode === 229) return;
     if (document.querySelector('dialog[open]')) return;
-    if (!(target === document.body || target === $('message') || target?.closest?.('#composer-card, #command-popover'))) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       closeComposerPopovers();
-      $('message').focus();
       return;
     }
-    const buttons = [...node.querySelectorAll('button:not(:disabled)')];
-    if (!buttons.length) return;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (event.shiftKey && event.key === 'Tab') { closeComposerPopovers(); return; }
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (candidates.length && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      const at = buttons.findIndex(button => button.dataset.commandId === node.dataset.selected);
-      const next = buttons[(at + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length];
-      node.dataset.selected = next.dataset.commandId;
-      for (const button of node.querySelectorAll('button')) button.setAttribute('aria-selected', String(button === next));
+      const index = candidates.indexOf(selected);
+      const offset = event.key === 'ArrowUp' ? -1 : 1;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? candidates.length - 1
+        : (index + offset + candidates.length) % candidates.length;
+      select(candidates[next], true);
       return;
     }
-    if ((event.key === 'Enter' && !event.shiftKey) || (event.key === 'Tab' && !event.shiftKey)) {
-      event.preventDefault();
-      const selected = node.querySelector(`button[data-command-id="${node.dataset.selected}"]`);
-      if (selected && !selected.disabled) executeCommand(selected.dataset.commandId);
+    if (event.key === 'Tab' && !selected?.enabled) { closeComposerPopovers(); return; }
+    if (!selected && event.key === 'Enter') { closeComposerPopovers(); return; }
+    if (!selected || !['Tab', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Tab') completeCommandToken(selected, requiresArgument(selected));
+    else if (selected.enabled) apply(selected, true);
+    else {
+      composerError(selected.reason ?? '当前不可用');
+      positionCommandMenu(node);
     }
-  };
-  node._keyHandler = onKey;
-  document.addEventListener('keydown', onKey, true);
+  }, { capture: true, signal });
+  window.addEventListener('resize', () => positionCommandMenu(node), { signal });
   document.body.append(node);
-  const card = $('composer-card').getBoundingClientRect();
-  const height = node.getBoundingClientRect().height;
-  node.style.left = `${Math.round(card.left + 8)}px`;
-  node.style.top = `${Math.round(Math.max(8, Math.min(innerHeight - height - 8, card.top - height - 4)))}px`;
-  node.style.width = `${Math.min(360, card.width - 16)}px`;
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', list.id);
+  input.focus({ preventScroll: true });
+  select(selected, true);
+  window.dispatchEvent(new Event('ui-overlay-change'));
 }
 
 function openSlashMenu() {
-  const value = $('message').value;
-  const trimmed = value.trim();
-  const candidates = /^\/[A-Za-z0-9._:-]*$/.test(trimmed)
-    ? (trimmed === '/' ? commandCatalog().filter(item => item.quick || item.kind === 'skill') : commandCandidates(value, commandCatalog()))
-    : [];
-  // Discovery is the runtime's, but opening the menu is the moment a newly
-  // added package should become reachable. Refresh in the background; the
-  // menu is rebuilt from the answer and no send waits for it.
-  requestSkills({ quiet: true });
-  openCommandMenu(candidates);
+  const query = $('message').value.trimStart();
+  if (!/^\/[A-Za-z0-9._:-]*$/.test(query)) { closeComposerPopovers(); return; }
+  const palette = $('command-popover');
+  const previousId = palette?.dataset.query === query ? palette.dataset.selected : null;
+  openCommandMenu(slashCandidates(query), { query, previousId });
+  if (current) requestSkills({ quiet: true });
+  else requestHomeSkills();
 }
 
-function closeComposerPopovers() {
+function refreshCommandMenu() {
+  paintComposerCommand();
+  const palette = $('command-popover');
+  const input = $('message');
+  if (!palette || document.activeElement !== input) return;
+  const query = palette.dataset.query ?? null;
+  if (query !== null && query !== input.value.trimStart()) return;
+  const candidates = query === null ? desktopCommandCandidates() : slashCandidates(query);
+  if (commandMenuSignature(candidates) === palette.dataset.signature) return;
+  openCommandMenu(candidates, { query, previousId: palette.dataset.selected });
+}
+
+function closeComposerPopovers({ notify = true } = {}) {
   const node = $('command-popover');
   if (!node) return;
-  if (node._keyHandler) document.removeEventListener('keydown', node._keyHandler, true);
+  commandPaletteEvents?.abort();
+  commandPaletteEvents = null;
+  const input = $('message');
+  input.removeAttribute('aria-controls');
+  input.removeAttribute('aria-activedescendant');
+  input.removeAttribute('aria-autocomplete');
   node.remove();
+  if (notify) window.dispatchEvent(new Event('ui-overlay-change'));
 }
 
-function insertCommand(id) {
-  const command = commandCatalog().find(item => item.id === id);
-  if (!command?.enabled) return;
-  $('message').value = `/${id}`;
-  closeComposerPopovers();
-  $('message').focus();
-  controls();
-}
-
-async function executeCommand(id, argument = '') {
+async function executeCommand(id, argument = '', { preserveDraft = false } = {}) {
   const command = commandCatalog().find(item => item.id === id);
   if (!command?.enabled) { composerError(command?.reason ?? '命令当前不可用'); return; }
   closeComposerPopovers();
@@ -5774,9 +6273,6 @@ async function executeCommand(id, argument = '') {
     controls();
     return;
   }
-  if (id === 'file') { composerError(''); controls(); uploadAttachment(); return; }
-  if (id === 'reference') { openRightbarTab('files'); return; }
-  if (id === 'secret') { openSecretPaste(); return; }
   if (id === 'goal') {
     // A bare `/goal` edits the composer; `/goal <task>` is the Runtime's typed
     // RunGoal command, never a prose message that only looks like a command.
@@ -5813,9 +6309,16 @@ async function executeCommand(id, argument = '') {
     }, { onError: composerError, clearGlobal: false });
     return;
   }
-  $('message').value = '';
+  if (!preserveDraft) {
+    $('message').value = '';
+    clearDraft();
+    resizeComposer();
+  }
   composerError('');
   controls();
+  if (id === 'file') { uploadAttachment(); return; }
+  if (id === 'reference') { openRightbarTab('files'); return; }
+  if (id === 'secret') { openSecretPaste(); return; }
   if (id === 'btw') {
     if (!current) { composerError('请先选择或新建会话'); return; }
     const question = String(argument ?? '').trim();
@@ -5827,10 +6330,8 @@ async function executeCommand(id, argument = '') {
     return;
   }
   if (id === 'recap') {
-    if (!current) { composerError('请先选择或新建会话'); return; }
-    action(async () => {
-      await deliver({ type: 'recap', session_id: current.session.id });
-      toast('已请求生成目标回顾', { tone: 'info', holdMs: 2200 });
+    action(() => deliver({ type: 'recap', session_id: current.session.id }), {
+      onError: composerError, clearGlobal: false,
     });
     return;
   }
@@ -5890,7 +6391,8 @@ async function executeCommand(id, argument = '') {
   }
   if (id === 'trust') { openSettings('presets'); return; }
   if (id === 'jump') {
-    const turn = Number.parseInt(String(argument ?? '').trim(), 10);
+    const requested = String(argument ?? '').trim();
+    const turn = /^\d+$/.test(requested) ? Number(requested) : 0;
     const nodes = [...document.querySelectorAll('#conversation .message.user[data-message-id]')];
     if (!Number.isInteger(turn) || turn < 1 || turn > nodes.length) {
       composerError(nodes.length ? `用法：/jump <1-${nodes.length}>` : '当前对话还没有可跳转的回合');
@@ -5927,13 +6429,21 @@ async function executeCommand(id, argument = '') {
   if (id === 'plan') { openCollaborationMenu($('mode-picker')); return; }
   if (id === 'skills' || id === 'agents') { openSettings('presets'); return; }
   if (id === 'settings' || id === 'theme') { openSettings('general'); return; }
+  if (id === 'update') {
+    checkForUpdate();
+    openSettings('general');
+    $('settings-content').querySelector('.desktop-update-indicator')?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  if (id === 'exit') { window.close(); return; }
   if (id === 'mcp') { openSettings('mcp'); return; }
   if (id === 'schedules') { openSchedulesPage(); return; }
-  if (id === 'help') { openCommandMenu(commandCatalog()); return; }
+  if (id === 'help') { openCommandMenu(); return; }
   if (id === 'trace') { document.querySelector('#view-tabs [data-view="trajectory"]')?.click(); return; }
+  if (id === 'context') { openTokenStats('context'); return; }
   if (id === 'usage') {
-    if (!current?.usage) { composerError('会话尚无用量数据'); return; }
-    openUsageDialog(current.usage);
+    if (!current?.usage) { composerError('当前会话还没有用量数据'); return; }
+    openTokenStats('usage');
     return;
   }
   if (id === 'find') { openFind(); return; }
@@ -5943,7 +6453,7 @@ async function executeCommand(id, argument = '') {
   if (id === 'fork') {
     const task = tasks.find(item => item.id === current.session.id);
     if (!task) { composerError('当前会话尚未进入任务列表'); return; }
-    void forkTask(task);
+    await action(() => forkTask(task), { onError: composerError, clearGlobal: false });
     return;
   }
   if (id === 'copy') {
@@ -5954,7 +6464,7 @@ async function executeCommand(id, argument = '') {
     return;
   }
   if (id === 'output') {
-    const tool = [...(current.tools ?? [])].reverse().find(item => item.output || item.status === 'completed' || item.status === 'failed');
+    const tool = lastToolWithOutput();
     if (!tool) { composerError('当前会话还没有可查看的工具输出'); return; }
     openToolOutput(tool);
     return;
@@ -5976,10 +6486,9 @@ const THINKING_LABELS = { auto: '自动', off: '关闭', minimal: '最低', low:
 function openThinkingMenu(anchor) {
   // Thinking is session metadata from the Runtime snapshot; the projection
   // never keeps a second copy at the top level.
-  const thinking = current?.session?.thinking;
-  if (!thinking) { composerError('Runtime 未返回 Thinking 状态'); return; }
-  if (thinking.access === 'unsupported') { composerError('当前模型不进行思考'); return; }
-  if (thinking.access === 'fixed' || !thinking.choices.length) { composerError('当前模型不能调整思考强度'); return; }
+  const reason = thinkingUnavailableReason();
+  if (reason) { composerError(reason); return; }
+  const thinking = current.session.thinking;
   openMenu({
     anchor, align: 'end', width: 220,
     items: [
@@ -6678,38 +7187,44 @@ function openReviewDialog({ focus = '' } = {}) {
     selection: null,
     focus,
     rev: '',
-    base: '',
+    base: null,
     pathsText: '',
     error: null,
   };
   const dialog = el('dialog', 'modal review-dialog');
   dialog.id = 'review-dialog';
+  dialog.setAttribute('aria-labelledby', 'review-title');
+  dialog.setAttribute('aria-describedby', 'review-intro');
   const card = el('div', 'modal-card');
-  const head = el('div', 'modal-head');
-  head.append(el('h2', undefined, '发起审查'));
+  const head = el('header', 'modal-head review-dialog-head');
+  const title = el('h2', undefined, '发起审查');
+  title.id = 'review-title';
+  const intro = el('p', undefined, '以只读方式检查所选范围，生成包含问题和证据的报告。');
+  intro.id = 'review-intro';
   const close = iconButton('close', '关闭审查对话框', { size: 16, tooltip: '关闭' });
-  head.append(close);
+  head.append(title, close, intro);
   const body = el('div', 'review-dialog-body');
-  const actions = el('div', 'modal-actions');
-  card.append(head, body, actions);
+  const footer = el('footer', 'review-dialog-footer');
+  card.append(head, body, footer);
   dialog.append(card);
   document.body.append(dialog);
-  close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    if (reviewFacts?.timer) clearTimeout(reviewFacts.timer);
-    reviewFacts = null;
-    reviewDraft = null;
-  }, { once: true });
-  dialog.addEventListener('cancel', () => { /* Esc closes; the dialog owns nothing durable */ });
-  paintReviewDialog();
+  close.addEventListener('click', closeReviewDialog);
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    closeReviewDialog();
+  });
   dialog.showModal();
   requestReviewFacts();
 }
 
 function closeReviewDialog() {
   const dialog = $('review-dialog');
-  if (dialog) dialog.close();
+  if (!dialog) return;
+  if (reviewFacts?.timer) clearTimeout(reviewFacts.timer);
+  reviewFacts = null;
+  reviewDraft = null;
+  dialog.close();
+  dialog.remove();
 }
 
 function reviewDraftAlive() {
@@ -6720,44 +7235,61 @@ function paintReviewDialog() {
   const dialog = $('review-dialog');
   if (!dialog || !reviewDraft) return;
   const body = dialog.querySelector('.review-dialog-body');
-  const actions = dialog.querySelector('.modal-actions');
+  const footer = dialog.querySelector('.review-dialog-footer');
   const draft = reviewDraft;
+  const active = document.activeElement;
+  const focusId = dialog.contains(active) ? active?.id : null;
+  const activeScope = active?.matches('input[name="review-scope"]') ? active.value : null;
+  const scrollTop = body.scrollTop;
+  const showFacts = body.querySelector('.review-facts-detail')?.open ?? false;
   body.replaceChildren();
-  actions.replaceChildren();
-
-  const intro = el('p', 'settings-note',
-    '审查由 Runtime 以只读方式独立执行：读取工作区与会话记录，生成结构化问题与证据，不修改代码、不提交、不推送。');
-  body.append(intro);
+  footer.replaceChildren();
 
   const facts = reviewFacts;
-  if (!facts || facts.status === 'pending') {
-    body.append(el('div', 'settings-note', '正在读取仓库状态…'));
-  } else if (facts.status === 'unknown' || !facts.facts) {
-    body.append(el('div', 'settings-note error', facts.error ?? '未能读取审查对象状态。'));
+  if (facts?.status === 'pending') {
+    const loadingStatus = el('p', 'review-facts-status', '正在读取仓库状态…');
+    loadingStatus.setAttribute('role', 'status');
+    body.append(loadingStatus);
+  } else if (facts?.status !== 'confirmed' || !facts.facts) {
+    const factsError = el('p', 'review-dialog-error', facts?.error ?? '未能读取审查对象状态。');
+    factsError.setAttribute('role', 'alert');
+    body.append(factsError);
   } else {
-    const summary = el('div', 'review-facts');
-    const add = (label, value) => {
-      const row = el('div', 'provider-fact');
-      row.append(el('span', undefined, label), el('span', undefined, value));
-      summary.append(row);
-    };
-    add('工作区', facts.facts.workspace ? '可读取' : '不可读取');
-    add('Git', facts.facts.git ? `分支 ${facts.facts.branch ?? '（游离 HEAD）'}` : '不可用');
-    if (facts.facts.upstream) add('上游', `${facts.facts.upstream}（领先 ${facts.facts.ahead} 个提交）`);
-    if (facts.facts.detail) summary.append(el('div', 'settings-note', facts.facts.detail));
-    body.append(summary);
+    const { workspace, git, branch, upstream, ahead, detail } = facts.facts;
+    const summary = el('ul', 'review-facts');
+    summary.append(el('li', undefined, workspace ? '工作区可读取' : '工作区不可读取'));
+    summary.append(el('li', undefined, git ? `分支 ${branch ?? '（游离 HEAD）'}` : 'Git 不可用'));
+    if (upstream) summary.append(el('li', undefined, `上游 ${upstream} · 领先 ${ahead} 个提交`));
+    const repository = el('div', 'review-repository');
+    repository.append(summary);
+    if (detail) {
+      const disclosure = el('details', 'review-facts-detail');
+      disclosure.open = showFacts;
+      disclosure.append(el('summary', undefined, '仓库详情'), el('p', undefined, detail));
+      repository.append(disclosure);
+    }
+    body.append(repository);
   }
 
   const options = reviewScopeOptions(facts?.facts ?? {});
   const recommended = recommendedScopeOption(options);
   if (!draft.selection) draft.selection = recommended ?? options.find(option => option.enabled)?.id ?? null;
+  const selected = options.find(option => option.id === draft.selection && option.enabled);
+  // The runtime's default branch scope already identifies a usable base.
+  if (selected?.id === 'branch') draft.base ??= selected.scope.base;
   const group = el('div', 'review-options');
   group.setAttribute('role', 'radiogroup');
-  let heading = null;
+  group.setAttribute('aria-label', '审查范围');
+  let section;
+  let rows;
   for (const option of options) {
-    if (option.group !== heading) {
-      heading = option.group;
-      group.append(el('div', 'settings-subhead', heading));
+    if (option.group !== section) {
+      section = option.group;
+      const column = el('section', 'review-option-group');
+      column.append(el('h3', undefined, section));
+      rows = el('div', 'review-option-list');
+      column.append(rows);
+      group.append(column);
     }
     const row = el('label', 'review-option');
     row.dataset.scope = option.id;
@@ -6768,66 +7300,72 @@ function paintReviewDialog() {
     radio.name = 'review-scope';
     radio.value = option.id;
     radio.checked = option.id === draft.selection;
-    radio.disabled = !option.enabled;
+    radio.disabled = !option.enabled || reviewSubmitting;
     radio.addEventListener('change', () => {
       if (!option.enabled) return;
-      reviewDraft.selection = option.id;
-      // The branch option names the runtime's recorded upstream; prefill it so
-      // the recommended choice is startable without retyping a ref the person
-      // did not choose.
-      if (option.id === 'branch' && !reviewDraft.base) reviewDraft.base = option.scope?.base ?? '';
-      reviewDraft.error = null;
+      draft.selection = option.id;
+      draft.error = null;
       paintReviewDialog();
     });
-    const copy = el('div', 'review-option-copy');
-    const title = el('span', 'review-option-label', option.label);
-    if (option.recommended) title.append(el('span', 'review-chip', 'Runtime 推荐'));
-    copy.append(title, el('span', 'review-option-desc', option.description));
-    if (!option.enabled && option.reason) copy.append(el('span', 'review-option-reason', option.reason));
-    if (option.id === draft.selection && option.enabled) copy.append(el('span', 'review-option-detail', reviewScopeDetail(option.scope)));
+    const copy = el('span', 'review-option-copy');
+    const title = el('span', 'review-option-label');
+    const label = el('span', undefined, option.label);
+    label.id = `review-scope-label-${option.id}`;
+    const desc = el('span', 'review-option-desc',
+      facts?.status === 'confirmed' && !option.enabled ? option.reason : option.description);
+    desc.id = `review-scope-desc-${option.id}`;
+    radio.setAttribute('aria-labelledby', label.id);
+    radio.setAttribute('aria-describedby', desc.id);
+    title.append(label);
+    if (option.recommended) title.append(el('span', 'review-chip', '推荐'));
+    copy.append(title, desc);
     row.append(radio, copy);
-    group.append(row);
+    rows.append(row);
   }
   body.append(group);
 
-  if (draft.selection === 'commit' || draft.selection === 'branch') {
+  const error = el('p', 'review-dialog-error', draft.error ?? '');
+  error.setAttribute('role', 'alert');
+  error.hidden = !draft.error;
+  const clearError = () => {
+    draft.error = null;
+    error.hidden = true;
+  };
+  if (['commit', 'branch', 'paths'].includes(selected?.id)) {
+    const paths = selected.id === 'paths';
+    const commit = selected.id === 'commit';
+    const key = paths ? 'pathsText' : commit ? 'rev' : 'base';
     const field = el('div', 'review-field');
-    const label = el('label', undefined, draft.selection === 'commit' ? '提交引用' : '比较基线');
-    const input = el('input', 'review-input');
-    input.type = 'text';
-    input.id = draft.selection === 'commit' ? 'review-rev' : 'review-base';
-    input.placeholder = draft.selection === 'commit' ? '例如 HEAD~1 或完整 SHA' : '例如 origin/main';
-    input.value = draft.selection === 'commit' ? draft.rev : draft.base;
+    const label = el('label', undefined, paths ? '路径（逗号或换行分隔）' : commit ? '提交引用' : '比较基线');
+    const input = el(paths ? 'textarea' : 'input', 'review-input');
+    if (paths) input.rows = 2;
+    else input.type = 'text';
+    input.id = paths ? 'review-paths' : commit ? 'review-rev' : 'review-base';
+    label.htmlFor = input.id;
+    input.placeholder = paths ? '例如 src/lib.rs, crates/leveler-app/src' : commit ? '例如 HEAD~1 或完整 SHA' : '例如 origin/main';
+    input.value = draft[key];
+    const detail = el('p', 'review-field-note', reviewScopeDetail(selected.scope));
+    detail.id = 'review-scope-detail';
+    input.setAttribute('aria-describedby', detail.id);
     input.addEventListener('input', () => {
-      if (draft.selection === 'commit') draft.rev = input.value;
-      else draft.base = input.value;
-      draft.error = null;
+      draft[key] = input.value;
+      clearError();
     });
-    field.append(label, input);
-    body.append(field);
-  }
-  if (draft.selection === 'paths') {
-    const field = el('div', 'review-field');
-    const label = el('label', undefined, '路径（逗号或换行分隔）');
-    const input = el('textarea', 'review-input');
-    input.id = 'review-paths';
-    input.rows = 2;
-    input.placeholder = '例如 src/lib.rs, crates/leveler-app/src';
-    input.value = draft.pathsText;
-    input.addEventListener('input', () => { draft.pathsText = input.value; draft.error = null; });
-    field.append(label, input);
+    field.append(label, input, detail);
     body.append(field);
   }
 
   const focusField = el('div', 'review-field');
-  const focusLabel = el('label', undefined, '审查重点（可选，直接写给审查者）');
+  const focusLabel = el('label', undefined, '审查重点（可选）');
   const focus = el('textarea', 'review-input');
   focus.id = 'review-focus';
-  focus.rows = 3;
-  focus.placeholder = '例如：重点检查并发、错误处理与边界条件；留空则全面审查所选范围。';
+  focus.rows = 2;
+  focus.placeholder = '例如，重点检查错误处理和边界条件';
   focus.value = draft.focus;
   focusLabel.setAttribute('for', 'review-focus');
   const counter = el('span', 'review-focus-count');
+  counter.id = 'review-focus-count';
+  focus.setAttribute('aria-describedby', counter.id);
   const paintCounter = () => {
     const size = reviewFocusBytes(focus.value);
     counter.textContent = `${size} / ${REVIEW_FOCUS_MAX_BYTES} 字节`;
@@ -6836,20 +7374,15 @@ function paintReviewDialog() {
   paintCounter();
   focus.addEventListener('input', () => {
     draft.focus = focus.value;
-    draft.error = null;
+    clearError();
     paintCounter();
     submit.disabled = submitDisabled();
   });
   focusField.append(focusLabel, focus, counter);
   body.append(focusField);
 
-  const modelText = current?.session?.model ? ` · 模型 ${current.session.model}` : '';
-  body.append(el('div', 'settings-note',
-    `开始后会产生真实模型调用${modelText}。审查不会修改工作区；发现的问题需要你另行决定是否修复。`));
-  if (draft.error) body.append(el('p', 'review-dialog-error', draft.error));
-
   const submitDisabled = () => reviewSubmitting
-    || !draft.selection
+    || !selected
     || facts?.status !== 'confirmed'
     || reviewFocusBytes(draft.focus) > REVIEW_FOCUS_MAX_BYTES
     || !!reviewEntry().reason;
@@ -6861,7 +7394,18 @@ function paintReviewDialog() {
   submit.id = 'review-submit';
   submit.disabled = submitDisabled();
   submit.addEventListener('click', () => { void submitReview(); });
+  const actions = el('div', 'modal-actions');
   actions.append(cancel, submit);
+  const sessionModel = current?.session?.model;
+  const model = [sessionModel?.provider, modelLabel(sessionModel)].filter(Boolean).join('/') || '当前会话的模型';
+  const controls = el('div', 'review-dialog-controls');
+  controls.append(el('p', 'review-model-note', `会调用 ${model}`), actions);
+  footer.append(error, controls);
+  body.scrollTop = scrollTop;
+  const restoreFocus = focusId ? document.getElementById(focusId)
+    : activeScope ? [...group.querySelectorAll('input')].find(input => input.value === activeScope)
+      : null;
+  restoreFocus?.focus({ preventScroll: true });
 }
 
 function requestReviewFacts() {
@@ -6907,14 +7451,12 @@ async function submitReview() {
     // Success means the runtime accepted the command. The card is painted only
     // from the runtime's own ReviewStarted event, never from this answer.
     await deliver(command);
-    closeReviewDialog();
+    if (reviewDraft === draft) closeReviewDialog();
   } catch (error) {
-    if (reviewDraft) {
-      reviewDraft.error = error.message;
-      paintReviewDialog();
-    }
+    draft.error = error.message;
   } finally {
     reviewSubmitting = false;
+    paintReviewDialog();
   }
 }
 
@@ -9563,7 +10105,7 @@ function renderGeneralSettings(content) {
   updateRow.classList.add('setting-row-compact');
   group.append(updateRow);
   content.append(group);
-  const footer = el('div', 'settings-footer', `桌面客户端：${$('brand-version').textContent || '版本未知'}`);
+  const footer = el('div', 'settings-footer', `版本 ${$('brand-version').textContent || '未知'}`);
   const runtimeVersion = el('span', undefined, current ? ' · Runtime：读取中…' : ' · Runtime：未连接');
   footer.append(runtimeVersion);
   content.append(footer);
@@ -10518,6 +11060,29 @@ function emptySkillRead(owner) {
 
 const SKILL_QUIET_REFRESH_MS = 5000;
 
+function requestHomeSkills({ force = false } = {}) {
+  if (current?.session.id) return;
+  const key = selection?.id ?? '';
+  if (!force && homeSkills.key === key && homeSkills.status === 'pending') return;
+  if (!force && homeSkills.key === key && (homeSkills.status === 'ready' || homeSkills.status === 'failed') && Date.now() - homeSkills.at < SKILL_QUIET_REFRESH_MS) return;
+  const keep = homeSkills.key === key ? homeSkills.skills : [];
+  homeSkills = { key, status: 'pending', skills: keep, at: homeSkills.at };
+  api.skillCatalog(key || null).then(result => {
+    if (current?.session.id || (selection?.id ?? '') !== key) return;
+    homeSkills = {
+      key,
+      status: 'ready',
+      skills: Array.isArray(result?.skills) ? result.skills : [],
+      at: Date.now(),
+    };
+    refreshCommandMenu();
+  }).catch(error => {
+    if ((selection?.id ?? '') !== key) return;
+    homeSkills = { key, status: 'failed', skills: [], at: Date.now() };
+    toast(error?.message ?? '无法读取技能', { tone: 'warning', holdMs: 4000 });
+  });
+}
+
 function requestSkills({ quiet = false, force = false } = {}) {
   if (!current) return;
   const owner = current.session.id;
@@ -10567,9 +11132,8 @@ function consumeSkillEvent(frame) {
     paintSkills();
     // The menu may be open while discovery finishes; rebuild its candidates
     // from the same answer instead of leaving a stale empty list.
-    if ($('command-popover') && $('message').value.trim().startsWith('/')) {
-      openCommandMenu(commandCandidates($('message').value, commandCatalog()));
-    }
+    refreshCommandMenu();
+    renderConversation();
     return true;
   }
   const detail = skillDetailAnswer(frame, owner);
@@ -11085,7 +11649,7 @@ function renderAgentOptions(content) {
 
 function renderPresetSettings(content) {
   content.append(el('h2', 'settings-title-large', 'Agent 与技能'));
-  content.append(el('p', 'settings-note', '当前会话使用 Runtime 的默认模式；模式切换接口尚未接入桌面。每个 Agent 定义自带技能列表，可在“查看配置”中确认。'));
+  content.append(el('p', 'settings-note', '执行模式在顶栏或输入区切换，只影响之后的回合。每个 Agent 定义自带技能列表，可在“查看配置”中确认。'));
   const standard = el('div', 'preset-card');
   const head = el('div', 'preset-head');
   head.append(el('span', 'preset-name', '默认模式'), el('span', 'preset-tag', '当前'));
@@ -13700,7 +14264,17 @@ api.onEvent(frame => {
     return;
   }
   if (event.type === 'token_usage') {
-    current = { ...current, usage: { ...(current.usage ?? {}), ...event } };
+    // A snapshot of the request that just reported. A missing reasoning
+    // breakdown is unreported, not the previous request's count.
+    current = {
+      ...current,
+      usage: {
+        input_tokens: event.input_tokens ?? 0,
+        output_tokens: event.output_tokens ?? 0,
+        cached_input_tokens: event.cached_input_tokens ?? 0,
+        reasoning_tokens: event.reasoning_tokens ?? null,
+      },
+    };
     renderContextMeter();
     scheduleConversation();
     return;
@@ -13939,10 +14513,25 @@ function scheduleConversation() {
 
 /* ------------------------------------------------------------------- boot */
 
+// Project brand asset: assets/brand/codeleveler-app-icon-64.png. Embedding
+// the 64px mark keeps the source run, the custom protocol and a packaged app
+// serving the same logo instead of three asset paths.
+const BRAND_LOGO_DATA = 'data:image/png;base64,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';
+
+function brandLogo(size) {
+  const image = document.createElement('img');
+  image.src = BRAND_LOGO_DATA;
+  image.alt = '';
+  image.className = 'brand-logo';
+  image.width = String(size);
+  image.height = String(size);
+  return image;
+}
+
 function boot() {
   installTooltips();
-  document.querySelector('.brand-mark').append(brandMark({ size: 18 }));
-  $('hero-mark').append(brandMark({ size: 25 }));
+  document.querySelector('.brand-mark').append(brandLogo(18));
+  $('hero-mark').append(brandLogo(25));
   $('sidebar-toggle').append(iconNode('panel', { size: 16 }));
   $('leading-toggle').append(iconNode('panel', { size: 16 }));
   $('leading-new').append(iconNode('plus', { size: 16 }));
@@ -13970,8 +14559,10 @@ function boot() {
   applyTheme();
   applyContentFont();
   api.appInfo?.().then(info => {
-    $('brand-version').textContent = `v${info.version} · 桌面`;
-    $('brand-version').title = '桌面客户端版本；Runtime 版本见设置';
+    const label = productVersionLabel(info?.version);
+    if (!label) return;
+    $('brand-version').textContent = label;
+    $('brand-version').title = '与终端界面相同的产品版本';
   }).catch(() => {});
   api.connectionStatus?.().then(applyConnection).catch(() => {});
   void refreshProviders();
@@ -14057,31 +14648,53 @@ function boot() {
     await api.openConfig();
     toast('已打开配置文件', { tone: 'success', holdMs: 1800 });
   }));
-  $('message').addEventListener('input', () => {
-    composerError('');
-    resizeComposer();
-    controls();
-    const value = $('message').value;
-    drafts.set(draftKey(), value);
-    saveDrafts();
-    queueDraftScan(draftKey(), value);
-    if (/^\/[A-Za-z0-9._:-]*$/.test(value.trim())) openSlashMenu(); else $('command-popover')?.remove();
+  $('message').addEventListener('compositionstart', () => {
+    composingCommand = true;
+    closeComposerPopovers();
+    paintComposerCommand();
+  });
+  $('message').addEventListener('scroll', () => {
+    const layer = $('composer-highlight');
+    const input = $('message');
+    if (!layer) return;
+    layer.scrollTop = input.scrollTop;
+    layer.scrollLeft = input.scrollLeft;
+  });
+  $('message').addEventListener('compositionend', () => {
+    composingCommand = false;
+    syncComposerDraft();
+    openSlashMenu();
+  });
+  $('message').addEventListener('input', event => {
+    if (composingCommand || event.isComposing) return;
+    syncComposerDraft();
+    openSlashMenu();
   });
   $('message').addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Enter' && !event.shiftKey && !$('command-popover')) {
+    if (event.defaultPrevented || composingCommand || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submitComposer(event.metaKey || event.ctrlKey);
     }
+  });
+  $('message').addEventListener('contextmenu', event => {
+    event.preventDefault();
+    const input = $('message');
+    const selection = { start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
+    const items = composerEditMenu(input).map(item => item.divider ? item : {
+      ...item,
+      onSelect: () => applyComposerEdit(item.command, selection),
+    });
+    openMenu({ anchor: input, items, width: 168, point: { x: event.clientX, y: event.clientY } });
   });
   $('composer-card').addEventListener('click', event => {
     if (!event.target.closest('button') && !event.target.closest('input')) $('message').focus();
   });
   document.addEventListener('pointerdown', event => {
-    if (!event.target.closest('#command-popover,#message,#composer-card')) closeComposerPopovers();
+    if (!event.target.closest('#command-popover,#message,#attachment-add')) closeComposerPopovers();
     if (!event.target.closest('.menu')) closeMenu();
     if (innerWidth < 1024 && document.body.classList.contains('sidebar-open')
-      && !event.target.closest('#sidebar,#leading-seat,#sidebar-toggle')) {
+      && !event.target.closest('#sidebar,#leading-seat,#sidebar-toggle,.menu,dialog[open]')) {
       document.body.classList.remove('sidebar-open');
       layout();
     }
@@ -14135,6 +14748,7 @@ function boot() {
       return;
     }
     if (event.key === 'Escape') {
+      if (event.target.closest('dialog[open]')) return;
       closeComposerPopovers();
       if (trajectorySelectedId) { trajectorySelectedId = null; renderTrajectory(); }
       if (!$('find-bar').hidden) closeFind();
@@ -14210,21 +14824,63 @@ function toggleSidebar() {
   if ($('sidebar').inert && $('sidebar').contains(document.activeElement)) $('leading-toggle').focus();
 }
 
+function applyComposerEdit(command, selection) {
+  const input = $('message');
+  input.focus();
+  // Undo and redo restore their own caret. The other commands act on the
+  // selection captured when the menu opened, before focus moved to the item.
+  if (command !== 'undo' && command !== 'redo') {
+    const length = input.value.length;
+    const start = Math.max(0, Math.min(selection.start, length));
+    const end = Math.max(start, Math.min(selection.end, length));
+    input.setSelectionRange(start, end);
+  }
+  document.execCommand(command);
+  syncComposerDraft();
+}
+
+function syncComposerDraft() {
+  composerError('');
+  resizeComposer();
+  controls();
+  const value = $('message').value;
+  drafts.set(draftKey(), value);
+  saveDrafts();
+  queueDraftScan(draftKey(), value);
+}
+
 function resizeComposer() {
   const input = $('message');
   input.style.height = 'auto';
   const min = document.body.classList.contains('home') ? 52 : 36;
   input.style.height = `${Math.min(336, Math.max(min, input.scrollHeight))}px`;
+  paintComposerCommand();
+}
+
+function paintComposerCommand() {
+  const input = $('message');
+  const layer = $('composer-highlight');
+  if (!input || !layer) return;
+  const span = composerCommandSpan(input.value, commandCatalog());
+  const painted = !!span && !composingCommand;
+  input.classList.toggle('command-painted', painted);
+  layer.replaceChildren();
+  if (!painted) return;
+  if (span.before) layer.append(span.before);
+  layer.append(el('span', 'slash-token', span.token));
+  if (span.after) layer.append(span.after);
+  layer.scrollTop = input.scrollTop;
+  layer.scrollLeft = input.scrollLeft;
 }
 
 async function submitComposer(complement = false) {
-  if (!current) await ensureProviderState();
-  if (!current && providerConfigurationBlocksStart()) { composerError(providerSetupMessage()); return; }
   const content = $('message').value.trim();
   const intent = slashIntent(content, commandCatalog());
   if (intent.kind === 'action') { executeCommand(intent.id, intent.argument ?? ''); return; }
   if (intent.kind === 'goal') { executeCommand('goal', intent.content); return; }
   if (intent.kind === 'blocked') { composerError(intent.reason); return; }
+  if (!current) await ensureProviderState();
+  if (!current && providerConfigurationBlocksStart()) { composerError(providerSetupMessage()); return; }
   const refs = attachments().filter(item => item.status === 'ready').map(item => item.attachment);
   if (connectionState.state !== 'connected') { composerError('连接已断开，消息未发送；正在重连'); return; }
   if ((!content && !refs.length) || loading || uncertain || uploadPending()) return;

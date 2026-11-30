@@ -142,6 +142,18 @@ impl SkillRoots {
                 containing_root: Some(project_root.to_path_buf()),
             });
         }
+        roots.extend(Self::for_user_in(var).roots);
+        Self { roots }
+    }
+
+    /// User and compatible-home roots, with no project. A session that has not
+    /// chosen a workspace still resolves the person's own skills; project
+    /// packages stay out because there is no project to contain them.
+    pub fn for_user_in<F>(var: &F) -> Self
+    where
+        F: Fn(&str) -> Option<OsString>,
+    {
+        let mut roots = Vec::new();
         if let Some(home) = leveler_core::leveler_home_dir_from(var) {
             roots.push(SkillRoot {
                 scope: SkillScope::User,

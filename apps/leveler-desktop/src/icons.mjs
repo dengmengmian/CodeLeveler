@@ -102,6 +102,11 @@ const paths = {
   branch: ['M6 4v16', 'M6 7h7a5 5 0 0 1 5 5v4', 'M6 4.5h.01', 'M18 13v4', 'M15.5 19a2.5 2.5 0 1 0 5 0a2.5 2.5 0 0 0-5 0'],
   clockArrow: ['M12 3.5a8.5 8.5 0 1 0 7.8 12', 'M12 7.5v5l3 2', 'M19 3.5v5h-5'],
   question: ['M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17', 'M9.5 9a2.5 2.5 0 1 1 3.7 2.3c-.8.4-1.2 1-1.2 1.8v.4', 'M12 17v.01'],
+  undo: ['M9 14L4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5A5.5 5.5 0 0 1 14.5 20H11'],
+  redo: ['M15 14l5-5-5-5', 'M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13'],
+  scissors: ['M6.2 8.2a2.2 2.2 0 1 0 0-4.4a2.2 2.2 0 0 0 0 4.4', 'M6.2 20.2a2.2 2.2 0 1 0 0-4.4a2.2 2.2 0 0 0 0 4.4', 'M8.2 8.4L20 19', 'M8.2 15.6L20 5'],
+  clipboard: ['M9 3.5h6v3.2H9z', 'M8 5.2H6.5V20.5h11V5.2H16'],
+  selectAll: ['M8 4.5H5.5V7', 'M16 4.5h2.5V7', 'M18.5 17v2.5H16', 'M5.5 17v2.5H8', 'M8 9.5h8', 'M8 12.5h8', 'M8 15.5h5'],
 };
 
 /**
@@ -123,27 +128,6 @@ export function icon(name, {size = 16, stroke = 1.5, className = ''} = {}) {
   svg.setAttribute('focusable', 'false');
   if (className) svg.setAttribute('class', className);
   for (const d of paths[name] ?? paths.file) {
-    const path = document.createElementNS(NS, 'path');
-    path.setAttribute('d', d);
-    svg.append(path);
-  }
-  return svg;
-}
-
-/** Brand mark: the CL monogram from the CodeLeveler brand asset. */
-export function brandMark({ size = 24, className = '' } = {}) {
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 64 64');
-  svg.setAttribute('width', String(Math.round(size * 64 / 44)));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'currentColor');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  if (className) svg.setAttribute('class', className);
-  for (const d of [
-    'M27 9A23 23 0 1 0 27 55L27 47A15 15 0 1 1 27 17Z',
-    'M29 22H37V54H29Z M29 46H51V54H29Z M29 38H47V46H29Z M29 30H43V38H29Z',
-  ]) {
     const path = document.createElementNS(NS, 'path');
     path.setAttribute('d', d);
     svg.append(path);

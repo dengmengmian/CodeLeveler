@@ -1,8 +1,8 @@
-const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, net, session, shell, clipboard }=require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, net, session, shell, clipboard, nativeImage }=require('electron');
 const path=require('node:path');
 const { pathToFileURL }=require('node:url');
 const { randomUUID }=require('node:crypto');
-const { existsSync,realpathSync,statSync }=require('node:fs');
+const { existsSync,mkdtempSync,realpathSync,rmSync,statSync }=require('node:fs');
 const { spawn,execFile }=require('node:child_process');
 const os=require('node:os');
 const { Bridge }=require('./bridge.cjs');
@@ -17,6 +17,9 @@ const { WorkspaceFiles }=require('./workspace-files.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
 let closeTerminals=async()=>{};
 protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
+// The source run uses the repository's brand asset for the Dock/window icon;
+// a packaged app carries its own icon in the bundle and must ignore this path.
+const brandIcon=path.join(__dirname,'../../../assets/brand/codeleveler-app-icon-512.png');
 let window,bridge,browser;const folders=new Map();
 let quitApproved=false,quitPromptOpen=false,quitInspection=null;
 let selectedSource=null;
@@ -34,6 +37,22 @@ function runtimeBinary(){
   if(process.env.LEVELER_BINARY)return process.env.LEVELER_BINARY;
   if(app.isPackaged)return path.join(process.resourcesPath,'runtime',process.platform==='win32'?'leveler.exe':'leveler');
   return path.resolve(__dirname,'../../../target/debug/leveler');
+}
+function listSkillCatalog(workspace){
+  let repo=workspace;
+  let temporary=null;
+  if(!repo){
+    temporary=mkdtempSync(path.join(os.tmpdir(),'leveler-skills-'));
+    repo=temporary;
+  }
+  return new Promise((resolve,reject)=>{
+    execFile(runtimeBinary(),['--repo',repo,'skills','list','--json'],{timeout:20000,maxBuffer:8*1024*1024},(error,stdout,stderr)=>{
+      if(temporary){try{rmSync(temporary,{recursive:true,force:true});}catch{/* the empty stand-in is disposable */}}
+      if(error){reject(new Error(String(stderr||error.message||'无法读取技能').trim().slice(0,400)));return;}
+      try{resolve(JSON.parse(stdout));}
+      catch{reject(new Error('技能列表不是有效的 JSON'));}
+    });
+  });
 }
 function addRoot(value){if(typeof value!=='string'||!value||value.length>4096)return;try{allowedRoots.add(realpathSync(value));}catch{/* a missing root is not an authorized path */}}
 function trackSnapshot(snapshot){
@@ -127,7 +146,7 @@ async function restoreSession(){
 }
 async function createWindow(){
   bridge=new Bridge(runtimeBinary(),{onEvent:frame=>{if(frame.session_id===attachments.selected?.sessionId){if(frame.event==='snapshot')attachmentSession(frame.data);if(frame.event==='runtime'&&frame.data?.type==='session_updated')attachmentSession(frame.data.session);}if(frame.event==='snapshot')rememberTask(frame.data);attachments.observe(frame);sendFrame(frame);},onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();}});
-  window=new BrowserWindow({width:1280,height:820,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb'}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+  window=new BrowserWindow({width:1280,height:820,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
   browser=new ManualBrowser({window,WebContentsView,session,shell,onState:state=>{if(window&&!window.isDestroyed())window.webContents.send('desktop:browser-event',state);}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   window.webContents.on('will-navigate',event=>event.preventDefault());
@@ -138,6 +157,7 @@ async function createWindow(){
   await window.loadURL('leveler-desktop://desktop/index.html');
 }
 app.whenReady().then(async()=>{
+  if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
   const assets=new Set(['index.html','terminal.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs']);
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,'../../../packages/conversation-presentation/conversation.mjs')).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
@@ -145,7 +165,15 @@ app.whenReady().then(async()=>{
   handle('desktop:list',options=>{const params=taskListOptions(options);return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived);return index;});});
   closeTerminals=installTerminalIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
   handle('desktop:info',()=>bridge.request('runtime_info'));
-  handle('desktop:app-info',()=>({version:app.getVersion()}));
+  // The badge matches the TUI: the serving binary's CARGO_PKG_VERSION, not the
+  // Electron package version. A missing binary falls back so the badge still
+  // has a version string.
+  handle('desktop:app-info',()=>new Promise(resolve=>{
+    execFile(runtimeBinary(),['--version'],{timeout:8000,maxBuffer:64*1024},(_error,stdout)=>{
+      const reported=String(stdout||'').trim().split(/\s+/)[0];
+      resolve({version:reported||app.getVersion()});
+    });
+  }));
   handle('desktop:update-check',()=>new Promise((resolve,reject)=>{
     const binary=runtimeBinary();
     execFile(binary,['update','--check'],{timeout:20000,maxBuffer:1024*1024},(error,stdout)=>{
@@ -219,10 +247,31 @@ app.whenReady().then(async()=>{
     // raw OS error names neither the cause nor the next step.
     if(/No such file or directory|os error 2/i.test(String(error?.message??'')))throw new Error('会话的工作区文件夹不存在或无法访问。请恢复该文件夹后重新打开会话。');
     throw error;}selectedSource=result.source_id;trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
+  handle('desktop:delete-session',async task=>{
+    if(!task||typeof task!=='object'||Array.isArray(task)||Object.keys(task).length!==2||!Object.hasOwn(task,'id')||!Object.hasOwn(task,'source_id'))throw new Error('Invalid task');
+    const target={session_id:text(task.id,'session'),source_id:text(task.source_id,'source')};
+    try{await bridge.request('delete_session',target);}
+    catch(error){
+      if(['outcome_unknown','transport'].includes(error.kind))return {status:'unknown'};
+      throw error;
+    }
+    sessionRoots.delete(target.session_id);
+    if(lastTask?.id===target.session_id&&lastTask.source_id===target.source_id){
+      lastTask=null;
+      selectedSource=null;
+      attachments.activate(null);
+    }
+    return {status:'deleted'};
+  });
   handle('desktop:snapshot',async sessionId=>{const snapshot=await bridge.request('snapshot',{session_id:text(sessionId,'session')});trackSnapshot(snapshot);rememberTask(snapshot);attachmentSession(snapshot);return snapshot;});
   // Session-less, read-only model list for the composer picker. Opening the
   // picker must never create a session.
   handle('desktop:models',async selection=>{let workspace=null;if(selection!==null){if(typeof selection!=='string'||!selection)throw new Error('Invalid workspace selection');workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}return bridge.request('models',{workspace});});
+  // The home composer has no session, so it cannot send ListSkills. This reads
+  // the same registry `leveler skills list` uses. A chosen workspace is one
+  // Main already authorized; with none, an empty directory stands in so the
+  // scan still sees user and built-in skills and no foreign project.
+  handle('desktop:skills',async selection=>{let workspace=null;if(selection!==null){if(typeof selection!=='string'||!selection)throw new Error('Invalid workspace selection');workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}return listSkillCatalog(workspace);});
   // Provider management is host-side user configuration. The renderer only
   // receives masked facts; a key travels once in the request and is never sent
   // back. The workspace is resolved from state Main already authorized (the

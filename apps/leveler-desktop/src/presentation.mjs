@@ -38,6 +38,27 @@ export function sourceErrorSummary(errors){
 export function relativeActivity(time,now=Date.now()){
  const value=Date.parse(time??'');if(!Number.isFinite(value))return '';const minutes=Math.max(0,Math.floor((now-value)/60000));if(minutes<1)return '刚刚';if(minutes<60)return `${minutes} 分钟前`;const hours=Math.floor(minutes/60);if(hours<24)return `${hours} 小时前`;return `${Math.floor(hours/24)} 天前`;
 }
+/** Pinned chats leave their group. Order follows the saved ids; unknown and duplicate ids are skipped. */
+export function splitPinnedTasks(tasks,pinnedIds){
+ const byId=new Map();
+ for(const task of tasks) if(task&&typeof task.id==='string'&&!byId.has(task.id)) byId.set(task.id,task);
+ const pinned=[];const seen=new Set();
+ for(const id of Array.isArray(pinnedIds)?pinnedIds:[]){
+  if(typeof id!=='string'||seen.has(id)) continue;
+  const task=byId.get(id);if(!task) continue;
+  seen.add(id);pinned.push(task);
+ }
+ return {pinned,rest:tasks.filter(task=>!task||typeof task.id!=='string'||!seen.has(task.id))};
+}
+/** A new pin goes to the front of 置顶. Unpinning drops every copy of that id. */
+export function togglePinnedIds(pinnedIds,id){
+ const current=[];const seen=new Set();
+ for(const item of Array.isArray(pinnedIds)?pinnedIds:[]){
+  if(typeof item!=='string'||seen.has(item)) continue;
+  seen.add(item);current.push(item);
+ }
+ return seen.has(id)?current.filter(item=>item!==id):[id,...current];
+}
 /** @param {string|undefined} mode @returns {string} */
 export function permissionLabel(mode){const labels=/** @type {Record<string,string>} */ ({full_access:'完全权限',assisted:'工作区内修改',request_approval:'需批准'});return labels[mode??'']??'权限由 Runtime 决定';}
 // ── Product collaboration axis ───────────────────────────────────────────
@@ -142,9 +163,103 @@ export function focusRestoreIndex(candidates,overlay){return candidates.findInde
 
 /** @typedef {{id:string,label:string,enabled:boolean,reason?:string,kind?:string,aliases?:string[],takesArgument?:boolean}} PaletteCommand */
 /** @param {string} text @param {PaletteCommand[]} commands */
-export function slashIntent(text,commands){const match=/^\/([a-z-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());if(!match)return {kind:'message'};if(match[1]==='goal')return match[2]?{kind:'goal',content:match[2]}:{kind:'blocked',reason:'用法：/goal <目标>'};const command=commands.find(item=>item.id===match[1]||(item.aliases??[]).includes(match[1]));if(!command)return {kind:'blocked',reason:'没有匹配的命令，请选择候选或修改输入。'};if(command.kind==='skill')return command.enabled?{kind:'skill',id:command.id}:{kind:'blocked',reason:command.reason??'此技能当前不可用'};if(match[2])return command.enabled&&command.takesArgument?{kind:'action',id:command.id,argument:match[2]}:{kind:'blocked',reason:'此命令不接受参数。请选择命令后发送，使用打开的控件完成操作。'};if(!command.enabled)return {kind:'blocked',reason:command.reason??'此命令当前不可用'};return {kind:'action',id:command.id};}
+export function slashIntent(text, commands) {
+  const match = /^\/([A-Za-z0-9._:-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return { kind: 'message' };
+  const [, name, argument] = match;
+  if (name === 'goal') {
+    return argument ? { kind: 'goal', content: argument } : { kind: 'blocked', reason: '用法：/goal <目标>' };
+  }
+  const command = commands.find(item => item.id === name || item.aliases?.includes(name));
+  if (!command) {
+    // Keep unregistered path-like text on the ordinary message path.
+    return /^[a-z-]*$/.test(name)
+      ? { kind: 'blocked', reason: '没有匹配的命令，请选择候选或修改输入。' }
+      : { kind: 'message' };
+  }
+  if (!command.enabled) {
+    return { kind: 'blocked', reason: command.reason ?? (command.kind === 'skill' ? '此技能当前不可用' : '此命令当前不可用') };
+  }
+  if (command.kind === 'skill') return { kind: 'skill', id: command.id };
+  if (!argument) return { kind: 'action', id: command.id };
+  return command.takesArgument
+    ? { kind: 'action', id: command.id, argument }
+    : { kind: 'blocked', reason: '此命令不接受参数。请选择命令后发送，使用打开的控件完成操作。' };
+}
 /** @param {string} text @param {PaletteCommand[]} commands */
 export function commandCandidates(text,commands){const match=/^\/([A-Za-z0-9._:-]*)$/.exec(text.trim());return match?commands.filter(item=>item.id.startsWith(match[1])||(item.aliases??[]).some(alias=>alias.startsWith(match[1]))):[];}
+
+const HOME_SLASH_IDS = ['file', 'model', 'plan', 'skills', 'new', 'settings', 'help'];
+const SESSION_SLASH_IDS = ['model', 'thinking', 'plan', 'review', 'diff', 'find', 'context', 'usage', 'help'];
+
+/** Bare `/` keeps the short list of product commands and appends skills the
+ *  registry says can be invoked. A longer prefix searches the whole catalog,
+ *  including a skill that is present but refused. */
+export function slashMenuCandidates(query, commands, { hasSession = false } = {}) {
+  if (query === '/') {
+    const shortlist = new Set(hasSession ? SESSION_SLASH_IDS : HOME_SLASH_IDS);
+    const quick = commands.filter(command => command.enabled && command.kind !== 'skill' && shortlist.has(command.id));
+    const skills = commands.filter(command => command.kind === 'skill' && command.enabled);
+    return [...quick, ...skills];
+  }
+  const name = query.startsWith('/') ? query.slice(1) : '';
+  return commandCandidates(query, commands)
+    .filter(command => !command.terminalOnly || command.id === name || (command.aliases ?? []).includes(name));
+}
+
+// The home menu is shorter than this list. Skills used to follow 会话 and
+// 系统, so the whole group sat below the fold and looked unloaded.
+const COMMAND_GROUP_ORDER = ['add', 'agent', 'skills', 'view', 'session', 'system'];
+
+/** The leading slash token when it names a command or skill. The rest of the
+ *  text stays ordinary. A prefix that is not yet a known name is not a token. */
+/** The same product version the TUI prints. `leveler --version` is
+ *  `1.0.29 (rev)`; a bare semver is accepted too. Anything else is not a
+ *  version label. */
+export function productVersionLabel(raw) {
+  const match = /^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)/.exec(String(raw ?? '').trim());
+  return match ? `v${match[1]}` : null;
+}
+
+export function composerCommandSpan(text, commands) {
+  const before = String(text ?? '').match(/^\s*/)?.[0] ?? '';
+  const body = String(text ?? '').slice(before.length);
+  const match = /^\/([A-Za-z0-9._:-]+)/.exec(body);
+  if (!match) return null;
+  const name = match[1];
+  const command = commands.find(item => item.id === name || (item.aliases ?? []).includes(name));
+  if (!command) return null;
+  return { before, token: match[0], after: body.slice(match[0].length), enabled: !!command.enabled };
+}
+
+/** Edit commands for a right-click on the conversation composer.
+ *  Cut and copy need a selection. Select-all needs text. Undo, redo and paste
+ *  stay enabled: the editing host no-ops on an empty stack or clipboard, and
+ *  the clipboard cannot be read just to paint the menu. */
+export function composerEditMenu(field) {
+  const value = String(field?.value ?? '');
+  const start = Number(field?.selectionStart);
+  const end = Number(field?.selectionEnd);
+  const selected = Number.isFinite(start) && Number.isFinite(end) && end > start;
+  const item = (command, label, icon, disabled = false) => ({ command, label, icon, disabled });
+  return [
+    item('undo', '撤销', 'undo'),
+    item('redo', '重做', 'redo'),
+    { divider: true },
+    item('cut', '剪切', 'scissors', !selected),
+    item('copy', '复制', 'copy', !selected),
+    item('paste', '粘贴', 'clipboard'),
+    { divider: true },
+    item('selectAll', '全选', 'selectAll', value.length === 0),
+  ];
+}
+
+export function orderCommandGroups(commands) {
+  const grouped = Object.groupBy(commands, command => command.group ?? '');
+  const known = COMMAND_GROUP_ORDER.filter(key => grouped[key]);
+  const rest = Object.keys(grouped).filter(key => !COMMAND_GROUP_ORDER.includes(key));
+  return [...known, ...rest].flatMap(key => grouped[key]);
+}
 
 /** @param {{composing:boolean,modalOpen:boolean,settingsOpen:boolean}} state @param {()=>void} open */
 export function activateSettingsShortcut(state,open){if(state.composing||state.modalOpen||state.settingsOpen)return false;open();return true;}

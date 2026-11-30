@@ -31,13 +31,13 @@ function usageOf(usage) {
   const input = Number(usage.input_tokens);
   const output = Number(usage.output_tokens);
   const cached = Number(usage.cached_input_tokens);
+  const reasoning = Number(usage.reasoning_tokens);
   return {
     input: Number.isFinite(input) ? input : null,
     output: Number.isFinite(output) ? output : null,
     cached: Number.isFinite(cached) ? cached : 0,
-    ...(Number.isFinite(Number(usage.reasoning_tokens))
-      ? { reasoning: Number(usage.reasoning_tokens) }
-      : {}),
+    // Absent or null means the provider sent no breakdown. Zero is a measurement.
+    ...(usage.reasoning_tokens == null || !Number.isFinite(reasoning) ? {} : { reasoning }),
   };
 }
 
