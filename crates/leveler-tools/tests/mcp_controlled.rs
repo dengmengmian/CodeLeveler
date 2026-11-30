@@ -224,7 +224,20 @@ async fn m3_user_cancel_is_unknown_and_does_not_replay_the_side_effect() {
                 .unwrap()
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // Readiness, not a fixed wait: the server writes the counter before it
+    // holds the call. Waiting for that file is proof the side effect exists;
+    // 150ms was a bet on scheduling that a loaded machine can lose.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !std::fs::read_to_string(&f.counter)
+        .map(|text| text.contains('x'))
+        .unwrap_or(false)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the controlled server never wrote its side effect"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     token.cancel();
     let out = call.await.unwrap();
     assert!(

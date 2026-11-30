@@ -67,6 +67,7 @@ pub use review_repo::{NewReview, ReviewFinish, ReviewRecord, ReviewRepository};
 pub use session_facts::SessionFacts;
 pub use session_input_repo::{
     SessionInputMutation, SessionInputRecord, SessionInputRepository, SessionInputState,
+    SessionInputStore,
 };
 pub use session_recap_repo::{SessionRecapRecord, SessionRecapRepository};
 pub use session_repo::{

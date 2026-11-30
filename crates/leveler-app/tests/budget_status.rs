@@ -225,6 +225,14 @@ async fn the_status_is_the_durable_epoch_and_its_caps() {
     // A fresh runtime over the same durable log reads the same epoch.
     drop(client);
     drop(rx);
+    // Work spawned by the settled turn may still be releasing its own
+    // `Arc<Application>` clone. Ownership is a condition to wait for, not a
+    // fact to assert at one instant; a fixed assumption here made the test
+    // fail only under load.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while Arc::strong_count(&app) > 1 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let app = Arc::try_unwrap(app).ok().expect("the test owns the app");
     drop(app);
     let layout = Layout::from_parts(

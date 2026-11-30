@@ -1760,6 +1760,11 @@ pub struct Executor {
     /// requirement gate may quote them; every other tool result stays
     /// untrusted agent-visible output.
     seeded_clarification_answers: Vec<crate::executor::ClarificationAnswer>,
+    /// Verbatim user messages earlier windows of this goal delivered. A scope
+    /// operation may cite them; the turn boundary does not retire the person's
+    /// own requirements. The journal and turn payloads are the durable source
+    /// (see `coding::goal_authority`), not the compactable transcript.
+    seeded_goal_lineage_inputs: Vec<String>,
     /// Seeded progress (engine continue / resume).
     seeded_progress: ProgressLedger,
     /// Settlements from a previous window the host proved durable but the
@@ -1914,6 +1919,7 @@ impl Executor {
             seeded_verification: Default::default(),
             goal_verification_source: None,
             seeded_clarification_answers: Vec::new(),
+            seeded_goal_lineage_inputs: Vec::new(),
             seeded_progress: ProgressLedger::default(),
             restart_settled_children: Vec::new(),
             resumed_children: Vec::new(),
@@ -2038,6 +2044,21 @@ impl Executor {
     ) -> Self {
         self.seeded_clarification_answers = answers;
         self
+    }
+
+    /// Seed the user messages earlier windows of this goal delivered.
+    ///
+    /// A scope operation in this window may cite the person's own requirement
+    /// from an earlier window of the same goal; a turn boundary is a runtime
+    /// fact, not the user withdrawing what they asked for.
+    pub(crate) fn with_goal_lineage_inputs(mut self, inputs: Vec<String>) -> Self {
+        self.seeded_goal_lineage_inputs = inputs;
+        self
+    }
+
+    /// The seeded goal-lineage messages, for the drive's authority checks.
+    pub(crate) fn goal_lineage_inputs(&self) -> &[String] {
+        &self.seeded_goal_lineage_inputs
     }
 
     /// Seed progress ledger (engine continue_active_goal carries streak/closeout).
@@ -2681,6 +2702,7 @@ impl Executor {
             seeded_verification: Default::default(),
             goal_verification_source: None,
             seeded_clarification_answers: Vec::new(),
+            seeded_goal_lineage_inputs: Vec::new(),
             seeded_progress: ProgressLedger::default(),
             restart_settled_children: Vec::new(),
             resumed_children: Vec::new(),

@@ -690,10 +690,24 @@ fn is_cache_only_wrapper(value: &str) -> bool {
 }
 
 /// The two Cargo settings that can put a program in front of rustc, and the
-/// environment variable that overrides each.
-const RUSTC_WRAPPER_KEYS: &[(&str, &str)] = &[
-    ("rustc-wrapper", "RUSTC_WRAPPER"),
-    ("rustc-workspace-wrapper", "RUSTC_WORKSPACE_WRAPPER"),
+/// environment variables that override each, in Cargo's precedence order: the
+/// dedicated `RUSTC_*` variable first, then the generic `CARGO_BUILD_*` form
+/// of the same config key. Both are environment configuration, so both outrank
+/// every `.cargo/config.toml`; a sandbox that only looked at the dedicated
+/// names would let `CARGO_BUILD_RUSTC_WRAPPER=sccache` through while claiming
+/// it made the decision against the EFFECTIVE configuration.
+const RUSTC_WRAPPER_KEYS: &[(&str, &[&str])] = &[
+    (
+        "rustc-wrapper",
+        &["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"],
+    ),
+    (
+        "rustc-workspace-wrapper",
+        &[
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        ],
+    ),
 ];
 
 /// Read `build.<key>` out of one Cargo config file. A deliberately small
@@ -734,12 +748,14 @@ fn effective_rustc_wrapper(
     workspace: &Path,
     cargo_home: Option<&Path>,
     key: &str,
-    env_name: &str,
+    env_names: &[&str],
 ) -> Option<String> {
-    if let Some(value) = environment.var_os(env_name) {
-        let value = value.to_string_lossy().trim().to_string();
-        if !value.is_empty() {
-            return Some(value);
+    for env_name in env_names {
+        if let Some(value) = environment.var_os(env_name) {
+            let value = value.to_string_lossy().trim().to_string();
+            if !value.is_empty() {
+                return Some(value);
+            }
         }
     }
     let config_dirs = workspace
@@ -766,14 +782,18 @@ fn wrapper_env_overrides(
     workspace: &Path,
     cargo_home: Option<&Path>,
 ) -> Vec<&'static str> {
-    RUSTC_WRAPPER_KEYS
-        .iter()
-        .filter(|(key, env_name)| {
-            effective_rustc_wrapper(environment, workspace, cargo_home, key, env_name)
-                .is_some_and(|value| is_cache_only_wrapper(&value))
-        })
-        .map(|(_, env_name)| *env_name)
-        .collect()
+    let mut overrides = Vec::new();
+    for (key, env_names) in RUSTC_WRAPPER_KEYS {
+        if effective_rustc_wrapper(environment, workspace, cargo_home, key, env_names)
+            .is_some_and(|value| is_cache_only_wrapper(&value))
+        {
+            // The effective value is a cache, so every non-empty name here is
+            // either that cache or shadowed by it. Blanking the shadowed name
+            // changes nothing; blanking the winner is the point.
+            overrides.extend(env_names.iter().copied());
+        }
+    }
+    overrides
 }
 
 /// Neutralize inherited cache-only rustc wrappers in a Cargo config.
@@ -1200,6 +1220,70 @@ mod tests {
     fn a_config_without_any_wrapper_is_byte_identical() {
         let config = "[net]\nretry = 3\n\n[build]\nincremental = true\njobs = 4\n";
         assert_eq!(neutralize_cache_only_wrappers(config), config);
+    }
+
+    fn wrapper_env(entries: &[(&str, &str)], workspace: &Path) -> leveler_core::EnvSnapshot {
+        leveler_core::EnvSnapshot::new(
+            entries
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        std::ffi::OsString::from(*name),
+                        std::ffi::OsString::from(*value),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            workspace.to_path_buf(),
+            std::env::temp_dir(),
+        )
+    }
+
+    /// Cargo accepts the generic `CARGO_BUILD_RUSTC_WRAPPER` form for the same
+    /// setting. Our experiment against the real cargo confirms it overrides
+    /// `.cargo/config.toml` (the dedicated `RUSTC_WRAPPER` outranks it). A
+    /// sandbox that ignored the generic form would run sccache against a temp
+    /// root that disappears with the command.
+    #[test]
+    fn the_env_form_of_a_cache_wrapper_is_neutralized_too() {
+        let workspace = tempfile::tempdir().unwrap();
+        let env = wrapper_env(
+            &[("CARGO_BUILD_RUSTC_WRAPPER", "sccache")],
+            workspace.path(),
+        );
+        let overrides = wrapper_env_overrides(&env, workspace.path(), None);
+        assert!(
+            overrides.contains(&"CARGO_BUILD_RUSTC_WRAPPER"),
+            "{overrides:?}"
+        );
+        assert!(overrides.contains(&"RUSTC_WRAPPER"), "{overrides:?}");
+
+        let workspace_wrapper = wrapper_env(
+            &[("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "/opt/bin/cachepot")],
+            workspace.path(),
+        );
+        let overrides = wrapper_env_overrides(&workspace_wrapper, workspace.path(), None);
+        assert!(
+            overrides.contains(&"CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"),
+            "{overrides:?}"
+        );
+    }
+
+    /// Cargo's precedence is the dedicated variable, then the generic form,
+    /// then the config. A custom wrapper in the dedicated variable shadows a
+    /// cache in the generic one, so the cache decision must not blank the
+    /// setting that really runs.
+    #[test]
+    fn a_dedicated_unknown_wrapper_shadows_the_env_form_cache() {
+        let workspace = tempfile::tempdir().unwrap();
+        let env = wrapper_env(
+            &[
+                ("RUSTC_WRAPPER", "/opt/team/bin/instrument-rustc"),
+                ("CARGO_BUILD_RUSTC_WRAPPER", "sccache"),
+            ],
+            workspace.path(),
+        );
+        let overrides = wrapper_env_overrides(&env, workspace.path(), None);
+        assert!(overrides.is_empty(), "{overrides:?}");
     }
 
     #[cfg(unix)]

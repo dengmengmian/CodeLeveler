@@ -1620,6 +1620,101 @@ async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
     wait_for_terminal(&mut events).await;
 }
 
+/// A goal outlives a turn: a scope operation in the second window may quote
+/// the person's requirement from the first one. The turn boundary is a runtime
+/// fact, not the user withdrawing the objective they set a minute earlier.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_scope_change_quotes_the_objective_from_an_earlier_turn() {
+    let h = harness_in(
+        vec![
+            // Turn 1 stops mid-command, so the goal is still owed when the
+            // second turn starts. The command is what the stop interrupts.
+            tool_call("shell_command", serde_json::json!({"cmd": "sleep 30"})),
+            // Turn 2: the scope operation cites turn 1's objective verbatim.
+            tool_call(
+                "declare_scope",
+                serde_json::json!({
+                    "operations": [{
+                        "op": "add",
+                        "kind": "named",
+                        "text": "保留 0.1.0 小节",
+                        "source_quote": "准备发布 0.2.0 并更新 README"
+                    }]
+                }),
+            ),
+            text("recorded"),
+            text("still recorded"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "准备发布 0.2.0 并更新 README".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_start(&mut events, "shell_command").await;
+    h.client
+        .send(ClientCommand::CancelCurrentTurn {
+            session_id: h.session.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+
+    let db = h.app.open_database().await.unwrap();
+    let stores = leveler_storage::EngineStores::from_database(&db);
+    let task = stores
+        .tasks
+        .task_for_session(&h.session)
+        .await
+        .unwrap()
+        .expect("the session has a task");
+    let goals = stores.goals.for_task(&task).await.unwrap();
+    assert_eq!(goals.len(), 1, "turn 1 opened one goal: {goals:?}");
+    assert_eq!(
+        goals[0].state,
+        leveler_storage::GoalState::Running,
+        "an interrupted window leaves the goal owed"
+    );
+
+    let mut events = h.client.subscribe();
+    h.client
+        .send(ClientCommand::SubmitMessage {
+            session_id: h.session.clone(),
+            content: "补充：发布说明要写明通道".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_tool_completion(&mut events, "declare_scope").await;
+
+    let goals = stores.goals.for_task(&task).await.unwrap();
+    assert_eq!(
+        goals.len(),
+        1,
+        "the second turn continues the same goal, not a new one: {goals:?}"
+    );
+    let log = stores.goals.requirement_log(&goals[0].id).await.unwrap();
+    assert!(
+        log.iter()
+            .any(|record| record.event.source_quote == "准备发布 0.2.0 并更新 README"),
+        "the cross-turn quote must be accepted exactly as the user wrote it: {log:?}"
+    );
+
+    h.client
+        .send(ClientCommand::CancelCurrentTurn {
+            session_id: h.session.clone(),
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+}
+
 /// Several accepted appends keep the user's order across the stop: the oldest
 /// opens the next turn and the rest are delivered at its first round, each
 /// under its original identity.

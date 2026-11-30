@@ -11,6 +11,7 @@ pub mod checkpoint;
 mod child_session;
 mod event;
 pub mod factory;
+mod goal_authority;
 pub mod policy;
 pub mod run;
 pub mod turn;

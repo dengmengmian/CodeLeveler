@@ -457,12 +457,12 @@ pub(crate) fn parse_requirement_verification(
 /// runtime supplies identity, order and durability.
 pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
     let description = String::from(
-        "Change this goal's recorded requirements when a user message in this turn adds, \
-            amends, replaces, waives or restores something. Every operation needs \
-            `source_quote` or `source_span` naming the part of a user message in this turn or \
-            of their answer to your question that \
-            carries the change — the runtime checks the quote really occurs there (a span is \
-            extracted from the message itself), so never paraphrase or invent one. Use \
+        "Change this goal's recorded requirements when a user message adds, amends, replaces, \
+            waives or restores something. Every operation needs `source_quote` or \
+            `source_span` naming the part of a user message in this turn, an earlier message \
+            of this same goal, or their answer to your question that carries the change — the \
+            runtime checks the quote really occurs there (a span is extracted from the message \
+            itself), so never paraphrase or invent one. Use \
             requirement ids from \
             commit_task or get_goal_scope. `add` mints a new id and needs `kind` and `text`; \
             `amend` changes fields of an active requirement but cannot change a mechanical \
@@ -518,11 +518,11 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                             },
                             "source_quote": {
                                 "type": ["string", "null"],
-                                "description": "Verbatim span of a user message in this turn or of their answer to your question that states this change. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
+                                "description": "Verbatim span of a user message in this turn, an earlier message of this same goal, or their answer to your question that states this change. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
                             },
                             "source_span": {
                                 "type": "object",
-                                "description": "1-based inclusive line range of the user's newest message that states this change. Count only the text the user typed: a host-pinned objective block or any other runtime notice is a separate message, not part of it. The runtime extracts the original text itself, so punctuation width and line wrapping cannot refuse a real user statement. Lines are separated by newlines; a final trailing newline adds no line. Give either `source_span` or `source_quote`, not both. Prefer this when exact punctuation is easy to mistype.",
+                                "description": "1-based inclusive line range of a user message that states this change: the newest one, an earlier message of this same goal, or their answer. Count only the text the user typed: a host-pinned objective block or any other runtime notice is a separate message, not part of it. The runtime extracts the original text itself, so punctuation width and line wrapping cannot refuse a real user statement. The range is read from the newest user message that has those lines; if you mean an older message whose lines the newest one also covers, pass `source_quote` instead. Lines are separated by newlines; a final trailing newline adds no line. Give either `source_span` or `source_quote`, not both. Prefer this when exact punctuation is easy to mistype.",
                                 "properties": {
                                     "start_line": {"type": "integer", "minimum": 1},
                                     "end_line": {"type": "integer", "minimum": 1}

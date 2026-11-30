@@ -237,6 +237,36 @@ pub async fn drive_turn(
         }
         TurnInput::Resume { .. } => None,
     };
+    // A goal's earlier windows are this window's requirement authority too.
+    // The turn boundary is a runtime fact, not the person withdrawing what
+    // they asked for; only the SAME goal's delivered text is included, and the
+    // loader reads durable journal/payload facts rather than the compactable
+    // transcript. `declare_intent` deliberately keeps using this window only.
+    let goal_lineage_inputs = match (&input, checkpoint_context.as_ref()) {
+        (TurnInput::Goal { goal_id, .. }, Some(context)) => {
+            crate::coding::goal_authority::goal_lineage_inputs(
+                &context.engine.stores,
+                &session_id,
+                goal_id,
+            )
+            .await
+            .map_err(seed_failure)?
+        }
+        (
+            TurnInput::Resume {
+                goal_id: Some(goal_id),
+                ..
+            },
+            Some(context),
+        ) => crate::coding::goal_authority::goal_lineage_inputs(
+            &context.engine.stores,
+            &session_id,
+            goal_id,
+        )
+        .await
+        .map_err(seed_failure)?,
+        _ => Vec::new(),
+    };
 
     let mut executor: Executor = factory
         .build(profile, task_text.as_deref())
@@ -270,7 +300,8 @@ pub async fn drive_turn(
             }
             TurnInput::Content { .. } => VerificationFacts::default(),
         })
-        .with_clarification_answers(clarification_answers);
+        .with_clarification_answers(clarification_answers)
+        .with_goal_lineage_inputs(goal_lineage_inputs);
     if let Some(source) = goal_verification {
         executor = executor.with_goal_verification_source(source);
     }

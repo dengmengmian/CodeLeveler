@@ -498,20 +498,52 @@ async fn a_steer_has_one_identity_and_state_for_both_clients() {
     assert_eq!(via_socket_event.kind, Some(UiMessageKind::PendingInput));
 
     // The snapshot is the second read path. It must carry the same identity
-    // and the same not-yet-delivered state for both clients.
+    // and the same text for both clients. The delivery state is a real
+    // lifecycle fact, not a frozen one: the model's round may consume the
+    // steer between the two reads, so Pending and Delivered are both truthful
+    // projections of ONE input. A Cancelled state or a duplicate row would be
+    // the defect this asserts against.
     let via_socket = socket_client.snapshot(&session).await.unwrap();
     let via_in_process = h.runtime.snapshot(&session).await.unwrap();
     for (who, snapshot) in [
         ("the socket client", &via_socket),
         ("the runtime client", &via_in_process),
     ] {
-        let row = snapshot
+        let rows: Vec<_> = snapshot
             .messages
             .iter()
-            .find(|message| message.id == id)
-            .unwrap_or_else(|| panic!("{who} snapshot lacks the pending steer {id}"));
+            .filter(|message| message.id == id)
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "{who} projects one row for {id}: {snapshot:?}"
+        );
+        let row = rows[0];
         assert_eq!(row.text, "ADD_ADMIN");
-        assert_eq!(row.kind, Some(UiMessageKind::PendingInput));
+        assert!(
+            matches!(
+                row.kind,
+                Some(UiMessageKind::PendingInput | UiMessageKind::DeliveredInput)
+            ),
+            "{who} must project a real input state, got {:?}",
+            row.kind
+        );
+    }
+    // The durable journal is the single identity: one row, never cancelled,
+    // and delivered exactly once when the transcript carries it.
+    let journal_db = h.app.open_database().await.unwrap();
+    let journal = leveler_storage::SessionInputRepository::new(&journal_db)
+        .load(&session, id.as_str())
+        .await
+        .unwrap()
+        .expect("the steer's journal row exists");
+    assert_ne!(journal.state, leveler_storage::SessionInputState::Cancelled);
+    if journal.state == leveler_storage::SessionInputState::Consumed {
+        assert!(
+            journal.ordinal.is_some(),
+            "a delivered row records its ordinal"
+        );
     }
 
     cancel_inflight_turn(&h, &session).await;

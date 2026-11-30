@@ -154,6 +154,19 @@ def setup():
     config = copy_provider_config(Path.home())
     if config is None:
         return None
+    # Provider failures are external. The task does not care which configured
+    # model runs it, and an override keeps a blocked provider from forcing an
+    # edit of the user's real config.
+    override = os.environ.get("LEVELER_DOGFOOD_MODEL")
+    if override:
+        config, replaced = re.subn(
+            r'(?m)^default_model\s*=\s*".*"$',
+            'default_model = "%s"' % override,
+            config,
+            count=1,
+        )
+        if replaced != 1:
+            config = 'default_model = "%s"\n' % override + config
     python = python_bin()
     if python is None:
         return None
@@ -356,23 +369,78 @@ def main():
             )
 
             # The user explicitly asks for a review; it is never automatic.
+            # The review IDENTITY is captured before submission: a completed
+            # row from an earlier request is not this review. Completion is a
+            # durable row terminal with a report, never a phrase on screen;
+            # the screen is checked separately afterwards.
+            before = rows(db, "select coalesce(max(rowid), 0) as n from reviews")[0]["n"]
             submit(pt, "/review @project 审查本次 0.2.0 发布改动，重点看正确性和测试覆盖。")
-            review_deadline = time.time() + 300
-            review_seen = False
+            review_deadline = time.time() + 900
+            review = None
             while time.time() < review_deadline:
                 try:
-                    review_rows = rows(db, "select status from reviews order by rowid desc limit 1")
+                    found = rows(
+                        db,
+                        "select rowid as rowid, id, status, finished_at, report, findings_json, final_message "
+                        "from reviews where rowid > ? order by rowid",
+                        (before,),
+                    )
                 except Exception:
-                    review_rows = []
-                if review_rows and review_rows[0]["status"] == "completed":
-                    review_seen = True
-                    break
-                view = pt.screen.text()
-                if any(needle in view for needle in ("查看报告", "审查未完成", "审查已取消", "审查失败")):
-                    review_seen = True
+                    found = []
+                terminal = [row for row in found if row["status"] in ("completed", "failed", "cancelled")]
+                if terminal:
+                    review = terminal[-1]
                     break
                 time.sleep(1.0)
-            report.check("review", "the user-triggered review reached a terminal row", review_seen)
+            if review is None:
+                report.check(
+                    "review",
+                    "the user-triggered review reached a terminal row",
+                    False,
+                    "no new terminal review row within 900s (before rowid=%s)" % before,
+                )
+            else:
+                try:
+                    findings = json.loads(review["findings_json"] or "[]")
+                except Exception:
+                    findings = []
+                completed = (
+                    review["status"] == "completed"
+                    and bool(review["finished_at"])
+                    and bool((review["report"] or "").strip())
+                )
+                report.check(
+                    "review",
+                    "the user-triggered review reached a completed row with a report",
+                    completed,
+                    "review=%s status=%s finished_at=%s findings=%d report_bytes=%d final_bytes=%d"
+                    % (
+                        review["id"],
+                        review["status"],
+                        review["finished_at"],
+                        len(findings),
+                        len(review["report"] or ""),
+                        len(review["final_message"] or ""),
+                    ),
+                )
+                # The client projection is a separate fact: the row is
+                # authoritative, the screen must show its terminal.
+                screen_deadline = time.time() + 60
+                review_screen = False
+                while time.time() < screen_deadline:
+                    view = pt.screen.text()
+                    if any(
+                        needle in view
+                        for needle in ("查看报告", "审查未完成", "审查已取消", "审查失败")
+                    ):
+                        review_screen = True
+                        break
+                    time.sleep(0.5)
+                report.check(
+                    "review_screen",
+                    "the review terminal is projected on screen",
+                    review_screen,
+                )
             report.dump("review", pt)
 
             # Close the review page so the next command reaches the composer.

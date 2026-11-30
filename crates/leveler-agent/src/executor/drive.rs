@@ -385,6 +385,11 @@ pub(crate) struct Drive<'a> {
     /// quote any of them; the runtime validates identity and scope, and leaves
     /// the reading of how the messages relate to the model.
     delivered_user_inputs: Vec<String>,
+    /// Verbatim user messages earlier windows of this goal delivered. A scope
+    /// operation may cite them; `declare_intent` does not — resuming, pausing
+    /// or cancelling a goal needs the person's CURRENT words, while what the
+    /// task must deliver is their own requirement wherever it was stated.
+    goal_lineage_inputs: Vec<String>,
     /// Clarification answers a person gave in this session (seeded from the
     /// durable request/answer pair, plus the answers this window receives).
     /// Only these tool results carry user authority for a requirement quote.
@@ -1255,6 +1260,7 @@ impl Executor {
             } else {
                 vec![latest_user_input.clone()]
             },
+            goal_lineage_inputs: self.goal_lineage_inputs().to_vec(),
             latest_user_input,
             scope_answers_from: self.seeded_clarification_answers.len(),
             clarification_answers: self.seeded_clarification_answers.clone(),
@@ -2992,8 +2998,20 @@ impl Drive<'_> {
                     .to_string(),
             ));
         };
+        // A lifecycle transition — resume, pause, cancel — needs the person's
+        // CURRENT words. Earlier windows of the goal are not consulted here,
+        // even though they authorize what the task must deliver.
+        let mut intent_sources: Vec<&str> = self
+            .delivered_user_inputs
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if intent_sources.is_empty() {
+            intent_sources.push(self.latest_user_input.as_str());
+        }
         let quote = declared_source_quote(
             arguments,
+            &intent_sources,
             &self.latest_user_input,
             leveler_lifecycle::INTENT_SOURCE_QUOTE_MAX_CHARS,
             "declare_intent",
@@ -3215,8 +3233,24 @@ impl Drive<'_> {
                     .to_string(),
             ));
         }
+        let objective = self.objective.text();
+        let authority = super::UserAuthority::new(
+            objective,
+            &self.delivered_user_inputs,
+            &self.clarification_answers,
+            &self.clarification_answers[self.scope_answers_from..],
+        )
+        .with_goal_lineage(&self.goal_lineage_inputs);
         let mut arguments = call.arguments.clone();
-        resolve_scope_source_spans(&mut arguments, &self.latest_user_input)
+        // A span resolves against the same messages a quote may cite. Both
+        // forms therefore share one scope; a span is only ambiguous when two
+        // authorized messages carry different text at those lines, and that
+        // refusal names the fix instead of guessing a message.
+        let mut sources = authority.scope_change_texts();
+        if sources.is_empty() {
+            sources.push(self.latest_user_input.as_str());
+        }
+        resolve_scope_source_spans(&mut arguments, &sources, &self.latest_user_input)
             .map_err(IntentCall::Refused)?;
         if let Some(operations) = arguments
             .get_mut("operations")
@@ -3263,23 +3297,16 @@ impl Drive<'_> {
                 return Err(IntentCall::Refused(scope_shape_refusal(index, &error)));
             }
         }
-        let objective = self.objective.text();
-        let authority = super::UserAuthority::new(
-            objective,
-            &self.delivered_user_inputs,
-            &self.clarification_answers,
-            &self.clarification_answers[self.scope_answers_from..],
-        );
         for operation in &declaration.operations {
             let quote = operation.source_quote().trim();
             if !authority.authorizes_scope_change(quote) {
                 return Err(IntentCall::Refused(format!(
-                    "the scope operation quotes text that is in neither a user message delivered \
-                     in this turn nor an answer received after the newest one. An answer given \
-                     before the newest message may already have been reversed, so it cannot \
-                     authorize this change. Fix: quote the user's own words exactly, or set \
-                     `source_span` to the 1-based line range of the newest message that contains \
-                     them. Newest user message: \"{}\"",
+                    "the scope operation quotes text that is in no user message delivered in this \
+                     turn, no earlier message of this same goal, and no answer received after the \
+                     newest one. An answer given before the newest message may already have been \
+                     reversed, so it cannot authorize this change. Fix: quote the user's own \
+                     words exactly, or set `source_span` to the 1-based line range of a message \
+                     that contains them. Newest user message: \"{}\"",
                     leveler_core::truncate_head_bytes(&self.latest_user_input, 400, "…")
                 )));
             }
@@ -6021,7 +6048,8 @@ impl AgentHarness for Drive<'_> {
                         &self.delivered_user_inputs,
                         &self.clarification_answers,
                         &self.clarification_answers[self.scope_answers_from..],
-                    );
+                    )
+                    .with_goal_lineage(&self.goal_lineage_inputs);
                     match parse_commit_declaration(&call.arguments, &authority) {
                         Ok(declaration) => {
                             // The durable objective is the user's own request, not the
@@ -10538,9 +10566,18 @@ fn structured_scope_text(
 /// absent, not a second source: the tool schema requires the key so a provider
 /// that honors `required` but ignores `oneOf` still sees the obligation, and a
 /// span-only declaration marks that with `null`.
+///
+/// A span is resolved over every message the caller authorizes, in the
+/// caller's priority order (newest first). The first message that has those
+/// lines supplies the quote. This keeps the long-standing rule — a span names
+/// the newest message — while letting a range that only an earlier message of
+/// the same goal carries still cite it. The span names no message identity, so
+/// order is the whole tie-break; the model that means a different message
+/// passes `source_quote` instead.
 fn declared_source_quote(
     object: &serde_json::Map<String, serde_json::Value>,
-    source_text: &str,
+    source_texts: &[&str],
+    newest_text: &str,
     max_chars: usize,
     path: &str,
 ) -> Result<String, String> {
@@ -10576,19 +10613,38 @@ fn declared_source_quote(
         )),
         (None, None) => Err(format!(
             "`{path}` needs `source_quote` or `source_span`. Fix: quote the exact user words, or \
-             name the 1-based line range in the user's message that states this requirement."
+             name the 1-based line range in a user message that states this requirement."
         )),
         (Some(quote), None) => Ok(quote),
-        (None, Some(span)) => leveler_lifecycle::resolve_source_span(span, source_text, max_chars)
-            .map_err(|error| {
-                format!(
-                    "`{path}.source_span` is invalid: {error}. The user's message has {} line(s). \
-                     Line numbers count only the text the user typed, not a host-pinned objective \
-                     block or any other runtime notice. Fix: name lines within that message, or \
-                     pass `source_quote` with a verbatim fragment.",
-                    source_text.lines().count()
-                )
-            }),
+        (None, Some(span)) => {
+            use leveler_lifecycle::SourceSpanError;
+            for text in source_texts {
+                match leveler_lifecycle::resolve_source_span(span, text, max_chars) {
+                    Ok(quote) => return Ok(quote),
+                    // These two are malformed ranges regardless of the text.
+                    Err(error @ (SourceSpanError::ZeroLine | SourceSpanError::Reversed { .. })) => {
+                        return Err(format!(
+                            "`{path}.source_span` is invalid: {error}. Lines are 1-based and \
+                             inclusive; give `source_quote` with a verbatim fragment instead."
+                        ));
+                    }
+                    // Text-dependent: this message has too few lines, the
+                    // selected lines are blank, or the cut is too long. A
+                    // later (older) user message may still carry the range.
+                    Err(_) => {}
+                }
+            }
+            Err(format!(
+                "`{path}.source_span` names lines {}-{} that no user message in scope contains. \
+                 The newest message has {} line(s). Line numbers count only the text the user \
+                 typed, not a host-pinned objective block or any other runtime notice. Fix: \
+                 name lines within a message that has them, or pass `source_quote` with a \
+                 verbatim fragment.",
+                span.start_line,
+                span.end_line,
+                newest_text.lines().count()
+            ))
+        }
     }
 }
 
@@ -10615,7 +10671,8 @@ fn scope_shape_refusal(index: usize, error: &leveler_lifecycle::ScopeError) -> S
 /// text, which a plain `Deserialize` implementation does not receive.
 fn resolve_scope_source_spans(
     arguments: &mut serde_json::Value,
-    source_text: &str,
+    source_texts: &[&str],
+    newest_text: &str,
 ) -> Result<(), String> {
     let Some(operations) = arguments
         .get_mut("operations")
@@ -10632,7 +10689,8 @@ fn resolve_scope_source_spans(
         };
         let quote = declared_source_quote(
             object,
-            source_text,
+            source_texts,
+            newest_text,
             leveler_lifecycle::SCOPE_SOURCE_QUOTE_MAX_CHARS,
             &format!("operations[{index}]"),
         )?;
@@ -10777,7 +10835,19 @@ fn parse_commit_declaration(
                 .to_string(),
         );
     }
-    let requirements = parse_commit_requirements(raw_requirements, user_objective)?;
+    let requirements = {
+        let sources = authority.requirement_texts();
+        let newest = if user_objective.is_empty() {
+            sources
+                .iter()
+                .copied()
+                .find(|text| !text.trim().is_empty())
+                .unwrap_or("")
+        } else {
+            user_objective
+        };
+        parse_commit_requirements(raw_requirements, &sources, newest)?
+    };
     if !requirements.is_empty() {
         for (index, seed) in requirements.iter().enumerate() {
             if !authority.authorizes_requirement(&seed.source_quote) {
@@ -10833,7 +10903,8 @@ fn requirement_kind_names() -> String {
 /// caller's check: this function only knows the JSON.
 fn parse_commit_requirements(
     value: Option<&serde_json::Value>,
-    source_text: &str,
+    source_texts: &[&str],
+    newest_text: &str,
 ) -> Result<Vec<leveler_lifecycle::RequirementSeed>, String> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -10866,7 +10937,8 @@ fn parse_commit_requirements(
         };
         let source_quote = declared_source_quote(
             object,
-            source_text,
+            source_texts,
+            newest_text,
             leveler_lifecycle::SCOPE_SOURCE_QUOTE_MAX_CHARS,
             &format!("requirements[{index}]"),
         )?;
@@ -11252,7 +11324,11 @@ mod commit_declaration_tests {
         )
         .expect_err("line 2 does not exist");
         assert!(
-            out_of_range.contains("outside the user's message, which has 1 line(s)"),
+            out_of_range.contains("no user message in scope contains"),
+            "{out_of_range}"
+        );
+        assert!(
+            out_of_range.contains("The newest message has 1 line(s)"),
             "{out_of_range}"
         );
         assert!(
@@ -11296,8 +11372,12 @@ mod commit_declaration_tests {
                 {"op": "waive", "requirement_id": "R2", "source_quote": "不必了"}
             ]
         });
-        resolve_scope_source_spans(&mut arguments, "第一行\n创建 a.txt！\n不必了")
-            .expect("both operations have a source");
+        resolve_scope_source_spans(
+            &mut arguments,
+            &["第一行\n创建 a.txt！\n不必了"],
+            "第一行\n创建 a.txt！\n不必了",
+        )
+        .expect("both operations have a source");
         let declaration: leveler_lifecycle::ScopeDeclaration =
             serde_json::from_value(arguments).expect("the resolved declaration deserializes");
         assert_eq!(declaration.operations[0].source_quote(), "创建 a.txt！");
@@ -11310,13 +11390,75 @@ mod commit_declaration_tests {
                 "source_span": {"start_line": 2, "end_line": 2}
             }]
         });
-        let error = resolve_scope_source_spans(&mut both, "第一行\n创建 a.txt！")
-            .expect_err("two sources are ambiguous");
+        let error = resolve_scope_source_spans(
+            &mut both,
+            &["第一行\n创建 a.txt！"],
+            "第一行\n创建 a.txt！",
+        )
+        .expect_err("two sources are ambiguous");
         assert!(
             error.contains("both `source_quote` and `source_span`"),
             "{error}"
         );
         assert!(error.contains("operations[0]"), "{error}");
+    }
+
+    /// A span is resolved over every message the operation may cite, newest
+    /// first. The newest message here has one line, so lines 2-2 can only come
+    /// from the earlier message of the same goal.
+    #[test]
+    fn a_span_resolves_against_an_earlier_goal_message() {
+        let mut arguments = json!({
+            "operations": [{
+                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
+                "source_span": {"start_line": 2, "end_line": 2}
+            }]
+        });
+        resolve_scope_source_spans(
+            &mut arguments,
+            &["补充：测试通过", "第一行\n创建 a.txt！"],
+            "补充：测试通过",
+        )
+        .expect("only the earlier message has line 2");
+        let declaration: leveler_lifecycle::ScopeDeclaration =
+            serde_json::from_value(arguments).expect("the resolved declaration deserializes");
+        assert_eq!(declaration.operations[0].source_quote(), "创建 a.txt！");
+    }
+
+    /// When several authorized messages contain the range, the first in
+    /// priority order — the newest — is the one the span means. This is the
+    /// long-standing rule, kept so a span cannot silently change meaning.
+    #[test]
+    fn the_newest_message_wins_a_shared_span() {
+        let mut arguments = json!({
+            "operations": [{
+                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
+                "source_span": {"start_line": 1, "end_line": 1}
+            }]
+        });
+        resolve_scope_source_spans(&mut arguments, &["最新消息", "较早消息"], "最新消息")
+            .expect("the newest message has line 1");
+        let declaration: leveler_lifecycle::ScopeDeclaration =
+            serde_json::from_value(arguments).expect("the resolved declaration deserializes");
+        assert_eq!(declaration.operations[0].source_quote(), "最新消息");
+    }
+
+    /// A range no authorized message carries is out of range, and the refusal
+    /// still reports the newest message's shape.
+    #[test]
+    fn a_span_outside_every_message_is_refused() {
+        let mut arguments = json!({
+            "operations": [{
+                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
+                "source_span": {"start_line": 5, "end_line": 5}
+            }]
+        });
+        let error = resolve_scope_source_spans(&mut arguments, &["第一行", "第二行"], "第二行")
+            .expect_err("line 5 does not exist");
+        assert!(
+            error.contains("no user message in scope contains"),
+            "{error}"
+        );
     }
 
     #[test]

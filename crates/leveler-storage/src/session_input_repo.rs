@@ -128,6 +128,51 @@ impl SessionInputRecord {
     }
 }
 
+/// The delivered half of the input journal, as a persistence port.
+///
+/// The transcript can be rewritten by compaction; the journal never is. User
+/// authority that must survive a fold therefore reads the text from here,
+/// restricted to rows that actually reached a model (`consumed`). A pending,
+/// promoted or cancelled row is not user text the model ever saw.
+#[async_trait::async_trait]
+pub trait SessionInputStore: Send + Sync {
+    /// Delivered input text admitted or consumed by one of `turn_ids`, oldest
+    /// first. A row qualifies through either binding: the turn it was admitted
+    /// against (a stopped turn that carried it forward) or the turn that
+    /// consumed it.
+    async fn delivered_inputs_for_turns(
+        &self,
+        session_id: &SessionId,
+        turn_ids: &[TurnId],
+    ) -> Result<Vec<String>, StorageError>;
+}
+
+#[async_trait::async_trait]
+impl SessionInputStore for Database {
+    async fn delivered_inputs_for_turns(
+        &self,
+        session_id: &SessionId,
+        turn_ids: &[TurnId],
+    ) -> Result<Vec<String>, StorageError> {
+        if turn_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = SessionInputRepository::new(self).all(session_id).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.state == SessionInputState::Consumed)
+            .filter(|row| {
+                let bound_to = |turn: &Option<TurnId>| {
+                    turn.as_ref()
+                        .is_some_and(|turn| turn_ids.iter().any(|id| id == turn))
+                };
+                bound_to(&row.turn_id) || bound_to(&row.origin_turn_id)
+            })
+            .map(|row| row.content)
+            .collect())
+    }
+}
+
 /// Read/write access to the `session_inputs` table.
 pub struct SessionInputRepository<'a> {
     db: &'a Database,
@@ -1312,5 +1357,75 @@ mod tests {
         assert_eq!(consumed.state, SessionInputState::Consumed);
         assert_eq!(consumed.origin_turn_id, None);
         assert_eq!(consumed.revision, 0);
+    }
+
+    /// Only text a model actually received is delivered authority, and only
+    /// from the named turns. Pending and cancelled rows are not user text the
+    /// model saw; a foreign turn is not this goal's history.
+    #[tokio::test]
+    async fn delivered_inputs_are_scoped_to_the_named_turns_and_delivery_state() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let session_id = session(&db).await;
+        let repo = SessionInputRepository::new(&db);
+        let now = leveler_core::now();
+        for (id, admitted_in) in [("delivered", "turn-1"), ("cancelled", "turn-2")] {
+            repo.admit(
+                id,
+                &session_id,
+                Some(&TurnId::new(admitted_in)),
+                &format!("text {id}"),
+                now,
+            )
+            .await
+            .unwrap();
+        }
+        // A promoted append admitted in turn 1 and consumed by turn 2 still
+        // belongs to the goal through its origin binding.
+        repo.admit(
+            "promoted",
+            &session_id,
+            Some(&TurnId::new("turn-1")),
+            "carried forward",
+            now,
+        )
+        .await
+        .unwrap();
+        repo.admit(
+            "pending",
+            &session_id,
+            Some(&TurnId::new("turn-1")),
+            "not delivered",
+            now,
+        )
+        .await
+        .unwrap();
+        repo.mark_consumed(&session_id, "delivered", Some(1), now)
+            .await
+            .unwrap();
+        repo.mark_consumed(&session_id, "promoted", Some(2), now)
+            .await
+            .unwrap();
+        repo.cancel(&session_id, "cancelled", "withdrawn", now)
+            .await
+            .unwrap();
+
+        let delivered = db
+            .delivered_inputs_for_turns(&session_id, &[TurnId::new("turn-1")])
+            .await
+            .unwrap();
+        assert_eq!(
+            delivered,
+            vec!["text delivered".to_string(), "carried forward".to_string()]
+        );
+        let foreign = db
+            .delivered_inputs_for_turns(&session_id, &[TurnId::new("turn-9")])
+            .await
+            .unwrap();
+        assert!(foreign.is_empty());
+        let empty = db
+            .delivered_inputs_for_turns(&session_id, &[])
+            .await
+            .unwrap();
+        assert!(empty.is_empty());
     }
 }

@@ -1312,7 +1312,8 @@ async fn a_rejected_span_registers_nothing_and_the_corrected_call_registers_once
             refusal.is_error
                 && refusal
                     .content
-                    .contains("outside the user's message, which has 2 line(s)"),
+                    .contains("no user message in scope contains")
+                && refusal.content.contains("newest message has 2 line(s)"),
             "the refusal names the span fact: {}",
             refusal.content
         );

@@ -1,0 +1,311 @@
+// Companion driver for scripts/dogfood_dual_end_pty_electron.py.
+//
+// One real Electron window against an isolated LEVELER_HOME. The Python
+// orchestrator owns the real TUI (PTY) and the model server; this process only
+// types into the real composer and reports what the real renderer shows. No
+// DOM injection: inputs go through the same elements a person uses.
+import { _electron as electron } from 'playwright';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import readline from 'node:readline';
+import { shortcut } from './shortcut.mjs';
+
+// The candidate may be a clean clone without this script; DUAL_DESKTOP_ROOT
+// lets the same driver launch that source while the Playwright dependency and
+// the Electron binary come from this checkout.
+const root = path.resolve(
+  process.env.DUAL_DESKTOP_ROOT ?? fileURLToPath(new URL('..', import.meta.url)),
+);
+const home = process.env.LEVELER_HOME;
+const binary = process.env.LEVELER_BINARY;
+const workspace = process.env.DUAL_WORKSPACE;
+const output = process.env.DUAL_OUTPUT;
+if (!home || !binary || !workspace || !output) {
+  console.error('LEVELER_HOME, LEVELER_BINARY, DUAL_WORKSPACE and DUAL_OUTPUT are required');
+  process.exit(2);
+}
+
+const result = value => process.stdout.write(`@@RESULT@@${JSON.stringify(value)}\n`);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+let app;
+let page;
+const errors = [];
+
+async function openSession(sessionId) {
+  const row = page.locator(`.session-row[data-session-id="${sessionId}"]`);
+  await row.waitFor({ state: 'visible', timeout: 60000 });
+  await row.click();
+  await page.locator('#message').waitFor({ state: 'visible', timeout: 30000 });
+  // The snapshot that follows the click is the authority that the session is
+  // attached, not merely that a row exists.
+  await page.waitForFunction(
+    id => document.querySelector(`.session-row[data-session-id="${id}"]`)?.classList.contains('active'),
+    sessionId,
+    { timeout: 30000 },
+  ).catch(() => {});
+}
+
+async function snapshot() {
+  const messages = await page.evaluate(() =>
+    [...document.querySelectorAll('.message')].map(node => ({
+      role: node.classList.contains('user') ? 'user' : node.classList.contains('assistant') ? 'assistant' : 'other',
+      text: (node.querySelector('.markdown') ?? node).textContent.trim(),
+    })),
+  );
+  const busy = await page.evaluate(() => {
+    const stop = document.querySelector('#stop');
+    return !!stop && !stop.hidden;
+  });
+  const notices = await page.evaluate(() =>
+    [...document.querySelectorAll('.notice, .system-notice, .runtime-notice, [data-notice]')]
+      .map(node => node.textContent.trim())
+      .filter(Boolean),
+  );
+  const body = await page.evaluate(() => document.body.textContent);
+  const file = path.join(output, `desktop-${Date.now()}.png`);
+  await page.screenshot({ path: file });
+  return { messages, busy, notices, body, screenshot: file, errors };
+}
+
+async function send(text, { enter = false } = {}) {
+  await page.locator('#message').fill(text);
+  // The renderer disables Send while a command of its own is still loading
+  // (the submit acknowledgement, a metadata refresh). Typing into that window
+  // is silently dropped, so a real user would wait for the control to enable.
+  await page.waitForFunction(
+    () => {
+      const send = document.querySelector('#send');
+      const composer = document.querySelector('#message');
+      return !!send && !send.disabled && !send.hidden && !!composer && !composer.disabled;
+    },
+    null,
+    { timeout: 60000 },
+  );
+  if (enter) await page.locator('#message').press('Enter');
+  else await page.locator('#send').click();
+  // A submitted or steered instruction clears the composer. Text that stays
+  // there was not sent, and the scenario must not proceed as if it had been.
+  await page.waitForFunction(
+    () => (document.querySelector('#message')?.value ?? '') === '',
+    null,
+    { timeout: 30000 },
+  );
+}
+
+async function configureBusyInterrupt() {
+  await page.keyboard.press(shortcut(','));
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 15000 });
+  const row = page.locator('.setting-row').filter({ hasText: '繁忙时的发送行为' }).first();
+  await row.locator('button').first().click();
+  await page.locator('.menu .menu-item').filter({ hasText: '插话发送' }).first().click();
+  await page.locator('#settings-close').click();
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog[open]'));
+}
+
+async function handle(command) {
+  switch (command.cmd) {
+    case 'open':
+      await openSession(command.session);
+      return { ok: true };
+    case 'send':
+      await send(command.text, command);
+      return { ok: true };
+    case 'stop': {
+      const stop = page.locator('#stop');
+      if (!(await stop.isVisible())) return { ok: true, already_idle: true };
+      try {
+        await stop.click({ timeout: 5000 });
+      } catch (error) {
+        // The other client may have ended the same turn first. The stop
+        // request still succeeded; nothing is left to cancel.
+        if (await stop.isVisible()) throw error;
+        return { ok: true, already_idle: true };
+      }
+      return { ok: true };
+    }
+    case 'snapshot':
+      return { ok: true, snapshot: await snapshot() };
+    case 'wait-text': {
+      await page.waitForFunction(
+        needle => document.body.textContent.includes(needle),
+        command.needle,
+        { timeout: command.timeout_ms ?? 60000 },
+      );
+      return { ok: true };
+    }
+    case 'wait-busy': {
+      await page.waitForFunction(
+        () => {
+          const stop = document.querySelector('#stop');
+          return !!stop && !stop.hidden;
+        },
+        null,
+        { timeout: command.timeout_ms ?? 60000 },
+      );
+      return { ok: true };
+    }
+    case 'wait-plan': {
+      const deadline = Date.now() + (command.timeout_ms ?? 60000);
+      for (;;) {
+        const snapshot = await page.evaluate(id => window.desktop.snapshot(id), command.session);
+        const steps = snapshot?.plan?.steps ?? [];
+        if (steps.some(step => String(step.description ?? '').includes(command.needle))) {
+          return { ok: true, plan: snapshot.plan };
+        }
+        if (Date.now() >= deadline) {
+          return { ok: false, error: `plan never contained ${command.needle}`, plan: snapshot?.plan ?? null };
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+    case 'wait-idle': {
+      await page.waitForFunction(
+        () => {
+          const stop = document.querySelector('#stop');
+          return !stop || stop.hidden;
+        },
+        null,
+        { timeout: command.timeout_ms ?? 60000 },
+      );
+      return { ok: true };
+    }
+    case 'wait-plan': {
+      const deadline = Date.now() + (command.timeout_ms ?? 60000);
+      for (;;) {
+        const snapshot = await page.evaluate(id => window.desktop.snapshot(id), command.session);
+        const steps = snapshot?.plan?.steps ?? [];
+        if (steps.some(step => String(step.description ?? '').includes(command.needle))) {
+          return { ok: true, plan: snapshot.plan };
+        }
+        if (Date.now() >= deadline) {
+          return { ok: false, error: `plan never contained ${command.needle}`, plan: snapshot?.plan ?? null };
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+    case 'wait-idle': {
+      await page.waitForFunction(
+        () => {
+          const stop = document.querySelector('#stop');
+          return !stop || stop.hidden;
+        },
+        null,
+        { timeout: command.timeout_ms ?? 60000 },
+      );
+      return { ok: true };
+    }
+    case 'debug':
+      return {
+        ok: true,
+        debug: await page.evaluate(() => {
+          const row = [...document.querySelectorAll('.setting-row')].find(node =>
+            node.textContent.includes('繁忙时的发送行为'),
+          );
+          const composer = document.querySelector('#message');
+          const stop = document.querySelector('#stop');
+          return {
+            busySetting: row?.textContent ?? null,
+            composerVisible: !!composer && !composer.hidden,
+            composerDisabled: composer?.disabled ?? null,
+            stopVisible: !!stop && !stop.hidden,
+            bodyTail: document.body.textContent.slice(-1200),
+          };
+        }),
+      };
+    case 'sessions':
+      return {
+        ok: true,
+        sessions: await page.evaluate(() =>
+          [...document.querySelectorAll('.session-row[data-session-id]')].map(row => ({
+            id: row.dataset.sessionId,
+            text: row.textContent.trim(),
+          })),
+        ),
+      };
+    case 'quit':
+      return { ok: true, quit: true };
+    default:
+      return { ok: false, error: `unknown command ${command.cmd}` };
+  }
+}
+
+async function main() {
+  app = await electron.launch({
+    args: [root, `--user-data-dir=${path.join(home, 'desktop-profile')}`],
+    env: { ...process.env },
+  });
+  page = await app.firstWindow();
+  page.setDefaultTimeout(30000);
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.waitForFunction(
+      () => window.desktop && document.querySelector('#brand-version')?.textContent.startsWith('v'),
+      null,
+      { timeout: 120000 },
+    );
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      url: location.href,
+      title: document.title,
+      desktop: typeof window.desktop,
+      brand: document.querySelector('#brand-version')?.textContent ?? null,
+      body: document.body.textContent.slice(0, 2000),
+    })).catch(() => ({}));
+    await page.screenshot({ path: path.join(output, 'desktop-ready-failure.png') }).catch(() => {});
+    throw new Error(`renderer not ready: ${error.message}; state=${JSON.stringify(state)}`);
+  }
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+  }, workspace);
+  await page.locator('#add-workspace').click();
+  try {
+    await page.waitForFunction(
+      name => document.querySelector('#workspace-picker')?.textContent.includes(name),
+      path.basename(workspace),
+      { timeout: 120000 },
+    );
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      picker: document.querySelector('#workspace-picker')?.textContent ?? null,
+      body: document.body.textContent.slice(0, 2000),
+    })).catch(() => ({}));
+    await page.screenshot({ path: path.join(output, 'desktop-workspace-failure.png') }).catch(() => {});
+    throw new Error(`workspace add failed: ${error.message}; state=${JSON.stringify(state)}`);
+  }
+  await configureBusyInterrupt();
+  result({ ok: true, ready: true, errors });
+
+  const lines = readline.createInterface({ input: process.stdin });
+  for await (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let command;
+    try {
+      command = JSON.parse(trimmed);
+    } catch (error) {
+      result({ ok: false, error: `bad command JSON: ${error.message}` });
+      continue;
+    }
+    try {
+      const response = await handle(command);
+      result(response);
+      if (response.quit) break;
+    } catch (error) {
+      result({ ok: false, error: error.message, errors });
+    }
+  }
+}
+
+main().catch(error => {
+  result({ ok: false, fatal: error.message, errors });
+  process.exitCode = 1;
+}).finally(async () => {
+  try {
+    await Promise.race([
+      app?.evaluate(({ app: electronApp }) => electronApp.exit(0)),
+      sleep(3000),
+    ]);
+  } catch { /* gone */ }
+  try { app?.process()?.kill('SIGKILL'); } catch { /* gone */ }
+});

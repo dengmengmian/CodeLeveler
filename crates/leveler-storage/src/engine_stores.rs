@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Database, EventStore, MessageStore, ModelRequestStore, SessionStore, TaskCreationStore,
-    TaskStore, TerminalStore, TurnStore,
+    Database, EventStore, MessageStore, ModelRequestStore, SessionInputStore, SessionStore,
+    TaskCreationStore, TaskStore, TerminalStore, TurnStore,
 };
 
 /// Every persistence port the engine consumes. Cloning is cheap (Arc per
@@ -40,6 +40,9 @@ pub struct EngineStores {
     pub goals: Arc<dyn crate::GoalStore>,
     /// Durable goal checkpoints: derived semantic continuity boundaries.
     pub goal_checkpoints: Arc<dyn crate::GoalCheckpointStore>,
+    /// Delivered user input from the journal, independent of transcript
+    /// compaction. Reads only rows a model actually received.
+    pub inputs: Arc<dyn SessionInputStore>,
 }
 
 impl EngineStores {
@@ -58,6 +61,7 @@ impl EngineStores {
             ownership: Arc::new(db.clone()),
             goals: Arc::new(db.clone()),
             goal_checkpoints: Arc::new(db.clone()),
+            inputs: Arc::new(db.clone()),
         }
     }
 }

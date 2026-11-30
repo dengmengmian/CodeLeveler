@@ -4616,6 +4616,9 @@ mod tests {
         host_cargo_home: Option<&'a str>,
         outer_ancestor: Option<&'a str>,
         workspace_local: Option<&'a str>,
+        /// Cargo's generic environment form (`CARGO_BUILD_RUSTC_WRAPPER`),
+        /// carrying the fixture's fake absolute path.
+        env_form: Option<&'a str>,
     }
 
     /// A crate under `<base>/outer/project`, plus fake wrappers planted at the
@@ -4648,12 +4651,19 @@ mod tests {
         let bin = base.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // A stand-in for a wrapper whose runtime needs the sandbox cannot meet:
-        // it refuses to compile anything. No sccache install required.
+        // it refuses to compile anything. No sccache install required. It also
+        // records its own invocation, so "the build failed" is distinguishable
+        // from "the build never used the wrapper".
         let fake = |name: &str| -> String {
             let path = bin.join(name);
+            // The marker is written relative to the child's cwd (the
+            // workspace), the one root the sandbox lets a build write.
             std::fs::write(
                 &path,
-                "#!/bin/sh\necho 'wrapper: error: Failed to create temp dir' >&2\nexit 1\n",
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' '{name}' >> wrapper-invocations.log\n\
+                     echo 'wrapper: error: Failed to create temp dir' >&2\nexit 1\n"
+                ),
             )
             .unwrap();
             #[cfg(unix)]
@@ -4688,10 +4698,20 @@ mod tests {
 
         let mut variables: Vec<_> = std::env::vars_os()
             .filter(|(name, _)| {
-                name != "CARGO_HOME" && name != "RUSTC_WRAPPER" && name != "RUSTC_WORKSPACE_WRAPPER"
+                name != "CARGO_HOME"
+                    && name != "RUSTC_WRAPPER"
+                    && name != "RUSTC_WORKSPACE_WRAPPER"
+                    && name != "CARGO_BUILD_RUSTC_WRAPPER"
+                    && name != "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
             })
             .collect();
         variables.push(("CARGO_HOME".into(), host_cargo.into_os_string()));
+        if let Some(name) = layers.env_form {
+            variables.push((
+                "CARGO_BUILD_RUSTC_WRAPPER".into(),
+                std::ffi::OsString::from(fake(name)),
+            ));
+        }
         variables.push((
             "LEVELER_HOME".into(),
             base.path().join("home").into_os_string(),
@@ -4706,6 +4726,14 @@ mod tests {
             workspace,
             CommandRunner::with_environment(environment),
         ))
+    }
+
+    /// Whether the fixture's fake wrapper named `name` was really executed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn wrapper_ran(workspace: &Path, name: &str) -> bool {
+        std::fs::read_to_string(workspace.join("wrapper-invocations.log"))
+            .map(|text| text.lines().any(|line| line == name))
+            .unwrap_or(false)
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -4740,6 +4768,10 @@ mod tests {
             output.success(),
             "an ancestor-only cache wrapper must not gate verification: {output:?}"
         );
+        assert!(
+            !wrapper_ran(&workspace, "sccache"),
+            "the cache wrapper must not run under the sandbox"
+        );
     }
 
     /// B — and the same placement for a wrapper we cannot prove is a cache is
@@ -4757,6 +4789,10 @@ mod tests {
         assert!(
             !output.success(),
             "an unrecognized wrapper must still be honored: {output:?}"
+        );
+        assert!(
+            wrapper_ran(&workspace, "team-instrumenting-rustc"),
+            "the failing build must be the wrapper's, not a cached success: {output:?}"
         );
     }
 
@@ -4778,6 +4814,10 @@ mod tests {
             !output.success(),
             "the nearest configuration decides, and it is not a cache: {output:?}"
         );
+        assert!(
+            wrapper_ran(&workspace, "team-instrumenting-rustc"),
+            "the nearest wrapper must be the one that ran: {output:?}"
+        );
     }
 
     /// D — the mirror image: an outer custom wrapper shadowed by a nearer
@@ -4797,6 +4837,33 @@ mod tests {
             output.success(),
             "the nearest configuration decides, and it is a cache: {output:?}"
         );
+        assert!(
+            !wrapper_ran(&workspace, "team-instrumenting-rustc"),
+            "the shadowed outer wrapper must not run: {output:?}"
+        );
+    }
+
+    /// Cargo's generic environment form is the same setting and outranks every
+    /// config file. A cache named only there must be neutralized too: the fake
+    /// wrapper fails when executed, so a successful build proves it never ran.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn an_env_form_cache_wrapper_is_neutralized() {
+        let Some((_base, workspace, runner)) = wrapper_fixture(WrapperLayers {
+            env_form: Some("sccache"),
+            ..Default::default()
+        }) else {
+            return;
+        };
+        let output = verify_build(&workspace, &runner).await;
+        assert!(
+            output.success(),
+            "an env-form cache wrapper must not gate verification: {output:?}"
+        );
+        assert!(
+            !wrapper_ran(&workspace, "sccache"),
+            "the env-form cache wrapper must not run: {output:?}"
+        );
     }
 
     /// The original shape still holds: a cache inherited through the host
@@ -4812,6 +4879,7 @@ mod tests {
         };
         let output = verify_build(&workspace, &runner).await;
         assert!(output.success(), "{output:?}");
+        assert!(!wrapper_ran(&workspace, "sccache"), "{output:?}");
     }
 
     /// E — no wrapper anywhere: an ordinary build, unchanged.
@@ -4823,6 +4891,10 @@ mod tests {
         };
         let output = verify_build(&workspace, &runner).await;
         assert!(output.success(), "{output:?}");
+        assert!(
+            !workspace.join("wrapper-invocations.log").exists(),
+            "{output:?}"
+        );
     }
 
     /// F — neutralizing a cache must never become a way to swallow real
@@ -4845,6 +4917,10 @@ mod tests {
         assert!(
             !output.success(),
             "a broken source file must fail verification: {output:?}"
+        );
+        assert!(
+            !wrapper_ran(&workspace, "sccache"),
+            "the compiler error must come from rustc, not the neutralized cache: {output:?}"
         );
     }
 

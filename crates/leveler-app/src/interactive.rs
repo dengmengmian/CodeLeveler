@@ -3043,6 +3043,27 @@ impl InProcessRuntimeClient {
         }
     }
 
+    /// Tell every client that this session now has a live turn.
+    ///
+    /// A client that did not submit the turn — the Desktop watching a TUI
+    /// turn, a terminal reopened mid-run — otherwise keeps the previous
+    /// session status and offers a NEW submission; the runtime then refuses it
+    /// as busy instead of accepting it at the next round as a steer. The
+    /// status is the runtime's fact, so the runtime broadcasts the refreshed
+    /// snapshot at durable admission rather than waiting for a terminal.
+    fn publish_turn_running(
+        &self,
+        session_id: SessionId,
+        events: crate::event_bridge::RuntimeEventSender,
+    ) {
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            if let Ok(session) = runtime.snapshot(&session_id).await {
+                let _ = events.send(RuntimeEvent::SessionUpdated { session });
+            }
+        });
+    }
+
     /// Whether the session's durable task still has a running goal.
     ///
     /// Best effort, like every other projection read here: a client that cannot
@@ -5983,14 +6004,16 @@ impl InProcessRuntimeClient {
                                 window_executed_work = true;
                             }
                             steering.note_window(&event);
-                            if matches!(event, leveler_engine::EngineEvent::TurnStarted { .. })
-                                && let Some(tx) = observer_acceptance
+                            if matches!(event, leveler_engine::EngineEvent::TurnStarted { .. }) {
+                                client.publish_turn_running(session_id.clone(), events.clone());
+                                if let Some(tx) = observer_acceptance
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .take()
-                            {
-                                let _ = tx.send(Ok(()));
-                                hit_after_turn_started_test_barrier();
+                                {
+                                    let _ = tx.send(Ok(()));
+                                    hit_after_turn_started_test_barrier();
+                                }
                             }
                             bridge.forward(event);
                         };
@@ -7637,14 +7660,16 @@ impl InProcessRuntimeClient {
                     let result = {
                         let mut observer = |event: leveler_engine::EngineEvent| {
                             steering.note_window(&event);
-                            if matches!(event, leveler_engine::EngineEvent::TurnStarted { .. })
-                                && let Some(tx) = observer_acceptance
+                            if matches!(event, leveler_engine::EngineEvent::TurnStarted { .. }) {
+                                client.publish_turn_running(session_id.clone(), events.clone());
+                                if let Some(tx) = observer_acceptance
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .take()
-                            {
-                                let _ = tx.send(Ok(()));
-                                hit_after_turn_started_test_barrier();
+                                {
+                                    let _ = tx.send(Ok(()));
+                                    hit_after_turn_started_test_barrier();
+                                }
                             }
                             bridge.forward(event);
                         };
@@ -10462,6 +10487,20 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         let last_sequence = settings.sequence;
         let record = settings.session;
 
+        // The journal is read BEFORE the transcript. The two are one fact at
+        // the moment an input is delivered: the transcript append and the
+        // `pending -> consumed` transition commit in one transaction. Reading
+        // the transcript first opened a window where the append landed in
+        // between, so the row was absent from the transcript AND already
+        // `consumed` in the journal — a snapshot that lost an input its own
+        // history showed as delivered. This order makes that window close the
+        // other way: a row still pending here may appear in the later
+        // transcript read, and the identity dedup below keeps the delivered
+        // copy.
+        let journal = SessionInputRepository::new(&db)
+            .all(session_id)
+            .await
+            .map_err(|e| ClientError::Runtime(e.to_string()))?;
         let messages_started = std::time::Instant::now();
         let payloads = MessageRepository::new(&db)
             .load_with_input_ids(session_id)
@@ -10477,12 +10516,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             .collect();
         // Journal rows that are not in the transcript yet (or never will be)
         // are still part of what the user typed. A reopened client must see
-        // them, with the same identity the live events used.
-        let journal = SessionInputRepository::new(&db)
-            .all(session_id)
-            .await
-            .map_err(|e| ClientError::Runtime(e.to_string()))?;
+        // them, with the same identity the live events used. A row whose id
+        // the transcript already carries is skipped: that IS its delivery
+        // projection, and adding the journal copy again would duplicate one
+        // input.
+        let transcript_ids: std::collections::HashSet<String> = messages
+            .iter()
+            .map(|message| message.id.as_str().to_string())
+            .collect();
         for row in journal {
+            if transcript_ids.contains(&row.id) {
+                continue;
+            }
             let kind = match row.state {
                 SessionInputState::Pending | SessionInputState::Promoted => {
                     UiMessageKind::PendingInput
