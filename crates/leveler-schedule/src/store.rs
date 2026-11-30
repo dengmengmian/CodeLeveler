@@ -2655,7 +2655,7 @@ mod tests {
         .unwrap();
         pool.close().await;
 
-        let error = ScheduleStore::open(&path).await.err().expect("refused");
+        let error = ScheduleStore::open(&path).await.expect_err("refused");
         let message = error.to_string();
         assert!(message.contains("newer CodeLeveler"), "{message}");
         assert!(

@@ -104,17 +104,16 @@ impl EmailAction {
         if !self.from.is_empty() {
             validate_email_address(&self.from, "the sender")?;
         }
-        if !self.provider.is_empty() {
-            if self.provider.len() > 64
+        if !self.provider.is_empty()
+            && (self.provider.len() > 64
                 || !self
                     .provider
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-            {
-                return Err(ScheduleError::Invalid(
-                    "the email provider id contains an unsupported character".into(),
-                ));
-            }
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')))
+        {
+            return Err(ScheduleError::Invalid(
+                "the email provider id contains an unsupported character".into(),
+            ));
         }
         validate_email_address(&self.to, "the recipient")?;
         if self.subject.chars().count() > MAX_EMAIL_SUBJECT_CHARS {

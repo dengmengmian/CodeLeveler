@@ -2425,17 +2425,16 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // An OS-scheduled reminder is delivered by the notification center. The
     // wakeup line stays on the list header and must not read as this
     // reminder's delivery path.
-    if !view
+    if view
         .notification
         .as_ref()
-        .is_some_and(|notification| notification.delivery == "os_scheduled")
+        .is_none_or(|notification| notification.delivery != "os_scheduled")
     {
         label(
             t.schedules.detail_wakeup,
             wakeup_summary(state.schedule.status.as_ref(), &t.schedules),
         );
     }
-    drop(label);
     for note in notes {
         push_wrapped(&mut lines, note, muted, width);
     }

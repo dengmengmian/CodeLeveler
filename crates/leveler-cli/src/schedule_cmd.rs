@@ -908,7 +908,7 @@ async fn ensure_wakeup(
     }
     // Only the user's real home owns a persistent OS registration. A test or
     // alternate `--home` stays completely unregistered.
-    let default_home = leveler_core::leveler_home_dir(&leveler_core::environment())
+    let default_home = leveler_core::leveler_home_dir(leveler_core::environment())
         .is_some_and(|home| home == layout.home().root());
     if !default_home {
         return;
@@ -924,7 +924,7 @@ async fn ensure_wakeup(
         layout.home().root().to_path_buf(),
         executable,
         config_dir,
-        &leveler_core::environment(),
+        leveler_core::environment(),
     );
     if let Err(error) = leveler_schedule::wakeup::enable(&spec).await {
         eprintln!("warning: the schedule was saved but the OS wakeup was not registered: {error}");

@@ -56,7 +56,7 @@ pub struct NativeActions;
 
 impl NativeActions {
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
     /// The provider this platform can execute mail actions with.
@@ -80,10 +80,10 @@ impl NativeActions {
     pub async fn mail_permission(&self, ask: bool) -> (String, String) {
         #[cfg(target_os = "macos")]
         {
-            return macos::helper_automation_permission(ask)
+            macos::helper_automation_permission(ask)
                 .await
                 .map(|(permission, detail)| (permission.as_str().to_string(), detail))
-                .unwrap_or_else(|error| ("unknown".to_string(), error));
+                .unwrap_or_else(|error| ("unknown".to_string(), error))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -215,19 +215,19 @@ impl NativeActions {
         // precondition of the admitted action, not discovery: nothing is
         // launched for a read-only probe.
         #[cfg(target_os = "macos")]
-        if message_mail || request.action == ActionId::MailSentCheck {
-            if let Err(detail) = macos::ensure_mail_running(runner, cancellation.clone()).await {
-                return Ok(NativeRun {
-                    provider: ProviderId::MacosMail,
-                    capability: None,
-                    outcome: blocked_outcome(
-                        request.action,
-                        ProviderId::MacosMail,
-                        ActionStatus::RequiresConfiguration,
-                        detail,
-                    ),
-                });
-            }
+        if (message_mail || request.action == ActionId::MailSentCheck)
+            && let Err(detail) = macos::ensure_mail_running(runner, cancellation.clone()).await
+        {
+            return Ok(NativeRun {
+                provider: ProviderId::MacosMail,
+                capability: None,
+                outcome: blocked_outcome(
+                    request.action,
+                    ProviderId::MacosMail,
+                    ActionStatus::RequiresConfiguration,
+                    detail,
+                ),
+            });
         }
 
         let plan = self.plan(request)?;

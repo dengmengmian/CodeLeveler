@@ -141,6 +141,10 @@ fn install_windows_script() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
+// The embedded helper is empty only when build.rs could not compile the Swift
+// helper (no swiftc or a failed build). Clippy sees this build's non-empty
+// value and calls the guard dead; it is a real cross-build check.
+#[allow(clippy::const_is_empty)]
 fn install_macos_helper() -> Result<PathBuf, String> {
     if MACOS_HELPER_BINARY.is_empty() {
         return Err("this build has no macOS OS helper".into());

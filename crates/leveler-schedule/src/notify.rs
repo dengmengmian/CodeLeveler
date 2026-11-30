@@ -201,7 +201,7 @@ pub async fn sync_notification(
         return Ok(None);
     };
     if next.run_now {
-        return Ok(store.notification_plan(&definition.id).await?);
+        return store.notification_plan(&definition.id).await;
     }
     let scheduled_for = timestamp(next.scheduled_for);
     let identifier = notification_identifier(&definition.id, next.scheduled_for);
@@ -423,9 +423,8 @@ fn shell_words(input: &str) -> Option<Vec<String>> {
     }
     let mut words = Vec::new();
     let mut current = String::new();
-    let mut chars = input.chars().peekable();
     let mut quote: Option<char> = None;
-    while let Some(ch) = chars.next() {
+    for ch in input.chars() {
         if let Some(active) = quote {
             if ch == active {
                 quote = None;
