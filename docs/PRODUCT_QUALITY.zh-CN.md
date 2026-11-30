@@ -1,0 +1,75 @@
+# CodeLeveler 产品质量目标
+
+[English](PRODUCT_QUALITY.md) · [文档索引](README.zh-CN.md) · [项目首页](../README.zh-CN.md)
+
+本文是 CodeLeveler 长期产品质量目标的权威定义。具体实现、配置和命令以对应文档为准；验收以真实行为、持久化事实和可复核证据为准，不以状态字段、日志、测试名称或模型自述代替结果。
+
+## 四个长期目标
+
+| 目标 | 定义 | 主要关注 |
+| --- | --- | --- |
+| Reliability（可靠性） | 执行、状态、持久化和交付在正常与异常条件下都与事实一致 | 执行正确性、用户意图完整、持久化事务、并发、崩溃恢复、安全与权限、证据真实性、Provider 请求与 Usage 账本 |
+| Continuity（连续性） | 任务、对话、上下文、记忆、工具和能力自然衔接，不因内部状态切换而割裂 | 追加指令、Esc 晋升、Goal / Plan、Compaction、Resume、Memory、Skill、MCP、后台任务、Subagent、TUI / Desktop 投影 |
+| Autonomy（自主性） | 模型自主理解、规划、发现能力、选择工具、恢复异常并完成业务任务 | 多消息意图综合、自主能力发现、长任务持续、完成判断、异常恢复；Harness 不用自然语言关键词或固定短语替代模型决策 |
+| Efficiency（效率） | 在质量、安全、上下文完整性和验收标准不降低的前提下减少无效消耗 | Token、模型请求、工具调用、重复执行、上下文冗余、等待和交互摩擦；没有真实基线证据的优化不强做 |
+
+四个目标同等重要。效率提升不得以降低正确性、安全性、上下文完整性、自主性或验收标准为代价。
+
+## 核心产品理念
+
+CodeLeveler 构建可靠、连续、自主、高效的 Agent Harness：
+
+- Harness 增强模型能力，而不是成为模型发挥能力的障碍。
+- 模型负责语义理解、推理、规划、能力发现和执行决策；Harness 负责事实、身份、状态、权限、安全、持久化、执行和证据。
+- 底层机制可以复杂，但应自然融入 Agent 的工作过程；用户和模型在正常执行中几乎感受不到 Harness 的存在。
+- 能力（Memory、Skill、MCP、Goal、Plan、后台任务、Subagent、Verification、Review）服务于同一执行过程，不形成彼此割裂的功能孤岛。
+
+## 统一验收维度
+
+| 目标 | 最低度量 | 证据要求 |
+| --- | --- | --- |
+| Reliability | 业务任务完成率、输入丢失次数、重复投递次数、Runtime 状态错误、崩溃恢复结果、虚假完成次数、安全 / 权限错误、交付证据完整性 | 真实 Session、Runtime Events、持久化行、进程级故障注入、回归测试结果 |
+| Continuity | 普通追加同 Turn 成功率、Esc 自动晋升成功率与耗时、意图连续性、Memory / Compaction / Resume 连续性、跨能力衔接、不必要的重启次数、UI 重复消息与状态错误 | 真实 TUI / Desktop 屏幕或事件、同一 Session 的请求与 transcript、恢复后状态 |
+| Autonomy | 真实业务完成质量、自主 Skill / Memory / 能力选择、自主异常恢复、用户介入次数、Harness 错误拒绝次数、形式化契约往返、执行绕行 | 真实模型请求、工具调用记录、Goal / Plan 记录、人工干预记录 |
+| Efficiency | Wall Time、Input / Output / Cached Tokens、Cache Hit、模型请求、工具调用与错误、重复调用、Superseded 请求、能力激活、峰值上下文、模型与外部工具费用、无效等待 | Provider Usage、模型请求账本、工具调用账本；标明基线、口径、样本数和已知限制 |
+
+没有可信数据的指标标记 `UNKNOWN` 或 `N/A`。不同任务、模型、权限、配置或缓存条件不能直接归因于 Harness。
+
+## 统一验收门禁
+
+| Gate | 范围 |
+| --- | --- |
+| Gate 0 | 历史改动归集与统一代码集成 |
+| Gate A | Runtime 输入生命周期 |
+| Gate B | TUI / Desktop 输入投影 |
+| Gate C | 多消息用户意图 |
+| Gate D | Skill Discovery 与安全 |
+| Gate E | Goal / Tool Contract |
+| Gate F | Runtime Facts / Steer |
+| Gate G | Context / Token / Cost |
+| Gate H | 并发、持久化与崩溃恢复 |
+| Gate I | macOS 真实验收 |
+| Gate J | Windows 真实验收 |
+| Gate K | D01–D09 真实模型 Dogfood |
+| Gate L | 完整回归、安全及兼容 |
+| Gate M | D10 Unified Agent Execution Continuity |
+| Gate N | 四大产品目标综合验收 |
+
+门禁状态只使用 `PASS`、`PARTIAL`、`FAIL`、`BLOCKED`、`UNVERIFIED`、`N/A`。任何必需门禁未完成，都不得宣称整体 CLOSED。不得通过修改验收标准、缩短范围或用交叉编译代替真实平台运行获得 PASS。
+
+## 判定规则
+
+- **事实优先**：函数返回 `Ok`、状态字段为 `success`、测试名称含 `passed`、日志打印 `completed` 都不构成证据。必须观察目标行为本身。
+- **单一真相源**：同一状态、生命周期、计费、配置或完成事实只保留一个权威来源；不用同步逻辑弥补重复状态。
+- **责任归属处修复**：先定位根因，再在持有该不变量的层修复；fallback 只用于契约规定或语义等价的路径。
+- **禁止自由文本驱动控制流**：调度、工具调用、重试、暂停、恢复、停止、Goal 完成和最终交付只依据明确协议、类型化状态、事件、执行结果、验证证据和安全边界。约定的命令语法和结构化解析按各自协议处理。
+- **已退役能力标记 N/A**：不因为历史分支或报告存在相关代码就重新引入。
+- **证据与构建身份绑定**：验收必须对应可追溯的 Commit 和明确构建产物；源码、测试结果和二进制身份不一致时，结论标为未验证。
+
+## 相关文档
+
+- 开发流程、授权与验证范围：[AGENTS.md](../AGENTS.md)
+- 发布流程与外部实验室门禁：[CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md)
+- 使用、能力与配置：[USAGE.zh-CN.md](USAGE.zh-CN.md)
+- 跨会话记忆：[MEMORY.zh-CN.md](MEMORY.zh-CN.md)
+- 安全与权限边界：[SECURITY.md](../SECURITY.md)

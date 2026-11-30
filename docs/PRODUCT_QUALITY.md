@@ -1,0 +1,75 @@
+# CodeLeveler Product Quality Goals
+
+[中文](PRODUCT_QUALITY.zh-CN.md) · [Documentation index](README.md) · [Project home](../README.md)
+
+This document is the authoritative definition of CodeLeveler's long-term product quality goals. Implementation, configuration and command details live in their own documents. Acceptance is based on real behavior, durable facts and reproducible evidence — never on a status field, log line, test name or model claim.
+
+## The four long-term goals
+
+| Goal | Definition | Primary concerns |
+| --- | --- | --- |
+| Reliability | Execution, state, persistence and delivery match the facts under normal and abnormal conditions | Execution correctness, user intent integrity, persistence transactions, concurrency, crash recovery, security and permissions, evidence truth, provider requests and usage ledger |
+| Continuity | Tasks, conversations, context, memory, tools and capabilities flow into one another without artificial breaks | Appended input, Esc promotion, Goal / Plan, compaction, resume, memory, skills, MCP, background tasks, subagents, TUI / Desktop projection |
+| Autonomy | The model understands, plans, discovers capabilities, chooses tools, recovers from failures and finishes business tasks on its own | Multi-message intent, capability discovery, long-running work, completion judgment, failure recovery; the harness must not replace model decisions with keywords or fixed phrases |
+| Efficiency | Reduce wasted tokens, requests, tool calls, duplicate work, context redundancy, waiting and interaction friction without lowering quality, security, context completeness or acceptance standards | Tokens, model requests, tool calls, duplicate execution, context redundancy, waiting and interaction friction; unsupported optimizations are not forced |
+
+The four goals carry equal weight. Efficiency must never come at the cost of correctness, security, context completeness, autonomy or acceptance standards.
+
+## Core product philosophy
+
+CodeLeveler builds a reliable, continuous, autonomous and efficient agent harness:
+
+- The harness amplifies the model instead of obstructing it.
+- The model owns semantic understanding, reasoning, planning, capability discovery and execution decisions. The harness owns facts, identity, state, permissions, security, persistence, execution and evidence.
+- The machinery may be sophisticated, but it should disappear into the agent's normal work; users and models should barely notice the harness during ordinary execution.
+- Capabilities — memory, skills, MCP, Goal, Plan, background tasks, subagents, verification and review — serve one execution process, not isolated feature islands.
+
+## Acceptance dimensions
+
+| Goal | Minimum measurements | Evidence required |
+| --- | --- | --- |
+| Reliability | Business task completion, lost inputs, duplicate delivery, runtime state errors, crash-recovery result, false completions, security / permission errors, delivery evidence completeness | Real sessions, runtime events, durable rows, process-level fault injection, regression results |
+| Continuity | Same-turn append success, Esc auto-promotion success and latency, intent continuity, memory / compaction / resume continuity, cross-capability transitions, unnecessary restarts, duplicate UI messages and state errors | Real TUI / Desktop screens or events, requests and transcript from the same session, post-recovery state |
+| Autonomy | Real business quality, autonomous skill / memory / capability selection, autonomous recovery, user interventions, harness refusals, formal contract round-trips, execution detours | Real model requests, tool-call records, Goal / Plan records, intervention log |
+| Efficiency | Wall time, input / output / cached tokens, cache hit ratio, model requests, tool calls and errors, duplicate calls, superseded requests, capability activations, peak context, model and external tool cost, idle waiting | Provider usage, model-request ledger, tool-call ledger; state the baseline, measurement method, sample size and limitations |
+
+Metrics without trustworthy data are marked `UNKNOWN` or `N/A`. Results from different tasks, models, permissions, configurations or cache conditions must not be attributed to the harness without controlling for them.
+
+## Unified acceptance gates
+
+| Gate | Scope |
+| --- | --- |
+| Gate 0 | Historical change inventory and unified code integration |
+| Gate A | Runtime input lifecycle |
+| Gate B | TUI / Desktop input projection |
+| Gate C | Multi-message user intent |
+| Gate D | Skill discovery and safety |
+| Gate E | Goal / tool contract |
+| Gate F | Runtime facts / steer |
+| Gate G | Context / token / cost |
+| Gate H | Concurrency, persistence and crash recovery |
+| Gate I | macOS acceptance |
+| Gate J | Windows acceptance |
+| Gate K | D01–D09 real-model dogfood |
+| Gate L | Full regression, security and compatibility |
+| Gate M | D10 unified agent execution continuity |
+| Gate N | Four-goal product acceptance |
+
+Gate states are limited to `PASS`, `PARTIAL`, `FAIL`, `BLOCKED`, `UNVERIFIED` and `N/A`. The product may not be declared CLOSED while a required gate is incomplete. No gate may pass by weakening the acceptance standard, shrinking scope, or substituting cross-compilation for real platform execution.
+
+## Decision rules
+
+- **Truth first**: `Ok`, `success`, a test named `passed` or a log line saying `completed` is not evidence. Observe the target behavior itself.
+- **Single source of truth**: one authoritative source for a state, lifecycle, billing value, configuration or completion fact. Do not compensate for duplicated state with synchronization logic.
+- **Fix at the owning layer**: locate the root cause, then fix it where the invariant is owned. A fallback is valid only when a contract defines it or it is semantically equivalent.
+- **No free-text control flow**: scheduling, tool calls, retries, pause, resume, stop, Goal completion and final delivery depend only on explicit protocols, typed state, events, execution results, verification evidence and security boundaries. Agreed command syntax and structured parsing follow their own protocols.
+- **Retired capabilities are N/A**: historical branches or reports do not justify reintroducing them.
+- **Evidence is bound to a build identity**: acceptance must correspond to a traceable commit and a known artifact. When source, test results and binary identity disagree, the result is unverified.
+
+## Related documents
+
+- Development process, authorization and verification scope: [AGENTS.md](../AGENTS.md)
+- Release process and external-lab gates: [CONTRIBUTING.md](../CONTRIBUTING.md)
+- Usage, capabilities and configuration: [USAGE.md](USAGE.md)
+- Cross-session memory: [MEMORY.md](MEMORY.md)
+- Security and permission boundaries: [SECURITY.md](../SECURITY.md)

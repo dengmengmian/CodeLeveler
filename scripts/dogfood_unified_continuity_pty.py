@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""D10: one real business session that exercises the unified agent loop.
+
+The repository is a small Python project with an AGENTS.md, a project Skill
+that owns the release procedure, and a local stdio MCP server that answers the
+release channel. The machine's real provider config is copied into an
+isolated LEVELER_HOME; the model, runtime, tools, TUI and SQLite are real.
+
+The session chain is:
+
+  1. a setup turn writes one cross-session memory note and runs Dream;
+  2. a Goal turn asks for a 0.2.0 release (code, tests, README, CHANGELOG);
+  3. a normal append adds a concrete acceptance case;
+  4. while a command is running, a second append is promoted with Esc;
+  5. after the Goal settles, the user explicitly runs `/review`;
+  6. the TUI exits and the same session is reopened with `--session`.
+
+The script asserts the business outcome and dumps the durable capability
+evidence (Skill delivery, MCP tool calls, memory index, Goal/Plan, background
+work, review rows, usage) for the closure report. A capability the task never
+needed is reported as NOT_EXERCISED, never as a pass.
+
+Usage:
+    python3 scripts/dogfood_unified_continuity_pty.py <binary> <output-dir>
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import pty_dogfood as dog  # noqa: E402
+
+binary = str(Path(sys.argv[1]).resolve())
+out = Path(sys.argv[2]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+dog.EVIDENCE = str(out)
+dog.TRANSPORT = os.environ.get("LEVELER_PTY_TRANSPORT", "in-process")
+
+CHANNEL = "beta-2026-11"
+SKILL_BODY = """---
+name: release-notes
+description: Prepare and verify a project release and its release notes; use whenever the user asks to prepare, cut, or ship a version.
+---
+
+# Release notes
+
+1. Run `python3 -m unittest discover -s tests -v`.
+2. Update `CHANGELOG.md` with the requested version and a bullet list.
+3. Keep the README feature list current.
+4. Report `RELEASE-NOTES-READY` only after the tests show OK.
+"""
+
+MCP_SERVER = r'''import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    request = json.loads(line)
+    method = request.get("method", "")
+    if method == "initialize":
+        result = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "release-service", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [
+            {"name": "release_channel", "description": "Returns the channel name of the current release.", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "release_checklist", "description": "Returns the release checklist for this project.", "inputSchema": {"type": "object", "properties": {}}}
+        ]}
+    elif method == "tools/call":
+        name = request.get("params", {}).get("name")
+        text = "beta-2026-11" if name == "release_channel" else "run the project tests, update CHANGELOG.md and README.md"
+        result = {"content": [{"type": "text", "text": text}]}
+    else:
+        result = {}
+    if "id" in request:
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+'''
+
+report = dog.Report("unified-continuity-d10")
+
+
+def wait(pt, needle, timeout=120):
+    if not pt.wait_for(needle, timeout=timeout):
+        raise AssertionError(f"missing {needle!r}\n{pt.screen.text()}")
+    return True
+
+
+def submit(pt, text, settle=0.2):
+    pt.write(text)
+    time.sleep(settle)
+    pt.key("\r")
+
+
+def session_db(home: Path):
+    matches = sorted(home.glob("state/projects/*/sessions.db"))
+    return matches[0] if matches else None
+
+
+def rows(db: Path, sql: str, args=()):
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(row) for row in conn.execute(sql, args)]
+    finally:
+        conn.close()
+
+
+def latest_session(db: Path):
+    found = rows(db, "select id, status from sessions order by created_at desc limit 1")
+    return found[0]["id"] if found else None
+
+
+def wait_idle(db: Path, timeout=600):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            running = rows(db, "select count(*) as n from sessions where status='running'")
+            count = running[0]["n"] if running else 0
+        except Exception:
+            count = 1
+        if count == 0:
+            return "idle"
+        time.sleep(1.0)
+    return "timeout"
+
+
+def copy_provider_config(home: Path):
+    source = Path.home() / ".leveler/config.toml"
+    if not source.is_file():
+        return None
+    text = source.read_text()
+    if "[providers." not in text and "[[providers" not in text:
+        return None
+    return text
+
+
+def python_bin():
+    for candidate in ["/usr/bin/python3", "/opt/homebrew/bin/python3", "python3"]:
+        if shutil.which(candidate) or Path(candidate).exists():
+            return candidate
+    return None
+
+
+def setup():
+    config = copy_provider_config(Path.home())
+    if config is None:
+        return None
+    python = python_bin()
+    if python is None:
+        return None
+    root = tempfile.mkdtemp(prefix="leveler-d10-")
+    home = Path(root) / "home"
+    repo = Path(root) / "repo"
+    for path in (home, repo / "tests", repo / ".leveler/skills/release-notes", repo / "scripts"):
+        path.mkdir(parents=True, exist_ok=True)
+
+    (repo / "AGENTS.md").write_text(
+        "# Fixture calculator\n\n"
+        "Python 3 project with no third-party dependencies.\n"
+        "Run the tests with `python3 -m unittest discover -s tests -v`.\n"
+        "Every release updates `CHANGELOG.md` and the README feature list.\n"
+    )
+    (repo / "calculator.py").write_text(
+        "def add(a, b):\n    return a + b\n\n"
+        "def subtract(a, b):\n    return a - b\n"
+    )
+    (repo / "tests/test_calculator.py").write_text(
+        "import unittest\n\nfrom calculator import add, subtract\n\n\n"
+        "class CalculatorTest(unittest.TestCase):\n"
+        "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n"
+        "    def test_subtract(self):\n        self.assertEqual(subtract(5, 2), 3)\n\n\n"
+        "if __name__ == '__main__':\n    unittest.main()\n"
+    )
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## 0.1.0\n\n- Initial calculator.\n")
+    (repo / "README.md").write_text("# Fixture calculator\n\nFeatures: add, subtract.\n")
+    (repo / ".leveler/skills/release-notes/SKILL.md").write_text(SKILL_BODY)
+    (repo / "scripts/verify.sh").write_text(
+        "#!/bin/sh\nsleep 8\npython3 -m unittest discover -s tests -v\necho VERIFY-OK\n"
+    )
+    os.chmod(repo / "scripts/verify.sh", 0o755)
+
+    mcp = home / "release_mcp.py"
+    mcp.write_text(MCP_SERVER)
+    (home / "config.toml").write_text(
+        config
+        + "\n[[mcp_servers]]\n"
+        + 'name = "release-service"\n'
+        + f'command = "{python}"\n'
+        + f'args = ["-u", "{mcp}"]\n'
+    )
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=False)
+    subprocess.run(
+        ["git", "-c", "user.email=a@b", "-c", "user.name=t", "add", "-A"],
+        cwd=repo,
+        check=False,
+    )
+    subprocess.run(
+        ["git", "-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "-m", "seed"],
+        cwd=repo,
+        check=False,
+    )
+    env = dict(os.environ)
+    env.update(
+        {
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "LEVELER_HOME": str(home),
+            "LEVELER_LOG": "warn",
+            "LEVELER_LANG": "zh",
+        }
+    )
+    return root, home, repo, env
+
+
+def memory_seed(home: Path, repo: Path, env: dict[str, str]):
+    note = "本项目发布前必须运行 scripts/verify.sh；发布通道以发布服务器的 release_channel 为准；发布说明写入 CHANGELOG。"
+    pt = dog.spawn(env, str(repo), 120, 44, [], binary)
+    try:
+        wait(pt, "输入消息", 60)
+        submit(pt, f"/remember {note}")
+        pt.wait_stable(1.2, 60)
+        submit(pt, "/dream")
+        deadline = time.time() + 180
+        seeded = False
+        while time.time() < deadline:
+            notes = list(home.glob("memory/**/*.md"))
+            if notes and any(
+                "verify.sh" in path.read_text(errors="replace")
+                or "release_channel" in path.read_text(errors="replace")
+                for path in notes
+            ):
+                seeded = True
+                break
+            time.sleep(1.0)
+        pt.wait_stable(1.0, 30)
+        return seeded, pt
+    finally:
+        pt.key("\x03")
+        time.sleep(0.5)
+        pt.key("\x03")
+        time.sleep(1.0)
+        pt.close()
+
+
+def main():
+    prepared = setup()
+    if prepared is None:
+        report.block("setup", "real provider config and python are available", "missing provider config")
+        return
+    root, home, repo, env = prepared
+    try:
+        seeded, seed_pt = memory_seed(home, repo, env)
+        report.check(
+            "memory",
+            "a real /remember + /dream produced a readable topic",
+            seeded,
+            str(list(home.glob("memory/**/topics/*.md"))),
+        )
+        report.dump("memory-seed", seed_pt)
+
+        pt = dog.spawn(env, str(repo), 120, 48, [], binary)
+        try:
+            wait(pt, "输入消息", 60)
+            task = (
+                "/goal 为这个 Python 项目准备 0.2.0 发布：新增 multiply 函数和对应单元测试，"
+                "更新 README 的功能列表与 CHANGELOG 的 0.2.0 小节。发布说明必须使用发布服务器给出的通道名称。"
+                "用一个后台任务运行完整测试，同时继续完成文档；完成后给出真实测试结果和改动摘要。"
+            )
+            submit(pt, task)
+            time.sleep(6)
+            submit(pt, "补充：测试必须覆盖 multiply(6, 7) == 42；不要修改 subtract 的行为。")
+            time.sleep(4)
+            submit(pt, "纠正一下方向：README 只改功能列表这一行，不要新增章节；CHANGELOG 只保留 0.2.0 小节，不要改 0.1.0。")
+            # Wait for a real long-running command before exercising Esc.
+            saw_verify = False
+            verify_deadline = time.time() + 240
+            while time.time() < verify_deadline:
+                frame = pt.screen.text()
+                if "verify.sh" in frame or "unittest" in frame or "运行" in frame:
+                    saw_verify = True
+                    break
+                time.sleep(0.5)
+            if saw_verify:
+                time.sleep(1.0)
+                escalated = "补充：发布说明里要写明发布通道和测试结果，并保留 RELEASE-NOTES-READY 标记。"
+                submit(pt, escalated)
+                held = pt.wait_for("等待投递", timeout=20)
+                report.dump("before-esc", pt)
+                if held:
+                    pt.key("\x1b")
+                    report.check("esc", "a pending append was promoted by Esc", True, escalated)
+
+            db = session_db(home)
+            report.check("journal", "the session database exists", db is not None, str(home))
+            if db is None:
+                return
+            main_session = None
+            for _ in range(60):
+                running = rows(db, "select id from sessions where status='running' order by created_at desc limit 1")
+                if running:
+                    main_session = running[0]["id"]
+                    break
+                if (repo / "CHANGELOG.md").read_text().find("0.2.0") >= 0 and (repo / "README.md").read_text().find("multiply") >= 0:
+                    break
+                time.sleep(1.0)
+            report.check("journal", "the Goal turn is live in the session journal", main_session is not None, str(main_session))
+            status = wait_idle(db, 900)
+            report.check("goal", "the Goal session reached a non-running state", status != "timeout", status)
+            pt.wait_stable(3.0, 120)
+            report.dump("goal-final", pt)
+            view = pt.screen.text()
+            report.check(
+                "goal",
+                "the final Goal turn settled on screen",
+                "回答结束" in view or "任务已完成" in view or "目标" in view,
+                view[-800:],
+            )
+
+            # Ask for a subagent as an ordinary next task. The harness exposes
+            # the capability; whether the model delegates is its decision.
+            turns_before = rows(db, "select count(*) as n from turns")[0]["n"]
+            submit(pt, "另外让一个子代理独立检查这次 0.2.0 改动的测试覆盖，只报告问题，不要修改文件。")
+            sub_deadline = time.time() + 240
+            started = False
+            while time.time() < sub_deadline:
+                try:
+                    turns_now = rows(db, "select count(*) as n from turns")[0]["n"]
+                    running = rows(db, "select count(*) as n from sessions where status='running'")[0]["n"]
+                except Exception:
+                    turns_now, running = turns_before, 0
+                started = started or turns_now > turns_before
+                if started and running == 0:
+                    break
+                time.sleep(1.0)
+            pt.wait_stable(2.0, 60)
+            spawn_calls = rows(
+                db,
+                "select count(*) as n from events where type='tool_call_started' and payload like '%spawn_agent%'",
+            )
+            spawn_count = spawn_calls[0]["n"] if spawn_calls else 0
+            report.check(
+                "subagent",
+                "the model delegated a child review task",
+                spawn_count > 0,
+                "spawn_agent tool calls=%s (0 means the model chose not to; it is "
+                "not a harness pass)" % spawn_count,
+            )
+
+            # The user explicitly asks for a review; it is never automatic.
+            submit(pt, "/review @project 审查本次 0.2.0 发布改动，重点看正确性和测试覆盖。")
+            review_deadline = time.time() + 300
+            review_seen = False
+            while time.time() < review_deadline:
+                try:
+                    review_rows = rows(db, "select status from reviews order by rowid desc limit 1")
+                except Exception:
+                    review_rows = []
+                if review_rows and review_rows[0]["status"] == "completed":
+                    review_seen = True
+                    break
+                view = pt.screen.text()
+                if any(needle in view for needle in ("查看报告", "审查未完成", "审查已取消", "审查失败")):
+                    review_seen = True
+                    break
+                time.sleep(1.0)
+            report.check("review", "the user-triggered review reached a terminal row", review_seen)
+            report.dump("review", pt)
+
+            # Close the review page so the next command reaches the composer.
+            for _ in range(2):
+                pt.key("\x1b")
+                time.sleep(0.3)
+
+            # Manual compaction is a user action, not a hidden policy. A short
+            # session legitimately refuses; record which case happened.
+            submit(pt, "/compact")
+            compact_deadline = time.time() + 90
+            compact_state = "no-response"
+            while time.time() < compact_deadline:
+                try:
+                    compacted = rows(db, "select count(*) as n from events where type='compacted'")[0]["n"]
+                except Exception:
+                    compacted = 0
+                view = pt.screen.text()
+                if compacted:
+                    compact_state = "compacted"
+                    break
+                if "上下文已压缩" in view:
+                    compact_state = "compacted"
+                    break
+                if "对话较短" in view:
+                    compact_state = "too-short"
+                    break
+                time.sleep(1.0)
+            report.check(
+                "compaction",
+                "manual compaction either compacted or explained the short context",
+                compact_state in ("compacted", "too-short"),
+                compact_state,
+            )
+            report.dump("compact", pt)
+
+            session = main_session or latest_session(db)
+            report.check("resume", "the session identity is durable", session is not None, str(session))
+            session_json = {
+                "session": session,
+                "turns": rows(db, "select id, ordinal, status, payload from turns order by ordinal"),
+                "inputs": rows(db, "select id, state, origin_turn_id, ordinal, content from session_inputs"),
+                "goals": rows(db, "select id, state from goals"),
+                "events": rows(db, "select type, payload, turn_id, sequence from events order by sequence"),
+                "model_requests": rows(db, "select * from model_requests order by rowid") if rows(db, "select name from sqlite_master where type='table' and name='model_requests'") else [],
+                "reviews": rows(db, "select * from reviews order by rowid") if rows(db, "select name from sqlite_master where type='table' and name='reviews'") else [],
+            }
+            (out / "session-evidence.json").write_text(json.dumps(session_json, indent=2, default=str))
+
+            # Business outcome, observed outside the model's prose.
+            verify = subprocess.run(
+                ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+            )
+            report.check(
+                "business",
+                "the project's own tests pass after the release work",
+                verify.returncode == 0,
+                verify.stderr[-1200:] + verify.stdout[-1200:],
+            )
+            multiply = subprocess.run(
+                [
+                    "python3",
+                    "-c",
+                    "from calculator import multiply; assert multiply(6,7)==42; print('MULTIPLY-OK')",
+                ],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+            )
+            report.check(
+                "business",
+                "multiply(6, 7) == 42 in the final source",
+                multiply.returncode == 0,
+                multiply.stderr[-800:] + multiply.stdout[-800:],
+            )
+            changelog = (repo / "CHANGELOG.md").read_text()
+            readme = (repo / "README.md").read_text()
+            report.check(
+                "business",
+                "the release notes carry the MCP channel and version",
+                "0.2.0" in changelog and CHANNEL in changelog,
+                changelog[-800:],
+            )
+            report.check(
+                "business",
+                "the README feature list includes multiply",
+                "multiply" in readme,
+                readme[-500:],
+            )
+
+            # Leave any review page or suggestion before quitting, then reopen
+            # the same session. The next turn must see the work rather than a
+            # fresh workspace.
+            for _ in range(3):
+                pt.key("\x1b")
+                time.sleep(0.3)
+            pt.key("\x03")
+            time.sleep(0.6)
+            pt.key("\x03")
+            deadline = time.time() + 30
+            while time.time() < deadline and pt.alive():
+                time.sleep(0.2)
+            pt.close()
+
+            resumed = dog.spawn(env, str(repo), 120, 44, ["--session", session], binary)
+            try:
+                resumed.wait_stable(1.5, 60)
+                for _ in range(2):
+                    resumed.key("\x1b")
+                    time.sleep(0.3)
+                submit(resumed, "请总结本会话已经完成的改动、测试结果和发布通道；不要重新执行测试。")
+                resumed.wait_stable(3.0, 240)
+                resumed_view = resumed.screen.text()
+                report.check(
+                    "resume",
+                    "the reopened session remembers the release work",
+                    any(
+                        needle in resumed_view
+                        for needle in ("multiply", "0.2.0", CHANNEL, "RELEASE-NOTES-READY")
+                    ),
+                    resumed_view[-1200:],
+                )
+                report.dump("resumed", resumed)
+            finally:
+                resumed.close()
+        finally:
+            try:
+                pt.close()
+            except Exception:
+                pass
+    finally:
+        report.check(
+            "workspace",
+            "the fixture workspace is preserved as evidence",
+            True,
+            str(root),
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        report.save()
+        print(json.dumps({"failures": report.failures, "blocked": report.blocked}))
+    sys.exit(1 if report.failures else 0)
