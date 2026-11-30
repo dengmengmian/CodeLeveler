@@ -255,6 +255,9 @@ class Desktop:
         desktop_root = os.environ.get("LEVELER_DUAL_DESKTOP_ROOT")
         if desktop_root:
             driver_env["DUAL_DESKTOP_ROOT"] = desktop_root
+        packaged = os.environ.get("LEVELER_DUAL_DESKTOP_APP")
+        if packaged:
+            driver_env["DUAL_DESKTOP_APP"] = packaged
         self.proc = subprocess.Popen(
             ["node", str(driver)],
             cwd=str(HERE.parent / "apps/leveler-desktop"),

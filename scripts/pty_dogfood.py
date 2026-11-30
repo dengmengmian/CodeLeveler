@@ -668,7 +668,24 @@ def isolated_env(provider: str, mock: MockProvider | None, short: bool = False):
             )
     else:
         source = os.path.expanduser("~/.leveler/config.toml")
-        shutil.copyfile(source, cfg)
+        config = open(source, encoding="utf-8").read()
+        # External provider outages are not the task under test. An explicit
+        # override lets a run use another configured model without editing the
+        # person's real config.
+        override = os.environ.get("LEVELER_DOGFOOD_MODEL")
+        if override:
+            import re as _re
+
+            config, replaced = _re.subn(
+                r'(?m)^default_model\s*=\s*".*"$',
+                'default_model = "%s"' % override,
+                config,
+                count=1,
+            )
+            if replaced != 1:
+                config = 'default_model = "%s"\n' % override + config
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write(config)
     env = dict(os.environ)
     env.update(
         {

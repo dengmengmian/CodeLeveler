@@ -231,16 +231,29 @@ async function handle(command) {
 }
 
 async function main() {
-  app = await electron.launch({
-    args: [root, `--user-data-dir=${path.join(home, 'desktop-profile')}`],
-    env: { ...process.env },
-  });
+  const packaged = process.env.DUAL_DESKTOP_APP;
+  const profile = `--user-data-dir=${path.join(home, 'desktop-profile')}`;
+  app = await electron.launch(
+    packaged
+      ? {
+          executablePath: path.join(packaged, 'Contents/MacOS/CodeLeveler'),
+          args: [profile],
+          env: { ...process.env },
+        }
+      : { args: [root, profile], env: { ...process.env } },
+  );
   page = await app.firstWindow();
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => errors.push(error.message));
   try {
+    // The brand version is filled once the bridge has an identity; the
+    // window is ready to use before that. The controls a scenario needs are
+    // the preload API and the composer/workspace entry points.
     await page.waitForFunction(
-      () => window.desktop && document.querySelector('#brand-version')?.textContent.startsWith('v'),
+      () =>
+        window.desktop &&
+        document.querySelector('#add-workspace') &&
+        document.querySelector('#message'),
       null,
       { timeout: 120000 },
     );

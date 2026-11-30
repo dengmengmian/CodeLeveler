@@ -119,17 +119,39 @@ def latest_session(db: Path):
     return found[0]["id"] if found else None
 
 
-def wait_idle(db: Path, timeout=600):
+def wait_quiet(db: Path, timeout=600, goals_must_settle=False):
+    """No live turn and, for the Goal phase, no goal that still owes work.
+
+    A goal runs as several windows. `sessions.status` can read non-running in
+    the gap between windows, and a submission sent there is delivered as a
+    steer into the goal instead of opening the next task. The condition must
+    therefore hold stably, and the goal phase must also see its durable goal
+    settle — a window gap is not the end of the goal.
+    """
     deadline = time.time() + timeout
+    stable_since = None
     while time.time() < deadline:
         try:
-            running = rows(db, "select count(*) as n from sessions where status='running'")
-            count = running[0]["n"] if running else 0
+            session_running = rows(
+                db, "select count(*) as n from sessions where status='running'"
+            )[0]["n"]
+            turn_running = rows(
+                db, "select count(*) as n from turns where status='running'"
+            )[0]["n"]
+            goals = rows(db, "select state from goals")
         except Exception:
-            count = 1
-        if count == 0:
-            return "idle"
-        time.sleep(1.0)
+            session_running, turn_running, goals = 1, 1, []
+        quiet = session_running == 0 and turn_running == 0
+        if goals_must_settle:
+            quiet = quiet and all(goal["state"] != "running" for goal in goals)
+        if quiet:
+            if stable_since is None:
+                stable_since = time.time()
+            elif time.time() - stable_since >= 2.0:
+                return "settled" if goals_must_settle else "idle"
+        else:
+            stable_since = None
+        time.sleep(0.5)
     return "timeout"
 
 
@@ -326,7 +348,7 @@ def main():
                     break
                 time.sleep(1.0)
             report.check("journal", "the Goal turn is live in the session journal", main_session is not None, str(main_session))
-            status = wait_idle(db, 900)
+            status = wait_quiet(db, 900, goals_must_settle=True)
             report.check("goal", "the Goal session reached a non-running state", status != "timeout", status)
             pt.wait_stable(3.0, 120)
             report.dump("goal-final", pt)
@@ -341,7 +363,39 @@ def main():
             # Ask for a subagent as an ordinary next task. The harness exposes
             # the capability; whether the model delegates is its decision.
             turns_before = rows(db, "select count(*) as n from turns")[0]["n"]
-            submit(pt, "另外让一个子代理独立检查这次 0.2.0 改动的测试覆盖，只报告问题，不要修改文件。")
+
+            def confirm_turn(before, timeout=120):
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        now = rows(db, "select count(*) as n from turns")[0]["n"]
+                    except Exception:
+                        now = before
+                    if now > before:
+                        return True
+                    time.sleep(0.5)
+                return False
+
+            subagent_request = (
+                "另外让一个子代理独立检查这次 0.2.0 改动的测试覆盖，只报告问题，不要修改文件。"
+            )
+            submit(pt, subagent_request)
+            submitted = confirm_turn(turns_before)
+            if not submitted:
+                # A submission written while the goal's last window finalizes
+                # can be consumed as a steer, leaving no new turn. Wait for the
+                # durable settle and retry once, rather than discovering the
+                # loss three phases later.
+                wait_quiet(db, 120, goals_must_settle=True)
+                pt.wait_stable(1.0, 30)
+                submit(pt, subagent_request)
+                submitted = confirm_turn(turns_before)
+            report.check(
+                "subagent_submit",
+                "the subagent request opened a new turn",
+                submitted,
+                "turns_before=%s" % turns_before,
+            )
             sub_deadline = time.time() + 240
             started = False
             while time.time() < sub_deadline:
@@ -374,7 +428,37 @@ def main():
             # durable row terminal with a report, never a phrase on screen;
             # the screen is checked separately afterwards.
             before = rows(db, "select coalesce(max(rowid), 0) as n from reviews")[0]["n"]
-            submit(pt, "/review @project 审查本次 0.2.0 发布改动，重点看正确性和测试覆盖。")
+
+            def confirm_review(previous, timeout=120):
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    try:
+                        latest = rows(
+                            db, "select coalesce(max(rowid), 0) as n from reviews"
+                        )[0]["n"]
+                    except Exception:
+                        latest = previous
+                    if latest > previous:
+                        return True
+                    time.sleep(0.5)
+                return False
+
+            review_command = (
+                "/review @project 审查本次 0.2.0 发布改动，重点看正确性和测试覆盖。"
+            )
+            submit(pt, review_command)
+            review_submitted = confirm_review(before)
+            if not review_submitted:
+                wait_quiet(db, 120)
+                pt.wait_stable(1.0, 30)
+                submit(pt, review_command)
+                review_submitted = confirm_review(before)
+            report.check(
+                "review_submit",
+                "the /review command opened a durable review row",
+                review_submitted,
+                "rowid_before=%s" % before,
+            )
             review_deadline = time.time() + 900
             review = None
             while time.time() < review_deadline:
@@ -425,14 +509,37 @@ def main():
                 )
                 # The client projection is a separate fact: the row is
                 # authoritative, the screen must show its terminal.
+                # The row is the completion authority; this check only proves
+                # the client projects that terminal. An expanded report says
+                # "完整报告", not "查看报告", so both shapes count.
+                screen_needles = [
+                    "查看报告",
+                    "完整报告",
+                    "审查未完成",
+                    "审查已取消",
+                    "审查失败",
+                    # The terminal review body's own conclusion vocabulary is
+                    # what an expanded report shows.
+                    "issues_found",
+                    "正式发现",
+                    "审查报告",
+                ]
+                # A long report scrolls; the header a reader would look for is
+                # often above the viewport. Any meaningful line of the durable
+                # report/final message that is visible is the same projection.
+                for source in (
+                    review.get("final_message") or "",
+                    review.get("report") or "",
+                ):
+                    for line in source.splitlines():
+                        line = line.strip().lstrip("#").strip()
+                        if len(line) >= 8:
+                            screen_needles.append(line[:32])
                 screen_deadline = time.time() + 60
                 review_screen = False
                 while time.time() < screen_deadline:
                     view = pt.screen.text()
-                    if any(
-                        needle in view
-                        for needle in ("查看报告", "审查未完成", "审查已取消", "审查失败")
-                    ):
+                    if any(needle in view for needle in screen_needles):
                         review_screen = True
                         break
                     time.sleep(0.5)
@@ -554,6 +661,7 @@ def main():
                 for _ in range(2):
                     resumed.key("\x1b")
                     time.sleep(0.3)
+                wait(resumed, "输入消息", 60)
                 submit(resumed, "请总结本会话已经完成的改动、测试结果和发布通道；不要重新执行测试。")
                 resumed.wait_stable(3.0, 240)
                 resumed_view = resumed.screen.text()
