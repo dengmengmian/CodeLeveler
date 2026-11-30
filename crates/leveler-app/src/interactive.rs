@@ -4858,6 +4858,7 @@ impl InProcessRuntimeClient {
         };
         let mut closed = active.admission_closed.lock().await;
         *closed = true;
+        leveler_core::test_crash::point("before_promotion_transaction");
         let promoted = async {
             let steering = self.steering_for(session_id, active.clone());
             let mut candidates = match steering.pending_rows().await {
@@ -4898,6 +4899,7 @@ impl InProcessRuntimeClient {
                 .promote_scoped(session_id, &ids)
                 .await
                 .map_err(|error| ClientError::Runtime(error.to_string()))
+                .inspect(|_| leveler_core::test_crash::point("after_promotion_committed"))
         }
         .await?;
         drop(closed);
@@ -4988,6 +4990,7 @@ impl InProcessRuntimeClient {
         let Some(seed) = promoted.into_iter().next() else {
             return Ok(());
         };
+        leveler_core::test_crash::point("before_promoted_turn_start");
         match self
             .handle_submit_message(
                 session_id.clone(),

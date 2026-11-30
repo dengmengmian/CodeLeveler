@@ -386,6 +386,10 @@ impl<'a> SessionInputRepository<'a> {
     ) -> Result<Vec<SessionInputRecord>, StorageError> {
         let ids = serde_json::to_string(ids)
             .map_err(|error| StorageError::InvalidData(error.to_string()))?;
+        // One transaction, not a bare autocommit statement: the crash matrix
+        // needs a real point inside the reservation, where SQLite must roll
+        // the whole promotion back on restart.
+        let mut tx = self.db.pool().begin_with("BEGIN IMMEDIATE").await?;
         let rows = sqlx::query(&format!(
             "UPDATE session_inputs SET state = 'promoted', turn_id = NULL,
              revision = revision + 1, edit_id = NULL, edit_expires_ms = NULL
@@ -395,9 +399,13 @@ impl<'a> SessionInputRepository<'a> {
         ))
         .bind(session_id.as_str())
         .bind(ids)
-        .fetch_all(self.db.pool())
+        .fetch_all(&mut *tx)
         .await?;
-        rows.iter().map(decode).collect()
+        let promoted: Vec<SessionInputRecord> =
+            rows.iter().map(decode).collect::<Result<_, _>>()?;
+        leveler_core::test_crash::point("during_promotion_transaction");
+        tx.commit().await?;
+        Ok(promoted)
     }
 
     /// Inputs carried forward by a stopped turn, oldest first.
@@ -461,6 +469,7 @@ impl<'a> SessionInputRepository<'a> {
             }
             claimed.push(record);
         }
+        leveler_core::test_crash::point("during_promotion_claim");
         tx.commit().await?;
         Ok(claimed)
     }

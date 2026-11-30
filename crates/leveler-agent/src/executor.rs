@@ -3697,6 +3697,7 @@ impl Executor {
                 if let Some(source) = &self.steering {
                     source.input_consumed(id, Some(ordinal));
                 }
+                leveler_core::test_crash::point("after_seed_input_consumed");
                 return Ok(());
             }
             return Err(AgentError::Cancelled);

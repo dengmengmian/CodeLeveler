@@ -914,8 +914,8 @@ async fn ensure_wakeup(
     }
     // Only the user's real home owns a persistent OS registration. A test or
     // alternate `--home` stays completely unregistered.
-    let default_home = leveler_core::leveler_home_dir(leveler_core::environment())
-        .is_some_and(|home| home == layout.home().root());
+    let default_home = leveler_core::LevelerHome::resolve_optional(leveler_core::environment())
+        .is_some_and(|home| home.root() == layout.home().root());
     if !default_home {
         return;
     }

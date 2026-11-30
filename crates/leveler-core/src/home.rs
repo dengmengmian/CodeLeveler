@@ -47,6 +47,14 @@ impl LevelerHome {
         Self { root }
     }
 
+    /// Resolve only when the environment names a home. Callers that must not
+    /// treat the temp-dir fallback as a real user home (OS wakeup
+    /// registration, for example) use this instead of rebuilding the
+    /// resolution order from the bare resolver.
+    pub fn resolve_optional(env: &EnvSnapshot) -> Option<Self> {
+        crate::leveler_home_dir(env).map(Self::from_root)
+    }
+
     /// Wrap an already-known home root (tests, explicit `--home`, an injected
     /// path). Prefer [`Self::resolve`] for the normal path.
     pub fn from_root(root: impl Into<PathBuf>) -> Self {

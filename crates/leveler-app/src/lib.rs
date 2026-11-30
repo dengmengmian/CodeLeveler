@@ -1532,8 +1532,8 @@ impl Application {
         // Auto-register the OS wakeup only for the user's real home. Tests and
         // alternate homes (`--home /tmp/...`) must never write a launchd job or
         // a Task Scheduler record.
-        let default_home = leveler_core::leveler_home_dir(self.environment.as_ref())
-            .is_some_and(|home| home == self.layout.home().root());
+        let default_home = leveler_core::LevelerHome::resolve_optional(self.environment.as_ref())
+            .is_some_and(|home| home.root() == self.layout.home().root());
         let manager = Arc::new(
             leveler_schedule::ScheduleManager::open(
                 self.layout.home(),
