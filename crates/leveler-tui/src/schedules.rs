@@ -895,10 +895,7 @@ fn action_detail(action: &ScheduleActionWire) -> String {
         ScheduleActionWire::Notify { title, body } if body.is_empty() => title.clone(),
         ScheduleActionWire::Notify { title, body } => format!("{title} — {body}"),
         ScheduleActionWire::Email {
-            from,
-            to,
-            subject,
-            ..
+            from, to, subject, ..
         } => {
             let sender = if from.is_empty() {
                 "（未选择发件账号）".to_string()
@@ -1253,10 +1250,19 @@ fn refresh_filter(state: &mut AppState) -> Vec<Effect> {
 /// cannot be applied to a different row after the list moved.
 #[derive(Debug, Clone)]
 pub enum ScheduleConfirmPurpose {
-    Delete { id: String },
-    Grant { id: String },
-    Wakeup { enable: bool },
-    Convert { id: String, revision: String },
+    Delete {
+        id: String,
+    },
+    Grant {
+        id: String,
+    },
+    Wakeup {
+        enable: bool,
+    },
+    Convert {
+        id: String,
+        revision: String,
+    },
     /// One account from a preflight answer. The provider travels with the
     /// choice so the authorization names the exact service.
     EmailAccount {
@@ -1367,10 +1373,7 @@ fn choose_email_account(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     };
     let ScheduleActionWire::Email {
-        to,
-        subject,
-        body,
-        ..
+        to, subject, body, ..
     } = &view.action
     else {
         return Vec::new();
@@ -1387,12 +1390,7 @@ fn choose_email_account(state: &mut AppState) -> Vec<Effect> {
     manage_effect(state, ScheduleActionIntent::EmailAuthorize, request)
 }
 
-fn open_email_accounts(
-    state: &mut AppState,
-    id: String,
-    provider: String,
-    accounts: Vec<String>,
-) {
+fn open_email_accounts(state: &mut AppState, id: String, provider: String, accounts: Vec<String>) {
     let t = state.t();
     let s = &t.schedules;
     let mut options: Vec<SelectionOption> = accounts
@@ -3787,5 +3785,4 @@ mod tests {
             }]
         );
     }
-
 }

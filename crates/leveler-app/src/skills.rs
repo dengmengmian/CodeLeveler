@@ -525,10 +525,8 @@ mod tests {
 
     #[test]
     fn catalog_lists_user_skills_without_a_workspace() {
-        let root = std::env::temp_dir().join(format!(
-            "leveler-skill-catalog-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("leveler-skill-catalog-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let home = root.join("home");
         let user = root.join("user");
@@ -553,7 +551,10 @@ mod tests {
         );
 
         let (with_project, _) = catalog(Some(project.as_path()), &environment);
-        let project_names: Vec<_> = with_project.iter().map(|skill| skill.name.as_str()).collect();
+        let project_names: Vec<_> = with_project
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect();
         assert!(
             project_names.contains(&"project-skill"),
             "{project_names:?}"

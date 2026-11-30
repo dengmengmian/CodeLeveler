@@ -929,7 +929,12 @@ async fn an_email_draft_is_given_a_sender_and_authorized_in_one_request() {
     else {
         panic!("expected the created schedule");
     };
-    assert!(created.email.as_ref().is_some_and(|email| email.needs_account));
+    assert!(
+        created
+            .email
+            .as_ref()
+            .is_some_and(|email| email.needs_account)
+    );
 
     let authorized = fixture
         .manager

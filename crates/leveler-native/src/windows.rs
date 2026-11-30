@@ -294,7 +294,7 @@ pub(super) async fn mail_accounts(
     {
         Ok(directory) => directory,
         Err(error) => {
-            return unavailable("unknown", format!("could not prepare the probe: {error}"))
+            return unavailable("unknown", format!("could not prepare the probe: {error}"));
         }
     };
     let script = directory.path().join("accounts.ps1");
@@ -380,12 +380,15 @@ pub(super) fn plan(action: ActionId, payload: Payload) -> Result<ActionPlan, Nat
     };
 
     let (script_name, script, mode, payload_name, payload_bytes) = match (&payload, action) {
-        (Payload::Message {
-            from,
-            to,
-            subject,
-            body,
-        }, action) => {
+        (
+            Payload::Message {
+                from,
+                to,
+                subject,
+                body,
+            },
+            action,
+        ) => {
             let payload = serde_json::json!({
                 "from": from,
                 "to": to,

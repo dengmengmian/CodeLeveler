@@ -153,8 +153,7 @@ pub(crate) fn validate_address(raw: &str) -> Result<(), String> {
     }
     if raw.chars().any(char::is_whitespace) {
         return Err(
-            "address contains whitespace; use exactly one plain address, not a display name"
-                .into(),
+            "address contains whitespace; use exactly one plain address, not a display name".into(),
         );
     }
     if raw.matches('@').count() != 1 {
@@ -615,17 +614,21 @@ mod tests {
         .expect("a draft without a sender");
         assert!(draft.from.is_empty());
         assert_eq!(draft.provider, "");
-        assert!(parse_mail_message(&json!({
-            "from": "Alice <alice@example.com>",
-            "to": "a@example.com"
-        }))
-        .is_err());
-        assert!(parse_mail_message(&json!({
-            "from": "me@example.com",
-            "provider": "mac os",
-            "to": "a@example.com"
-        }))
-        .is_err());
+        assert!(
+            parse_mail_message(&json!({
+                "from": "Alice <alice@example.com>",
+                "to": "a@example.com"
+            }))
+            .is_err()
+        );
+        assert!(
+            parse_mail_message(&json!({
+                "from": "me@example.com",
+                "provider": "mac os",
+                "to": "a@example.com"
+            }))
+            .is_err()
+        );
         let ready = parse_mail_message(&json!({
             "from": "me@example.com",
             "provider": "macos.mail",

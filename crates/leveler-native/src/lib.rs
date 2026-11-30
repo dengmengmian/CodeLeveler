@@ -375,9 +375,7 @@ impl NativeActions {
                         _ => {}
                     }
                 }
-                Err(error) => outcome
-                    .evidence
-                    .push(format!("sent_check_error={error}")),
+                Err(error) => outcome.evidence.push(format!("sent_check_error={error}")),
             }
         }
 
@@ -388,7 +386,6 @@ impl NativeActions {
         })
     }
 }
-
 
 /// Evaluate one message against the observed mail accounts. The same answer
 /// is used by the runtime preflight and the CLI; an empty sender is a draft and

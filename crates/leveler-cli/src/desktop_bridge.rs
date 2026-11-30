@@ -661,11 +661,7 @@ fn valid_desktop_schedule_request(request: &ScheduleRequest) -> bool {
         }
         ScheduleRequest::RequestNotificationPermission
         | ScheduleRequest::NotificationPermission => true,
-        ScheduleRequest::EmailAuthorize {
-            id,
-            from,
-            provider,
-        } => {
+        ScheduleRequest::EmailAuthorize { id, from, provider } => {
             valid_desktop_schedule_id(id)
                 && !from.trim().is_empty()
                 && from.len() <= 320
