@@ -3196,7 +3196,9 @@ impl Executor {
                  Record the user's stated deliverables and constraints with declare_scope, each \
                  anchored to the user's message by a verbatim source_quote or a source_span \
                  naming its 1-based line range; the completion gate enforces exactly that \
-                 recorded set.\n\
+                 recorded set. Those records are owed outcomes and constraints, not plan steps. \
+                 A function, API or file that a design only proposes is not a current check.\n\
+                 `answer_only` does not resolve the goal or drop an obligation it still owes.\n\
                  A delegated sub-task that returns is input to the goal, not a resolution of \
                  the goal.\n",
             );
@@ -4563,6 +4565,12 @@ mod ownership_authority_tests {
         );
         assert!(prompt.contains("the same false completion"), "{prompt}");
         assert!(prompt.contains("not a resolution of the goal"), "{prompt}");
+        assert!(prompt.contains("not plan steps"), "{prompt}");
+        assert!(prompt.contains("not a current check"), "{prompt}");
+        assert!(
+            prompt.contains("`answer_only` does not resolve the goal"),
+            "{prompt}"
+        );
 
         for banned in [
             "Greeting",

@@ -147,7 +147,9 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             Goal-wide evidence: `verification` = `passed` with one execution citation per line \
             in `detail` (checked against the execution record, after your last change), or \
             `not_applicable` with the reason. A command's name is never classified; a completion \
-            that changed the workspace with no citation is unverified, never verified. Do not \
+            that changed the workspace with no citation is unverified, never verified. Cite a \
+            still-valid passing run; do not rerun only to mint a citation. A run from before \
+            the related change is stale. Do not \
             duplicate a registered requirement check there. \
             With a recorded requirement set, `requirements` must account for every active \
             deliverable by id; a missing or `not_done` item refuses completion, and the account \
@@ -176,11 +178,11 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                 },
                 "summary": {
                     "type": "string",
-                    "description": "Required. Non-empty terminal account shown to the user. Concise goal summary shown by the TUI as a recap. Keep ≤12 words for complete; longer only when blocked. For yield: what this window accomplished and what remains. Do not restate the user question or list files you read."
+                    "description": "Required. Non-empty terminal account shown to the user. Concise goal summary shown by the TUI as a recap, not the user's answer. Keep ≤12 words for complete; longer only when blocked. For yield: what this window accomplished and what remains. Do not restate the user question or list files you read."
                 },
                 "deliver_answer": {
                     "type": "boolean",
-                    "description": "Set true when the visible text you wrote in this SAME response is your complete final answer to the user, ready to be delivered verbatim. It may be the text of this response, or the last text you wrote before a bookkeeping-only round (`update_plan`) with no work tool in between. Omit it when the text only announces a next step or reports progress. Once you have offered an answer, setting this again does not replace it. A citation repair does not replace an answer already written: cite `call_id:<id>` or the exact command, and leave the answer text as it stands."
+                    "description": "Set true when the visible text you wrote in this SAME response is your complete final answer to the user, ready to be delivered verbatim. No later round only to repeat it. It may also be the last text you wrote before a bookkeeping-only round (`update_plan`) with no work tool in between. Omit it when the text only announces a next step or reports progress, or before a needed citation is recorded. Once you have offered an answer, setting this again does not replace it. A citation repair does not replace an answer already written: cite `call_id:<id>` or the exact command, and leave the answer text as it stands."
                 },
                 "revise_answer": {
                     "type": "boolean",
@@ -311,11 +313,10 @@ pub fn is_commit_refusal_kind(kind: &str) -> bool {
 
 /// Commit the current Chat turn to the Goal lifecycle.
 ///
-/// The description carries the decision rule because it is the only place the
-/// model is told when a request stops being a question and becomes delegated
-/// work. The runtime never classifies the user's text for it: no keyword,
-/// length, tool count or round count decides this — the model reads the
-/// request's meaning and expected result.
+/// The Chat guidance states when a durable goal contract is worth binding.
+/// This tool states what a requirement records. The runtime never classifies
+/// the user's text: no keyword, length, tool count or round count decides
+/// this — the model reads the request's meaning and expected result.
 /// The name of the read-only effective-scope tool.
 pub(crate) const GET_GOAL_SCOPE_TOOL: &str = "get_goal_scope";
 
@@ -458,7 +459,8 @@ pub(crate) fn parse_requirement_verification(
 pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
     let description = String::from(
         "Change this goal's recorded requirements when a user message adds, amends, replaces, \
-            waives or restores something. Every operation needs `source_quote` or \
+            waives or restores something. Do not waive a check because it failed, or an \
+            obligation the user still owes. Every operation needs `source_quote` or \
             `source_span` naming the part of a user message in this turn, an earlier message \
             of this same goal, or their answer to your question that carries the change — the \
             runtime checks the quote really occurs there (a span is extracted from the message \
@@ -580,7 +582,8 @@ pub(crate) fn declare_intent_tool_definition() -> ToolDefinition {
             without releasing a current pause, `amend_current_task` records a refinement of \
             the same goal, `cancel_task` ends it, `start_independent_task` says the request is \
             unrelated to any running goal, `answer_only` says the user asked a question and \
-            no goal drive is authorized. Compose them for a compound instruction such as \
+            no new goal drive is authorized. It does not waive, cancel or complete an obligation \
+            an existing goal still owes. Compose them for a compound instruction such as \
             \"continue, but pause after stage three\": continue_task, then \
             set_pause_boundary. A boundary names a `step_id` from your own plan, so call \
             update_plan with stable `id` values first. Only a declaration of this tool can \
@@ -673,15 +676,17 @@ pub(crate) fn declare_intent_tool_definition() -> ToolDefinition {
 
 pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
     let description = String::from(
-        "Commit a Chat turn to carrying out the user's requested work. Call before the first \
-         edit when the user asked you to perform work, specified a concrete result, and finishing \
-         needs several steps, tracking or acceptance, or the user said to finish everything. Do \
-         not call for a question, status or verification check, explanation, discussion, a small \
-         fix, or if the user asked for no modifications. If unsure, do not call. Use the user's \
-         requested scope. Declare explicit deliverables and constraints in requirements and anchor \
-         each to the user's words. Register a named deliverable's executable check before running \
-         it. The task persists until update_goal(complete|blocked). The session remains Chat, and \
-         this tool does not commit files to Git.",
+        "Bind this Chat turn to a durable goal. Chat can already do the work without this call. \
+         The session stays Chat, and this does not commit files to Git. The task persists until \
+         update_goal(complete|blocked). requirements are the owed outcomes and constraints, the \
+         smallest set that states the user's request. A plan step or a file read is not one, and \
+         a plan is not copied in. Do not merge two outcomes the user stated separately. A design's \
+         future implementation is not a current obligation. Do not register verification, content \
+         or artifact for a function, API or file the user did not ask to create now. Use named or \
+         constraint for a written result. Register verification only for a finite check of the \
+         current result, before running it. content is an exact line the user required, not a \
+         stand-in for behavior. Anchor each entry to the user's words. Do not waive a check the \
+         user still owes, or because it failed.",
     );
     let kind_enum = requirement_kind_enum();
     let target_contract = requirement_target_contract();
@@ -700,12 +705,12 @@ pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
                     "items": {"type": "string"},
                     "minItems": 1,
                     "maxItems": 20,
-                    "description": "The model's concrete checks. Cover every deliverable; one check may name several related deliverables. A plan, not the user's scope."
+                    "description": "The model's concrete checks of the owed outcomes. Cover every deliverable; one check may name several related deliverables. Not a copy of the execution plan."
                 },
                 "requirements": {
                     "type": "array",
                     "maxItems": 40,
-                    "description": "One entry per explicit deliverable or constraint, anchored by source_quote or source_span.",
+                    "description": "Owed outcomes and constraints, not plan steps. Anchor each with source_quote or source_span.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -776,17 +781,15 @@ pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
 /// actions: committing keeps this turn working toward a goal, while delegation
 /// (`spawn_agent`) starts another agent. One word for both made the model's own
 /// summary of its work claim it had delegated a task it had only committed.
-pub(crate) const TASK_COMMIT_GUIDANCE: &str = "TASK COMMITMENT: if the user asked you to carry out work to \
-     completion and the request states a concrete deliverable that needs several steps, tracking or \
-     acceptance (or the user said to finish everything before stopping), call `commit_task` before the \
-     first edit — even if you expect to finish this turn; the commitment keeps the turn alive if the \
-     work outlasts it. A request that names several distinct deliverables or stages is not a single \
-     small fix, even when each step is small. Use the objective as the user stated it and the checks \
-     that will prove it. If you are already mid-task and about to end while requested work is \
-     unfinished, call `commit_task` instead of summarizing what remains. Do not call it for a \
-     question, an explanation, a status or verification check, a discussion, a single small fix, or \
-     when the user asked you not to modify anything; if unsure, do not call it. Once committed, the \
-     runtime keeps the turn running until update_goal resolves the task.";
+pub(crate) const TASK_COMMIT_GUIDANCE: &str = "TASK COMMITMENT: Chat already investigates, reads and edits \
+     files, runs commands, uses a plan, calls tools, tests and delivers. `commit_task` does not unlock \
+     any of that. It binds a durable goal: the owed outcomes, the completion gate, and continuity past \
+     this window. Call it when that contract is what the work needs. Do not call it for a question, an \
+     explanation, a status or verification check, a discussion, a small change, because a plan exists, \
+     or because tools will run; if unsure, do not call it. You may call it later in the same turn, once \
+     the work shows it needs that contract; do not restart finished work or widen the user's request. \
+     Do not call it again when a legal goal for this work already exists. Once committed, the \
+     runtime keeps the turn until update_goal resolves the task.";
 
 /// The name of the injected request-permissions tool.
 pub(crate) const REQUEST_PERMISSIONS_TOOL: &str = "request_permissions";
@@ -2267,30 +2270,39 @@ mod tests {
         );
     }
 
-    /// The upgrade decision is semantic evidence about the request, not a
-    /// mechanical trigger. A question, a status/verification check and an
-    /// explanation must all be excluded by name, and no counting rule (message
-    /// length, tool count, keyword list) may appear as the trigger.
+    /// Binding a goal is a contract about owed outcomes, not a step count.
+    /// Chat already has the tool surface. A question, a status check and an
+    /// explanation stay excluded by name, and no counting rule may appear as
+    /// the trigger.
     #[test]
     fn the_task_upgrade_needs_evidence_and_never_counts_words() {
         let def = commit_task_tool_definition();
         let rule = format!("{} {}", def.description, TASK_COMMIT_GUIDANCE);
         for required in [
-            "perform work",
-            "concrete result",
-            "several steps",
+            "does not unlock",
+            "durable goal",
+            "owed outcomes",
             "question",
             "status or verification check",
             "explanation",
-            "several distinct deliverables",
+            "because a plan exists",
             "if unsure, do not",
+            "later in the same turn",
+            "already exists",
+            "not a current obligation",
+            "exact line",
+            "because it failed",
+            "smallest set",
         ] {
             assert!(
                 rule.contains(required),
-                "the upgrade rule must state {required:?}: {rule}"
+                "the commitment contract must state {required:?}: {rule}"
             );
         }
         for forbidden in [
+            "before the first edit",
+            "several distinct deliverables",
+            "several steps",
             "two or more",
             "at least three",
             "characters",
@@ -2300,7 +2312,7 @@ mod tests {
         ] {
             assert!(
                 !rule.to_lowercase().contains(forbidden),
-                "the upgrade rule must not be a mechanical trigger ({forbidden:?}): {rule}"
+                "the commitment contract must not use a mechanical trigger ({forbidden:?}): {rule}"
             );
         }
     }
