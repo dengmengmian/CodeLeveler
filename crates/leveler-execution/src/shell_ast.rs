@@ -673,11 +673,49 @@ fn proven_commands(script: &str) -> Vec<Vec<String>> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if collect_proven(&only, script.as_bytes(), &mut out) {
-        out
-    } else {
-        Vec::new()
+    if !collect_proven(&only, script.as_bytes(), &mut out) {
+        return Vec::new();
     }
+    // A member that changes the shell's own state breaks the proof for every
+    // member after it: `exit 0` ends the line before anything that follows
+    // runs, `cd dir` makes later commands run somewhere else, and `trap` can
+    // replace the exit status. The zero exit still proves the members BEFORE
+    // it, so stop at the first one instead of discarding the whole line.
+    if let Some(index) = out.iter().position(|argv| {
+        argv.first()
+            .is_some_and(|program| shell_state_change(program, argv))
+    }) {
+        out.truncate(index);
+    }
+    out
+}
+
+/// Commands whose own execution changes what the rest of a shell line means.
+///
+/// A plain builtin like `echo` or `true` does not; these do. `command` and
+/// `builtin` are judged by the builtin they name, so `command -v go` stays a
+/// harmless probe while `command cd dir` changes the working directory.
+/// Matching is on the program name (basename), which is the conservative
+/// reading: a real binary named `cd` on `PATH` cannot make the proof sound
+/// either.
+fn shell_state_change(program: &str, argv: &[String]) -> bool {
+    fn changes_state(name: &str) -> bool {
+        matches!(
+            basename(name),
+            "cd" | "pushd" | "popd" | "exit" | "exec" | "logout" | "trap" | "eval" | "source" | "."
+        )
+    }
+    if changes_state(program) {
+        return true;
+    }
+    if matches!(basename(program), "command" | "builtin") {
+        return argv
+            .iter()
+            .skip(1)
+            .find(|word| !word.starts_with('-'))
+            .is_some_and(|word| changes_state(word));
+    }
+    false
 }
 
 /// Walk one statement, pushing every command whose success the statement's own
@@ -927,6 +965,53 @@ mod tests {
     fn a_shell_wrapper_without_a_script_proves_nothing() {
         assert!(proven_executed_commands("sh", &["-c".to_string()]).is_empty());
         assert!(proven_executed_commands("bash", &[]).is_empty());
+    }
+
+    /// A zero exit proves a member only when the shell's own state was intact
+    /// when it ran. Builtins that exit, relocate the working directory, or
+    /// rewrite the exit status break the proof for everything after them; the
+    /// members before them are still real.
+    #[test]
+    fn shell_state_changes_stop_the_proof_at_the_first_one() {
+        // `exit 0` ends the line: the build after it never ran.
+        assert!(proven("exit 0 && go build ./...").is_empty());
+        assert_eq!(
+            proven("go build ./... && exit 0"),
+            vec![vec![
+                "go".to_string(),
+                "build".to_string(),
+                "./...".to_string()
+            ]]
+        );
+        // A working-directory change makes later members run somewhere else.
+        assert_eq!(
+            proven("go build ./... && cd sub && go test ./..."),
+            vec![vec![
+                "go".to_string(),
+                "build".to_string(),
+                "./...".to_string()
+            ]]
+        );
+        assert!(proven("cd sub && go build ./...").is_empty());
+        // `exec` replaces the shell; `trap` can rewrite the final status.
+        assert!(proven("exec true && go build ./...").is_empty());
+        assert!(proven("trap 'exit 0' EXIT && go build ./...").is_empty());
+        assert!(proven("command cd sub && go build ./...").is_empty());
+        // Harmless probes and plain builtins do not interrupt the proof.
+        assert_eq!(
+            proven("command -v go && go build ./..."),
+            vec![
+                vec!["command".to_string(), "-v".to_string(), "go".to_string()],
+                vec!["go".to_string(), "build".to_string(), "./...".to_string()],
+            ]
+        );
+        assert_eq!(
+            proven("true && go build ./..."),
+            vec![
+                vec!["true".to_string()],
+                vec!["go".to_string(), "build".to_string(), "./...".to_string()],
+            ]
+        );
     }
 
     #[test]

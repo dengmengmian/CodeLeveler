@@ -5071,6 +5071,146 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
     );
 }
 
+/// A gate that keeps returning DIFFERENT verdicts is still bounded: the
+/// changed verdict is feedback, not unlimited recovery. The third changed
+/// verdict exhausts the recovery budget and the window stops honestly.
+#[tokio::test]
+async fn changing_verdicts_stop_at_the_recovery_bound() {
+    let accounting = |ids: &[&str], summary: &str| {
+        let entries: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "status": "done",
+                    "evidence": format!("{id} created and verified")
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "status": "complete",
+            "summary": summary,
+            "verification": {"status": "not_applicable", "detail": "fixture"},
+            "requirements": entries
+        })
+    };
+    let h = harness(vec![
+        declare_stages("d1"),
+        // Three different incomplete accountings: each refusal's verdict
+        // differs from the previous one.
+        tool_call("g1", "update_goal", accounting(&[], "nothing yet")),
+        tool_call("g2", "update_goal", accounting(&["R1"], "part 1")),
+        tool_call("g3", "update_goal", accounting(&["R1", "R2"], "parts 1-2")),
+        text("should not be reached"),
+    ])
+    .await;
+    let mut s = spec(&h);
+    s.runtime.goal = "完成三个阶段：创建 stage-1.txt、stage-2.txt、stage-3.txt。".to_string();
+    let session = h.engine.create_task(&s).await.unwrap();
+    let mut refusals = 0;
+    let report = h
+        .engine
+        .run(
+            &session,
+            &s,
+            &mut |event| {
+                if let leveler_engine::EngineEvent::GoalIntercepted { kind, .. } = event
+                    && kind == "requirements_refused"
+                {
+                    refusals += 1;
+                }
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(refusals, 3, "the recovery budget is three changed verdicts");
+    assert_eq!(report.stop_reason, StopReason::Incomplete, "{report:?}");
+    assert!(
+        report
+            .stop_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("refused 3 times")),
+        "the stop names the recovery bound, got {:?}",
+        report.stop_detail
+    );
+    assert_eq!(
+        h.requests.lock().unwrap().len(),
+        4,
+        "the declaration and exactly three refused completions are requested"
+    );
+}
+
+/// Unrelated work between refusals is real progress for the no-progress
+/// streak, but it must not refill the requirements-recovery grant: a repeated
+/// identical verdict still runs into the bounded stop.
+#[tokio::test]
+async fn unrelated_work_does_not_refill_the_recovery_grant() {
+    let incomplete = |id: &str| {
+        tool_call(
+            id,
+            "update_goal",
+            serde_json::json!({
+                "status": "complete",
+                "summary": "part 1 only",
+                "verification": {"status": "not_applicable", "detail": "fixture"},
+                "requirements": [
+                    {"id": "R1", "status": "done", "evidence": "stage-1.txt created"}
+                ]
+            }),
+        )
+    };
+    let h = harness(vec![
+        declare_stages("d1"),
+        incomplete("g1"),
+        tool_call("c1", "list_files", serde_json::json!({"path": "."})),
+        incomplete("g2"),
+        incomplete("g3"),
+        text("should not be reached"),
+    ])
+    .await;
+    let mut s = spec(&h);
+    s.runtime.goal = "完成三个阶段：创建 stage-1.txt、stage-2.txt、stage-3.txt。".to_string();
+    let session = h.engine.create_task(&s).await.unwrap();
+    let mut refusals = 0;
+    let report = h
+        .engine
+        .run(
+            &session,
+            &s,
+            &mut |event| {
+                if let leveler_engine::EngineEvent::GoalIntercepted { kind, .. } = event
+                    && kind == "requirements_refused"
+                {
+                    refusals += 1;
+                }
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        refusals, 3,
+        "the same verdict is refused again after real work"
+    );
+    assert_eq!(report.stop_reason, StopReason::Incomplete, "{report:?}");
+    assert!(
+        report
+            .stop_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("no-progress")),
+        "the repeated identical verdict ends on the no-progress bound, got {:?}",
+        report.stop_detail
+    );
+    assert_eq!(
+        h.requests.lock().unwrap().len(),
+        5,
+        "declaration, refusal, unrelated work, and two repeated refusals"
+    );
+}
+
 /// Production regression (session 127d4780): the model wrote its final answer,
 /// the runtime asked it to resolve the Goal, and its first `update_goal`
 /// carried a command requirement that had only run inside a compound shell

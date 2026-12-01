@@ -643,10 +643,25 @@ body.home .conversation-scroll { display: none; }
 .message.notice {
   display: flex; justify-content: center; align-items: baseline; gap: 6px;
   color: var(--text-tertiary); font-size: 12px; line-height: 18px;
+  flex-wrap: wrap;
 }
 .message.notice .notice-pill { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--hover); }
 .message.notice .notice-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.notice.summary-notice .notice-text { color: var(--text-secondary); }
+.recap-toggle {
+  flex: none; padding: 2px 8px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--text-tertiary); font-size: 12px; cursor: pointer;
+}
+.recap-toggle:hover { background: var(--hover); color: var(--text-secondary); }
+.recap-detail {
+  flex-basis: 100%; max-width: 720px; margin: 2px auto 0;
+  display: flex; flex-direction: column; gap: 2px;
+  color: var(--text-secondary); font-size: 12px; line-height: 18px;
+  text-align: left; overflow-wrap: anywhere;
+}
+.recap-detail .recap-section { margin-top: 4px; color: var(--text-tertiary); font-weight: 600; }
+.recap-detail .recap-step { color: var(--text-primary); }
+.recap-detail .recap-stop-text { color: var(--text-secondary); }
 .message-actions { display: flex; justify-content: flex-end; gap: 8px; height: 28px; transition: opacity 80ms var(--ease); }
 .message.assistant .message-actions { justify-content: flex-start; margin-top: 0; margin-left: -6px; }
 .message-copy {

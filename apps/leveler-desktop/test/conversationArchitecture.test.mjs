@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { applyEvent, mergeRestoredConversation, projectSnapshot } from '../src/state.mjs';
 import {
   confirmedChangeFiles, conversationItems, executionStatusLabel, executionView, receiptMarker,
+  recapDetail,
 } from '../src/presentation.mjs';
 import { projectTrajectory } from '../src/trajectory.mjs';
 
@@ -277,9 +278,41 @@ test('live and replay preserve one goal recap without reinserting progress or bl
     assert.deepEqual(kinds(items), ['user', 'notice', 'turn_receipt']);
     assert.equal(items[1].message.noticeKind, 'goal_recap');
     assert.equal(items[1].text, 'First stage done');
+    // The full projection travels with the row, not just the summary: a
+    // renderer that only saw the text could not show the recap's own facts.
+    assert.equal(items[1].message.recap.checkpoint_id, 'c1');
     assert.equal(items[2].terminal.status, 'blocked');
     assert.equal(items[2].terminal.detail, null);
   }
+});
+
+test('a reopened snapshot restores durable goal recaps with the new detail fields', () => {
+  const snapshot = {
+    id: 's1', messages: [], task_status: 'idle',
+    recaps: [{
+      checkpoint_id: 'c1',
+      display_summary: '第一阶段完成',
+      completed_steps: ['调研现状', '实现接口'],
+      stop_outcome: 'incomplete',
+      stop_detail: 'no-progress streak; model steps that only repeated refused calls short-circuited',
+      created_at: '2026-12-01T00:00:00Z',
+    }],
+  };
+  // No history: the snapshot is all a reopened client has. The recap must not
+  // disappear just because history replay did not carry a runtime projection.
+  const projected = projectSnapshot(snapshot, []);
+  const items = conversationItems(projected);
+  const notice = items.find(item => item.kind === 'notice');
+  assert.ok(notice, 'the durable recap is a visible notice');
+  assert.equal(notice.message.recap.checkpoint_id, 'c1');
+  const detail = recapDetail(notice.message.recap);
+  assert.deepEqual(detail.steps, ['调研现状', '实现接口']);
+  assert.equal(detail.stop, '无进展 · 连续拒绝后已停止');
+
+  // Old protocol data (summary only) still renders as the plain notice.
+  const legacy = projectSnapshot({ id: 's1', messages: [], task_status: 'idle', recaps: [{ checkpoint_id: 'c0', display_summary: '旧版回顾' }] }, []);
+  const legacyNotice = conversationItems(legacy).find(item => item.kind === 'notice');
+  assert.deepEqual(recapDetail(legacyNotice.message.recap), { steps: [], stop: '' });
 });
 
 test('the runtime compaction prefix marks a replacement message, not a user turn', () => {

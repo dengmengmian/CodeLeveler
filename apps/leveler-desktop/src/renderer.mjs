@@ -12,7 +12,7 @@ import {
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
   planActiveSteps,
 } from './presentation.mjs';
-import {goalContinuationStopLabel, goalStatus, goalTerminalFromEvent} from './presentation.mjs';
+import {goalContinuationStopLabel, goalStatus, goalTerminalFromEvent, recapDetail} from './presentation.mjs';
 import {
   outputMayBeTruncated, canViewFullOutput, sanitizeOutputText, toolOutputUnavailableLabel,
   toolOutputReferenceLabel,
@@ -2694,7 +2694,50 @@ function runtimeNoticeNode(existing, item) {
   row.classList.toggle('summary-notice', item.kind === 'summary');
   row.querySelector('.notice-pill').textContent = item.kind === 'summary' ? '上下文摘要' : item.label;
   row.querySelector('.notice-text').textContent = item.text;
+  renderRecapDetail(row, item);
   return row;
+}
+
+/**
+ * The runtime's own recap facts beyond display_summary: the plan steps the
+ * model declared complete and why the window stopped. Older runtimes omit
+ * both fields; the row then stays the plain summary it always was.
+ */
+function renderRecapDetail(row, item) {
+  const recap = item.message.noticeKind === 'goal_recap' ? item.message.recap : null;
+  const detail = recapDetail(recap);
+  let toggle = row.querySelector('.recap-toggle');
+  let body = row.querySelector('.recap-detail');
+  if (!detail.steps.length && !detail.stop) {
+    toggle?.remove();
+    body?.remove();
+    return;
+  }
+  if (!toggle) {
+    toggle = el('button', 'recap-toggle', '详情');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    row.append(toggle);
+  }
+  if (!body) {
+    body = el('div', 'recap-detail');
+    body.hidden = true;
+    row.append(body);
+  }
+  toggle.onclick = () => {
+    body.hidden = !body.hidden;
+    toggle.setAttribute('aria-expanded', String(!body.hidden));
+    toggle.textContent = body.hidden ? '详情' : '收起';
+  };
+  body.replaceChildren();
+  if (detail.steps.length) {
+    body.append(el('div', 'recap-section', '已完成步骤（模型声明）'));
+    for (const step of detail.steps) body.append(el('div', 'recap-step', `✓ ${step}`));
+  }
+  if (detail.stop) {
+    body.append(el('div', 'recap-section', '停止原因'));
+    body.append(el('div', 'recap-stop-text', detail.stop));
+  }
 }
 
 function renderUserExtras(row, message) {

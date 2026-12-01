@@ -134,6 +134,29 @@ pub fn project_execution_goal<'a>(
         .or(Some(first))
 }
 
+/// Whether the session's live window is executing this goal.
+///
+/// A live turn in the session is not by itself execution of an owed goal: a
+/// chat round that follows a blocked window runs while the goal is still
+/// owed, and calling that goal "running" is false. The live turn's own goal
+/// lineage is the authority. A goal-routed submit without recorded lineage (a
+/// legacy or resumed turn) is the one case where the session axis is the
+/// structured fact that the window is goal work.
+pub fn goal_window_running(
+    goal: &leveler_storage::GoalRecord,
+    executing: Option<&leveler_core::GoalId>,
+    runtime_active: bool,
+    goal_routes_submits: bool,
+) -> bool {
+    if !runtime_active || goal.user_paused_at.is_some() {
+        return false;
+    }
+    match executing {
+        Some(id) => id == &goal.id,
+        None => goal_routes_submits,
+    }
+}
+
 /// Project only durable task evidence or the current runtime's actual waiter.
 /// A boot's existence cannot prove a pending approval; only `waiting` may do so.
 pub fn project_task(
@@ -383,6 +406,26 @@ mod tests {
         // Nothing owed at all.
         let settled = vec![goal("settled", leveler_storage::GoalState::Settled, false)];
         assert!(project_execution_goal(&settled, None).is_none());
+    }
+
+    /// An owed goal is "running" only while the live window is its own.
+    #[test]
+    fn an_owed_goal_is_running_only_while_its_own_window_runs() {
+        let owed = goal("owed", leveler_storage::GoalState::Running, false);
+        let other = leveler_core::GoalId::new("other");
+        let own = leveler_core::GoalId::new("owed");
+
+        assert!(goal_window_running(&owed, Some(&own), true, false));
+        assert!(!goal_window_running(&owed, Some(&other), true, true));
+        // A live chat round in the same session is not this goal executing.
+        assert!(!goal_window_running(&owed, None, true, false));
+        // A goal-routed window whose lineage was not recorded is goal work.
+        assert!(goal_window_running(&owed, None, true, true));
+        // No live window: owed, not running.
+        assert!(!goal_window_running(&owed, Some(&own), false, true));
+
+        let paused = goal("owed", leveler_storage::GoalState::Running, true);
+        assert!(!goal_window_running(&paused, Some(&own), true, true));
     }
     struct Probe(BootLiveness);
     impl BootLivenessProbe for Probe {

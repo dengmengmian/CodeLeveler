@@ -45,9 +45,14 @@ pub struct VerificationRun {
     /// instead of being guessed.
     ///
     /// A shell line's exit code alone says nothing about its segments. Only
-    /// [`recorded_run_proves_command`] may derive a segment from it, and only
-    /// through the structural proof in `leveler_execution`.
+    /// [`member_proof`] may derive a segment from it, and only through the
+    /// structural proof in `leveler_execution`.
     pub shell: Option<bool>,
+    /// The working directory the call requested, when it was not the
+    /// workspace root (`None` = default). A command that ran in a subdirectory
+    /// did not run the workspace-root check a requirement names, so it cannot
+    /// satisfy one; this is part of the execution identity, not display.
+    pub cwd: Option<String>,
     /// The tool did not report an error (for a command, exit 0).
     pub ok: bool,
     /// The exit status the tool reported, when it reported one. A killed or
@@ -290,6 +295,9 @@ pub struct PendingCommand {
     /// evidence in either direction; the flag travels with the result so the
     /// completed run keeps the same identity rule.
     pub shell: Option<bool>,
+    /// The working directory the call requested, when it was not the
+    /// workspace root. Travels with the result like [`Self::shell`].
+    pub cwd: Option<String>,
     /// The background task id, when the start reported one.
     pub task_id: Option<String>,
     /// The tool call that started it, so the result can be cited by that id.
@@ -452,10 +460,32 @@ pub(crate) fn record_background_result(
     if !fact.evidence && check_start.is_none() {
         return false;
     }
+    // A result observed without its start still carries the PROCESS argv.
+    // When that process is a shell wrapper (`sh -c "a && b"`), the body is the
+    // command line the model issued, so the same structural proof applies.
+    // Without the start the execution window is unknown, so the run cannot
+    // establish the current version either way; recovering the identity only
+    // keeps the refusal truthful instead of calling the command "never run".
+    let observed_shell_body: Option<String> = started
+        .is_none()
+        .then(|| {
+            fact.argv.as_deref().and_then(|argv| {
+                let (program, args) = argv.split_first()?;
+                leveler_execution::is_shell_wrapper_program(program)
+                    .then(|| leveler_execution::shell_c_script(args))
+                    .flatten()
+                    .map(str::to_string)
+            })
+        })
+        .flatten();
+    let (fallback_label, fallback_argv) = match observed_shell_body.as_deref() {
+        Some(body) => (Some(body.to_string()), Some(command_tokens(body))),
+        None => (fact.label, fact.argv),
+    };
     let Some(label) = started
         .as_ref()
         .map(|start| start.label.clone())
-        .or(fact.label)
+        .or(fallback_label)
         .filter(|label| !label.trim().is_empty())
     else {
         return false;
@@ -463,11 +493,15 @@ pub(crate) fn record_background_result(
     let argv = started
         .as_ref()
         .and_then(|start| start.argv.clone())
-        .or(fact.argv);
+        .or(fallback_argv);
     let window_start = started
         .as_ref()
         .and_then(|start| start.started_mutation_ops);
-    let shell = started.as_ref().and_then(|start| start.shell);
+    let shell = started
+        .as_ref()
+        .and_then(|start| start.shell)
+        .or(observed_shell_body.is_some().then_some(true));
+    let cwd = started.as_ref().and_then(|start| start.cwd.clone());
     let call_id = started
         .and_then(|start| start.call_id)
         .or(fact.start_call_id);
@@ -511,6 +545,7 @@ pub(crate) fn record_background_result(
         label,
         argv,
         shell,
+        cwd,
         ok: fact.ok && fact.evidence,
         exit_code: fact.exit_code,
         model_step,
@@ -644,6 +679,31 @@ pub(crate) fn decide_resolved(
                         run.model_step, later.model_step
                     ));
                 }
+                // A run in another working directory is not the workspace
+                // check the goal needs, whatever its exit status.
+                if let Some(dir) = run.cwd.as_deref() {
+                    return VerificationDecision::Refuse(format!(
+                        "`{cited}` was recorded with working directory `{dir}`, not the \
+                         workspace root. A run in a subdirectory does not verify the \
+                         workspace; run `{cited}` from the workspace root and cite that \
+                         execution."
+                    ));
+                }
+                // A member of a compound line that also changed the workspace
+                // may have run before the change. Only the last member is
+                // known to have observed the final tree.
+                if let Some(proof) = member_proof(run, cited)
+                    && member_may_precede_own_write(run, proof)
+                {
+                    return VerificationDecision::Refuse(format!(
+                        "`{cited}` appears inside the successful compound line `{label}` (step \
+                         {step}), but that line also changed the workspace and a later member \
+                         may have run after `{cited}`. Run `{cited}` on its own and cite that \
+                         execution.",
+                        label = run.label,
+                        step = run.model_step
+                    ));
+                }
                 // A pass must judge the current tree. This applies to any cited
                 // command: the runtime does not know which commands are
                 // "verification", so it treats the model's own citation as the
@@ -772,6 +832,13 @@ fn unmatched_citation(
         run_matches_command(&p.label, p.argv.as_deref(), cited)
             || cites_recorded_command_with_result_note(&p.label, cited)
     }) {
+        if let Some(dir) = started.cwd.as_deref() {
+            return format!(
+                "`{cited}` was started with working directory `{dir}`, not the workspace root. \
+                 A run in a subdirectory does not verify the workspace; run it from the \
+                 workspace root and cite that execution."
+            );
+        }
         let task = match started.task_id.as_deref() {
             Some(id) => format!(" as background task {id}"),
             None => String::new(),
@@ -1169,6 +1236,48 @@ fn proven_shell_commands(run: &VerificationRun) -> Vec<Vec<String>> {
     leveler_execution::proven_executed_commands(&program, &args)
 }
 
+/// One member of a successful `&&` line that a required command names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MemberProof {
+    /// Position in the proven member list (source order), using the LAST
+    /// occurrence: a command that appears twice observed the latest state at
+    /// its later position.
+    pub index: usize,
+    pub total: usize,
+}
+
+/// The structural member of a successful shell line that runs `command`.
+///
+/// Identity only: whether that member's pass can establish the CURRENT
+/// workspace version is [`member_may_precede_own_write`]'s question, not this
+/// one.
+pub(crate) fn member_proof(run: &VerificationRun, command: &str) -> Option<MemberProof> {
+    let cited = command_tokens(strip_trailing_note(command));
+    if cited.is_empty() {
+        return None;
+    }
+    let members = proven_shell_commands(run);
+    let index = members.iter().rposition(|argv| argv == &cited)?;
+    Some(MemberProof {
+        index,
+        total: members.len(),
+    })
+}
+
+/// Whether the run's own workspace write may have happened AFTER this member.
+///
+/// The record knows THAT the command changed the workspace (its credited
+/// version is newer than the version its execution window closed at), not
+/// WHICH member made the change. Only the last member is known to have run
+/// after every earlier member's write; an earlier member may have preceded
+/// the write, so its pass cannot establish the current tree.
+pub(crate) fn member_may_precede_own_write(run: &VerificationRun, proof: MemberProof) -> bool {
+    if proof.index + 1 >= proof.total {
+        return false;
+    }
+    execution_window(run).is_some_and(|(_, finished)| run.mutation_ops > finished)
+}
+
 /// Whether one recorded execution proves the command a requirement names.
 ///
 /// The exact identity match stays first. For a `shell_command`, a successful
@@ -1176,17 +1285,16 @@ fn proven_shell_commands(run: &VerificationRun) -> Vec<Vec<String>> {
 /// itself guarantees every earlier command exited zero, or the chain would
 /// have short-circuited. That proof is structural and conservative; a
 /// citation that merely appears inside the line (`echo go build ./...`) is
-/// not a command that ran. Records without the tool identity keep the old
-/// exact rule.
+/// not a command that ran. A member whose own line also changed the workspace
+/// is not proof unless it is the last member (no later member could have
+/// written after it). Records without the tool identity keep the old
+/// exact-only rule: a window match cannot substitute for a structural proof.
+#[cfg(test)]
 pub(crate) fn recorded_run_proves_command(run: &VerificationRun, command: &str) -> bool {
     if run_matches_command(&run.label, run.argv.as_deref(), command) {
         return true;
     }
-    let cited = command_tokens(strip_trailing_note(command));
-    if cited.is_empty() {
-        return false;
-    }
-    proven_shell_commands(run).iter().any(|argv| argv == &cited)
+    member_proof(run, command).is_some_and(|proof| !member_may_precede_own_write(run, proof))
 }
 
 fn result_note_marker(token: &str) -> bool {
@@ -1231,11 +1339,14 @@ fn cites_argv(argv: &[String], cited: &str) -> bool {
 /// its top-level `&&` members only through the structural proof in
 /// [`proven_shell_commands`]: the shell's own exit status guarantees those
 /// members ran and exited zero. `;`, `||`, pipelines, subshells and unreadable
-/// lines prove nothing, so a segment citation stays unmatched.
+/// lines prove nothing, so a segment citation stays unmatched. Whether the
+/// resolved member is current for the workspace is decided by the caller from
+/// [`member_may_precede_own_write`] and the version window.
 ///
-/// A record rebuilt before the tool identity was stored has `shell: None` and
-/// keeps the legacy window match for replay compatibility; new records never
-/// take that path.
+/// A record rebuilt before the tool identity was stored has `shell: None`; it
+/// keeps only the exact identity. Its old window match accepted a command
+/// merely contained in a longer line (`true || go build ./...`), which is not
+/// an execution record, so it is not evidence.
 fn run_cites(run: &VerificationRun, cited: &str) -> bool {
     if run
         .argv
@@ -1251,17 +1362,8 @@ fn run_cites(run: &VerificationRun, cited: &str) -> bool {
         return true;
     }
     match run.shell {
-        Some(true) => {
-            let tokens = command_tokens(strip_trailing_note(cited));
-            !tokens.is_empty()
-                && proven_shell_commands(run)
-                    .iter()
-                    .any(|argv| argv == &tokens)
-        }
-        Some(false) => false,
-        // Pre-identity durable rows: keep the old rule rather than refusing
-        // evidence a resumed old session could still legitimately cite.
-        None => cites(&run.label, cited),
+        Some(true) => member_proof(run, cited).is_some(),
+        Some(false) | None => false,
     }
 }
 
@@ -1397,16 +1499,38 @@ pub(crate) fn command_label(name: &str, arguments: &serde_json::Value) -> Option
 pub(crate) struct CommandIdentity {
     pub label: String,
     pub argv: Vec<String>,
+    /// The call's requested working directory when it is not the workspace
+    /// root. Evidence is workspace-scoped, so this travels with the identity.
+    pub cwd: Option<String>,
 }
 
-/// The display label and argv of a command tool call.
+/// The display label, argv and working directory of a command tool call.
 pub(crate) fn command_identity(
     name: &str,
     arguments: &serde_json::Value,
 ) -> Option<CommandIdentity> {
     let label = command_label(name, arguments)?;
     let argv = command_argv(name, arguments)?;
-    Some(CommandIdentity { label, argv })
+    let cwd = command_cwd(arguments)?;
+    Some(CommandIdentity { label, argv, cwd })
+}
+
+/// The requested working directory, when it is not the workspace root.
+///
+/// `None` is the default (root). A value that is not a string makes the
+/// identity unusable rather than silently defaulting to the root: the runtime
+/// must not date a run to a directory the call never named.
+fn command_cwd(arguments: &serde_json::Value) -> Option<Option<String>> {
+    use serde_json::Value;
+    let Some(raw) = arguments.get("cwd").or_else(|| arguments.get("workdir")) else {
+        return Some(None);
+    };
+    match raw {
+        Value::Null => Some(None),
+        Value::String(value) if matches!(value.trim(), "" | "." | "./") => Some(None),
+        Value::String(value) => Some(Some(value.trim().to_string())),
+        _ => None,
+    }
 }
 
 /// The execution identity of a command tool call, in argv form.
@@ -1506,6 +1630,7 @@ mod tests {
             label: label.to_string(),
             argv: None,
             shell: None,
+            cwd: None,
             ok,
             exit_code: Some(if ok { 0 } else { 1 }),
             model_step: step,
@@ -1556,6 +1681,194 @@ mod tests {
         let failed = shell_run("true && sh ./verify.sh", false, 1, 2);
         assert!(!recorded_run_proves_command(&failed, "true"));
         assert!(!run_cites(&failed, "true"));
+    }
+
+    /// A chain that changes the shell's own state proves nothing about the
+    /// members after the change: they never ran (`exit`) or ran elsewhere
+    /// (`cd`). Members before it are still real.
+    #[test]
+    fn a_shell_state_change_stops_the_member_proof() {
+        for (label, cited) in [
+            ("exit 0 && go build ./...", "go build ./..."),
+            ("cd sub && go build ./...", "go build ./..."),
+            ("go build ./... && cd sub && go test ./...", "go test ./..."),
+            ("trap 'exit 0' EXIT && go build ./...", "go build ./..."),
+        ] {
+            let run = shell_run(label, true, 1, 2);
+            assert!(
+                !recorded_run_proves_command(&run, cited),
+                "`{label}` must not prove `{cited}`"
+            );
+            assert!(
+                !run_cites(&run, cited),
+                "`{label}` must not be citable as `{cited}`"
+            );
+        }
+        // The member before the state change still ran and exited zero.
+        let run = shell_run("go build ./... && cd sub", true, 1, 2);
+        assert!(recorded_run_proves_command(&run, "go build ./..."));
+    }
+
+    /// A compound line that also changed the workspace can only vouch for its
+    /// LAST member: an earlier member may have run before the change.
+    #[test]
+    fn a_member_of_a_self_mutating_chain_is_proof_only_when_it_ran_last() {
+        let written = |label: &str| {
+            let mut run = shell_run(label, true, 1, 5);
+            run.started_mutation_ops = Some(4);
+            run.finished_mutation_ops = Some(4);
+            run
+        };
+
+        // The build ran after gofmt's write: this is the production shape.
+        let build_last = written("gofmt -w x && go build ./...");
+        assert!(recorded_run_proves_command(&build_last, "go build ./..."));
+        let decision = decide(
+            &VerificationClaim::Passed(vec!["go build ./...".into()]),
+            &[build_last],
+            &[],
+            5,
+            true,
+        );
+        assert!(
+            matches!(decision, VerificationDecision::Accept { .. }),
+            "{decision:?}"
+        );
+
+        // The build may have run before gofmt changed the tree. It resolves
+        // as a citation so the refusal can name the real problem, but it is
+        // not proof of the current workspace.
+        let build_first = written("go build ./... && gofmt -w x");
+        assert!(!recorded_run_proves_command(&build_first, "go build ./..."));
+        assert!(run_cites(&build_first, "go build ./..."));
+        let decision = decide(
+            &VerificationClaim::Passed(vec!["go build ./...".into()]),
+            &[build_first],
+            &[],
+            5,
+            true,
+        );
+        match decision {
+            VerificationDecision::Refuse(message) => {
+                assert!(message.contains("later member"), "{message}");
+                assert!(message.contains("go build ./..."), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+
+        // A chain that changed nothing extra keeps every member's proof.
+        let quiet = shell_run("gofmt -l x && go build ./...", true, 1, 5);
+        assert!(recorded_run_proves_command(&quiet, "go build ./..."));
+    }
+
+    /// A run whose working directory was a subdirectory is not the
+    /// workspace-root check a citation claims, whatever it printed.
+    #[test]
+    fn a_run_in_a_subdirectory_does_not_verify_the_workspace() {
+        let mut run = shell_run("go build ./...", true, 1, 2);
+        run.cwd = Some("sub".into());
+        let decision = decide(
+            &VerificationClaim::Passed(vec!["go build ./...".into()]),
+            &[run],
+            &[],
+            2,
+            true,
+        );
+        match decision {
+            VerificationDecision::Refuse(message) => {
+                assert!(message.contains("working directory `sub`"), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A pre-identity record has no shell flag, so a command contained in a
+    /// longer line is not its execution record. The old window match accepted
+    /// `true || go build ./...` for `go build ./...`; that is a false positive.
+    #[test]
+    fn a_pre_identity_record_matches_only_the_exact_command() {
+        for (label, cited) in [
+            ("true || go build ./...", "go build ./..."),
+            ("go build ./...; echo done", "go build ./..."),
+            ("go build ./... --extra", "go build ./..."),
+        ] {
+            let run = run(label, true, 1, 2);
+            assert!(
+                !run_cites(&run, cited),
+                "legacy `{label}` must not be citable as `{cited}`"
+            );
+        }
+        let exact = run("go build ./...", true, 1, 2);
+        assert!(run_cites(&exact, "go build ./..."));
+    }
+
+    /// A background result uses the same structural proof as a foreground
+    /// run, and a result whose start was lost still recovers the shell body
+    /// from the process argv.
+    #[test]
+    fn a_background_result_uses_the_same_member_proof() {
+        let mut runs = Vec::new();
+        let mut pending = vec![PendingCommand {
+            label: "gofmt -w x && go build ./...".into(),
+            argv: Some(command_tokens("gofmt -w x && go build ./...")),
+            shell: Some(true),
+            cwd: None,
+            task_id: Some("bg-1".into()),
+            call_id: Some("call-1".into()),
+            started_mutation_ops: Some(3),
+            check_start: None,
+        }];
+        let mut recorded = HashSet::new();
+        assert!(record_background_result(
+            &mut runs,
+            &mut pending,
+            &mut recorded,
+            BackgroundResultFact {
+                task_id: "bg-1".into(),
+                start_call_id: Some("call-1".into()),
+                label: None,
+                argv: None,
+                ok: true,
+                exit_code: Some(0),
+                evidence: true,
+            },
+            1,
+            4,
+            None,
+        ));
+        assert!(recorded_run_proves_command(&runs[0], "go build ./..."));
+
+        // No pending start survives (e.g. a result observed after a restart
+        // dropped the launch row). The process argv still names the shell
+        // body, so the identity and the proof shape stay truthful.
+        let mut runs = Vec::new();
+        let mut pending = Vec::new();
+        let mut recorded = HashSet::new();
+        assert!(record_background_result(
+            &mut runs,
+            &mut pending,
+            &mut recorded,
+            BackgroundResultFact {
+                task_id: "bg-2".into(),
+                start_call_id: Some("call-2".into()),
+                label: Some("sh -c gofmt -w x && go build ./...".into()),
+                argv: Some(vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "gofmt -w x && go build ./...".into(),
+                ]),
+                ok: true,
+                exit_code: Some(0),
+                evidence: true,
+            },
+            1,
+            4,
+            None,
+        ));
+        let run = &runs[0];
+        assert_eq!(run.shell, Some(true));
+        assert_eq!(run.label, "gofmt -w x && go build ./...");
+        assert!(member_proof(run, "go build ./...").is_some());
     }
 
     /// The verification claim path uses the same proof: a segment of a
@@ -1643,6 +1956,7 @@ mod tests {
             label: pass.label.clone(),
             argv: None,
             shell: None,
+            cwd: None,
             task_id: Some("background".into()),
             call_id: Some("pending".into()),
             started_mutation_ops: Some(4),
@@ -2071,6 +2385,7 @@ mod tests {
             label: label.to_string(),
             argv: None,
             shell: None,
+            cwd: None,
             task_id: Some(task_id.to_string()),
             call_id: Some(call_id.to_string()),
             started_mutation_ops: Some(0),
@@ -2406,6 +2721,7 @@ mod tests {
             label: "make up CONFIG=probe.yaml".to_string(),
             argv: None,
             shell: None,
+            cwd: None,
             task_id: Some("bg-1".to_string()),
             call_id: None,
             started_mutation_ops: Some(0),
@@ -2442,6 +2758,7 @@ mod tests {
                 "from pricing import quote_web, quote_store".to_string(),
             ]),
             shell: None,
+            cwd: None,
             task_id: Some("bg-quoted".to_string()),
             call_id: None,
             started_mutation_ops: Some(0),
@@ -2472,6 +2789,7 @@ mod tests {
             label: "go test ./... -count=1".to_string(),
             argv: None,
             shell: None,
+            cwd: None,
             task_id: Some("host-42".to_string()),
             call_id: Some("call-start".to_string()),
             started_mutation_ops: Some(0),
@@ -2695,14 +3013,10 @@ mod tests {
 
     #[test]
     fn a_cited_command_may_carry_a_cjk_annotation() {
-        // The citation the DevOrder session wrote for a command it had run
-        // (`bash -lc make up > tmp/run/up.log 2>&1; echo "make up 退出码: $?"`).
-        let runs = vec![run(
-            "bash -lc make up > tmp/run/up.log 2>&1; echo \"make up 退出码: $?\"",
-            true,
-            6,
-            0,
-        )];
+        // The annotation is presentation over the command's own record. The
+        // command must still be an execution record of its own: the same
+        // words inside a redirected `;` line are not one (see below).
+        let runs = vec![run("make up", true, 6, 0)];
         assert_eq!(
             decide(
                 &VerificationClaim::Passed(vec![
@@ -2718,6 +3032,26 @@ mod tests {
                 warnings: Vec::new(),
             }
         );
+
+        // The DevOrder session cited `make up` while the record was a
+        // redirected `bash -lc …; echo …` line. A window match used to accept
+        // it; the command is not that line's own record, so it is refused.
+        let contained = vec![run(
+            "bash -lc make up > tmp/run/up.log 2>&1; echo \"make up 退出码: $?\"",
+            true,
+            6,
+            0,
+        )];
+        assert!(matches!(
+            decide(
+                &VerificationClaim::Passed(vec!["make up".into()]),
+                &contained,
+                &[],
+                0,
+                false
+            ),
+            VerificationDecision::Refuse(_)
+        ));
     }
 
     #[test]
@@ -2738,7 +3072,13 @@ mod tests {
     fn a_citation_whose_last_run_failed_is_refused() {
         let runs = vec![run("go test ./...", false, 4, 2)];
         assert!(matches!(
-            decide(&VerificationClaim::Passed(vec!["go test".into()]), &runs, &[], 2, true),
+            decide(
+                &VerificationClaim::Passed(vec!["go test ./...".into()]),
+                &runs,
+                &[],
+                2,
+                true
+            ),
             VerificationDecision::Refuse(message) if message.contains("failed")
         ));
     }
@@ -2747,7 +3087,13 @@ mod tests {
     fn a_citation_that_predates_the_last_change_is_refused() {
         let runs = vec![run("go test ./...", true, 4, 1)];
         assert!(matches!(
-            decide(&VerificationClaim::Passed(vec!["go test".into()]), &runs, &[], 3, true),
+            decide(
+                &VerificationClaim::Passed(vec!["go test ./...".into()]),
+                &runs,
+                &[],
+                3,
+                true
+            ),
             VerificationDecision::Refuse(message) if message.contains("verification expired")
         ));
     }

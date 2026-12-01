@@ -162,6 +162,14 @@ pub(crate) struct ToolSurfaceFacts {
 /// transcript. Only a tool that actually belongs to a pack may receive that
 /// guidance; every other cause is stated as what it is.
 pub(crate) fn unavailable_tool_message(name: &str, facts: &ToolSurfaceFacts) -> String {
+    // A delegated child has no Goal of its own. Its work belongs to the
+    // parent's objective, so the lifecycle reason it needs is that boundary —
+    // not a claim that "the previous Goal has ended", which is false there.
+    if name == UPDATE_GOAL_TOOL && facts.depth > 0 {
+        return "A delegated sub-agent cannot resolve the parent Goal; report the result to \
+                the parent instead."
+            .to_string();
+    }
     if name == UPDATE_GOAL_TOOL && !facts.goal_mode {
         return "There is no active Goal in this turn: the previous Goal has ended, so \
                 `update_goal` is not available. Answer the user's request directly. Do not \
@@ -169,20 +177,15 @@ pub(crate) fn unavailable_tool_message(name: &str, facts: &ToolSurfaceFacts) -> 
                 user-facing reply."
             .to_string();
     }
-    if name == UPDATE_GOAL_TOOL && facts.depth > 0 {
-        return "A delegated sub-agent cannot resolve the parent Goal; report the result to \
-                the parent instead."
-            .to_string();
-    }
     if name == "commit_task" {
+        if facts.depth > 0 {
+            return "A delegated sub-agent cannot declare a task.".to_string();
+        }
         if facts.goal_mode {
             return "A Goal is already active in this turn; `commit_task` is only for \
                     delegating a task from a Chat turn. Resolve the active Goal with \
                     `update_goal`."
                 .to_string();
-        }
-        if facts.depth > 0 {
-            return "A delegated sub-agent cannot declare a task.".to_string();
         }
         if !facts.has_task_store {
             return "This execution has no durable task store, so `commit_task` is \
@@ -2957,6 +2960,17 @@ mod unavailable_tool_tests {
         let message = unavailable_tool_message(UPDATE_GOAL_TOOL, &sub);
         assert!(message.contains("sub-agent"), "{message}");
         assert!(!message.contains("capability"), "{message}");
+
+        // The realistic child state has no Goal mode of its own: the reason
+        // must still be the delegation boundary, not "the previous Goal has
+        // ended" (a false statement about the parent's work).
+        let mut child = facts();
+        child.depth = 1;
+        let message = unavailable_tool_message(UPDATE_GOAL_TOOL, &child);
+        assert!(message.contains("sub-agent"), "{message}");
+        assert!(!message.contains("previous Goal has ended"), "{message}");
+        let message = unavailable_tool_message("commit_task", &child);
+        assert!(message.contains("sub-agent"), "{message}");
     }
 
     /// A tool that really is capability-gated keeps the actionable enable path.

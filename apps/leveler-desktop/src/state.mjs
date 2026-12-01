@@ -73,6 +73,23 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
   const terminalEntry = [...history].reverse().find(entry=>terminalEvents.has((entry.event??entry).type));
   const terminal = terminalEntry?.event?.type;
   if (terminal) state = {...state, lastTerminal: turnTerminalFromEvent(terminal, state.messages, state.tools)};
+  // Durable goal recaps are part of a reopened session too. The history replay
+  // does not carry them (a recap is a runtime projection over a checkpoint,
+  // not an engine event), so the snapshot's own list is merged here. Event
+  // history has no message ordinals to interleave by, so the recaps land after
+  // the replayed messages in durable order: never dropped, and never placed
+  // inside a turn they do not belong to.
+  if (Array.isArray(snapshot.recaps) && snapshot.recaps.length) {
+    const messages = [...state.messages];
+    let seq = state.nextSeq;
+    for (const recap of [...snapshot.recaps].sort((a,b)=>String(a?.created_at??'').localeCompare(String(b?.created_at??'')))) {
+      if (!recap || typeof recap !== 'object') continue;
+      const id = `recap-${recap.checkpoint_id}`;
+      if (messages.some(message => message.id === id)) continue;
+      messages.push({id, role:'user', kind:'runtime_notice', noticeKind:'goal_recap', recap, text: recap.display_summary || '目标回顾', seq: seq++});
+    }
+    state = {...state, messages, nextSeq: seq};
+  }
 
   state.approvals = (snapshot.pending_interactions ?? []).filter(i=>i.type==='approval').map(i=>i.request);
   state.clarifications = (snapshot.pending_interactions ?? []).filter(i=>i.type==='clarification').map(i=>i.request);
@@ -325,10 +342,12 @@ export function applyEvent(state,event) {
   if(event.type==='btw_tool_started'&&next.btw) next.btw={...next.btw,tools:[...next.btw.tools,{id:event.call_id,tool:event.tool,status:'running'}]};
   if(event.type==='btw_tool_finished'&&next.btw) next.btw={...next.btw,tools:next.btw.tools.map(tool=>tool.id===event.call_id?{...tool,status:event.is_error?'failed':'completed',elapsedMs:event.elapsed_ms}:tool)};
   // A goal recap is a durable runtime fact with a runtime-rendered summary. It
-  // is not the person's words, so it reopens as a runtime notice.
+  // is not the person's words, so it reopens as a runtime notice. The full
+  // projection travels with the row: the summary alone drops the completed
+  // steps and the runtime's stop reason the checkpoint already carries.
   if(event.type==='goal_recap_created'&&event.recap){
     const recap=event.recap;const id=`recap-${recap.checkpoint_id}`;
-    if(!next.messages.some(message=>message.id===id))next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'goal_recap',text:recap.display_summary||'目标回顾',seq:event.seq??next.nextSeq++}];
+    if(!next.messages.some(message=>message.id===id))next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'goal_recap',recap,text:recap.display_summary||'目标回顾',seq:event.seq??next.nextSeq++}];
   }
   if(event.type==='diff_updated'){next.diff=event.diff;next.diffError=null;if(event.query_id)next.diffQuery={id:event.query_id,status:'confirmed',error:null};}
   if(event.type==='diff_failed'){next.diff=null;next.diffError=event.message;if(event.query_id)next.diffQuery={id:event.query_id,status:'failed',error:event.message};}

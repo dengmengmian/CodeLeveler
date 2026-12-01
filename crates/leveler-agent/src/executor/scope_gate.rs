@@ -579,6 +579,12 @@ fn check_mechanical<'a>(
                     run,
                     facts.mutation_ops,
                 )),
+                RunCheck::WrongDirectory(run) => {
+                    Mechanical::Failed(wrong_directory_message(item, target, run))
+                }
+                RunCheck::UnprovenOrder(run) => {
+                    Mechanical::Failed(unproven_order_message(item, target, run))
+                }
                 RunCheck::Missing => Mechanical::Failed(format!(
                     "`{}` [command] `{target}` is accounted done, but no successful run after \
                      the last change matches it. Run the declared command exactly as written; a \
@@ -635,6 +641,12 @@ fn check_mechanical<'a>(
                     run,
                     facts.mutation_ops,
                 )),
+                RunCheck::WrongDirectory(run) => {
+                    Mechanical::Failed(wrong_directory_message(item, target, run))
+                }
+                RunCheck::UnprovenOrder(run) => {
+                    Mechanical::Failed(unproven_order_message(item, target, run))
+                }
                 RunCheck::Missing => Mechanical::Failed(format!(
                     "`{}` [tests] is accounted done, but no passing run of the declared test \
                      command `{target}` was recorded after the last change. Run the declared \
@@ -703,6 +715,33 @@ fn version_unknown_message(
     )
 }
 
+/// The execution ran in a subdirectory. Its exit status is real, but it did
+/// not observe the workspace root the requirement names.
+fn wrong_directory_message(item: &RequirementItem, command: &str, run: &VerificationRun) -> String {
+    let dir = run.cwd.as_deref().unwrap_or("");
+    format!(
+        "`{}` [{}] `{command}` ran with working directory `{dir}`, not the workspace root. A \
+         command requirement is a workspace-root check; run the declared command from the \
+         workspace root (no cwd override) before marking it complete.",
+        item.id,
+        item.kind.label()
+    )
+}
+
+/// The command is a member of a successful compound line that also changed
+/// the workspace. The record cannot prove the member ran after that change.
+fn unproven_order_message(item: &RequirementItem, command: &str, run: &VerificationRun) -> String {
+    format!(
+        "`{}` [{}] `{command}` appears inside the successful compound line `{}` (step {}), but \
+         that line also changed the workspace and a later member may have run after `{command}`. \
+         Run the declared command on its own against the current workspace.",
+        item.id,
+        item.kind.label(),
+        run.label,
+        run.model_step
+    )
+}
+
 /// A command that has only started is not a satisfied requirement: its result
 /// is unknown. Name the real missing fact and the exact action that resolves it.
 ///
@@ -745,45 +784,68 @@ enum RunCheck<'a> {
     /// The record has no start version, so which version it verified is
     /// unknown. The runtime must not guess.
     UnknownVersion(&'a VerificationRun),
+    /// The command ran in a subdirectory, not the workspace root.
+    WrongDirectory(&'a VerificationRun),
+    /// The command is one member of a successful compound line that also
+    /// changed the workspace; a later member may have run after it.
+    UnprovenOrder(&'a VerificationRun),
     Failed(&'a VerificationRun),
     Missing,
 }
 
 /// The current state of the command the requirement names.
 ///
-/// The newest exact execution is the command's current state: citing an older
-/// pass cannot hide a later failure of the same command, and a later passing
-/// rerun is the repair. A different line that merely contains the command is
-/// not its record.
+/// The newest exact execution or structurally proven member is the command's
+/// current state: citing an older pass cannot hide a later failure of the same
+/// command, and a later passing rerun is the repair. A different line that
+/// merely contains the command is not its record.
 fn successful_run<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
-    if let Some(run) =
-        facts.runs.iter().rev().find(|run| {
-            crate::executor::goal_verification::recorded_run_proves_command(run, command)
-        })
-    {
-        return classify(run, facts.mutation_ops);
+    for run in facts.runs.iter().rev() {
+        let exact = crate::executor::goal_verification::run_matches_command(
+            &run.label,
+            run.argv.as_deref(),
+            command,
+        );
+        let member = crate::executor::goal_verification::member_proof(run, command);
+        if !exact && member.is_none() {
+            continue;
+        }
+        return classify_run(run, member, facts.mutation_ops);
     }
     // A start is not evidence. The exact command identity is what the model
     // declared; a segment of a still-running compound line has not been
-    // proven to start, so it must not be reported as running.
-    let matching = |label: &str, argv: Option<&[String]>| {
-        crate::executor::goal_verification::run_matches_command(label, argv, command)
+    // proven to start, so it must not be reported as running. A start in
+    // another directory cannot become the workspace check either.
+    let matching = |started: &PendingCommand| {
+        started.cwd.is_none()
+            && crate::executor::goal_verification::run_matches_command(
+                &started.label,
+                started.argv.as_deref(),
+                command,
+            )
     };
-    if let Some(started) = facts
-        .pending
-        .iter()
-        .rev()
-        .find(|started| matching(&started.label, started.argv.as_deref()))
-    {
+    if let Some(started) = facts.pending.iter().rev().find(|started| matching(started)) {
         return RunCheck::Pending(started);
     }
     RunCheck::Missing
 }
 
-fn classify(run: &VerificationRun, mutation_ops: u64) -> RunCheck<'_> {
+fn classify_run(
+    run: &VerificationRun,
+    member: Option<crate::executor::goal_verification::MemberProof>,
+    mutation_ops: u64,
+) -> RunCheck<'_> {
     use crate::executor::goal_verification::VersionApplicability;
     if !run.ok {
         return RunCheck::Failed(run);
+    }
+    if run.cwd.is_some() {
+        return RunCheck::WrongDirectory(run);
+    }
+    if let Some(proof) = member
+        && crate::executor::goal_verification::member_may_precede_own_write(run, proof)
+    {
+        return RunCheck::UnprovenOrder(run);
     }
     match crate::executor::goal_verification::version_applicability(run, mutation_ops) {
         VersionApplicability::Current => RunCheck::Found(run),
@@ -849,6 +911,7 @@ mod tests {
             label: label.to_string(),
             argv: None,
             shell: None,
+            cwd: None,
             ok,
             exit_code: Some(if ok { 0 } else { 1 }),
             model_step: 1,
@@ -1142,6 +1205,82 @@ mod tests {
         }
     }
 
+    /// A run from a subdirectory and a member that may have preceded its own
+    /// line's write are both refusals with their own honest reason.
+    #[test]
+    fn a_wrong_directory_or_unproven_member_order_is_refused_with_its_real_reason() {
+        let requirements = [item(
+            "R5",
+            RequirementKind::Command,
+            "the build passes",
+            Some("go build ./..."),
+        )];
+        let accounts = [account("R5", AccountStatus::Done, "go build ./...")];
+
+        let mut wrong_dir = [shell_run("go build ./...", true, 3, "call-dir")];
+        wrong_dir[0].cwd = Some("sub".into());
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &wrong_dir,
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        assert!(
+            matches!(
+                decision,
+                ScopeDecision::Refuse(message) if message.contains("working directory `sub`")
+            ),
+            "a subdirectory run is not the workspace check"
+        );
+
+        // The line wrote the workspace; the build is not its last member, so
+        // the record cannot prove the build observed the final tree.
+        let mut written = [shell_run(
+            "go build ./... && gofmt -w x",
+            true,
+            4,
+            "call-order",
+        )];
+        written[0].started_mutation_ops = Some(3);
+        written[0].finished_mutation_ops = Some(3);
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &written,
+            4,
+            &absent,
+            &unknown_literal,
+        );
+        assert!(
+            matches!(
+                decision,
+                ScopeDecision::Refuse(message) if message.contains("later member may have run after")
+            ),
+            "a self-mutating chain only proves its last member"
+        );
+
+        // The D1 production shape: the writer runs first, the check last.
+        let mut writer_first = [shell_run(
+            "gofmt -w x && go build ./...",
+            true,
+            4,
+            "call-order-ok",
+        )];
+        writer_first[0].started_mutation_ops = Some(3);
+        writer_first[0].finished_mutation_ops = Some(3);
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &writer_first,
+            4,
+            &absent,
+            &unknown_literal,
+        );
+        accept_verified(decision);
+    }
+
     #[test]
     fn a_quoted_run_command_argument_is_the_declared_execution() {
         let target = "python3 -c \"from pricing import quote_web, quote_store, quote_partner\"";
@@ -1195,6 +1334,7 @@ mod tests {
             label: "sh verify.sh".to_string(),
             argv: None,
             shell: Some(true),
+            cwd: None,
             task_id: Some("bg-1".to_string()),
             call_id: Some("call-1".to_string()),
             started_mutation_ops: Some(0),

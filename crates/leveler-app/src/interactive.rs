@@ -10722,9 +10722,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     |goal| leveler_client_protocol::UiExecutionTask {
                         goal_id: goal.id.to_string(),
                         objective: goal.objective.clone(),
-                        // A goal the user paused is not being executed, whatever
-                        // a turn that merely settles its lease may still report.
-                        running: runtime_active && goal.user_paused_at.is_none(),
+                        // A live turn in this session is not proof that THIS
+                        // goal runs: a chat round following a blocked window
+                        // leaves the goal owed, not executing.
+                        running: crate::session_projection::goal_window_running(
+                            goal,
+                            executing.as_ref(),
+                            runtime_active,
+                            collaboration_routes_submit_to_goal(&config.collaboration),
+                        ),
                         user_paused: goal.user_paused_at.is_some(),
                     },
                 );

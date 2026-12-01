@@ -817,6 +817,7 @@ async fn collect_goal_verification(
                             label: identity.label,
                             argv: Some(identity.argv),
                             shell: Some(name == "shell_command"),
+                            cwd: identity.cwd,
                             task_id: None,
                             call_id: Some(call_id),
                             started_mutation_ops: Some(started_mutation_ops),
@@ -881,6 +882,7 @@ async fn collect_goal_verification(
                         label: identity.label,
                         argv: Some(identity.argv),
                         shell: Some(name == "shell_command"),
+                        cwd: identity.cwd,
                         ok: !is_error,
                         exit_code,
                         model_step,
@@ -900,6 +902,7 @@ async fn collect_goal_verification(
                         .as_ref()
                         .and_then(|start| start.started_mutation_ops);
                     let existing_task = existing.as_ref().and_then(|start| start.task_id.clone());
+                    let existing_cwd = existing.as_ref().and_then(|start| start.cwd.clone());
                     let check_start = existing.and_then(|start| start.check_start);
                     pending.insert(
                         call_id.clone(),
@@ -907,6 +910,7 @@ async fn collect_goal_verification(
                             label: identity.label,
                             argv: Some(identity.argv),
                             shell: Some(name == "shell_command"),
+                            cwd: identity.cwd.or(existing_cwd),
                             task_id: task_by_call.get(&call_id).cloned().or(existing_task),
                             call_id: Some(call_id.clone()),
                             started_mutation_ops: windows
@@ -984,6 +988,7 @@ fn background_result_run(
         label: identity.label,
         argv: Some(identity.argv),
         shell: Some(name == "shell_command"),
+        cwd: identity.cwd,
         ok: !is_error,
         exit_code,
         model_step: *model_step,

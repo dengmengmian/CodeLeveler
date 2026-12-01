@@ -123,6 +123,41 @@ export function compactionBody(text){if(!isCompactionSummaryText(text))return te
 export function messageKind(message){if(message.kind==='runtime_notice')return 'notice';if(message.kind==='compaction_summary'||(message.role==='user'&&isCompactionSummaryText(message.text??'')))return 'summary';return ['user','assistant'].includes(message.role)?message.role:'other';}
 /** @param {{role:string,kind?:string}} message */
 export function messageRoleLabel(message){if(message.kind==='runtime_notice')return '运行提示';if(message.kind==='compaction_summary')return '上下文摘要';return message.role==='user'?'你':message.role==='assistant'?'CodeLeveler':message.role;}
+
+/** The runtime stop words a Goal recap's machine reason maps to. */
+const RECAP_STOP_OUTCOMES = {
+  incomplete: '本轮未完成',
+  blocked: '目标受阻',
+  budget_limited: '预算用尽',
+  interrupted: '已中断',
+  cancelled: '已取消',
+  failed: '失败',
+  yielded: '本轮结束',
+  completed: '已完成',
+  answered: '已回答',
+};
+
+/** The durable stop reason a recap reports, in the user's words.
+ * @param {any} detail @param {any} outcome */
+export function recapStopLabel(detail, outcome) {
+  const text = typeof detail === 'string' ? detail.trim() : '';
+  if (text.startsWith('no-progress streak')) return '无进展 · 连续拒绝后已停止';
+  if (text.includes('budget_exhausted') || text.includes('budget exhausted') || text.includes('预算已耗尽') || text.includes('model token budget') || text.includes('model cost budget')) return '预算用尽 · 可以说「继续」接着做';
+  if (text.includes('update_goal')) return 'goal 未确认完成';
+  if (text) return text;
+  const key = typeof outcome === 'string' ? outcome.trim() : '';
+  return RECAP_STOP_OUTCOMES[key] ?? key;
+}
+
+/** The new recap fields a client renders, with absent/old data tolerated.
+ * @param {any} recap */
+export function recapDetail(recap) {
+  if (!recap || typeof recap !== 'object') return { steps: [], stop: '' };
+  const steps = Array.isArray(recap.completed_steps)
+    ? recap.completed_steps.filter(step => typeof step === 'string' && step.trim() !== '')
+    : [];
+  return { steps, stop: recapStopLabel(recap.stop_detail, recap.stop_outcome) };
+}
 /** @template {{role:string,kind?:string}} T @param {T[]} messages @returns {T[]} */
 export function historyQuestions(messages){return messages.filter(message=>messageKind(message)==='user');}
 
