@@ -299,7 +299,7 @@ pub(crate) fn publish_sent_chip_hits(
     let above = crate::conversation::geometry::painted_top_padding(state, total, height);
     let origin_x = content
         .x
-        .saturating_add(crate::render::transcript_lines::USER_PROMPT_GUTTER as u16);
+        .saturating_add(crate::render::transcript_lines::user_prompt_gutter() as u16);
     let mut hits = Vec::new();
     for sent in &state.sent_images {
         let Some(&(start, end)) = item_spans.get(sent.item) else {
@@ -1883,7 +1883,7 @@ mod tests {
             .iter()
             .find(|hit| hit.item == item)
             .expect("the chip is hoverable");
-        assert_eq!(hit.x0, 3, "the gutter is not part of the chip");
+        assert_eq!(hit.x0, 2, "the hit starts after the marker and one column");
         assert_eq!(hit.x1 - hit.x0, 9);
         hover_sent(&mut state, item);
         let shown = shown_image(&state).expect("hover previews the sent image");

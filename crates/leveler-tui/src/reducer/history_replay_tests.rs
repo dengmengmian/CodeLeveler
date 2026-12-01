@@ -4,8 +4,8 @@
 
 use leveler_client_protocol::{
     AnswerEffect, ClientCommand, CommandId, MessageId, PermissionProfile, RuntimeEvent,
-    RuntimeStatus, SessionId, ToolCallId, UiCommandStop, UiHistoryEntry, UiMessage, UiRole,
-    UiSessionSnapshot,
+    RuntimeStatus, SessionId, ToolCallId, UiCommandStop, UiHistoryEntry, UiMessage, UiMessageKind,
+    UiRole, UiSessionSnapshot,
 };
 
 use super::reduce;
@@ -95,6 +95,28 @@ fn open(s: &mut AppState, messages: Vec<UiMessage>) -> Vec<Effect> {
             session: snapshot(messages),
         }),
     )
+}
+
+#[test]
+fn a_snapshot_only_image_prompt_uses_the_same_label_as_live() {
+    for kind in [None, Some(UiMessageKind::DeliveredInput)] {
+        let message = UiMessage {
+            images: 1,
+            kind,
+            ..message(UiRole::User, "")
+        };
+        let mut live = state();
+        reduce(
+            &mut live,
+            Action::Runtime(RuntimeEvent::UserMessageAdded {
+                message: message.clone(),
+            }),
+        );
+
+        let mut restored = state();
+        open(&mut restored, vec![message]);
+        assert_eq!(restored.transcript.items(), live.transcript.items());
+    }
 }
 
 fn entry(ms: u64, start: bool, event: RuntimeEvent) -> UiHistoryEntry {

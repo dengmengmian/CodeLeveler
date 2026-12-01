@@ -126,9 +126,7 @@ fn paint_user_prompt_decoration(
     scroll: usize,
     content: Rect,
 ) {
-    use crate::render::transcript_lines::{
-        USER_PROMPT_HPAD, USER_PROMPT_MARKER, user_prompt_width,
-    };
+    use crate::render::transcript_lines::USER_PROMPT_MARKER;
 
     if content.width == 0 || content.height == 0 {
         return;
@@ -142,7 +140,7 @@ fn paint_user_prompt_decoration(
     let window_end = scroll + content.height as usize;
     let buf = frame.buffer_mut();
     for (index, item) in state.transcript.items().iter().enumerate() {
-        let TranscriptItem::User(_) = item else {
+        let (TranscriptItem::User(_) | TranscriptItem::UserInput(_)) = item else {
             continue;
         };
         let Some(&(start, end)) = item_spans.get(index) else {
@@ -151,13 +149,11 @@ fn paint_user_prompt_decoration(
         if end <= scroll || start >= window_end {
             continue;
         }
-        let card_right = content.x
-            + user_prompt_width(content.width as usize).min(content.width as usize) as u16;
         if let Some(band) = band {
             let band_style = Style::default().bg(band);
             for row in start.max(scroll)..end.min(window_end) {
                 let y = content.y + (row - scroll) as u16;
-                for x in content.x..card_right {
+                for x in content.x..content.right() {
                     let Some(cell) = buf.cell_mut((x, y)) else {
                         continue;
                     };
@@ -171,8 +167,7 @@ fn paint_user_prompt_decoration(
         let marker_row = start;
         if marker_row >= scroll && marker_row < window_end && marker_row < end {
             let y = content.y + (marker_row - scroll) as u16;
-            let marker_x = content.x + USER_PROMPT_HPAD as u16;
-            if let Some(cell) = buf.cell_mut((marker_x, y)) {
+            if let Some(cell) = buf.cell_mut((content.x, y)) {
                 cell.set_symbol(USER_PROMPT_MARKER);
                 if cell.bg != selected {
                     cell.set_style(Style::default().fg(theme.accent.secondary));
@@ -500,10 +495,8 @@ mod tests {
         (u0, u1, a0, a1)
     }
 
-    /// A prompt owns one continuous card: every row of the prompt, including
-    /// its padding and internal blank line, is banded over the same left-
-    /// aligned span. Short prompts stop well before the reading width; the
-    /// answer that follows immediately returns to the canvas.
+    /// A prompt fills the reading width on every row, including internal blank
+    /// lines. The answer that follows returns to the canvas.
     #[test]
     fn a_user_prompt_paints_one_continuous_card_and_agent_prose_stays_on_canvas() {
         let mut state = test_state();
@@ -582,9 +575,9 @@ mod tests {
     /// The `❯` is painted once, on the first text row inside the band; it is
     /// not part of any line's text.
     #[test]
-    fn the_prompt_marker_marks_only_the_first_prompt_row() {
+    fn the_prompt_marker_aligns_with_agent_prose_and_opens_only_the_first_row() {
         let mut state = test_state();
-        let (u0, u1, _, _) = prompt_then_answer(&mut state);
+        let (u0, u1, a0, _) = prompt_then_answer(&mut state);
         let height = content().height as usize;
         let total = state.conversation_lines(content().width as usize).len();
         let buffer = paint(&mut state, 0);
@@ -594,21 +587,54 @@ mod tests {
             .filter(|(x, y)| buffer[(*x, *y)].symbol() == "❯")
             .collect();
         assert_eq!(marks.len(), 1, "one marker per prompt: {marks:?}");
-        assert_eq!(
-            marks[0],
-            (c.x + 1, painted_y(&state, u0, height, total)),
-            "the marker is padded inside the band on the first body row"
-        );
-        // Continuation rows are indented by exactly the gutter width.
-        let y = painted_y(&state, u0 + 1, height, total);
-        for x in c.x..c.x + 3 {
-            assert_eq!(
-                buffer[(x, y)].symbol(),
-                " ",
-                "continuation row {y} keeps the marker gutter clear at {x}"
-            );
-        }
+        let first = painted_y(&state, u0, height, total);
+        let continuation = painted_y(&state, u0 + 2, height, total);
+        let answer = painted_y(&state, a0, height, total);
+        assert_eq!(buffer[(c.x, answer)].symbol(), "答");
+        assert_eq!(marks[0], (c.x, first));
+        assert_eq!(buffer[(c.x, first)].fg, state.theme.accent.secondary);
+        assert_eq!(buffer[(c.x + 1, first)].symbol(), " ");
+        assert_eq!(buffer[(c.x + 2, first)].symbol(), "第");
+        assert_eq!(buffer[(c.x, continuation)].symbol(), " ");
+        assert_eq!(buffer[(c.x + 1, continuation)].symbol(), " ");
+        assert_eq!(buffer[(c.x + 2, continuation)].symbol(), "第");
         assert!(u1 > u0 + 2, "fixture must have a continuation row");
+    }
+
+    #[test]
+    fn a_delivered_prompt_matches_a_regular_prompt_cell_for_cell() {
+        use crate::transcript::InputDelivery;
+        use leveler_client_protocol::MessageId;
+
+        let mut state = test_state();
+        let text = "Start 中文\n[图片 #1]";
+        state.transcript.push_user(text.into());
+        let id = MessageId::new("steer");
+        state
+            .transcript
+            .push_input(id.clone(), text.into(), InputDelivery::Pending);
+        state
+            .transcript
+            .set_input_state(&id, InputDelivery::Delivered);
+
+        let c = content();
+        let width = c.width as usize;
+        let height = c.height as usize;
+        let (ordinary_start, ordinary_end) = state.item_span(0, width).unwrap();
+        let (delivered_start, delivered_end) = state.item_span(1, width).unwrap();
+        assert_eq!(
+            delivered_end - delivered_start,
+            ordinary_end - ordinary_start
+        );
+        let total = state.conversation_lines(width).len();
+        let buffer = paint(&mut state, 0);
+        for (regular, steer) in (ordinary_start..ordinary_end).zip(delivered_start..delivered_end) {
+            let regular = painted_y(&state, regular, height, total);
+            let steer = painted_y(&state, steer, height, total);
+            for x in c.x..c.right() {
+                assert_eq!(buffer[(x, steer)], buffer[(x, regular)], "column {x}");
+            }
+        }
     }
 
     /// A partially visible prompt paints only its visible rows, and nothing

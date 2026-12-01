@@ -3477,7 +3477,7 @@ fn apply_session_with(
             {
                 state.transcript.push_input(
                     message.id.clone(),
-                    message.text.clone(),
+                    state.message_with_images(message.images, &message.text),
                     InputDelivery::Delivered,
                 );
             }
@@ -3492,7 +3492,8 @@ fn apply_session_with(
             }
             UiRole::User => {
                 snapshot_assistant = None;
-                state.transcript.push_user(message.text.clone());
+                let shown = state.message_with_images(message.images, &message.text);
+                state.transcript.push_user(shown);
             }
             UiRole::Assistant => {
                 state.transcript.begin_assistant(message.id.clone());

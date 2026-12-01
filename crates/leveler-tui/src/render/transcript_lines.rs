@@ -318,24 +318,14 @@ pub fn paint_reasoning_rail(
     }
 }
 
-/// Columns reserved before every prompt row: the band's left padding, the `❯`
-/// marker, and the blank column between the marker and the body text.
-/// The marker itself is painted by the conversation viewport, not written
-/// into the line, so copied text never contains it.
-pub(crate) const USER_PROMPT_GUTTER: usize = 3;
-/// Blank columns between the band edge and its content.
-pub(crate) const USER_PROMPT_HPAD: usize = 1;
 /// One column kept clear on the right so wrapped glyphs never touch the edge.
 const USER_PROMPT_RIGHT_PAD: usize = 1;
 /// The prompt's leading icon.
 pub(crate) const USER_PROMPT_MARKER: &str = "❯";
-const USER_PROMPT_INDENT: &str = "   ";
 
-/// The prompt band's width: the full Transcript content width, the same for
-/// every message. The wrap and the paint both use this, so a short prompt and
-/// a long one share one left and one right edge.
-pub(crate) fn user_prompt_width(content_width: usize) -> usize {
-    content_width
+/// Reserve the marker's display width and one column before the body.
+pub(crate) fn user_prompt_gutter() -> usize {
+    UnicodeWidthStr::width(USER_PROMPT_MARKER) + 1
 }
 
 /// The user's own turn: a marker gutter and the user's text at primary ink.
@@ -357,9 +347,10 @@ pub(crate) fn push_user_turn(
     out: &mut Vec<Line<'static>>,
 ) {
     let ink = Style::default().fg(theme.text.primary);
+    let indent = " ".repeat(user_prompt_gutter());
     for (line, _) in user_wrapped(text, width) {
         out.push(Line::from(vec![
-            Span::raw(USER_PROMPT_INDENT),
+            Span::raw(indent.clone()),
             Span::styled(line, ink),
         ]));
     }
@@ -377,8 +368,8 @@ fn user_wrapped(text: &str, width: usize) -> Vec<(String, Option<String>)> {
 }
 
 fn user_prompt_inner_width(content_width: usize) -> usize {
-    user_prompt_width(content_width)
-        .saturating_sub(USER_PROMPT_GUTTER + USER_PROMPT_RIGHT_PAD)
+    content_width
+        .saturating_sub(user_prompt_gutter() + USER_PROMPT_RIGHT_PAD)
         .max(1)
 }
 
@@ -398,7 +389,7 @@ pub(crate) fn user_copy_rows(text: &str, width: usize) -> Vec<crate::selection::
     let mut rows = Vec::new();
     for (_, joiner) in user_wrapped(text, width) {
         rows.push(crate::selection::PlainRow {
-            indent: USER_PROMPT_GUTTER as u16,
+            indent: user_prompt_gutter() as u16,
             joiner: joiner.map(String::into_boxed_str),
             ..Default::default()
         });
@@ -2454,7 +2445,7 @@ mod tests {
         );
     }
 
-    /// The prompt owns a marker gutter and one blank row above and below.
+    /// The prompt owns a marker gutter.
     /// The `❯` itself is paint-time decoration: line content is only the
     /// indent plus the user's own text, so copying can never pick it up.
     #[test]
@@ -2463,7 +2454,7 @@ mod tests {
         let t = Locale::Zh.text();
         let lines = item_render(&TranscriptItem::User("hello".into()), &theme, 40, false, t);
         let text: Vec<String> = lines.iter().map(line_text).collect();
-        assert_eq!(text, vec!["   hello"], "prompt rows");
+        assert_eq!(text, vec!["  hello"], "prompt rows");
         assert!(
             !text.iter().any(|row| row.contains('❯')),
             "the marker is painted, never line content: {text:?}"
@@ -2484,7 +2475,7 @@ mod tests {
             t,
         );
         let text: Vec<String> = lines.iter().map(line_text).collect();
-        assert_eq!(text, vec!["   alpha", "   ", "   beta"], "prompt rows");
+        assert_eq!(text, vec!["  alpha", "  ", "  beta"], "prompt rows");
     }
 
     /// The body wraps inside the band: the marker gutter is reserved, the
@@ -2496,7 +2487,7 @@ mod tests {
         let t = Locale::Zh.text();
         let text = "这是一段足够长的用户输入，用来确认窄终端下自动换行仍然留出右边距。";
         let lines = item_render(&TranscriptItem::User(text.into()), &theme, 20, false, t);
-        let widest = user_prompt_width(20) - 1;
+        let widest = 19;
         for row in &lines {
             let width = unicode_width::UnicodeWidthStr::width(line_text(row).as_str());
             assert!(

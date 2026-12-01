@@ -256,11 +256,7 @@ fn resumed_history_bands_only_real_user_input() {
     let marks = markers(&buffer);
     assert_eq!(marks.len(), 1, "only the real prompt is marked: {marks:?}");
     let (x, _, _, _) = content_of(&s);
-    assert_eq!(
-        marks[0].0,
-        x + 1,
-        "the marker is padded one cell inside the band edge"
-    );
+    assert_eq!(marks[0].0, x, "the marker starts at the band edge");
 }
 
 /// Two user turns keep separate bands; the agent prose between them stays on
@@ -352,10 +348,11 @@ fn a_multiline_prompt_keeps_one_band_at_every_width() {
         assert_ne!(buffer[(x - 1, first)].bg, s.theme.surface.prompt);
         let marks = markers(&buffer);
         assert_eq!(marks.len(), 1, "{width}x{height}");
-        assert_eq!(marks[0], (x + 1, first));
+        assert_eq!(marks[0], (x, first));
         let row = row_text(&buffer, first);
         assert!(row.contains('❯'), "{row}");
-        assert!(row.contains("第一行中文"), "text must stay readable: {row}");
+        assert_eq!(buffer[(x + 2, first)].symbol(), "第");
+        assert_eq!(buffer[(x + 2, third)].symbol(), "第");
     }
 }
 
@@ -412,6 +409,7 @@ fn a_long_prompt_fills_the_band_without_truncation() {
             expected,
             "row {y}: every prompt band shares one width"
         );
+        assert_eq!(buffer[(left + 2, y)].symbol(), "Z");
         painted += row_text(&buffer, y).chars().filter(|c| *c == 'Z').count();
     }
     assert_eq!(painted, text.len(), "no character may be dropped");
@@ -454,8 +452,7 @@ fn a_narrow_terminal_keeps_mixed_width_text_complete() {
     }
 }
 
-/// The `❯` is the prompt's only decoration: soft accent ink, padded inside
-/// the band, with no identity label, border or divider.
+/// The `❯` is the prompt's only decoration: soft accent ink at the band edge.
 #[test]
 fn the_marker_is_soft_blue_and_carries_no_identity_text() {
     let mut s = opened(vec![message("u1", UiRole::User, "hello there")]);
@@ -464,7 +461,7 @@ fn the_marker_is_soft_blue_and_carries_no_identity_text() {
     let y = row_of(&buffer, "❯");
     let (left, right) = assert_band_at(&s, &buffer, y);
     assert_eq!(left, x);
-    let marker = &buffer[(left + 1, y)];
+    let marker = &buffer[(left, y)];
     assert_eq!(marker.symbol(), "❯");
     assert_eq!(
         marker.fg, s.theme.accent.secondary,
@@ -472,11 +469,11 @@ fn the_marker_is_soft_blue_and_carries_no_identity_text() {
     );
     assert_eq!(marker.bg, s.theme.surface.prompt, "inside the band");
     assert_eq!(
-        buffer[(left + 2, y)].symbol(),
+        buffer[(left + 1, y)].symbol(),
         " ",
         "one blank column between the marker and the body"
     );
-    assert_eq!(buffer[(left + 3, y)].symbol(), "h");
+    assert_eq!(buffer[(left + 2, y)].symbol(), "h");
     assert_eq!(row_text(&buffer, y).trim(), "❯ hello there");
     assert_eq!(
         buffer[(left, y - 1)].bg,
@@ -523,6 +520,6 @@ fn resize_repaints_the_band_to_the_new_content_rect() {
             "the band fills this content width exactly"
         );
         assert_eq!(right, x + w - 1, "the band meets the content's right edge");
-        assert_eq!(markers(&buffer), vec![(x + 1, row)]);
+        assert_eq!(markers(&buffer), vec![(x, row)]);
     }
 }

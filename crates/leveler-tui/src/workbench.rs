@@ -3187,7 +3187,7 @@ mod tests {
     }
 
     #[test]
-    fn conversation_prompt_card_starts_on_the_gutter_with_a_padded_marker() {
+    fn conversation_prompt_marker_starts_on_the_gutter() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -3210,11 +3210,8 @@ mod tests {
         }
         assert_eq!(
             marker_x,
-            Some(
-                crate::conversation::geometry::GUTTER_X
-                    + crate::render::transcript_lines::USER_PROMPT_HPAD as u16
-            ),
-            "the card starts at the gutter and pads its marker one cell inside"
+            Some(crate::conversation::geometry::GUTTER_X),
+            "the marker starts at the content edge"
         );
     }
 
