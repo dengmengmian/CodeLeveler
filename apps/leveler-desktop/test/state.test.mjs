@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { projectSnapshot, applyEvent, commandEnvelope } from '../src/state.mjs';
 import { conversationItems } from '../src/presentation.mjs';
 const snapshot = { id:'session-1', messages:[{id:'u1',role:'user',text:'hello'}], task_status:'running', pending_interactions:[], active_tools:[] };
+test('embedded snapshot history restores tools and chronology without a second query', () => {
+ const entries = [
+  {event:{type:'user_message_added',message:{id:'actual-user',role:'user',text:'durable input'}}},
+  {event:{type:'tool_call_started',id:'embedded-tool',name:'read_file',arguments:'{}'}},
+  {event:{type:'tool_call_completed',id:'embedded-tool',ok:true,preview:'durable output'}},
+ ];
+ const state = projectSnapshot({...snapshot,history:{entries,omitted_turns:0}});
+ assert.deepEqual(state.messages.map(m=>m.id),['actual-user']);
+ assert.equal(state.tools[0].preview,'durable output');
+ assert.ok(state.nextSeq >= entries.length);
+});
+test('explicit refreshed history takes precedence over an older embedded snapshot history', () => {
+ const old = {...snapshot,history:{entries:[{event:{type:'tool_call_started',id:'old',name:'read_file',arguments:'{}'}}]}};
+ assert.equal(projectSnapshot(old,[]).tools.length,0);
+ const current = projectSnapshot(old,[{event:{type:'tool_call_started',id:'new',name:'read_file',arguments:'{}'}}]);
+ assert.deepEqual(current.tools.map(t=>t.id),['new']);
+});
 test('snapshot restores transcript and only live waiter approvals', () => {
   const state = projectSnapshot({...snapshot,pending_interactions:[{type:'approval',request:{id:'a1',summary:'run'}}]});
   assert.equal(state.messages[0].text,'hello');

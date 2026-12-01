@@ -144,6 +144,14 @@ function runningTurn(session) {
   }, 2500);
 }
 
+function typographyTurn() {
+  assistant('layout-progress', '正在核对验证结果。\n\n验证失败时保留真实原因，修正后再继续。');
+  toolStarted('layout-refusal', 'update_goal', { status: 'complete' }, 1, 'bookkeeping');
+  toolFinished('layout-refusal', { ok: false, preview: '[goal_refused:verification_refused]\nVerification evidence is missing for the current workspace.' });
+  assistant('layout-answer', '这是**排版验收样例**，用于检查正文、段落与表格的阅读节奏。\n\n工具失败会显示失败数量，原始错误可在展开后查看。\n\n| 目标 | 核心定义 |\n| --- | --- |\n| Reliability | 真实、正确、可恢复地完成任务 |\n| Continuity | 用户意图、上下文和中断恢复保持连续 |\n| Autonomy | 在授权与事实边界内自主推进 |\n| Efficiency | 依照真实任务优化成本和耗时 |\n\n表格后的段落应保留清楚的间距，长内容和 `inline code` 也应自然换行。');
+  finish();
+}
+
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line);
   const params = request.params ?? {};
@@ -177,6 +185,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       else if (text.includes('调查')) investigation(session);
       else if (text.includes('审批')) approvalTurn(session);
       else if (text.includes('运行中')) runningTurn(session);
+      else if (text.includes('排版验收')) typographyTurn();
       return;
     }
     if (command.type === 'approval_decision') {

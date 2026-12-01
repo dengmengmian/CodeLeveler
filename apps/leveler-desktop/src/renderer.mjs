@@ -6,7 +6,7 @@ import {
   splitPinnedTasks, togglePinnedIds,
   historyQuestions, planStepLabel, browserChrome, browserSurfaceBounds, workspaceTaskGroups,
   attachmentErrorPresentation, slashIntent, commandCandidates, slashMenuCandidates, orderCommandGroups, composerCommandSpan, composerEditMenu, productVersionLabel,
-  contractToolStatus, failureReason, displayPreview,
+  contractToolStatus, displayPreview,
   confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
   planActiveSteps,
@@ -18,7 +18,7 @@ import {
 } from './presentation.mjs';
 import {turnDelivery, receiptMarker} from './presentation.mjs';
 import {
-  projectSnapshot, applySessionMetadata, applyEvent, commandEnvelope, terminalEvents,
+  projectSnapshot, embeddedHistory, applySessionMetadata, applyEvent, commandEnvelope, terminalEvents,
   approvalDecisions, clarificationAnswer, uploadDraft, applyUploadEvent, reconcileUploadReply,
   workspaceDraftText, attachmentSubmissionError, permissionCommand, permissionConfirmed,
   beginDiffQuery, expireDiffQuery, retainInterruptedThoughts, mergeRestoredConversation,
@@ -90,6 +90,9 @@ const PERMISSION_MODES = [
 ];
 
 let tasks = [];
+let tasksLoading = true;
+let taskIndexRequest = 0;
+let openingTask = null;
 let sourceErrors = [];
 let current = null;
 let currentSource = null;
@@ -819,6 +822,12 @@ function renderSidebar() {
   const list = $('workspace-list');
   list.replaceChildren();
   hideHoverCard();
+  if (tasksLoading && !tasks.length) {
+    const status = el('p', 'workspace-empty', '正在加载工作区和会话…');
+    status.setAttribute('role', 'status');
+    list.append(status);
+    return;
+  }
   const visible = visibleTasks();
   const mode = settings.groupMode ?? 'workspace';
   if (sidebarQuery) {
@@ -1912,8 +1921,9 @@ function renderHeader() {
   if (headerSubagentButton) {
     headerSubagentButton.hidden = !children.length;
     const running = children.some(child => !childIsSettled(child));
+    const failed = children.some(child => childIsSettled(child) && child.ok === false);
     headerSubagentButton.querySelector('.header-count-label').textContent = `${children.length} 个子智能体${running ? '，正在运行' : ''}`;
-    headerSubagentButton.querySelector('.header-state-dot').dataset.state = running ? 'running' : 'done';
+    headerSubagentButton.querySelector('.header-state-dot').dataset.state = running ? 'running' : failed ? 'failed' : 'done';
     headerSubagentButton.setAttribute('aria-label', `${children.length} 个子智能体${running ? '，正在运行' : ''}`);
   }
   if (headerJobsButton) {
@@ -2113,7 +2123,18 @@ function renderComposerDocks() {
     head.append(iconNode('compass', { size: 16 }), el('span', 'todo-title', `目标 · ${state}`));
     dock.append(head);
     const row = el('div', 'composer-dock-row');
-    row.append(el('span', 'composer-dock-text', execution.objective));
+    const objective = el('button', 'composer-dock-text goal-objective', execution.objective);
+    objective.type = 'button';
+    objective.setAttribute('aria-label', '查看完整目标');
+    objective.setAttribute('aria-haspopup', 'dialog');
+    objective.title = execution.objective;
+    objective.addEventListener('click', () => openPopover({ anchor: objective, width: 360, render: node => {
+      node.setAttribute('aria-label', '完整目标');
+      const detail = el('div', 'goal-objective-detail', execution.objective);
+      detail.tabIndex = 0;
+      node.append(el('div', 'header-popover-title', '完整目标'), detail);
+    } }));
+    row.append(objective);
     dock.append(row);
     host.append(dock);
   }
@@ -2849,7 +2870,7 @@ function toolNode(existing, tool) {
     row.dataset.toolId = tool.id;
     const summary = el('summary', 'tool-summary');
     const lead = el('span', 'tool-status');
-    summary.append(lead, el('span', 'tool-label'), el('span', 'tool-target'), el('span', 'tool-failure'), el('span', 'tool-state'), el('span', 'tool-duration'));
+    summary.append(lead, el('span', 'tool-label'), el('span', 'tool-target'), el('span', 'tool-state'), el('span', 'tool-duration'), iconNode('chevronRight', { size: 12, className: 'tool-chevron' }));
     row.append(summary);
     row.addEventListener('toggle', () => {
       if (row.open) openTools.add(tool.id); else openTools.delete(tool.id);
@@ -2864,16 +2885,13 @@ function toolNode(existing, tool) {
   row.dataset.toolName = String(tool.name ?? '');
   const waiting = current?.approvals.some(item => item.call_id === tool.id);
   const lead = row.querySelector('.tool-status');
-  lead.replaceChildren(iconNode(toolIconName(tool), { size: 14 }));
+  lead.replaceChildren(iconNode(status === 'failed' && !waiting ? 'alert' : toolIconName(tool), { size: 14 }));
   row.querySelector('.tool-label').textContent = waiting ? '等待审批' : toolLabel(tool);
   const target = String(toolTarget(tool) ?? '')
     || (toolLabel(tool) === '工具调用' ? String(tool.name ?? '') : '');
-  const failureText = failureReason(tool.preview ?? '') ?? '';
-  row.querySelector('.tool-target').textContent = waiting ? '等待你的批准'
-    : target || (status === 'failed' ? failureText : '');
-  row.querySelector('.tool-failure').textContent = !waiting && status === 'failed' && target ? failureText : '';
+  row.querySelector('.tool-target').textContent = waiting ? '等待你的批准' : target;
   row.querySelector('.tool-state').textContent = waiting ? ''
-    : status === 'cancelled' ? '已停止'
+    : status === 'failed' ? '失败' : status === 'cancelled' ? '已停止'
       : status === 'unknown' ? '结果未知' : '';
   const summary = row.querySelector('.tool-summary');
   let extras = summary.querySelector('.tool-extras');
@@ -3341,7 +3359,6 @@ function executionNode(existing, item) {
       el('span', 'execution-label'),
       el('span', 'execution-action'),
       el('span', 'execution-status'),
-      el('span', 'execution-failure'),
       el('span', 'execution-hint'),
     );
     node.append(summary, el('div', 'execution-body'));
@@ -3380,19 +3397,19 @@ function executionNode(existing, item) {
   }
   executionState.set(node, { view, existing });
   node.dataset.status = view.waiting ? 'waiting' : view.status;
-  node.dataset.tone = view.failed ? 'error' : view.cancelled || view.unknown ? 'warning' : view.running ? 'active' : '';
+  node.dataset.tone = view.waiting ? 'warning' : view.running ? 'active' : view.failed ? 'error' : view.cancelled || view.unknown ? 'warning' : '';
   const summary = node.querySelector('.execution-summary');
   // The leading mark names the work (reference activity icon); the row itself
   // is the disclosure control, so a second caret is noise.
   const member = current?.tools.find(tool => tool.id === view.tools[0]);
-  summary.querySelector('.execution-glyph').replaceChildren(iconNode(member ? toolIconName(member) : 'wrench', { size: 14 }));
+  const glyph = view.failed && !view.running && !view.waiting ? 'alert' : member ? toolIconName(member) : 'wrench';
+  summary.querySelector('.execution-glyph').replaceChildren(iconNode(glyph, { size: 14 }));
   summary.querySelector('.execution-label').textContent = view.label;
   summary.querySelector('.execution-action').textContent = view.waiting
     ? '等待你的批准'
     : view.running ? view.liveAction : '';
   const status = executionStatusLabel(view);
   summary.querySelector('.execution-status').textContent = status ? `· ${status}` : '';
-  summary.querySelector('.execution-failure').textContent = view.running ? '' : view.failure;
   summary.querySelector('.execution-hint').textContent = view.variant === 'edit' ? '查看变更' : '';
   node.open = openExecution.has(view.id);
   // Collapsed means nothing inside is painted: the real tool rows still exist
@@ -3447,7 +3464,7 @@ function planCard() {
   icon.append(iconNode('list', { size: 20 }));
   const copy = el('span', 'plan-card-copy');
   const planStateLabel = current?.plan?.state === 'completed' ? '（已完成）' : current?.plan?.state === 'interrupted' ? '（已中断）' : '';
-  copy.append(el('span', 'plan-card-title', `执行计划${planStateLabel}`), el('span', 'plan-card-desc', `${done} / ${active.length} 步骤已完成`));
+  copy.append(el('span', 'plan-card-title', `执行计划${planStateLabel}`), el('span', 'plan-card-desc', active.length ? `${done} / ${active.length} 步骤已完成` : '无待执行步骤'));
   main.append(icon, copy, el('span', 'plan-card-open', '打开'));
   main.addEventListener('click', () => openRightbarTab('plan'));
   card.append(main);
@@ -3583,6 +3600,13 @@ function renderConversation() {
   const list = $('conversation');
   const scroller = $('conversation-scroll');
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+  if (openingTask) {
+    document.body.classList.remove('home', 'blank-session');
+    const status = el('div', 'conversation-loading', `正在加载 ${openingTask.title || '会话'}…`);
+    status.setAttribute('role', 'status');
+    list.replaceChildren(status);
+    return;
+  }
   if (!current) {
     list.replaceChildren();
     // No session owns a live clock; leaving the old start behind makes the
@@ -6625,39 +6649,49 @@ async function openTask(task) {
   closeFind();
   stashDraft();
   const version = ++opening;
-  const result = await api.openTask({ id: task.id, source_id: task.source_id });
-  if (version !== opening) return;
-  history = [];
-  selection = null;
-  uncertain = null;
-  pendingSubmit = false;
-  if (task.primary_workspace) foldedGroups.delete(task.primary_workspace);
-  currentSource = result.source_id ?? task.source_id;
-  current = attachExtras(projectSnapshot(result.session), result.session);
-  resetScheduleProjection();
-  resetMcpForSessionChange();
-  resetMemoryForSessionChange();
-  resetSkillsForSessionChange();
-  lastEventSeq = result.session.last_sequence ?? 0;
+  openingTask = task;
   activeView = 'chat';
-  liveTrajectory = [];
-  liveTurnStartAt = null;
-  liveTurnClosed = false;
-  trajectorySelectedId = null;
-  trajectoryNodeLimit = 50;
-  trajectoryRange = null;
-  trajectoryViewport = null;
-  $('message').value = drafts.get(current.session.id) ?? '';
-  queueDraftScan(current.session.id, $('message').value);
-  $('conversation').replaceChildren();
-  loadRightbar(current.session.id);
-  render();
-  void refreshProviders({ quiet: true });
-  await loadHistory();
-  setTimeout(refreshContextUsage, 80);
-  setTimeout(() => refreshBudget(), 100);
-  $('conversation-scroll').scrollTop = $('conversation-scroll').scrollHeight;
-  closeNarrowSidebar();
+  renderHeader();
+  renderTrajectory();
+  renderConversation();
+  try {
+    const result = await api.openTask({ id: task.id, source_id: task.source_id });
+    if (version !== opening) return;
+    history = embeddedHistory(result.session) ?? [];
+    selection = null;
+    uncertain = null;
+    pendingSubmit = false;
+    if (task.primary_workspace) foldedGroups.delete(task.primary_workspace);
+    currentSource = result.source_id ?? task.source_id;
+    current = attachExtras(projectSnapshot(result.session, history), result.session);
+    resetScheduleProjection();
+    resetMcpForSessionChange();
+    resetMemoryForSessionChange();
+    resetSkillsForSessionChange();
+    lastEventSeq = result.session.last_sequence ?? 0;
+    activeView = 'chat';
+    liveTrajectory = [];
+    liveTurnStartAt = null;
+    liveTurnClosed = false;
+    trajectorySelectedId = null;
+    trajectoryNodeLimit = 50;
+    trajectoryRange = null;
+    trajectoryViewport = null;
+    $('message').value = drafts.get(current.session.id) ?? '';
+    queueDraftScan(current.session.id, $('message').value);
+    openingTask = null;
+    $('conversation').replaceChildren();
+    loadRightbar(current.session.id);
+    render();
+    void refreshProviders({ quiet: true });
+    if (embeddedHistory(result.session) === null) await loadHistory();
+    setTimeout(refreshContextUsage, 80);
+    setTimeout(() => refreshBudget(), 100);
+    $('conversation-scroll').scrollTop = $('conversation-scroll').scrollHeight;
+    closeNarrowSidebar();
+  } finally {
+    if (version === opening && openingTask) { openingTask = null; renderConversation(); }
+  }
 }
 
 /** A snapshot row carries Runtime-observed age, not an anchor; publish one so
@@ -6682,11 +6716,19 @@ function attachExtras(state, snapshot) {
 }
 
 async function refreshTasks() {
+  const request = ++taskIndexRequest;
   const include = (settings.archivedFilter ?? 'default') !== 'default';
-  const index = await api.listTasks(include ? { include_archived: true } : undefined);
-  tasks = index.tasks ?? [];
-  sourceErrors = index.source_errors ?? [];
-  renderSidebar();
+  try {
+    const index = await api.listTasks(include ? { include_archived: true } : undefined);
+    if (request !== taskIndexRequest) return;
+    tasks = index.tasks ?? [];
+    sourceErrors = index.source_errors ?? [];
+  } finally {
+    if (request === taskIndexRequest) {
+      tasksLoading = false;
+      renderSidebar();
+    }
+  }
   if (sourceErrors.length) {
     const summary = sourceErrorSummary(sourceErrors);
     const banner = $('error-banner');
@@ -6727,6 +6769,8 @@ async function refreshSnapshot() {
   const diffError = current.diffError;
   const settledBackgroundTasks = current.settledBackgroundTasks ?? [];
   const priorBackgroundTasks = current.backgroundTasks ?? [];
+  const receivedHistory = embeddedHistory(snapshot);
+  history = receivedHistory ?? history;
   const replayed = projectSnapshot(snapshot, history);
   current = attachExtras(retainInterruptedThoughts(mergeRestoredConversation(replayed, prior), prior), snapshot);
   // The snapshot is the authority for session metadata, status and the plan;
@@ -6748,6 +6792,7 @@ async function refreshSnapshot() {
   current.diffQuery = diffQuery;
   if (!snapshot.diff) current.diffError = diffError;
   render();
+  return receivedHistory !== null;
 }
 
 async function loadHistory() {
@@ -9767,7 +9812,7 @@ function subagentView() {
     head.append(iconNode('bot', { size: 16 }), el('span', 'subagent-name', name));
     const state = childIsSettled(child) ? (child.ok === false ? '失败' : '已完成') : child.phase || '运行中';
     const badge = el('span', 'subagent-state', state);
-    badge.dataset.done = String(childIsSettled(child));
+    badge.dataset.status = childIsSettled(child) ? child.ok === false ? 'failed' : 'done' : 'running';
     head.append(badge);
     head.append(iconNode('chevronDown', { size: 12, className: 'subagent-expand' }));
     card.append(head);
@@ -14099,7 +14144,7 @@ api.onEvent(frame => {
     const session = result.session;
     if (!session?.id) return;
     currentSource = result.source_id ?? currentSource;
-    history = [];
+    history = embeddedHistory(session) ?? [];
     current = attachExtras(projectSnapshot(session, history), session);
     resetScheduleProjection();
     resetMcpForSessionChange();
@@ -14118,7 +14163,7 @@ api.onEvent(frame => {
     queueDraftScan(session.id, $('message').value);
     render();
     applyConnection({ event: 'connection', state: 'connected', resumed: true });
-    reloadHistory();
+    if (embeddedHistory(session) === null) reloadHistory();
     refreshBudget();
     // A reconnect is where a settlement this client missed becomes visible.
     requestReviews();
@@ -14163,6 +14208,7 @@ api.onEvent(frame => {
     const priorContext = current?.contextUsage ?? null;
     const settledBackgroundTasks = current?.settledBackgroundTasks ?? [];
     const priorBackgroundTasks = current?.backgroundTasks ?? [];
+    history = embeddedHistory(frame.data) ?? history;
     const replayed = projectSnapshot(frame.data, history);
     current = attachExtras(mergeRestoredConversation(replayed, prior), frame.data);
     current.session = replayed.session;
@@ -14229,7 +14275,7 @@ api.onEvent(frame => {
     const priorContext = current?.contextUsage ?? null;
     // The stale replay buffer predates whatever forced the reconnect; the
     // snapshot is the newer truth. Reload the durable log right after.
-    history = [];
+    history = embeddedHistory(event.session) ?? [];
     current = attachExtras(projectSnapshot(event.session, history), event.session);
     current.contextUsage = priorContext;
     resetMcpForSessionChange();
@@ -14239,7 +14285,7 @@ api.onEvent(frame => {
     liveTurnStartAt = null;
     liveTurnClosed = false;
     render();
-    reloadHistory();
+    if (embeddedHistory(event.session) === null) reloadHistory();
     refreshBudget();
     // A session's durable review index is read when the session is opened:
     // the replay carries the reviews its notices name, and this list also
@@ -14364,12 +14410,12 @@ api.onEvent(frame => {
     renderComposerDocks();
     return;
   }
-  if (event.type === 'turn_yielded') {
+  if (event.type === 'turn_yielded' && !openingTask) {
     // A goal window closed with work still owed; the runtime continues the
     // same logical turn in a fresh window. This is NOT a completion — no
     // receipt is painted — and the snapshot is re-read so the goal dock shows
     // the runtime's own projection rather than a window-local guess.
-    action(async () => { await refreshSnapshot(); });
+    refreshSnapshot().catch(error => showError(error.message));
   }
   if (terminalEvents.has(event.type) && current?.session?.repository) {
     // The turn may have created, changed or removed files. Reload the file
@@ -14424,7 +14470,17 @@ api.onEvent(frame => {
   if (['approval_requested', 'approval_resolved', 'clarification_requested', 'clarification_resolved', 'definition_trust_requested', 'definition_trust_resolved'].includes(event.type)) renderInteractions();
   if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
   if (event.type === 'turn_progress') refreshBudget({ force: false });
-  if (terminalEvents.has(event.type)) action(async () => { await refreshSnapshot(); await loadHistory(); await refreshTasks(); refreshBudget(); });
+  if (terminalEvents.has(event.type) && !openingTask) {
+    // Read-only settlement refresh must not lock navigation or consume clicks.
+    const sessionId = current.session.id;
+    (async () => {
+      const historyLoaded = await refreshSnapshot();
+      if (openingTask || current?.session.id !== sessionId) return;
+      if (!historyLoaded) await loadHistory();
+      await refreshTasks();
+      refreshBudget();
+    })().catch(error => showError(error.message));
+  }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();
   if (event.type === 'turn_failed') showError(event.failure?.message || event.error || 'Runtime 执行失败');
 });
@@ -14979,4 +15035,4 @@ try {
 boot();
 loadRightbar('new-session');
 render();
-action(async () => { await refreshTasks(); render(); });
+refreshTasks().then(() => render()).catch(error => showError(error.message));

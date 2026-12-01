@@ -13,7 +13,7 @@ mod server;
 pub use client::{
     DaemonReviver, DetachedRuntimeLaunch, DrainOutcome, NonInteractiveHandoffUi,
     StartupObservation, connect_global_task_runtime, ensure_default_runtime,
-    observe_retiring_runtime, reconcile_runtime_generation,
+    observe_retiring_runtime, reconcile_runtime_generation, resolve_global_task_layout,
 };
 pub use client::{
     EnsureError, HandoffAction, HandoffEvent, HandoffUi, LegacyHandoffBlock, RuntimeConsistency,

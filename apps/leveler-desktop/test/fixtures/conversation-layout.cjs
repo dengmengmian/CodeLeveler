@@ -1,0 +1,20 @@
+// Read-only visual-audit transport. All content here is explicit synthetic test data.
+if(process.argv.includes('--version')){console.log('0.0.0-audit');process.exit(0);}
+const readline=require('node:readline');
+const para='布局验收：一段可读的中文说明，包含较长的描述，检查换行、状态和操作按钮是否可见。';
+const approval=i=>({type:'approval',request:{id:`approval-${i}`,call_id:`call-${i}`,tool:'run_command',summary:para.repeat(3),command:'test-command '+('very-long-argument-'.repeat(40)),risks:['写入工作区','运行测试'],grant:null,requires_human_consent:false,always_persists:true}});
+const base=id=>({id,goal:`audit ${id}`,repository:null,model:null,task_status:'answered',messages:[{id:`${id}-message`,role:'assistant',text:para+'\n\n'+para}],pending_interactions:[],active_tools:[]});
+const plan={state:'active',steps:Array.from({length:24},(_,index)=>({index,description:para.repeat(index===1?8:2),status:index===0?'done':index===1?'running':index===23?'abandoned':'pending'}))};
+const snapshots={plain:base('plain'),plan:{...base('plan'),plan},abandoned:{...base('abandoned'),plan:{state:'interrupted',steps:[{index:0,description:'被替换的计划步骤',status:'abandoned'}]}},goal:{...base('goal'),task_status:'running',execution_task:{objective:para.repeat(12),running:true,user_paused:false},plan},approval:{...base('approval'),task_status:'waiting_user',pending_interactions:[approval(1)]},approvals:{...base('approvals'),task_status:'waiting_user',pending_interactions:[approval(1),approval(2),approval(3)]},questions:{...base('questions'),task_status:'waiting_user',pending_interactions:[{type:'clarification',request:{id:'question-audit',questions:Array.from({length:3},(_,i)=>({header:`选择${i}`,question:para.repeat(2),kind:'single',options:[para,para,para],allow_other:true}))}}]},longword:{...base('longword'),messages:[{id:'longword-m',role:'assistant',text:'长路径：`'+('unbroken-path-'.repeat(90))+'`\n\n> '+para.repeat(8)+'\n\n```text\n'+('long-source-line-'.repeat(120))+'\n```'}]}};
+snapshots.children={...base('children'),children:[{id:'failed-child',nickname:'失败子任务',done:true,ok:false,role:'worker',summary:para},{id:'done-child',nickname:'成功子任务',done:true,ok:true,role:'worker'},{id:'live-child',nickname:'运行中的子任务',done:false,phase:'执行中',role:'worker'}]};
+snapshots.failedchildren={...snapshots.children,id:'failedchildren',goal:'failed children',children:snapshots.children.children.map(child=>({...child,done:true}))};
+let selected=null;
+function send(value){process.stdout.write(JSON.stringify(value)+'\n');}
+readline.createInterface({input:process.stdin}).on('line',line=>{const request=JSON.parse(line),params=request.params??{};const reply=result=>send({id:request.id,ok:true,result});
+if(request.method==='list_tasks')reply({tasks:Object.values(snapshots).map(s=>({id:s.id,title:s.goal,source_id:'audit',primary_workspace:null,status:s.task_status})),source_errors:[]});
+else if(request.method==='open'){selected=params.session_id;reply({session:snapshots[selected],source_id:'audit'});}
+else if(request.method==='snapshot')reply(snapshots[params.session_id]);
+else if(request.method==='providers')reply({providers:[],models:[],resolved_default_model:null});
+else if(request.method==='secret_scan')reply({findings:[],use_targets:[],use_fields:[]});
+else if(request.method==='deliver'){reply({ok:true});const c=params.envelope.command;const session=params.envelope.session_id;if(c.type==='query_session_history')send({event:'runtime',session_id:session,data:{type:'session_history_loaded',query_id:c.query_id,entries:[]}});if(c.type==='query_budget')send({event:'runtime',session_id:session,data:{type:'budget_loaded',query_id:c.query_id,status:{level:'warning',model_tokens:643509,cost_known:true,cost_usd_micros:91500,duration_ms:123456,limits:{soft_limit_percent:80,max_model_tokens:800000}}}});}
+else reply({});});

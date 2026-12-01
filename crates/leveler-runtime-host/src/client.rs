@@ -1194,6 +1194,19 @@ pub async fn connect_global_task_runtime(
     launch: &DetachedRuntimeLaunch,
     ui: Arc<dyn HandoffUi>,
 ) -> anyhow::Result<LocalSocketRuntimeClient> {
+    let layout = resolve_global_task_layout(home, source_id, session_id, config_dir).await?;
+    ensure_default_runtime(&layout, launch, ui).await
+}
+
+/// Resolve and validate the durable owner layout of an indexed session once.
+/// Shells may then attach through `ensure_default_runtime` using this layout.
+#[cfg(any(unix, windows))]
+pub async fn resolve_global_task_layout(
+    home: &leveler_core::LevelerHome,
+    source_id: &str,
+    session_id: &SessionId,
+    config_dir: Option<PathBuf>,
+) -> anyhow::Result<Layout> {
     let (database, workspace) =
         leveler_app::global_task_index::resolve_global_task_source(home, source_id, session_id)
             .await?;
@@ -1213,7 +1226,7 @@ pub async fn connect_global_task_runtime(
     if layout.database_path() != database {
         anyhow::bail!("the indexed source identity does not match its workspace owner");
     }
-    ensure_default_runtime(&layout, launch, ui).await
+    Ok(layout)
 }
 
 /// The ONE generation decision every shell makes before it attaches to or

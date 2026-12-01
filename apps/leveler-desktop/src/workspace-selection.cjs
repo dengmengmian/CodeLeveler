@@ -5,10 +5,11 @@ const {randomUUID}=require('node:crypto');
 // renderer may select that exact item; it cannot turn this into a path probe.
 class RecentWorkspaceSelection {
  /** @param {Map<string,string>} folders */
- constructor(folders){this.folders=folders;/** @type {Set<string>} */ this.paths=new Set();}
- /** @param {unknown} index @param {boolean} [includeArchived] */
- update(index,includeArchived=false){
-  if(includeArchived)return;
+ constructor(folders){this.folders=folders;/** @type {Set<string>} */ this.paths=new Set();this.generation=0;}
+ /** @param {unknown} index @param {boolean} [includeArchived] @param {number} [generation] */
+ update(index,includeArchived=false,generation=this.generation+1){
+  if(includeArchived||generation<this.generation)return;
+  this.generation=generation;
   const paths=new Set();
   if(index&&typeof index==='object'&&'tasks' in index&&Array.isArray(index.tasks)){
    for(const task of index.tasks){

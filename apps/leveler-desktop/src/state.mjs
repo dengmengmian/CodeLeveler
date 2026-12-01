@@ -14,7 +14,12 @@ import {
   turnTerminalFromEvent,
 } from './presentation.mjs';
 
-export function projectSnapshot(snapshot, history = []) {
+/** A present history is an authoritative response, including an empty one. */
+export function embeddedHistory(snapshot) {
+  return Array.isArray(snapshot?.history?.entries) ? snapshot.history.entries : null;
+}
+
+export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? []) {
   let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null};
   if (history.length > 0) {
     // The durable log is the conversation; the snapshot's `messages` are the

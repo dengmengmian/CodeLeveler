@@ -5,6 +5,16 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import workspaceSelection from '../src/workspace-selection.cjs';
 const {RecentWorkspaceSelection,taskListOptions}=workspaceSelection;
+test('a late older index cannot restore superseded workspace grants',()=>{
+ const selection=new RecentWorkspaceSelection(new Map());
+ selection.update({tasks:[{primary_workspace:'/old'}]},false,1);
+ selection.update({tasks:[{primary_workspace:'/new'}]},false,2);
+ selection.update({tasks:[{primary_workspace:'/old'}]},false,1);
+ assert.deepEqual([...selection.paths],['/new']);
+ // An archived-only read never changes the normal workspace catalog.
+ selection.update({tasks:[{primary_workspace:'/archived'}]},true,3);
+ assert.deepEqual([...selection.paths],['/new']);
+});
 test('recent selection admits only directories from the latest successful Main-owned task index',async()=>{
  const root=await mkdtemp(path.join(tmpdir(),'leveler-workspace-'));const known=path.join(root,'known');const other=path.join(root,'other');const file=path.join(root,'file');await mkdir(known);await mkdir(other);await writeFile(file,'x');
  try{

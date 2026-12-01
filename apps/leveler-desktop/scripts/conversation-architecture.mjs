@@ -32,7 +32,11 @@ async function shot(name) {
   await page.screenshot({ path: path.join(output, `${name}.png`) });
 }
 async function send(text) {
+  // Header metadata can already say "idle" while attachment/history work still
+  // owns the action lock. Wait for the actual composer admission state.
+  await page.waitForFunction(() => !document.querySelector('#attachment-add').disabled);
   await page.locator('#message').fill(text);
+  await page.waitForFunction(() => !document.querySelector('#send').disabled);
   await page.locator('#message').press('Enter');
 }
 async function settled() {
@@ -98,7 +102,8 @@ try {
   assert.match(commandSummary, /执行了命令/);
   assert.doesNotMatch(commandSummary, /执行 \d+ 项/);
   assert.match(commandSummary, /1 项失败/);
-  assert.match(commandSummary, /test mapping::recommended \.\.\. FAILED/, 'a folded command hides its failure');
+  assert.doesNotMatch(commandSummary, /test mapping::recommended \.\.\. FAILED/, 'raw diagnostics belong in the expanded details');
+  assert.equal(await commands.locator('.execution-label').evaluate(node => getComputedStyle(node).color === getComputedStyle(node.closest('summary')).color), true, 'one failed tool must not color the entire activity label');
   assert.match(await edit.locator('.execution-label').innerText(), /修改 3 个文件 · \+4 \/ -4/);
   assert.equal(await edit.locator('.execution-hint').innerText(), '查看变更');
   assert.equal(await page.locator('.message.user').count(), 2);
@@ -132,6 +137,9 @@ try {
   assert.match(commandRows[1].text, /cargo test -p demo/);
   assert.match(commandRows[1].text, /退出码 1/);
   assert.equal(expandedCommands.collapsedRowsBefore, 0, 'a collapsed group painted its child rows');
+  await page.locator('.tool-row[data-tool-id="c2"] .tool-summary').click();
+  await page.locator('.tool-row[data-tool-id="c2"] .tool-terminal-output').waitFor();
+  assert.match(await page.locator('.tool-row[data-tool-id="c2"] .tool-terminal-output').innerText(), /test mapping::recommended \.\.\. FAILED/, 'expanded details must retain the real failure');
   // A command's copied output is the command's own text, never the runtime's
   // execution rows.
   await page.locator('.tool-row[data-tool-id="c1"] .tool-summary').click();
@@ -168,7 +176,10 @@ try {
   await settled();
   await page.waitForFunction(() => document.querySelector('#takeover')?.children.length === 0);
   assert.equal(await page.locator('.tool-row[data-tool-id="w1"]').getAttribute('data-status'), 'failed');
-  assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').innerText(), /denied by user/);
+  assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').innerText(), /失败/);
+  await page.locator('.tool-row[data-tool-id="w1"] .tool-summary').click();
+  await page.locator('.tool-row[data-tool-id="w1"] .tool-details').waitFor();
+  assert.match(await page.locator('.tool-row[data-tool-id="w1"] .tool-details').innerText(), /denied by user/);
   assert.equal(await page.getByRole('button', { name: '拒绝', exact: true }).count(), 0);
   assert.equal(await page.locator('.execution-group.execution-tools').last().evaluate(node => node.open), true, 'the reader-opened group closed after approval resolution');
 
@@ -309,6 +320,34 @@ try {
   assert.deepEqual(afterReload, beforeReload, 'resume changed the event order');
   assert.equal(await page.locator('.message.assistant.narration').count(), 2, 'narration was duplicated on replay');
   await shot('architecture-resume');
+
+  // Readable prose and a structured refusal: the full diagnostic is reversible.
+  await send('排版验收');
+  await page.getByText('这是排版验收样例', { exact: false }).waitFor();
+  await settled();
+  const refusal = page.locator('.tool-row[data-tool-id="layout-refusal"]');
+  assert.match(await refusal.locator('.tool-summary').innerText(), /失败/);
+  assert.doesNotMatch(await refusal.locator('.tool-summary').innerText(), /goal_refused|verification_refused/);
+  const typography = await page.evaluate(() => {
+    const prose = getComputedStyle(document.querySelector('.message.narration:last-of-type .markdown') ?? [...document.querySelectorAll('.message.narration .markdown')].at(-1));
+    const answer = getComputedStyle([...document.querySelectorAll('.message.assistant.final .markdown')].at(-1));
+    return { prose: { font: prose.fontSize, line: prose.lineHeight, color: prose.color }, answer: { font: answer.fontSize, line: answer.lineHeight, color: answer.color } };
+  });
+  assert.deepEqual(typography.prose, typography.answer, 'prose must retain the same readable body typography as the answer');
+  evidence.typography = typography;
+  await page.locator('.message.assistant.final').last().scrollIntoViewIfNeeded();
+  await shot('typography-light');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await shot('typography-dark');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(700, 900));
+  await page.waitForFunction(() => innerWidth === 700);
+  await page.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().right <= 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'prose or table caused narrow-window overflow');
+  await shot('typography-narrow');
+  await refusal.locator('.tool-summary').click();
+  await page.locator('.tool-row[data-tool-id="layout-refusal"]').waitFor();
+  assert.match(await refusal.locator('.tool-details').innerText(), /goal_refused:verification_refused/);
 
   assert.deepEqual(errors, []);
   evidence.passed = true;

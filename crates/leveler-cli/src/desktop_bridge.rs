@@ -1121,13 +1121,6 @@ impl Bridge {
             "browser_settings_save" => {
                 crate::desktop_browser::save(&self.home, self.client.as_ref(), &params).await
             }
-            "list_tasks" => Ok(serde_json::to_value(
-                leveler_app::global_task_index::query_global_tasks(
-                    &self.home,
-                    params["include_archived"].as_bool().unwrap_or(false),
-                )
-                .await,
-            )?),
             "delete_session" => {
                 let source = required_string(&params, "source_id")?;
                 let session = SessionId::new(required_string(&params, "session_id")?);
@@ -1205,16 +1198,15 @@ impl Bridge {
             "open" => {
                 let source = required_string(&params, "source_id")?;
                 let session = SessionId::new(required_string(&params, "session_id")?);
-                let (_, workspace) = leveler_app::global_task_index::resolve_global_task_source(
-                    &self.home, source, &session,
-                )
-                .await?;
-                let layout = self.layout_for(workspace.as_deref())?;
-                let client = leveler_runtime_host::connect_global_task_runtime(
+                let layout = leveler_runtime_host::resolve_global_task_layout(
                     &self.home,
                     source,
                     &session,
                     self.config_dir.clone(),
+                )
+                .await?;
+                let client = leveler_runtime_host::ensure_default_runtime(
+                    &layout,
                     &self.launch()?,
                     Arc::new(DesktopHandoff(self.output.clone())),
                 )
@@ -1392,7 +1384,7 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         }
         Ok::<_, anyhow::Error>(())
     });
-    let mut bridge = Bridge {
+    let bridge = Bridge {
         home: leveler_core::LevelerHome::resolve(leveler_core::environment()),
         config_dir,
         client: None,
@@ -1402,9 +1394,58 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         subscription: None,
         output: output.clone(),
     };
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Some(line) = lines.next_line().await? {
+    serve_requests(bridge, BufReader::new(tokio::io::stdin())).await?;
+    drop(output);
+    writer.await??;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+// EOF releases this attachment; dropping Bridge never sends Quit to the daemon.
+async fn serve_requests(
+    mut bridge: Bridge,
+    input: impl tokio::io::AsyncBufRead + Unpin,
+) -> anyhow::Result<()> {
+    let output = bridge.output.clone();
+    let mut lines = input.lines();
+    let mut directory_reads = tokio::task::JoinSet::<Value>::new();
+    const MAX_DIRECTORY_READS: usize = 4;
+    loop {
+        let line = tokio::select! {
+            completed = directory_reads.join_next(), if !directory_reads.is_empty() => {
+                let Some(completed) = completed else { continue; };
+                let response = completed?;
+                if output.send(response).await.is_err() { break; }
+                continue;
+            }
+            line = lines.next_line() => match line? {
+                Some(line) => line,
+                None => break,
+            },
+        };
         let response = match serde_json::from_str::<Request>(&line) {
+            Ok(request) if request.method == "list_tasks" => {
+                if directory_reads.len() >= MAX_DIRECTORY_READS {
+                    json!({"id":request.id,"ok":false,"error":{"kind":"busy","message":"会话列表读取繁忙，请等待当前读取完成后重试"}})
+                } else {
+                    // Discovery owns no session selection. Keep its bounded reads
+                    // off the lane used for attachment and interactive commands.
+                    let home = bridge.home.clone();
+                    let include_archived = request.params["include_archived"]
+                        .as_bool()
+                        .unwrap_or(false);
+                    directory_reads.spawn(async move {
+                        let index = leveler_app::global_task_index::query_global_tasks(
+                            &home,
+                            include_archived,
+                        )
+                        .await;
+                        match serde_json::to_value(index) {
+                            Ok(index) => json!({"id":request.id,"ok":true,"result":index}),
+                            Err(error) => json!({"id":request.id,"ok":false,"error":error_payload(&anyhow::Error::new(error))}),
+                        }
+                    });
+                    continue;
+                }
+            }
             Ok(request) if request.method == "deliver" => {
                 let id = request.id.clone();
                 match bridge.spawn_delivery(request.params, id.clone(), output.clone()) {
@@ -1427,12 +1468,17 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
             break;
         }
     }
-    // EOF only releases this desktop attachment. Never send Quit to the daemon.
+    // Release the session attachment immediately, but finish admitted reads so
+    // a one-shot JSONL caller still receives its response before stdout closes.
     drop(bridge);
-    drop(output);
-    writer.await??;
-    Ok(std::process::ExitCode::SUCCESS)
+    while let Some(completed) = directory_reads.join_next().await {
+        if output.send(completed?).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
+
 /// The typed lifecycle state of a failed request, when the failure is a runtime
 /// lifecycle fact rather than a protocol error.
 fn lifecycle_state(error: &anyhow::Error) -> Option<leveler_runtime_host::RuntimeLifecycleState> {
@@ -1502,6 +1548,98 @@ fn requested_collaboration(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn directory_scan_does_not_block_ping() {
+        use super::*;
+        use sqlx::{Connection, Executor};
+        let temp = tempfile::tempdir().unwrap();
+        let home = leveler_core::LevelerHome::from_root(temp.path());
+        std::fs::create_dir_all(home.no_workspace_state_dir()).unwrap();
+        let path = home.no_workspace_state_dir().join("sessions.db");
+        let database = leveler_storage::Database::connect(&path).await.unwrap();
+        drop(database);
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete);
+        let mut writer = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        writer.execute("BEGIN EXCLUSIVE").await.unwrap();
+        let (output, mut responses) = mpsc::channel(16);
+        let bridge = Bridge {
+            home,
+            config_dir: None,
+            client: None,
+            layout: None,
+            selected: None,
+            terminal_clients: Default::default(),
+            subscription: None,
+            output,
+        };
+        let (mut input, reader) = tokio::io::duplex(4096);
+        let task = tokio::spawn(serve_requests(bridge, BufReader::new(reader)));
+        input.write_all(b"{\"id\":\"index\",\"method\":\"list_tasks\"}\n{\"id\":\"ping\",\"method\":\"ping\"}\n").await.unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        writer.execute("ROLLBACK").await.unwrap();
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        writer.execute("BEGIN EXCLUSIVE").await.unwrap();
+        for id in 0..5 {
+            input
+                .write_all(
+                    format!("{{\"id\":\"burst-{id}\",\"method\":\"list_tasks\"}}\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        input
+            .write_all(b"{\"id\":\"burst-ping\",\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        let busy = tokio::time::timeout(std::time::Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ping = tokio::time::timeout(std::time::Duration::from_secs(5), responses.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        writer.execute("ROLLBACK").await.unwrap();
+        assert_eq!(busy["id"], "burst-4");
+        assert_eq!(busy["error"]["kind"], "busy");
+        assert_eq!(ping["id"], "burst-ping");
+        for _ in 0..4 {
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(5), responses.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply["ok"], true);
+        }
+        writer.execute("BEGIN EXCLUSIVE").await.unwrap();
+        input
+            .write_all(b"{\"id\":\"eof-index\",\"method\":\"list_tasks\"}\n")
+            .await
+            .unwrap();
+        drop(input);
+        task.await.unwrap().unwrap();
+        writer.execute("ROLLBACK").await.unwrap();
+        let last = responses.recv().await;
+        assert_eq!(
+            first["id"], "ping",
+            "a read-only index scan held the request lane"
+        );
+        assert_eq!(second["id"], "index");
+        assert_eq!(
+            last.as_ref().map(|value| &value["id"]),
+            Some(&json!("eof-index")),
+            "stdin EOF must not discard an admitted directory read"
+        );
+    }
     use super::*;
 
     #[test]

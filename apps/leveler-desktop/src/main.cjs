@@ -23,6 +23,7 @@ const brandIcon=path.join(__dirname,'../../../assets/brand/codeleveler-app-icon-
 let window,bridge,browser;const folders=new Map();
 let quitApproved=false,quitPromptOpen=false,quitInspection=null;
 let selectedSource=null;
+let indexReadGeneration=0;
 // The session this window last confirmed with a snapshot. Reconnect restores
 // this pair by id; it is never used to create anything.
 let lastTask=null,restoring=false;
@@ -162,7 +163,7 @@ app.whenReady().then(async()=>{
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,'../../../packages/conversation-presentation/conversation.mjs')).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
-  handle('desktop:list',options=>{const params=taskListOptions(options);return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived);return index;});});
+  handle('desktop:list',options=>{const params=taskListOptions(options);const generation=++indexReadGeneration;return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived,generation);return index;});});
   closeTerminals=installTerminalIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
   handle('desktop:info',()=>bridge.request('runtime_info'));
   // The badge matches the TUI: the serving binary's CARGO_PKG_VERSION, not the

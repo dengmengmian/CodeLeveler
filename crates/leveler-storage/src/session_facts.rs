@@ -84,6 +84,19 @@ async fn table_columns(conn: &mut SqliteConnection, table: &str) -> Result<Colum
 }
 
 impl Database {
+    /// Resolve only a session's workspace, without requiring later schema columns.
+    /// The outer option means the session exists; the inner option is its workspace.
+    pub async fn session_workspace_for(
+        &self,
+        session_id: &leveler_core::SessionId,
+    ) -> Result<Option<Option<String>>, StorageError> {
+        Ok(
+            sqlx::query_scalar::<_, Option<String>>("SELECT repository FROM sessions WHERE id=?1")
+                .bind(session_id.as_str())
+                .fetch_optional(self.pool())
+                .await?,
+        )
+    }
     /// Read all summary facts without changing the database or its schema.
     pub async fn session_facts(
         &self,
@@ -147,6 +160,7 @@ impl Database {
         } else {
             HashMap::new()
         };
+        // Compute per-session boundaries once, not once for every historical turn.
         let mut turns_by_session: HashMap<String, Vec<TurnRecord>> = HashMap::new();
         if let Some(columns) = &schema.turns {
             let kind = columns.project("kind", "'user'");
@@ -154,7 +168,7 @@ impl Database {
             let finished_at = columns.project("finished_at", "NULL");
             let owner_boot_id = columns.project("owner_boot_id", "NULL");
             let turns = sqlx::query_as::<_, TurnRecord>(&format!(
-                "SELECT id,session_id,ordinal,{kind} AS kind,NULL AS payload,{status} AS status,created_at,{finished_at} AS finished_at,{owner_boot_id} AS owner_boot_id FROM turns t WHERE session_id IN ({selected}) AND ({status}='running' OR ordinal=(SELECT MAX(ordinal) FROM turns newest WHERE newest.session_id=t.session_id)) ORDER BY session_id,ordinal"))
+                "WITH latest AS (SELECT session_id,MAX(ordinal) AS ordinal FROM turns WHERE session_id IN ({selected}) GROUP BY session_id) SELECT t.id,t.session_id,t.ordinal,{kind} AS kind,NULL AS payload,{status} AS status,created_at,{finished_at} AS finished_at,{owner_boot_id} AS owner_boot_id FROM turns t JOIN latest ON latest.session_id=t.session_id WHERE ({status}='running' OR t.ordinal=latest.ordinal) ORDER BY t.session_id,t.ordinal"))
                 .bind(include_archived).bind(id).fetch_all(&mut *tx).await?;
             for turn in turns {
                 turns_by_session
@@ -179,7 +193,7 @@ impl Database {
                 .bind(include_archived).bind(id).fetch_all(&mut *tx).await?.into_iter().collect();
             if schema.turns.is_some() {
                 coverage = sqlx::query_as::<_, (String, Option<i64>)>(&format!(
-                    "SELECT t.session_id,MAX(t.ordinal) FROM turns t JOIN events e ON e.turn_id=t.id AND e.session_id=t.session_id WHERE t.session_id IN ({selected}) AND e.sequence<=(SELECT MAX(sequence) FROM events terminal WHERE terminal.session_id=t.session_id AND terminal.type='task_finished') GROUP BY t.session_id"))
+                    "WITH terminal AS (SELECT session_id,MAX(sequence) AS sequence FROM events WHERE session_id IN ({selected}) AND type='task_finished' GROUP BY session_id) SELECT t.session_id,MAX(t.ordinal) FROM terminal JOIN events e ON e.session_id=terminal.session_id AND e.sequence<=terminal.sequence JOIN turns t ON t.id=e.turn_id AND t.session_id=e.session_id GROUP BY t.session_id"))
                     .bind(include_archived).bind(id).fetch_all(&mut *tx).await?.into_iter().collect();
             }
         }
@@ -282,6 +296,67 @@ impl Database {
 mod tests {
     use super::*;
     use crate::SessionRepository;
+
+    #[tokio::test]
+    async fn long_history_directory_read_has_bounded_query_work() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let db = Database::connect_in_memory().await.unwrap();
+        let row = SessionRecord::without_workspace("long history", "m", leveler_core::now());
+        SessionRepository::new(&db).create(&row).await.unwrap();
+        let id = leveler_core::SessionId::new(row.id);
+        sqlx::query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO turns(id,session_id,ordinal,status,created_at) SELECT 'history-turn-'||i,?1,i,'completed',?2 FROM n")
+            .bind(id.as_str()).bind(leveler_core::now()).execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO events(id,session_id,turn_id,sequence,type,payload,created_at) SELECT 'history-event-'||ordinal,session_id,id,ordinal,'tool_call_output','{}',created_at FROM turns WHERE session_id=?1")
+            .bind(id.as_str()).execute(db.pool()).await.unwrap();
+        crate::EventRepository::new(&db)
+            .append(&id, None, "task_finished", "{}", leveler_core::now())
+            .await
+            .unwrap();
+        // Admission after the terminal must not advance its coverage.
+        crate::TurnRepository::new(&db)
+            .start(&id, "chat", None, leveler_core::now())
+            .await
+            .unwrap();
+
+        // Count SQLite VM work rather than wall time, so slow CI is not a failure.
+        let operations = Arc::new(AtomicUsize::new(0));
+        let count = operations.clone();
+        let mut connection = db.pool().acquire().await.unwrap();
+        connection
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1000, move || {
+                count.fetch_add(1000, Ordering::Relaxed);
+                true
+            });
+        drop(connection);
+        let workspace = db.session_workspace_for(&id).await.unwrap();
+        let workspace_operations = operations.swap(0, Ordering::Relaxed);
+        let facts = db.session_facts_for(&id).await.unwrap().unwrap();
+        let mut connection = db.pool().acquire().await.unwrap();
+        connection
+            .lock_handle()
+            .await
+            .unwrap()
+            .remove_progress_handler();
+        assert_eq!(facts.terminal_turn_ordinal, Some(1000));
+        assert_eq!(facts.turns.last().unwrap().ordinal, 1001);
+        assert_eq!(workspace, Some(None));
+        assert!(
+            workspace_operations < 2_000,
+            "workspace resolution scanned history: {workspace_operations} SQLite operations"
+        );
+        let operations = operations.load(Ordering::Relaxed);
+        assert!(
+            operations < 2_000_000,
+            "directory read performed {operations} SQLite operations for 1000 turns"
+        );
+    }
 
     #[tokio::test]
     async fn directory_reads_only_lifecycle_turn_evidence() {

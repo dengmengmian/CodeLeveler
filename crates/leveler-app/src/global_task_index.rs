@@ -162,15 +162,14 @@ pub async fn resolve_global_task_source(
     let db = Database::connect_read_only(&path)
         .await
         .map_err(|e| ClientError::Runtime(e.to_string()))?;
-    // Resolution must tolerate a store written by an older binary: `title`
-    // and later columns are not guaranteed to exist, and this read must not
-    // migrate. The schema-aware projection supplies the migration defaults.
-    let facts = db
-        .session_facts_for(session_id)
+    // Resolution needs only the original workspace column. It must neither
+    // migrate an older store nor load the task's potentially large history.
+    let workspace = db
+        .session_workspace_for(session_id)
         .await
         .map_err(|e| ClientError::Runtime(e.to_string()))?
         .ok_or_else(|| ClientError::SessionNotFound(session_id.clone()))?;
-    Ok((path, facts.session.repository))
+    Ok((path, workspace))
 }
 
 #[cfg(test)]
