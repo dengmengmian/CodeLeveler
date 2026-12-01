@@ -1521,9 +1521,10 @@ fn is_private_key_marker(line: &str, begin: bool) -> bool {
     lower.contains(marker) && lower.contains("private key-----")
 }
 
-/// Read_file renders each line as a right-aligned number, a tab, then the
-/// source text. Block-scalar indentation must be measured against the source
-/// text, not the renderer's number prefix.
+/// Read_file renders each line as a right-aligned number, a visible anchor,
+/// then the source text. Block-scalar indentation must be measured against the
+/// source text, not the renderer's number prefix. A tab is also accepted:
+/// results stored before the visible anchor still carry that separator.
 fn source_line(line: &str) -> (usize, &str) {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -1534,8 +1535,14 @@ fn source_line(line: &str) -> (usize, &str) {
     while matches!(bytes.get(i), Some(b'0'..=b'9')) {
         i += 1;
     }
-    if i > digits && matches!(bytes.get(i), Some(b'\t') | Some(b' ')) {
-        return (i + 1, &line[i + 1..]);
+    if i > digits {
+        if matches!(bytes.get(i), Some(b'\t') | Some(b' ')) {
+            return (i + 1, &line[i + 1..]);
+        }
+        if line[i..].starts_with('\u{2502}') {
+            let width = '\u{2502}'.len_utf8();
+            return (i + width, &line[i + width..]);
+        }
     }
     (0, line)
 }
@@ -2883,11 +2890,16 @@ mod tests {
 
     #[test]
     fn read_file_line_numbers_do_not_defeat_block_scalar_redaction() {
-        let input = "     1\tdb_password: |\n     2\t  hunter2-abc\n     3\t  more-secret\n     4\tsafe: yes\n";
-        let out = sanitize(input);
-        assert!(!out.contains("hunter2-abc"), "{out}");
-        assert!(!out.contains("more-secret"), "{out}");
-        assert!(out.contains("safe: yes"), "{out}");
+        for input in [
+            "     1\u{2502}db_password: |\n     2\u{2502}  hunter2-abc\n     3\u{2502}  more-secret\n     4\u{2502}safe: yes\n",
+            // Stored results from before the visible anchor still parse.
+            "     1\tdb_password: |\n     2\t  hunter2-abc\n     3\t  more-secret\n     4\tsafe: yes\n",
+        ] {
+            let out = sanitize(input);
+            assert!(!out.contains("hunter2-abc"), "{out}");
+            assert!(!out.contains("more-secret"), "{out}");
+            assert!(out.contains("safe: yes"), "{out}");
+        }
     }
 
     #[test]

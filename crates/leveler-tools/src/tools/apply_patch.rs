@@ -606,7 +606,8 @@ impl Tool for ApplyPatchTool {
                         Ok(s) => s,
                         Err(reason) => {
                             return Ok(ToolOutput::error(format!(
-                                "failed to apply hunk to {path}: {reason}"
+                                "failed to apply hunk to {path}: {reason}\nNothing was written: \
+                                 the whole patch is planned before any file is changed."
                             )));
                         }
                     };
@@ -802,7 +803,8 @@ impl Tool for ApplyPatchTool {
                         Ok(s) => s,
                         Err(reason) => {
                             return Ok(ToolOutput::error(format!(
-                                "failed to apply hunk to {path}: {reason}"
+                                "failed to apply hunk to {path}: {reason}\nNothing was written: \
+                                 the whole patch is planned before any file is changed."
                             )));
                         }
                     };

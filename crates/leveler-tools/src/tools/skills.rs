@@ -962,7 +962,7 @@ mod trust_tests {
         assert!(!read.is_error, "{}", read.content);
         assert_eq!(
             read.content,
-            "     2\tAPPROVED LINE\n     3\tAPPROVED LINE\n"
+            "     2\u{2502}APPROVED LINE\n     3\u{2502}APPROVED LINE\n"
         );
         std::fs::write(&reference, "CHANGED LINE").unwrap();
         let changed = super::super::ReadFileTool

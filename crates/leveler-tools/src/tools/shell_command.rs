@@ -70,7 +70,10 @@ impl Tool for ShellCommandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run one shell command string (`cmd`) in the workspace. `run_command` \
+        "Run one shell command string (`cmd`) in the workspace. It runs as `sh -c` on \
+         macOS/Linux and `cmd /C` on Windows — the platform shell, not bash or zsh. \
+         Bash-only syntax such as process substitution (`<(...)`) may fail; use \
+         `run_command` with `program` set to `bash` when a line needs it. `run_command` \
          is the argv form and does not start a shell. The result starts with \
          `exit: N`; `exit: 0` means the command succeeded. A pipe such as \
          `grep` or `tail` replaces that exit code with the pipe's. Temporary \
@@ -698,6 +701,26 @@ mod tests {
         assert!(description.contains("replaces that exit code"));
         assert!(description.contains("$TMPDIR"));
         assert!(description.contains("/tmp"));
+    }
+
+    /// Real runs wrote bash/zsh-only lines (`diff <(git show ...) <(...)`) that
+    /// the platform shell rejects before the command runs. The description is
+    /// the model's only statement of the execution environment, so it must
+    /// name the shell and the portability limit.
+    #[test]
+    fn description_states_the_platform_shell() {
+        let tool = ShellCommandTool::new(crate::tools::test_commands());
+        let description = tool.description();
+
+        #[cfg(windows)]
+        assert!(description.contains("cmd /C"), "{description}");
+        #[cfg(not(windows))]
+        assert!(description.contains("sh -c"), "{description}");
+        assert!(
+            description.contains("process substitution"),
+            "{description}"
+        );
+        assert!(description.contains("run_command"), "{description}");
     }
 
     #[tokio::test]

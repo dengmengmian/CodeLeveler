@@ -823,6 +823,25 @@ fn unmatched_citation(
     pending: &[PendingCommand],
     mutation_ops: u64,
 ) -> String {
+    // A bare recorded call id (with or without an appended note) is a citation
+    // missing its form, not a command that never ran. The id comes from the
+    // execution record, never from prose; the message names the one-line fix.
+    let bare_id = cited
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .next()
+        .unwrap_or("");
+    if let Some(run) = runs
+        .iter()
+        .rev()
+        .find(|run| !bare_id.is_empty() && run.call_id.as_deref() == Some(bare_id))
+    {
+        return format!(
+            "`{cited}` names a recorded tool call (`{}`), but a call-id citation must be \
+             written `call_id:<id>` with nothing appended. Cite `call_id:{bare_id}` for that \
+             execution, or cite its command exactly.",
+            run.label
+        );
+    }
     // A command this task started is not a command that never ran. Saying so
     // about a live process hid the real missing fact (its result) and pointed
     // the model at the wrong problem. The model writes the same result note it
@@ -2260,7 +2279,16 @@ mod tests {
     #[test]
     fn a_malformed_call_id_is_a_format_error() {
         let runs = [run_id("cargo test --lib", true, 2, 1, "ours")];
-        for cited in ["call_id:", "call_id:ours extra"] {
+        // A result note glued to the id has no whitespace, so the whitespace
+        // check alone read it as an id and answered "does not exist" — the
+        // wrong fact. Tool-call ids are identifiers; anything else appended to
+        // one is a format error.
+        for cited in [
+            "call_id:",
+            "call_id:ours extra",
+            "call_id:ours（21 passed）",
+            "call_id:ours(exit 0)",
+        ] {
             let decision = decide(
                 &VerificationClaim::Passed(vec![cited.into()]),
                 &runs,
@@ -2273,6 +2301,38 @@ mod tests {
             };
             assert!(message.contains("citation format is invalid"), "{message}");
         }
+    }
+
+    /// A real session cited a recorded call by its bare id with a result note
+    /// (`call_abc(2 failed before the fix)`). The id exists; the citation is
+    /// missing the `call_id:` form. Answering "does not exist" named the wrong
+    /// fact and hid the one-line fix.
+    #[test]
+    fn a_bare_recorded_call_id_names_the_call_id_form() {
+        let runs = [run_id(
+            "cargo test --lib",
+            true,
+            2,
+            1,
+            "call_a2ecb2579cf542ef9f5c65",
+        )];
+        let cited = "call_a2ecb2579cf542ef9f5c65(跑红:2 个新/改用例因目标行为缺失失败)";
+        let decision = decide(
+            &VerificationClaim::Passed(vec![cited.into()]),
+            &runs,
+            &[],
+            1,
+            false,
+        );
+        let VerificationDecision::Refuse(message) = decision else {
+            panic!("a bare call id must be refused");
+        };
+        assert!(message.contains("call_id:<id>"), "{message}");
+        assert!(
+            message.contains("call_id:call_a2ecb2579cf542ef9f5c65"),
+            "{message}"
+        );
+        assert!(!message.contains("never ran"), "{message}");
     }
 
     /// A passing call id stays a record of THAT execution, but an older pass

@@ -344,7 +344,10 @@ async fn the_runtime_serves_the_full_recorded_result_and_its_artifacts() {
     .await;
     assert_eq!(small.state, UiToolOutputState::Available);
     assert!(!small.model_result_reduced);
-    assert_eq!(small.text, "     1\talpha\n     2\tbeta\n     3\tgamma\n");
+    assert_eq!(
+        small.text,
+        "     1\u{2502}alpha\n     2\u{2502}beta\n     3\u{2502}gamma\n"
+    );
 
     // Absence is typed: a fabricated id has no stored result.
     let missing = query(&runtime, &mut rx, &f.session, "never-called", None, 0, 1024).await;

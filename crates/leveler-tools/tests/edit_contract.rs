@@ -165,7 +165,7 @@ async fn a_successful_patch_leaves_context_lines_byte_identical() {
 /// the caller is missing. That is reporting the constraint, not a strategy.
 #[tokio::test]
 async fn a_failed_hunk_reports_what_the_file_really_contains() {
-    let (_dir, ctx) = workspace("report", "a.rs", "fn main() {\n    let total = a + b;\n}\n");
+    let (dir, ctx) = workspace("report", "a.rs", "fn main() {\n    let total = a + b;\n}\n");
     let (is_error, content) = patch(
         &ctx,
         "*** Begin Patch\n*** Update File: a.rs\n-    let total = a+b;\n+    let total = a.checked_add(b)?;\n*** End Patch\n",
@@ -175,6 +175,15 @@ async fn a_failed_hunk_reports_what_the_file_really_contains() {
     assert!(
         content.contains("let total = a + b;"),
         "the error must show the real line: {content}"
+    );
+    assert!(
+        content.contains("Nothing was written"),
+        "the error must state that the all-or-nothing plan wrote no file: {content}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.rs")).unwrap(),
+        "fn main() {\n    let total = a + b;\n}\n",
+        "a refused hunk must leave the file byte-identical"
     );
 }
 

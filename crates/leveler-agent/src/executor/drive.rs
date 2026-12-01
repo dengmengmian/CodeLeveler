@@ -3279,14 +3279,23 @@ impl Drive<'_> {
                 else {
                     continue;
                 };
-                if !matches!(
-                    operation.get("op").and_then(|value| value.as_str()),
-                    Some("add" | "amend" | "replace")
-                ) {
-                    return Err(IntentCall::Refused(
-                        "only add, amend and replace accept a registered verification check"
-                            .to_string(),
-                    ));
+                match operation.get("op").and_then(|value| value.as_str()) {
+                    Some("add" | "amend" | "replace") => {}
+                    Some(other) => {
+                        return Err(IntentCall::Refused(format!(
+                            "`verification` is only accepted by add, amend and replace; this \
+                             operation is `{other}`"
+                        )));
+                    }
+                    // A missing `op` is reported by the declaration parser with
+                    // the full operation shape. Answering a verification
+                    // placement problem here named the wrong fact: the real
+                    // model call also omitted the requirement `kind`.
+                    None => {
+                        return Err(IntentCall::Refused(scope_declaration_refusal(
+                            "missing field `op`",
+                        )));
+                    }
                 }
                 let check = crate::injected_tools::parse_requirement_verification(
                     &value,
@@ -3296,12 +3305,8 @@ impl Drive<'_> {
                 operation.insert("verification".to_string(), serde_json::json!(check));
             }
         }
-        let declaration: ScopeDeclaration = serde_json::from_value(arguments).map_err(|error| {
-            IntentCall::Refused(format!(
-                "declare_scope is not a valid declaration: {error}. Each operation needs \
-                     `op`, `source_quote` or `source_span`, and the fields its op requires."
-            ))
-        })?;
+        let declaration: ScopeDeclaration = serde_json::from_value(arguments)
+            .map_err(|error| IntentCall::Refused(scope_declaration_refusal(&error.to_string())))?;
         // The durable store validates the same shape again. Doing it here first
         // lets the refusal name the exact operation and the fix; the store
         // error alone says which field but not which operation.
@@ -9138,8 +9143,10 @@ impl AgentHarness for Drive<'_> {
                 if gate_verdict_advanced_this_round {
                     // The gate's verdict moved because the model changed its
                     // answer: that clears the no-progress streak, exactly like
-                    // an executed tool would. It is still bounded by the
-                    // recovery budget below.
+                    // an executed tool would. It does NOT refill the recovery
+                    // budget: changed requirements verdicts are still bounded
+                    // by the same counter, so a model that keeps producing a
+                    // different incomplete accounting cannot recover forever.
                     self.progress.note_progress(model_steps);
                     self.emit_progress();
                 }
@@ -9162,10 +9169,11 @@ impl AgentHarness for Drive<'_> {
                 // the model has not had a round to answer. It buys exactly
                 // one recovery opportunity: the round is not counted as no
                 // progress, and the model can run the named command or repair
-                // the accounting before the next settlement attempt. The
-                // gate-recovery budget still bounds successive verdicts, and
-                // a repeated identical refusal with no executed work is
-                // caught by the pending flag below.
+                // the accounting before the next settlement attempt. A first
+                // requirements refusal is a DIFFERENT gate verdict from the
+                // citation streak, so it starts a fresh recovery budget; the
+                // grant and the pending flag still bound a repeated refusal.
+                self.goal_gate_recovery_rounds = 0;
                 self.requirements_refusal_recovery_granted = false;
                 self.goal_gate_recovery_rounds = self.goal_gate_recovery_rounds.saturating_add(1);
                 self.emit_progress();
@@ -10765,6 +10773,24 @@ fn declared_source_quote(
             ))
         }
     }
+}
+
+/// The refusal text for a `declare_scope` document serde could not parse.
+///
+/// The raw serde error says which field is missing but not how the fields
+/// relate. Real GLM calls used `kind: "add"` (the operation) and then omitted
+/// the requirement `kind`; the operation shape belongs next to the parse error.
+fn scope_declaration_refusal(error: &str) -> String {
+    format!(
+        "declare_scope is not a valid declaration: {error}. \
+         Each operation is an object with two different names: `op` is the operation \
+         (add, amend, replace, waive, restore); `kind` is the requirement kind (see the \
+         `kind` enum), not the operation. add and replace also need `kind` and `text`; \
+         amend, replace, waive and restore need `requirement_id`; a kind that names a file \
+         or command needs `target`. Every operation needs `source_quote` or `source_span`. \
+         Example: {{\"operations\":[{{\"op\":\"add\",\"kind\":\"content\",\"text\":\"<the exact \
+         line>\",\"target\":\"<file>\",\"source_quote\":\"<verbatim user words>\"}}]}}"
+    )
 }
 
 /// The refusal text for one malformed `declare_scope` operation. The store

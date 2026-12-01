@@ -14,15 +14,21 @@ use leveler_execution::RiskLevel;
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 use crate::workspace::{BoundedRead, Clip, ReadError, ReadWindow, WorkspaceReader};
 
+/// The character between the right-aligned line number and the line's own
+/// text. A visible non-whitespace anchor cannot be mistaken for indentation
+/// when the model copies a line into a patch; `line_overhead` charges its
+/// exact byte width.
+const ANCHOR: &str = "\u{2502}";
+
 /// Bytes `render_line` adds around a line's own text: the right-aligned line
-/// number, the tab, and the newline. The reader charges this against the
+/// number, the anchor, and the newline. The reader charges this against the
 /// result budget so the rendered output really does fit.
 fn line_overhead(number: usize) -> usize {
-    number.to_string().len().max(6) + 2
+    number.to_string().len().max(6) + ANCHOR.len() + 1
 }
 
 fn render_line(number: usize, text: &str) -> String {
-    format!("{number:>6}\t{text}\n")
+    format!("{number:>6}{ANCHOR}{text}\n")
 }
 
 /// Ceiling on the bytes of file content returned per call; windows page through
@@ -58,7 +64,10 @@ impl Tool for ReadFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a UTF-8 text file and return it with 1-based line numbers. A \
+        "Read a UTF-8 text file and return it with 1-based line numbers. The \
+         right-aligned line number and the single character after it form a display anchor, \
+         not file content: when copying text into a patch or edit, copy only \
+         the text after it. A \
          relative path is resolved from the workspace root. An absolute path \
          is read as given; reads are not confined to the workspace. A `~` \
          prefix is not home-expanded. Credential files such as `.env` and \
@@ -302,9 +311,33 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(out.content.contains("     1\tone"));
-        assert!(out.content.contains("     3\tthree"));
+        assert!(out.content.contains(&format!("     1{ANCHOR}one")));
+        assert!(out.content.contains(&format!("     3{ANCHOR}three")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The anchor is a display prefix, never content: tabs, spaces, trailing
+    /// spaces, Unicode and CR bytes after it are returned byte-for-byte. This
+    /// is the invariant both A/B formats share.
+    #[test]
+    fn the_anchor_does_not_change_the_line_content() {
+        for text in [
+            "",
+            "\tindented",
+            "    spaces  ",
+            "混合\t 内容",
+            "fn main() {}",
+            "carriage\r",
+        ] {
+            let rendered = render_line(7, text);
+            let prefix = format!("{:>6}{ANCHOR}", 7);
+            let expected = format!("{text}\n");
+            assert_eq!(
+                rendered.strip_prefix(&prefix),
+                Some(expected.as_str()),
+                "text after the anchor must be the original line: {text:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -432,12 +465,12 @@ mod tests {
         for line in 1..next {
             assert!(
                 out.content
-                    .contains(&format!("{line:>6}\tl{:06}-", line - 1)),
+                    .contains(&format!("{line:>6}{ANCHOR}l{:06}-", line - 1)),
                 "line {line} must be present before start_line={next}"
             );
         }
         assert!(
-            !out.content.contains(&format!("{next:>6}\t")),
+            !out.content.contains(&format!("{next:>6}{ANCHOR}")),
             "start_line={next} must be the first line NOT shown"
         );
         std::fs::remove_dir_all(&dir).ok();

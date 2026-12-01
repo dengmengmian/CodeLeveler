@@ -634,9 +634,7 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                             },
                             "target": {
                                 "type": "string",
-                                "description": format!(
-                                    "The path, file or exact command named by `kind`. For `amend`, set it only when changing `kind` to a strictly stronger mechanical kind; an existing target is fixed in place. {target_contract}"
-                                )
+                                "description": "The path, file or exact command named by `kind`. For `amend`, set it only when changing `kind` to a strictly stronger mechanical kind; an existing target is fixed in place. The `kind` description lists which kinds require it."
                             },
                             "source_quote": {
                                 "type": ["string", "null"],
@@ -1970,6 +1968,22 @@ mod plan_sync_contract_tests {
                 .expect("operations description");
             assert!(operations.contains("At most 8 operations"), "{operations}");
         }
+    }
+
+    /// The conditional `target` contract is one fact. Repeating the same
+    /// paragraph in both `kind` and `target` descriptions spends fixed context
+    /// on every Goal request for no additional information.
+    #[test]
+    fn declare_scope_states_the_target_contract_once() {
+        let def = super::declare_scope_tool_definition();
+        let serialized = def.input_schema.to_string();
+        assert_eq!(
+            serialized
+                .matches("need `target` (path, file or exact command)")
+                .count(),
+            1,
+            "{serialized}"
+        );
     }
 
     /// The plan is the agent's declared progress. The runtime records, persists

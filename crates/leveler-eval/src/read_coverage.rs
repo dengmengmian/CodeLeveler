@@ -67,10 +67,12 @@ pub fn returned_range(content: &str) -> Option<ReturnedRange> {
         if digits.is_empty() {
             continue;
         }
-        // A numbered line is `<spaces><number>\t<text>`; anything else that
+        // A numbered line is `<spaces><number>│<text>`; a tab is the legacy
+        // separator and still appears in stored results. Anything else that
         // merely starts with digits is prose and must not move the range.
         let rest = line.trim_start();
-        if !rest[digits.len()..].starts_with('\t') {
+        let after = &rest[digits.len()..];
+        if !(after.starts_with('\u{2502}') || after.starts_with('\t')) {
             continue;
         }
         let Ok(number) = digits.parse::<usize>() else {
@@ -94,7 +96,21 @@ mod tests {
     use super::*;
 
     fn numbered(from: usize, to: usize) -> String {
+        (from..=to)
+            .map(|n| format!("{n:>6}\u{2502}line {n}\n"))
+            .collect()
+    }
+
+    fn legacy_numbered(from: usize, to: usize) -> String {
         (from..=to).map(|n| format!("{n:>6}\tline {n}\n")).collect()
+    }
+
+    /// Results stored before the visible anchor still carry the tab that
+    /// read_file used then; coverage must keep reading them.
+    #[test]
+    fn a_legacy_tab_separator_is_still_a_numbered_line() {
+        let range = returned_range(&legacy_numbered(10, 20)).expect("numbered lines");
+        assert_eq!((range.first, range.last), (10, 20));
     }
 
     /// §16 B — a partial read is real evidence about the lines it returned.
@@ -169,7 +185,7 @@ mod tests {
 
     /// Prose that happens to start with a digit is not a numbered line.
     #[test]
-    fn only_tab_delimited_line_numbers_count() {
+    fn only_anchored_line_numbers_count() {
         let text = "1024 bytes were skipped\n2 files matched\n";
         assert_eq!(returned_range(text), None);
     }

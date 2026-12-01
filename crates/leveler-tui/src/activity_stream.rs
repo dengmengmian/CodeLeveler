@@ -3700,7 +3700,7 @@ fn result_lines_for(
 }
 
 /// First non-empty content line of an Ok preview, with read_file's
-/// line-number gutter (`   12\tfoo`) stripped.
+/// line-number gutter (`   12│foo`) stripped.
 fn first_content_line(call: &ToolCallBlock) -> Option<String> {
     let preview = call.preview.as_deref()?;
     let preview = crate::tool_cell::visible_preview(&call.name, preview).trim();
@@ -3713,15 +3713,22 @@ fn first_content_line(call: &ToolCallBlock) -> Option<String> {
     }
 }
 
-/// Strip a leading `<digits>\t` gutter that read_file adds to every row.
+/// Strip a leading `<digits>│` gutter that read_file adds to every row. A tab
+/// is also stripped: previews recorded before the visible anchor still exist.
 fn strip_line_gutter(line: &str) -> &str {
     let trimmed = line.trim_start();
     let digits = trimmed.len()
         - trimmed
             .trim_start_matches(|c: char| c.is_ascii_digit())
             .len();
-    if digits > 0 && trimmed[digits..].starts_with('\t') {
-        trimmed[digits + 1..].trim_start()
+    if digits == 0 {
+        return trimmed;
+    }
+    let after = &trimmed[digits..];
+    if let Some(rest) = after.strip_prefix('\u{2502}') {
+        rest.trim_start()
+    } else if let Some(rest) = after.strip_prefix('\t') {
+        rest.trim_start()
     } else {
         trimmed
     }
@@ -7862,7 +7869,7 @@ mod tests {
     #[test]
     fn ok_read_result_reports_its_size_on_one_row() {
         let mut c = call("read_file", r#"{"path":"README.md"}"#, ToolStatus::Ok);
-        c.preview = Some("     1\t# 示例服务\n     2\t\n     3\tbody".into());
+        c.preview = Some("     1\u{2502}# 示例服务\n     2\u{2502}\n     3\u{2502}body".into());
         let g = group(vec![c]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         let joined = lines.join("\n");
@@ -7983,7 +7990,8 @@ mod tests {
 
     #[test]
     fn expanding_a_read_brings_back_its_first_line() {
-        // The preview is folded away, not thrown away.
+        // The preview is folded away, not thrown away. This fixture keeps the
+        // legacy tab gutter so stored previews remain readable.
         let mut c = call("read_file", r#"{"path":"README.md"}"#, ToolStatus::Ok);
         c.preview = Some("     1\t# 示例服务\n     2\t\n     3\tbody".into());
         let mut g = group(vec![c]);

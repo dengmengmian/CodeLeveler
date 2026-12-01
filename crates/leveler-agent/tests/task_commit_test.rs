@@ -1418,6 +1418,92 @@ async fn a_supplementary_requirement_can_name_a_span_of_the_same_message() {
     );
 }
 
+/// GLM's real first calls used `kind: "add"` (the operation) and then omitted
+/// the requirement `kind`. It also attached a registered verification to the
+/// operation that had no `op`; the runtime answered "only add, amend and
+/// replace accept a registered verification check", which named a different
+/// problem. The refusal must state the whole operation shape instead.
+#[tokio::test]
+async fn a_scope_operation_without_op_is_refused_with_the_full_shape() {
+    const REQUEST: &str = "创建 a.txt。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["a.txt 存在"],
+                    "requirements": [{
+                        "kind": "artifact",
+                        "text": "a.txt 存在",
+                        "target": "a.txt",
+                        "source_quote": "创建 a.txt"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "operations": [{
+                        "kind": "add",
+                        "text": "a.txt 存在",
+                        "target": "a.txt",
+                        "source_quote": "创建 a.txt",
+                        "verification": {
+                            "tool": "run_command",
+                            "arguments": {"program": "true"}
+                        }
+                    }]
+                }),
+            ),
+        ],
+        false,
+    )
+    .await;
+
+    let _ = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+    let requests = fx.runtime.requests.lock().unwrap();
+    let refusal = requests
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result),
+            _ => None,
+        })
+        .find(|result| result.call_id.as_str() == "call-2")
+        .expect("the malformed scope declaration's refusal reaches the model");
+
+    assert!(refusal.is_error, "{}", refusal.content);
+    assert!(
+        refusal
+            .content
+            .contains("declare_scope is not a valid declaration"),
+        "the refusal names the declaration: {}",
+        refusal.content
+    );
+    for expected in [
+        "`op`",
+        "`kind` is the requirement kind",
+        "add",
+        "text",
+        "source_quote",
+    ] {
+        assert!(
+            refusal.content.contains(expected),
+            "the refusal must state `{expected}`: {}",
+            refusal.content
+        );
+    }
+    assert!(
+        !refusal
+            .content
+            .contains("only add, amend and replace accept"),
+        "a missing op is not a verification-placement error: {}",
+        refusal.content
+    );
+}
+
 /// A first declaration that omits the conditional `target` is refused as
 /// invalid arguments, not as an execution failure. The refusal names the exact
 /// element and what the field must hold, registers no goal, and the corrected
@@ -7648,6 +7734,111 @@ async fn a_background_test_that_ran_while_the_workspace_changed_cannot_complete_
         record.finished_workspace_version, record.current_workspace_version,
         "the accepted evidence must be current when the goal completes: {record:?}"
     );
+}
+
+/// A first requirements refusal is a new gate verdict, not a continuation of
+/// the citation-refusal streak. Real GLM runs had two citation refusals, then
+/// a first `tests` requirement refusal; the shared counter stopped the goal as
+/// `Incomplete` before the model could answer the new verdict, even though the
+/// hidden acceptance had already passed.
+#[tokio::test]
+async fn a_first_requirements_refusal_does_not_inherit_the_citation_recovery_budget() {
+    const REQUEST: &str = "创建 missing.txt，完成后确认。";
+    let complete = || {
+        Scripted::Tool(
+            "update_goal",
+            serde_json::json!({
+                "status": "complete",
+                "summary": "missing.txt 已创建",
+                "verification": {
+                    "status": "not_applicable",
+                    "detail": "the artifact is checked against the workspace"
+                },
+                "requirements": [
+                    {"id": "R1", "status": "done", "evidence": "created missing.txt"}
+                ]
+            }),
+        )
+    };
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["missing.txt 存在"],
+                    "requirements": [{
+                        "kind": "artifact",
+                        "text": "missing.txt 存在",
+                        "target": "missing.txt",
+                        "source_quote": "创建 missing.txt"
+                    }]
+                }),
+            ),
+            // Two citation refusals consume the citation recovery budget.
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "missing.txt 已创建",
+                    "verification": {"status": "passed", "detail": "no such command"}
+                }),
+            ),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "missing.txt 已创建",
+                    "verification": {"status": "passed", "detail": "call_id:call-1 extra"}
+                }),
+            ),
+            // The first requirements refusal is a different verdict and must
+            // buy its own recovery round.
+            complete(),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "missing.txt", "content": "x\n"}),
+            ),
+            complete(),
+            Scripted::Text("missing.txt 已创建。"),
+        ],
+        false,
+    )
+    .await;
+
+    let mut refusals = Vec::new();
+    let report = fx
+        .coding
+        .chat(
+            &fx.session,
+            &spec_for(&fx, REQUEST),
+            vec![ContentPart::Text {
+                text: REQUEST.into(),
+            }],
+            &mut |event| {
+                if let leveler_engine::EngineEvent::GoalIntercepted { kind, detail } = event
+                    && (kind == "verification_refused" || kind == "requirements_refused")
+                {
+                    refusals.push((kind.clone(), detail.clone()));
+                }
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        refusals.len(),
+        3,
+        "two citation refusals and one requirement refusal: {refusals:?}"
+    );
+    assert_eq!(
+        report.stop_reason,
+        leveler_agent::StopReason::Completed,
+        "the new requirements verdict must not stop the goal before it is answered: {report:?}"
+    );
+    assert!(fx.dir.path().join("missing.txt").is_file());
+    std::fs::remove_dir_all(fx.dir.path()).ok();
 }
 
 /// The ordinary background case must stay ordinary: a suite that starts and
