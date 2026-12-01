@@ -1053,6 +1053,15 @@ fn goal_recap_lines(
             push_prefixed(out, "  ✓ ", item, head, wrap_width);
         }
     }
+    if !recap.completed_steps.is_empty() {
+        out.push(Line::from(Span::styled(
+            format!("  {}", t.goal_recap_completed_steps),
+            muted.add_modifier(Modifier::BOLD),
+        )));
+        for item in &recap.completed_steps {
+            push_prefixed(out, "  ✓ ", item, head, wrap_width);
+        }
+    }
     if let (Some(done), Some(total)) = (recap.plan_completed, recap.plan_total) {
         section(t.goal_recap_plan, &format!("{done}/{total}"), out);
     }
@@ -1062,6 +1071,15 @@ fn goal_recap_lines(
         None => t.goal_recap_findings_unknown.to_string(),
     };
     section(t.goal_recap_findings, &findings, out);
+    if recap.stop_outcome.is_some() || recap.stop_detail.is_some() {
+        let body = recap
+            .stop_detail
+            .as_deref()
+            .map(|detail| localized_turn_detail(detail, t).to_string())
+            .or_else(|| recap.stop_outcome.clone())
+            .unwrap_or_default();
+        section(t.goal_recap_stop, &body, out);
+    }
     if !recap.known_limitations.is_empty() {
         out.push(Line::from(Span::styled(
             format!("  {}", t.goal_recap_limitations),
@@ -1404,12 +1422,14 @@ fn localized_turn_detail<'a>(detail: &'a str, t: &'a crate::i18n::UiText) -> &'a
         // the semantic watchdogs that wrote them are deleted, and a session
         // recorded before that must still render as what it said.
         s if s.contains("observe thrash") && s.contains("plan complete") => t.turn_plan_thrash,
-        s if s.contains("observe thrash")
-            || s.starts_with("no-progress streak")
-            || s.contains("continue suppressed: no-progress cap") =>
-        {
+        s if s.contains("observe thrash") || s.contains("continue suppressed: no-progress cap") => {
             t.turn_observe_thrash
         }
+        // The mechanical stop is about refused calls (a tool denial, or a
+        // completion the gate refused). The old "observe thrash" wording told
+        // the user the model was merely repeating observations, which was not
+        // what the executor recorded.
+        s if s.starts_with("no-progress streak") => t.turn_refused_calls,
         s if s.contains("预算已耗尽")
             || s.starts_with("轮次或资源预算")
             // The executor emits the machine token `budget_exhausted
@@ -2416,6 +2436,22 @@ mod tests {
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    /// The mechanical no-progress stop is not "repeated observation". The
+    /// executor records refused calls; the row must say so.
+    #[test]
+    fn a_refused_call_stop_is_not_labelled_observe_thrash() {
+        let t = Locale::Zh.text();
+        let detail = "no-progress streak; model steps that only repeated refused calls \
+                      short-circuited";
+        assert_eq!(localized_turn_detail(detail, t), t.turn_refused_calls);
+        assert_ne!(localized_turn_detail(detail, t), t.turn_observe_thrash);
+        // Legacy replay tokens still render as what they said.
+        assert_eq!(
+            localized_turn_detail("observe thrash: repeated reads", t),
+            t.turn_observe_thrash
+        );
     }
 
     /// The prompt owns a marker gutter and one blank row above and below.

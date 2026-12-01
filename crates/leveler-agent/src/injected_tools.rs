@@ -121,6 +121,123 @@ pub(crate) fn request_user_input_tool_definition() -> ToolDefinition {
 /// (truly stuck).
 pub const UPDATE_GOAL_TOOL: &str = "update_goal";
 
+/// Whether `name` is a lifecycle-injected tool rather than a catalog tool.
+///
+/// These tools are not members of a capability pack. A turn that does not
+/// advertise one must refuse it with the real lifecycle reason even when the
+/// capability catalog itself is unavailable.
+pub(crate) fn is_lifecycle_tool(name: &str) -> bool {
+    matches!(
+        name,
+        UPDATE_GOAL_TOOL | "commit_task" | REQUEST_USER_INPUT_TOOL | ASK_USER_TOOL
+    )
+}
+
+/// Why a tool call was not admitted on this request.
+///
+/// This is the structured input to [`unavailable_tool_message`]. The facts are
+/// the host's own capability/permission/lifecycle state, never a reading of
+/// the model's prose: a lifecycle tool is unavailable because there is no
+/// active Goal, not because a word in the task matched a rule.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ToolSurfaceFacts {
+    pub goal_mode: bool,
+    pub depth: u32,
+    pub has_task_store: bool,
+    pub read_only: bool,
+    pub host_input: bool,
+    pub review_seat: bool,
+    pub capability: Option<crate::capability::CapabilityId>,
+    pub capability_available: bool,
+    pub capability_permitted: bool,
+    pub capability_exposed: bool,
+}
+
+/// The model-facing reason a non-advertised tool was refused.
+///
+/// A lifecycle tool (`update_goal`, `commit_task`, `request_user_input`) is
+/// not a capability-pack member. Telling the model to "discover and enable its
+/// capability" sends it hunting for a control that does not exist, spends a
+/// round on `capability(enable)`, and leaks internal mechanics into the user's
+/// transcript. Only a tool that actually belongs to a pack may receive that
+/// guidance; every other cause is stated as what it is.
+pub(crate) fn unavailable_tool_message(name: &str, facts: &ToolSurfaceFacts) -> String {
+    if name == UPDATE_GOAL_TOOL && !facts.goal_mode {
+        return "There is no active Goal in this turn: the previous Goal has ended, so \
+                `update_goal` is not available. Answer the user's request directly. Do not \
+                enable a capability for it, and do not mention this internal tool in the \
+                user-facing reply."
+            .to_string();
+    }
+    if name == UPDATE_GOAL_TOOL && facts.depth > 0 {
+        return "A delegated sub-agent cannot resolve the parent Goal; report the result to \
+                the parent instead."
+            .to_string();
+    }
+    if name == "commit_task" {
+        if facts.goal_mode {
+            return "A Goal is already active in this turn; `commit_task` is only for \
+                    delegating a task from a Chat turn. Resolve the active Goal with \
+                    `update_goal`."
+                .to_string();
+        }
+        if facts.depth > 0 {
+            return "A delegated sub-agent cannot declare a task.".to_string();
+        }
+        if !facts.has_task_store {
+            return "This execution has no durable task store, so `commit_task` is \
+                    unavailable."
+                .to_string();
+        }
+        if facts.read_only {
+            return "This turn is read-only, so `commit_task` is unavailable.".to_string();
+        }
+    }
+    if name == "request_user_input" || name == ASK_USER_TOOL {
+        if facts.review_seat {
+            return "A read-only review seat cannot ask the user.".to_string();
+        }
+        if !facts.host_input {
+            return "This execution has no host-input channel, so asking the user is \
+                    unavailable."
+                .to_string();
+        }
+    }
+    if let Some(id) = facts.capability {
+        if !facts.capability_permitted {
+            return format!(
+                "The `{}` capability is not permitted by this session's permission profile; \
+                 enabling it cannot help.",
+                id.as_str()
+            );
+        }
+        if !facts.capability_available {
+            return format!(
+                "The `{}` capability is not available on this host; enabling it cannot help.",
+                id.as_str()
+            );
+        }
+        if !facts.capability_exposed {
+            return format!(
+                "The `{}` capability is not enabled for this request. Use \
+                 `capability(action=\"enable\", id=\"{}\")` if the task needs it.",
+                id.as_str(),
+                id.as_str()
+            );
+        }
+        // The capability is exposed NOW but this call is still refused: the
+        // enable landed after this request's tool surface was composed. The
+        // next request carries the tool; retrying in this round cannot.
+        return format!(
+            "`{name}` is not on this request's tool surface; the `{}` capability was \
+             enabled after this request was composed and will be available on the \
+             following request. Do not call it again in this round.",
+            id.as_str()
+        );
+    }
+    format!("Tool `{name}` is not available on this request.")
+}
+
 /// Resolve the current objective. Verification is evidence, not a universal
 /// completion gate: the description asks for a truthful claim about the
 /// current workspace state, not for a named proof tool. Completion semantics,
@@ -2778,5 +2895,118 @@ mod receipt_tests {
         let receipt = super::completion_receipt("Goal completed", &many);
         assert!(receipt.contains("…and 3 more"), "{receipt}");
         assert!(!receipt.contains("boundary 6"), "{receipt}");
+    }
+}
+
+#[cfg(test)]
+mod unavailable_tool_tests {
+    use super::*;
+
+    fn facts() -> ToolSurfaceFacts {
+        ToolSurfaceFacts {
+            goal_mode: false,
+            depth: 0,
+            has_task_store: true,
+            read_only: false,
+            host_input: true,
+            review_seat: false,
+            capability: None,
+            capability_available: true,
+            capability_permitted: true,
+            capability_exposed: true,
+        }
+    }
+
+    /// The production accident: a Chat turn after the Goal settled called
+    /// `update_goal`, and the generic refusal sent the model to
+    /// `capability(enable)`. A lifecycle tool never belongs to a pack.
+    #[test]
+    fn a_lifecycle_tool_never_sends_the_model_to_a_capability_pack() {
+        let message = unavailable_tool_message(UPDATE_GOAL_TOOL, &facts());
+        assert!(message.contains("no active Goal"), "{message}");
+        assert!(!message.contains("Discover and enable"), "{message}");
+        assert!(!message.contains("capability(action"), "{message}");
+        assert!(message.contains("Answer the user"), "{message}");
+        assert!(
+            message.contains("do not mention this internal tool"),
+            "{message}"
+        );
+
+        let mut goal = facts();
+        goal.goal_mode = true;
+        let message = unavailable_tool_message("commit_task", &goal);
+        assert!(message.contains("already active"), "{message}");
+        assert!(!message.contains("Discover and enable"), "{message}");
+        assert!(!message.contains("capability(action"), "{message}");
+
+        let mut sub = facts();
+        sub.goal_mode = true;
+        sub.depth = 1;
+        let message = unavailable_tool_message(UPDATE_GOAL_TOOL, &sub);
+        assert!(message.contains("sub-agent"), "{message}");
+        assert!(!message.contains("capability"), "{message}");
+    }
+
+    /// A tool that really is capability-gated keeps the actionable enable path.
+    #[test]
+    fn a_capability_tool_names_the_pack_and_the_enable_action() {
+        let mut f = facts();
+        f.capability = Some(crate::capability::CapabilityId::MultiAgent);
+        f.capability_exposed = false;
+        let message = unavailable_tool_message("spawn_agent", &f);
+        assert!(message.contains("multi_agent"), "{message}");
+        assert!(
+            message.contains("capability(action=\"enable\""),
+            "{message}"
+        );
+
+        // The enable landed after this request was composed: the capability
+        // is exposed now, but this round's surface cannot carry the tool.
+        f.capability_exposed = true;
+        let message = unavailable_tool_message("spawn_agent", &f);
+        assert!(message.contains("following request"), "{message}");
+        assert!(!message.contains("capability(action"), "{message}");
+    }
+
+    /// Permission and availability are host boundaries: enabling cannot help,
+    /// so the message must not suggest it.
+    #[test]
+    fn an_unavailable_or_impermitted_pack_never_suggests_enabling() {
+        let mut f = facts();
+        f.capability = Some(crate::capability::CapabilityId::Browser);
+        f.capability_exposed = false;
+        f.capability_permitted = false;
+        let message = unavailable_tool_message("browser_open", &f);
+        assert!(message.contains("not permitted"), "{message}");
+        assert!(!message.contains("enable"), "{message}");
+
+        f.capability_permitted = true;
+        f.capability_available = false;
+        let message = unavailable_tool_message("browser_open", &f);
+        assert!(message.contains("not available"), "{message}");
+        assert!(!message.contains("enable"), "{message}");
+    }
+
+    /// An unknown tool is unknown; it is not a capability the model can make up.
+    #[test]
+    fn an_unknown_tool_is_not_given_capability_guidance() {
+        let message = unavailable_tool_message("not_a_tool", &facts());
+        assert!(message.contains("not available"), "{message}");
+        assert!(!message.contains("capability"), "{message}");
+    }
+
+    /// A read-only review seat and a host without an input channel are separate
+    /// causes with separate truths.
+    #[test]
+    fn host_input_causes_are_distinct() {
+        let mut f = facts();
+        f.review_seat = true;
+        let message = unavailable_tool_message("request_user_input", &f);
+        assert!(message.contains("review seat"), "{message}");
+
+        f.review_seat = false;
+        f.host_input = false;
+        let message = unavailable_tool_message("request_user_input", &f);
+        assert!(message.contains("no host-input"), "{message}");
     }
 }

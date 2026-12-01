@@ -75,6 +75,17 @@ pub struct UiGoalRecap {
     pub plan_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub completed_milestones: Vec<String>,
+    /// The plan's completed step texts (model-declared progress, not verified
+    /// delivery). The checkpoint already stores them; a client that shows only
+    /// "6/6" throws away the only meaningful part of the recap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_steps: Vec<String>,
+    /// Why the window ended, when it ended on a runtime terminal rather than
+    /// an accepted model resolution. `None` for an accepted window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_detail: Option<String>,
     /// `None` = UNKNOWN (ledger unreadable) — never render as 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub findings_total: Option<u32>,

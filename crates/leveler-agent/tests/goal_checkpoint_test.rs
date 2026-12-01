@@ -3,7 +3,8 @@
 //! trigger — all against real SQLite (in-memory), never mocked stores.
 
 use leveler_agent::coding::{
-    GoalCheckpointScope, create_goal_checkpoint, resume_prior_from_checkpoint,
+    CheckpointTerminalFact, GoalCheckpointScope, create_goal_checkpoint,
+    create_goal_checkpoint_with_terminal, resume_prior_from_checkpoint,
 };
 use leveler_core::{ClarificationId, OwnerEpoch, RuntimeId, SessionId};
 use leveler_engine::{EngineEvent, ReapScope, reap_after_restart};
@@ -161,6 +162,55 @@ async fn append_messages(fx: &Fixture, texts: &[&str]) {
 
 fn message_texts(messages: &[Message]) -> Vec<String> {
     messages.iter().map(|m| m.text_content()).collect()
+}
+
+/// A window that ended on a runtime terminal (a mechanical stop, or a
+/// completion the gate refused) has no accepted `update_goal` resolution.
+/// The checkpoint must still carry why it stopped; otherwise the recap shows
+/// only "planned 6/6" while the turn was incomplete.
+#[tokio::test]
+async fn a_stopped_window_records_the_runtime_terminal_without_a_resolution() {
+    let fx = fixture().await;
+    let record = create_goal_checkpoint_with_terminal(
+        &fx.engine,
+        &fx.session,
+        &fx.scope,
+        CheckpointReason::Milestone,
+        None,
+        None,
+        Some(CheckpointTerminalFact {
+            outcome: "incomplete".into(),
+            detail: Some(
+                "no-progress streak; model steps that only repeated refused calls short-circuited"
+                    .into(),
+            ),
+        }),
+    )
+    .await
+    .unwrap()
+    .expect("a running goal accepts a milestone checkpoint");
+
+    let window = record
+        .payload
+        .last_window
+        .as_ref()
+        .expect("the runtime terminal is recorded as the closed window");
+    assert!(window.runtime_reported);
+    assert_eq!(window.outcome, "incomplete");
+    assert!(
+        window
+            .summary
+            .as_deref()
+            .is_some_and(|detail| detail.contains("refused calls"))
+    );
+    assert!(
+        record
+            .payload
+            .fallback_display_summary()
+            .contains("窗口已停止"),
+        "a stopped window must not present as plain plan progress: {}",
+        record.payload.fallback_display_summary()
+    );
 }
 
 /// §58/§67: the cursor is the committed boundary at creation time, and

@@ -34,6 +34,12 @@ pub(crate) fn project_goal_recap_parts(
         // UNKNOWN is None on the wire — a client must never render it as 0.
         CheckpointFindings::Unknown => None,
     };
+    let (stop_outcome, stop_detail) = match &payload.last_window {
+        Some(window) if window.runtime_reported => {
+            (Some(window.outcome.clone()), window.summary.clone())
+        }
+        _ => (None, None),
+    };
     UiGoalRecap {
         checkpoint_id: checkpoint_id.to_string(),
         goal_id: goal_id.to_string(),
@@ -52,6 +58,13 @@ pub(crate) fn project_goal_recap_parts(
         plan_completed: payload.plan.as_ref().map(|p| p.completed),
         plan_total: payload.plan.as_ref().map(|p| p.total),
         completed_milestones: payload.completed_milestones.clone(),
+        completed_steps: payload
+            .plan
+            .as_ref()
+            .map(|plan| plan.completed_steps.clone())
+            .unwrap_or_default(),
+        stop_outcome,
+        stop_detail,
         findings_total,
         known_limitations: payload.known_limitations.clone(),
         unresolved_work: payload.unresolved_work.clone(),
@@ -61,7 +74,47 @@ pub(crate) fn project_goal_recap_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_lifecycle::CheckpointPlan;
+    use leveler_lifecycle::{CheckpointPlan, CheckpointWindow};
+
+    /// The checkpoint already carries the completed step texts and the
+    /// runtime's stop reason; the wire projection must not drop them. The
+    /// audit's recap showed only "计划 6/6 / 发现 0" while both facts were in
+    /// the durable payload.
+    #[test]
+    fn a_stopped_window_projects_its_steps_and_reason() {
+        let payload = GoalCheckpoint {
+            objective: "x".into(),
+            plan: Some(CheckpointPlan {
+                total: 6,
+                completed: 6,
+                completed_steps: vec!["survey".into(), "implement".into()],
+                next_step: None,
+            }),
+            last_window: Some(CheckpointWindow {
+                index: 1,
+                turn_id: "turn-8".into(),
+                outcome: "incomplete".into(),
+                summary: Some("no-progress streak; refused calls short-circuited".into()),
+                runtime_reported: true,
+            }),
+            ..Default::default()
+        };
+        let recap =
+            project_goal_recap_parts("c1", "g1", "milestone", "2026-08-27T00:00:00Z", &payload);
+        assert_eq!(recap.completed_steps, vec!["survey", "implement"]);
+        assert_eq!(recap.stop_outcome.as_deref(), Some("incomplete"));
+        assert!(
+            recap
+                .stop_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("refused calls"))
+        );
+        assert!(
+            recap.display_summary.contains("窗口已停止"),
+            "the collapsed line must not present a stopped window as plain progress: {}",
+            recap.display_summary
+        );
+    }
 
     /// The wire projection must keep UNKNOWN distinct from zero and
     /// UNMEASURED distinct from passed — the same rule as everywhere else.

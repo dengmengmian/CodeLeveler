@@ -3686,6 +3686,156 @@ async fn shrinking_the_plan_does_not_narrow_the_goals_scope() {
     assert_eq!(goals[0].objective, objective);
 }
 
+/// A denied resolution (invalid status) is a pre-execution refusal: the
+/// model made no progress, and the no-progress bound eventually stops the
+/// window without declaring the Goal finished.
+fn denied_update() -> Scripted {
+    Scripted::Tool(
+        "update_goal",
+        serde_json::json!({"status": "later", "summary": "not a resolution"}),
+    )
+}
+
+/// Production regression (session 127d4780): a mechanical Incomplete stop
+/// ended the window, but it is not a verdict on the user's Goal. The Goal must
+/// stay owed so `继续` re-enters the same Goal with `update_goal` available.
+#[tokio::test]
+async fn an_incomplete_goal_stays_owed_and_resumes_with_update_goal_available() {
+    let fx = fixture(
+        vec![
+            Scripted::commit(),
+            denied_update(),
+            denied_update(),
+            Scripted::run_tests(),
+            Scripted::complete(),
+            Scripted::Text("已完成，这是给用户的最终说明。"),
+        ],
+        false,
+    )
+    .await;
+
+    let first = chat(&fx).await;
+    assert_eq!(
+        first.stop_reason,
+        leveler_agent::StopReason::Incomplete,
+        "the mechanical bound must stop the window: {first:?}"
+    );
+    let goals = goal_records(&fx).await;
+    assert_eq!(goals.len(), 1);
+    let goal_id = goals[0].id.clone();
+    assert_eq!(
+        goals[0].state,
+        leveler_storage::GoalState::Running,
+        "an Incomplete window is owed work, not a settled Goal"
+    );
+
+    let resumed = fx
+        .coding
+        .resume_with_instruction(
+            &fx.session,
+            &spec(&fx),
+            Message::user_input("继续"),
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resumed.stop_reason,
+        leveler_agent::StopReason::Completed,
+        "the continuation must be able to resolve the same Goal: {resumed:?}"
+    );
+    let goals = goal_records(&fx).await;
+    assert_eq!(goals.len(), 1, "resume must not open a second task");
+    assert_eq!(goals[0].id, goal_id);
+    assert_eq!(goals[0].state, leveler_storage::GoalState::Settled);
+}
+
+/// Production regression (session 127d4780, turn 9): after a Goal settles, a
+/// later Chat turn must not offer `update_goal`, and a model that still calls
+/// it must get the truthful lifecycle reason — not capability discovery.
+#[tokio::test]
+async fn a_chat_turn_after_a_settled_goal_does_not_offer_or_coach_update_goal() {
+    let fx = fixture(
+        vec![
+            Scripted::commit(),
+            Scripted::run_tests(),
+            Scripted::complete(),
+            Scripted::Text("已完成，这是给用户的最终说明。"),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "这个 Goal 已经结束"}),
+            ),
+            Scripted::Text("这是一个新的问题，直接回答。"),
+        ],
+        false,
+    )
+    .await;
+    let first = chat(&fx).await;
+    assert_eq!(first.stop_reason, leveler_agent::StopReason::Completed);
+
+    let second = fx
+        .coding
+        .chat(
+            &fx.session,
+            &spec(&fx),
+            vec![ContentPart::Text {
+                text: "现在是什么状态？".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        second.stop_reason,
+        leveler_agent::StopReason::Answered,
+        "a settled Goal leaves a plain Chat turn: {second:?}"
+    );
+
+    let requests = fx.runtime.requests.lock().unwrap();
+    let start = requests
+        .iter()
+        .position(|request| {
+            request.messages.iter().flat_map(|message| &message.content).any(
+                |part| matches!(part, ContentPart::Text { text } if text.contains("现在是什么状态？")),
+            )
+        })
+        .expect("the second turn reached the model");
+    let chat_request = &requests[start];
+    assert!(
+        !chat_request
+            .tools
+            .iter()
+            .any(|tool| tool.name == "update_goal"),
+        "a Chat turn after a settled Goal must not advertise update_goal: {:?}",
+        chat_request
+            .tools
+            .iter()
+            .map(|t| &t.name)
+            .collect::<Vec<_>>()
+    );
+
+    let refusal = requests[start..]
+        .iter()
+        .flat_map(|request| &request.messages)
+        .flat_map(|message| &message.content)
+        .find_map(|part| match part {
+            ContentPart::ToolResult { result } if result.is_error => Some(&result.content),
+            _ => None,
+        })
+        .expect("the refused update_goal reached the model");
+    assert!(
+        refusal.contains("no active Goal"),
+        "the refusal must state the real lifecycle: {refusal}"
+    );
+    assert!(
+        !refusal.contains("Discover and enable"),
+        "a lifecycle tool must not send the model to capability discovery: {refusal}"
+    );
+}
+
 #[tokio::test]
 async fn an_ordinary_chat_answer_does_not_create_a_task() {
     let fx = fixture(

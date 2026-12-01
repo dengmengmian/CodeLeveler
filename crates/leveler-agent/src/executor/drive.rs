@@ -319,6 +319,17 @@ pub(crate) struct Drive<'a> {
     /// shared with the verification gate, which clears it on a pass, so reading
     /// it here made every requirements refusal look new.
     requirements_refusal: Option<(String, u32)>,
+    /// A requirements refusal in THIS round is the first verdict for its
+    /// message. It is feedback the model has not seen yet, so the round buys
+    /// one recovery opportunity instead of counting as no progress. Consumed
+    /// by the round's all-refused classification.
+    requirements_refusal_recovery_granted: bool,
+    /// The model was granted a recovery round after a requirements refusal and
+    /// has not executed a tool since. A second refused completion with no
+    /// executed work in between is a repeat, not a recovery: it stops on the
+    /// bounded no-progress verdict. Cleared by any round that executes a tool,
+    /// or by a verdict that changed (the model acted on the feedback).
+    requirements_refusal_recovery_pending: bool,
     /// Whether the LAST commit_task declaration was refused, remembered past
     /// the closeout that answers it. A Chat turn that ends after such a refusal
     /// did not deliver a verified task: the report says so instead of letting
@@ -1243,6 +1254,8 @@ impl Executor {
             preserve_running_epoch,
             repeated_gate_refusal: None,
             requirements_refusal: None,
+            requirements_refusal_recovery_granted: false,
+            requirements_refusal_recovery_pending: false,
             registration_refused: false,
             registration_nudged: false,
             completion_warnings: Vec::new(),
@@ -4276,7 +4289,15 @@ impl AgentHarness for Drive<'_> {
                 "completed": self.plan_state.steps.iter().filter(|s| s.status == "completed").count(),
                 "active": active,
                 "active_omitted": self.plan_state.steps.iter().filter(|s| s.status == "in_progress").count().saturating_sub(3)
-            }
+            },
+            // The lifecycle fact the tool surface follows. A Chat turn after
+            // a settled Goal sees both false; the model must not infer that
+            // `update_goal` is merely hidden and discoverable.
+            "goal_mode": self.executor.goal_mode(),
+            "goal_bound": self
+                .executor
+                .goal_binder()
+                .is_some_and(|binder| binder.bound().is_some()),
         });
         let mut context = self.control_context.clone();
         let optional_names = [
@@ -5345,8 +5366,9 @@ impl AgentHarness for Drive<'_> {
                 }
             };
             mark_web("scheduled", "pending");
-            if self.executor.capabilities.is_some()
-                && !advertised.contains(&call.name)
+            if !advertised.contains(&call.name)
+                && (self.executor.capabilities.is_some()
+                    || crate::injected_tools::is_lifecycle_tool(&call.name))
                 && !(call.name == "ask_user" && advertised.contains("request_user_input"))
             {
                 // A revision-bound review removes live-worktree tools for a
@@ -5364,10 +5386,34 @@ impl AgentHarness for Drive<'_> {
                             call.name
                         )
                     }
-                    _ => format!(
-                        "Tool {} is not exposed on this request. Discover and enable its capability first.",
-                        call.name
-                    ),
+                    _ => {
+                        let capability = crate::capability::tool_capability(&call.name);
+                        let caps = self.executor.capabilities.as_ref();
+                        let (available, permitted, exposed) =
+                            capability.map_or((false, false, false), |id| {
+                                (
+                                    caps.is_some_and(|caps| caps.available(id)),
+                                    caps.is_some_and(|caps| caps.is_permitted(id)),
+                                    caps.is_some_and(|caps| caps.exposed(id)),
+                                )
+                            });
+                        crate::injected_tools::unavailable_tool_message(
+                            &call.name,
+                            &crate::injected_tools::ToolSurfaceFacts {
+                                goal_mode: self.executor.goal_mode(),
+                                depth: self.executor.depth,
+                                has_task_store: self.executor.goal_binder().is_some(),
+                                read_only: self.tool_context.policy.read_only,
+                                host_input: self.tool_context.policy.unrestricted_execution()
+                                    || self.executor.policy.allow_host_input,
+                                review_seat: self.executor.agent_role == AgentRole::Reviewer,
+                                capability,
+                                capability_available: available,
+                                capability_permitted: permitted,
+                                capability_exposed: exposed,
+                            },
+                        )
+                    }
                 };
                 (self.observer)(AgentEvent::ToolCall {
                     id: call.id.to_string(),
@@ -6943,11 +6989,31 @@ impl AgentHarness for Drive<'_> {
                                 // the model answering the feedback. The first
                                 // refusal of a drive has nothing to answer yet,
                                 // so it stays an ordinary refused round.
+                                let first = self.requirements_refusal.is_none();
                                 let advanced = self
                                     .requirements_refusal
                                     .as_ref()
                                     .is_some_and(|(previous, _)| previous != &message);
                                 note_gate_refusal(&mut self.requirements_refusal, &message);
+                                if first {
+                                    // The model has not seen this verdict yet.
+                                    // It is correctable feedback (run the named
+                                    // command, fix the accounting, amend the
+                                    // stated line), so this round buys one real
+                                    // recovery opportunity instead of counting
+                                    // as a no-progress repeat. The opportunity
+                                    // is consumed by the round classification
+                                    // below; a second identical refusal without
+                                    // executed work still stops.
+                                    self.requirements_refusal_recovery_granted = true;
+                                    self.requirements_refusal_recovery_pending = true;
+                                } else if advanced {
+                                    // The model acted on the previous verdict.
+                                    // The changed verdict is bounded by the
+                                    // gate-recovery budget, not by a stale
+                                    // "unused recovery" flag.
+                                    self.requirements_refusal_recovery_pending = false;
+                                }
                                 gate_verdict_advanced_this_round =
                                     gate_verdict_advanced_this_round || advanced;
                                 self.block_answer_invalidated_at = Some(model_steps);
@@ -8297,6 +8363,7 @@ impl AgentHarness for Drive<'_> {
                         .push(super::goal_verification::VerificationRun {
                             label: identity.label,
                             argv: Some(identity.argv),
+                            shell: Some(call.name == "shell_command"),
                             ok: !is_error,
                             exit_code: command_facts.exit_code,
                             model_step: model_steps,
@@ -8323,6 +8390,7 @@ impl AgentHarness for Drive<'_> {
                         .push(super::goal_verification::PendingCommand {
                             label: identity.label,
                             argv: Some(identity.argv),
+                            shell: Some(call.name == "shell_command"),
                             task_id: command_facts.started_task.clone(),
                             call_id: Some(call.id.as_str().to_string()),
                             started_mutation_ops: execution_versions.map(|(start, _)| start),
@@ -9056,7 +9124,14 @@ impl AgentHarness for Drive<'_> {
             if user_decision_repaired_this_round || plan_block_repaired_this_round {
                 self.progress.note_progress(model_steps);
                 self.emit_progress();
+                self.requirements_refusal_recovery_granted = false;
+                self.requirements_refusal_recovery_pending = false;
             } else if citation_refused || gate_verdict_advanced_this_round {
+                // This round is classified by another recoverable gate: its
+                // own bounded recovery owns the next round. The requirements
+                // grant is consumed here; a repeat without executed work is
+                // still caught by the pending flag below.
+                self.requirements_refusal_recovery_granted = false;
                 if gate_verdict_advanced_this_round {
                     // The gate's verdict moved because the model changed its
                     // answer: that clears the no-progress streak, exactly like
@@ -9079,6 +9154,45 @@ impl AgentHarness for Drive<'_> {
                             .await?,
                     ));
                 }
+            } else if self.requirements_refusal_recovery_granted {
+                // The first requirements refusal of this drive is feedback
+                // the model has not had a round to answer. It buys exactly
+                // one recovery opportunity: the round is not counted as no
+                // progress, and the model can run the named command or repair
+                // the accounting before the next settlement attempt. The
+                // gate-recovery budget still bounds successive verdicts, and
+                // a repeated identical refusal with no executed work is
+                // caught by the pending flag below.
+                self.requirements_refusal_recovery_granted = false;
+                self.goal_gate_recovery_rounds = self.goal_gate_recovery_rounds.saturating_add(1);
+                self.emit_progress();
+                if self.goal_gate_recovery_rounds >= MAX_VERIFICATION_RECOVERY_ROUNDS {
+                    let detail = format!(
+                        "the goal gate refused {} times in a row without a corrected \
+                         citation, a newly accounted requirement, or a new command",
+                        self.goal_gate_recovery_rounds
+                    );
+                    return Ok(Flow::Stop(
+                        self.stop_now(rt, messages, StopReason::Incomplete, &detail, &detail)
+                            .await?,
+                    ));
+                }
+            } else if self.requirements_refusal_recovery_pending {
+                // A recovery round was granted and the model spent it on the
+                // same refused completion: no executed work, no changed
+                // accounting. The repetition itself is the bounded verdict.
+                self.progress.note_no_progress_round(model_steps);
+                self.emit_progress();
+                return Ok(Flow::Stop(
+                    self.stop_now(
+                        rt,
+                        messages,
+                        StopReason::Incomplete,
+                        "no-progress streak; model steps that only repeated refused calls short-circuited",
+                        "Stopped: no progress (every attempted action was refused).",
+                    )
+                    .await?,
+                ));
             } else {
                 self.progress.note_no_progress_round(model_steps);
                 self.emit_progress();
@@ -9101,6 +9215,8 @@ impl AgentHarness for Drive<'_> {
         } else if !call_snapshot.is_empty() {
             self.progress.note_progress(model_steps);
             self.goal_gate_recovery_rounds = 0;
+            self.requirements_refusal_recovery_granted = false;
+            self.requirements_refusal_recovery_pending = false;
         }
 
         // A gate that returns the SAME verdict while the model keeps doing
