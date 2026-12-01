@@ -39,6 +39,15 @@ pub struct VerificationRun {
     /// The argv the process received, when the call carried one. `None` for a
     /// record rebuilt from data written before this identity existed.
     pub argv: Option<Vec<String>>,
+    /// Whether the execution was a `shell_command` (one shell line) rather
+    /// than a direct argv program. `None` for a record rebuilt before the
+    /// tool identity was stored: legacy evidence keeps the old matching rule
+    /// instead of being guessed.
+    ///
+    /// A shell line's exit code alone says nothing about its segments. Only
+    /// [`recorded_run_proves_command`] may derive a segment from it, and only
+    /// through the structural proof in `leveler_execution`.
+    pub shell: Option<bool>,
     /// The tool did not report an error (for a command, exit 0).
     pub ok: bool,
     /// The exit status the tool reported, when it reported one. A killed or
@@ -277,6 +286,10 @@ pub struct PendingCommand {
     pub label: String,
     /// The argv the launched process received, when the call carried one.
     pub argv: Option<Vec<String>>,
+    /// Whether this start was a `shell_command` line. A pending start is not
+    /// evidence in either direction; the flag travels with the result so the
+    /// completed run keeps the same identity rule.
+    pub shell: Option<bool>,
     /// The background task id, when the start reported one.
     pub task_id: Option<String>,
     /// The tool call that started it, so the result can be cited by that id.
@@ -454,6 +467,7 @@ pub(crate) fn record_background_result(
     let window_start = started
         .as_ref()
         .and_then(|start| start.started_mutation_ops);
+    let shell = started.as_ref().and_then(|start| start.shell);
     let call_id = started
         .and_then(|start| start.call_id)
         .or(fact.start_call_id);
@@ -496,6 +510,7 @@ pub(crate) fn record_background_result(
     runs.push(VerificationRun {
         label,
         argv,
+        shell,
         ok: fact.ok && fact.evidence,
         exit_code: fact.exit_code,
         model_step,
@@ -753,11 +768,10 @@ fn unmatched_citation(
     // the model at the wrong problem. The model writes the same result note it
     // would write beside a finished run (`cmd → result`), so the pending
     // lookup reads that form too.
-    if let Some(started) = pending
-        .iter()
-        .rev()
-        .find(|p| cites_execution(&p.label, p.argv.as_deref(), cited))
-    {
+    if let Some(started) = pending.iter().rev().find(|p| {
+        run_matches_command(&p.label, p.argv.as_deref(), cited)
+            || cites_recorded_command_with_result_note(&p.label, cited)
+    }) {
         let task = match started.task_id.as_deref() {
             Some(id) => format!(" as background task {id}"),
             None => String::new(),
@@ -1108,11 +1122,7 @@ fn cited_run_resolved<'a>(
             }),
         };
     }
-    if let Some(run) = runs
-        .iter()
-        .rev()
-        .find(|run| cites_execution(&run.label, run.argv.as_deref(), cited))
-    {
+    if let Some(run) = runs.iter().rev().find(|run| run_cites(run, cited)) {
         return CitedRun::Found(run);
     }
     CitedRun::Unmatched
@@ -1141,6 +1151,42 @@ pub(crate) fn run_matches_command(label: &str, argv: Option<&[String]>, command:
         Some(argv) => argv == cited.as_slice() || command_tokens(label) == cited,
         None => command_tokens(label) == cited,
     }
+}
+
+/// The commands one successful shell invocation structurally proves ran and
+/// exited zero.
+///
+/// This is the execution crate's existing proof, not a second parser: a shell
+/// line is decomposed only when its shape makes the exit code a statement
+/// about every member (a single command, or a chain joined solely by `&&`).
+/// `||`, `;`, pipelines, redirections, subshells, background, command
+/// substitution, unreadable words and unparseable scripts prove nothing.
+fn proven_shell_commands(run: &VerificationRun) -> Vec<Vec<String>> {
+    if run.shell != Some(true) || !run.ok || run.exit_code != Some(0) {
+        return Vec::new();
+    }
+    let (program, args) = leveler_execution::shell_invocation(&run.label);
+    leveler_execution::proven_executed_commands(&program, &args)
+}
+
+/// Whether one recorded execution proves the command a requirement names.
+///
+/// The exact identity match stays first. For a `shell_command`, a successful
+/// `&&` chain additionally proves each of its top-level members — the shell
+/// itself guarantees every earlier command exited zero, or the chain would
+/// have short-circuited. That proof is structural and conservative; a
+/// citation that merely appears inside the line (`echo go build ./...`) is
+/// not a command that ran. Records without the tool identity keep the old
+/// exact rule.
+pub(crate) fn recorded_run_proves_command(run: &VerificationRun, command: &str) -> bool {
+    if run_matches_command(&run.label, run.argv.as_deref(), command) {
+        return true;
+    }
+    let cited = command_tokens(strip_trailing_note(command));
+    if cited.is_empty() {
+        return false;
+    }
+    proven_shell_commands(run).iter().any(|argv| argv == &cited)
 }
 
 fn result_note_marker(token: &str) -> bool {
@@ -1180,17 +1226,43 @@ fn cites_argv(argv: &[String], cited: &str) -> bool {
 
 /// Whether a recorded execution is the execution a citation names.
 ///
-/// The citation is text the model wrote; the argv is the identity the process
-/// received. Comparing against the display label alone is ambiguous for
-/// `run_command`, whose label joins arguments with spaces: an argument that
-/// contains spaces then reads as several arguments, and a citation that
-/// restores its quoting looks like a command that never ran. The label stays
-/// in the comparison because it is the prose form the runtime offers back as
-/// citable, and a compound line may be cited by one of its segments.
-fn cites_execution(label: &str, argv: Option<&[String]>, cited: &str) -> bool {
-    argv.is_some_and(|argv| cites_argv(argv, cited))
-        || cites(label, cited)
-        || cites_recorded_command_with_result_note(label, cited)
+/// The exact command identity (argv, full label, or full label plus a result
+/// note) is the primary rule. A `shell_command` line additionally speaks for
+/// its top-level `&&` members only through the structural proof in
+/// [`proven_shell_commands`]: the shell's own exit status guarantees those
+/// members ran and exited zero. `;`, `||`, pipelines, subshells and unreadable
+/// lines prove nothing, so a segment citation stays unmatched.
+///
+/// A record rebuilt before the tool identity was stored has `shell: None` and
+/// keeps the legacy window match for replay compatibility; new records never
+/// take that path.
+fn run_cites(run: &VerificationRun, cited: &str) -> bool {
+    if run
+        .argv
+        .as_deref()
+        .is_some_and(|argv| cites_argv(argv, cited))
+    {
+        return true;
+    }
+    if cites_recorded_command_with_result_note(&run.label, cited) {
+        return true;
+    }
+    if run_matches_command(&run.label, run.argv.as_deref(), cited) {
+        return true;
+    }
+    match run.shell {
+        Some(true) => {
+            let tokens = command_tokens(strip_trailing_note(cited));
+            !tokens.is_empty()
+                && proven_shell_commands(run)
+                    .iter()
+                    .any(|argv| argv == &tokens)
+        }
+        Some(false) => false,
+        // Pre-identity durable rows: keep the old rule rather than refusing
+        // evidence a resumed old session could still legitimately cite.
+        None => cites(&run.label, cited),
+    }
 }
 
 /// Whether a citation names a command the runtime actually ran.
@@ -1433,6 +1505,7 @@ mod tests {
         VerificationRun {
             label: label.to_string(),
             argv: None,
+            shell: None,
             ok,
             exit_code: Some(if ok { 0 } else { 1 }),
             model_step: step,
@@ -1442,6 +1515,78 @@ mod tests {
             call_id: None,
             check_start: None,
         }
+    }
+
+    fn shell_run(label: &str, ok: bool, step: u32, mutation_ops: u64) -> VerificationRun {
+        let mut run = run(label, ok, step, mutation_ops);
+        run.shell = Some(true);
+        run
+    }
+
+    /// A `&&` chain's zero exit is a structural statement about its members;
+    /// containment (`echo go build ./...`) and weaker operators are not.
+    #[test]
+    fn a_proven_and_chain_segment_is_evidence_but_containment_is_not() {
+        let chained = shell_run("gofmt -w x && sh ./verify.sh", true, 1, 2);
+        assert!(recorded_run_proves_command(&chained, "sh ./verify.sh"));
+        assert!(run_cites(&chained, "sh ./verify.sh"));
+        // The full line remains citable too.
+        assert!(run_cites(&chained, "gofmt -w x && sh ./verify.sh"));
+
+        for (label, cited) in [
+            ("echo go build ./...", "go build ./..."),
+            ("go build ./...; echo done", "go build ./..."),
+            ("true || go build ./...", "go build ./..."),
+            ("go build ./... | tee build.log", "go build ./..."),
+            ("(go build ./...)", "go build ./..."),
+            ("sh -c 'go build ./...'", "go build ./..."),
+        ] {
+            let run = shell_run(label, true, 1, 2);
+            assert!(
+                !recorded_run_proves_command(&run, cited),
+                "`{label}` must not prove `{cited}`"
+            );
+            assert!(
+                !run_cites(&run, cited),
+                "`{label}` must not be citable as `{cited}`"
+            );
+        }
+
+        // A failed chain proves nothing, not even its first member.
+        let failed = shell_run("true && sh ./verify.sh", false, 1, 2);
+        assert!(!recorded_run_proves_command(&failed, "true"));
+        assert!(!run_cites(&failed, "true"));
+    }
+
+    /// The verification claim path uses the same proof: a segment of a
+    /// successful `&&` line is accepted; the same words inside `echo` are not.
+    #[test]
+    fn a_verification_claim_accepts_a_proven_and_member_only() {
+        let chained = shell_run("gofmt -w x && sh ./verify.sh", true, 1, 2);
+        let decision = decide(
+            &VerificationClaim::Passed(vec!["sh ./verify.sh".into()]),
+            &[chained],
+            &[],
+            2,
+            false,
+        );
+        assert!(
+            matches!(decision, VerificationDecision::Accept { .. }),
+            "{decision:?}"
+        );
+
+        let echo = shell_run("echo sh ./verify.sh", true, 1, 2);
+        let decision = decide(
+            &VerificationClaim::Passed(vec!["sh ./verify.sh".into()]),
+            &[echo],
+            &[],
+            2,
+            false,
+        );
+        assert!(
+            matches!(decision, VerificationDecision::Refuse(_)),
+            "containment is not execution: {decision:?}"
+        );
     }
 
     #[test]
@@ -1497,6 +1642,7 @@ mod tests {
         let mut pending = PendingCommand {
             label: pass.label.clone(),
             argv: None,
+            shell: None,
             task_id: Some("background".into()),
             call_id: Some("pending".into()),
             started_mutation_ops: Some(4),
@@ -1924,6 +2070,7 @@ mod tests {
         PendingCommand {
             label: label.to_string(),
             argv: None,
+            shell: None,
             task_id: Some(task_id.to_string()),
             call_id: Some(call_id.to_string()),
             started_mutation_ops: Some(0),
@@ -2258,6 +2405,7 @@ mod tests {
         let pending = vec![PendingCommand {
             label: "make up CONFIG=probe.yaml".to_string(),
             argv: None,
+            shell: None,
             task_id: Some("bg-1".to_string()),
             call_id: None,
             started_mutation_ops: Some(0),
@@ -2293,6 +2441,7 @@ mod tests {
                 "-c".to_string(),
                 "from pricing import quote_web, quote_store".to_string(),
             ]),
+            shell: None,
             task_id: Some("bg-quoted".to_string()),
             call_id: None,
             started_mutation_ops: Some(0),
@@ -2322,6 +2471,7 @@ mod tests {
         let pending = vec![PendingCommand {
             label: "go test ./... -count=1".to_string(),
             argv: None,
+            shell: None,
             task_id: Some("host-42".to_string()),
             call_id: Some("call-start".to_string()),
             started_mutation_ops: Some(0),

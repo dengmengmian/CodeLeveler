@@ -422,6 +422,41 @@ impl SemanticRecap {
 /// The caller owns the durable barrier BEFORE this call (event flush /
 /// committed terminal / reaper commit), so the captured cursor is
 /// committed-only by construction.
+/// The runtime's own closing fact for a window that did not end on an accepted
+/// model resolution.
+///
+/// A mechanical stop (`Incomplete`) has no `update_goal` declaration, so
+/// [`previous_window`] has no resolution to project. The checkpoint must still
+/// carry why the window ended: the next window and the recap need the real
+/// reason, not only a plan count.
+#[derive(Debug, Clone)]
+pub struct CheckpointTerminalFact {
+    /// `incomplete` | `interrupted` | ... — the typed terminal outcome.
+    pub outcome: String,
+    /// The terminal's own reason, when it recorded one.
+    pub detail: Option<String>,
+}
+
+/// Create a checkpoint with an optional runtime terminal fact.
+///
+/// [`create_goal_checkpoint`] is the same seam without the terminal fact.
+/// Both project the same structured payload; the terminal fact only fills
+/// `last_window` when no accepted resolution exists.
+pub async fn create_goal_checkpoint_with_terminal(
+    engine: &leveler_engine::TaskEngine,
+    session_id: &SessionId,
+    scope: &GoalCheckpointScope,
+    reason: CheckpointReason,
+    workspace: Option<&dyn WorkspaceFacts>,
+    semantic: Option<SemanticRecap>,
+    terminal: Option<CheckpointTerminalFact>,
+) -> Result<Option<GoalCheckpointRecord>, EngineError> {
+    create_goal_checkpoint_inner(
+        engine, session_id, scope, reason, workspace, semantic, terminal,
+    )
+    .await
+}
+
 pub async fn create_goal_checkpoint(
     engine: &leveler_engine::TaskEngine,
     session_id: &SessionId,
@@ -429,6 +464,18 @@ pub async fn create_goal_checkpoint(
     reason: CheckpointReason,
     workspace: Option<&dyn WorkspaceFacts>,
     semantic: Option<SemanticRecap>,
+) -> Result<Option<GoalCheckpointRecord>, EngineError> {
+    create_goal_checkpoint_inner(engine, session_id, scope, reason, workspace, semantic, None).await
+}
+
+async fn create_goal_checkpoint_inner(
+    engine: &leveler_engine::TaskEngine,
+    session_id: &SessionId,
+    scope: &GoalCheckpointScope,
+    reason: CheckpointReason,
+    workspace: Option<&dyn WorkspaceFacts>,
+    semantic: Option<SemanticRecap>,
+    terminal: Option<CheckpointTerminalFact>,
 ) -> Result<Option<GoalCheckpointRecord>, EngineError> {
     let stores = &engine.stores;
     let Some(task_id) = stores.tasks.task_for_session(session_id).await? else {
@@ -462,6 +509,22 @@ pub async fn create_goal_checkpoint(
     )
     .await?;
     let mut payload = projected.payload;
+    // An accepted model resolution is authoritative when one exists. A
+    // refused or mechanically stopped window has none, and its real terminal
+    // reason must travel with the checkpoint so the next window and the recap
+    // do not have to infer it from absence.
+    if payload.last_window.is_none()
+        && let Some(terminal) = terminal
+        && let Some(turn_id) = scope.turn_ids.last()
+    {
+        payload.last_window = Some(leveler_lifecycle::CheckpointWindow {
+            index: goal.windows_run.saturating_add(1),
+            turn_id: turn_id.as_str().to_string(),
+            outcome: terminal.outcome,
+            summary: terminal.detail,
+            runtime_reported: true,
+        });
+    }
     if let Some(semantic) = semantic {
         payload.goal_summary = semantic.goal_summary;
         payload.display_summary = semantic.display_summary;
@@ -899,6 +962,7 @@ async fn previous_window(
             turn_id: current_turn.as_str().to_string(),
             outcome: outcome.to_string(),
             summary,
+            runtime_reported: false,
         }));
     }
     Ok(None)

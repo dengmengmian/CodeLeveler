@@ -217,6 +217,12 @@ pub struct CheckpointWindow {
     /// The model's recorded resolution summary, verbatim but bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// True when this window closed on a RUNTIME terminal (a mechanical stop
+    /// or an unresolved completion), not on an accepted model declaration.
+    /// The summary is then the runtime's own reason, not a model claim, and
+    /// the context block must not label it "model-reported UNVERIFIED".
+    #[serde(default)]
+    pub runtime_reported: bool,
 }
 
 /// Plan progress projected from the authoritative [`PlanState`] — counts and
@@ -425,6 +431,13 @@ impl GoalCheckpoint {
         {
             parts.push(format!("{total} 项发现"));
         }
+        if self
+            .last_window
+            .as_ref()
+            .is_some_and(|window| window.runtime_reported)
+        {
+            parts.push("窗口已停止".to_string());
+        }
         if parts.is_empty() {
             parts.push("进度已记录".to_string());
         }
@@ -509,9 +522,13 @@ impl GoalCheckpoint {
                 window.index, window.turn_id, window.outcome
             );
             if let Some(summary) = &window.summary {
-                body.push_str(&format!(
-                    "; model-reported outcome UNVERIFIED (a claim, not evidence): {summary}"
-                ));
+                if window.runtime_reported {
+                    body.push_str(&format!("; runtime-recorded stop: {summary}"));
+                } else {
+                    body.push_str(&format!(
+                        "; model-reported outcome UNVERIFIED (a claim, not evidence): {summary}"
+                    ));
+                }
             }
             push_section(&mut out, "Previous window", &body);
         }
@@ -684,6 +701,7 @@ mod tests {
                 turn_id: "turn-2".into(),
                 outcome: "yielded".into(),
                 summary: Some("implemented; window 3 verifies".into()),
+                runtime_reported: false,
             }),
             ..Default::default()
         };
@@ -700,6 +718,32 @@ mod tests {
         assert!(
             block.contains("implemented; window 3 verifies"),
             "got: {block}"
+        );
+    }
+
+    /// A runtime terminal is not a model claim. The next window must read the
+    /// stop as what it is, not as an unverified model report.
+    #[test]
+    fn a_runtime_reported_window_is_not_labelled_a_model_claim() {
+        let cp = GoalCheckpoint {
+            objective: "x".into(),
+            last_window: Some(CheckpointWindow {
+                index: 1,
+                turn_id: "turn-8".into(),
+                outcome: "incomplete".into(),
+                summary: Some("no-progress streak; refused calls short-circuited".into()),
+                runtime_reported: true,
+            }),
+            ..Default::default()
+        };
+        let block = cp.context_block();
+        assert!(
+            block.contains("runtime-recorded stop: no-progress streak"),
+            "{block}"
+        );
+        assert!(
+            !block.contains("model-reported outcome UNVERIFIED"),
+            "a runtime fact is not a model claim: {block}"
         );
     }
 

@@ -4331,7 +4331,7 @@ async fn progressive_same_round_enable_does_not_authorize_unadvertised_calls() {
             .iter()
             .any(|tool| tool.name == "load_skill")
     );
-    assert!(requests[1].messages.iter().flat_map(|message| &message.content).any(|part| matches!(part, ContentPart::ToolResult { result } if result.call_id.as_str() == "hidden" && result.is_error && result.content.contains("not exposed"))));
+    assert!(requests[1].messages.iter().flat_map(|message| &message.content).any(|part| matches!(part, ContentPart::ToolResult { result } if result.call_id.as_str() == "hidden" && result.is_error && (result.content.contains("following request") || result.content.contains("not enabled")))));
 }
 
 #[tokio::test]
@@ -5068,6 +5068,104 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
         "every scripted round ran (the declaration, six work/attempt rounds, \
          and the delivery round after the accepted completion): the third \
          completion was not cut off"
+    );
+}
+
+/// Production regression (session 127d4780): the model wrote its final answer,
+/// the runtime asked it to resolve the Goal, and its first `update_goal`
+/// carried a command requirement that had only run inside a compound shell
+/// line. The refusal is correctable feedback — the model must get one round
+/// to run the declared command. The quiet answer already ticked the
+/// no-progress streak once; the refusal must not be the second tick that
+/// ends the turn before the model can act.
+#[tokio::test]
+async fn a_first_requirements_refusal_after_a_quiet_answer_keeps_the_goal_recoverable() {
+    let compound = format!("echo marker && {VERIFY_COMMAND}");
+    let h = harness_with(
+        vec![
+            declare_requirements(
+                "d1",
+                &[(
+                    "command",
+                    "run the acceptance script",
+                    VERIFY_COMMAND,
+                    VERIFY_QUOTE,
+                )],
+            ),
+            text("实现完成，先给结论。"),
+            tool_call(
+                "g1",
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "done",
+                    "verification": {"status": "not_applicable", "detail": "fixture"},
+                    "requirements": [
+                        {"id": "R1", "status": "done", "evidence": "will run the command next"}
+                    ]
+                }),
+            ),
+            tool_call("v1", "shell_command", serde_json::json!({"cmd": compound})),
+            tool_call(
+                "g2",
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "done after running the declared command",
+                    "verification": {"status": "not_applicable", "detail": "fixture"},
+                    "requirements": [
+                        {"id": "R1", "status": "done", "evidence": "the declared command ran"}
+                    ]
+                }),
+            ),
+            text("完成。"),
+        ],
+        PermissionProfile::Assisted,
+        |dir| {
+            // The proof under test is about the command's execution identity,
+            // not about the fixture's acceptance content: a trivial passing
+            // script keeps `sh ./verify.sh` green.
+            write_verify_fixture(dir, "exit 0\n", "@echo off\r\nexit /b 0\r\n");
+        },
+    )
+    .await;
+    let mut s = spec(&h);
+    s.runtime.goal = format!(
+        "修复并验证：{VERIFY_QUOTE} 必须通过。\n\
+         先给出结论，然后运行命令补齐验收证据。"
+    );
+    let session = h.engine.create_task(&s).await.unwrap();
+    let mut refusals = 0;
+    let report = h
+        .engine
+        .run(
+            &session,
+            &s,
+            &mut |event| {
+                if let leveler_engine::EngineEvent::GoalIntercepted { kind, .. } = event
+                    && kind == "requirements_refused"
+                {
+                    refusals += 1;
+                }
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        refusals, 1,
+        "exactly the first, correctable requirements refusal is recorded: {report:?}"
+    );
+    assert_eq!(
+        report.outcome,
+        TaskOutcome::Completed,
+        "the recovery round must let the model run the declared command and complete: {report:?}"
+    );
+    assert_eq!(report.stop_reason, StopReason::Completed);
+    assert!(
+        h.requests.lock().unwrap().len() >= 5,
+        "the refusal must reach the model and buy the command round"
     );
 }
 

@@ -756,17 +756,19 @@ enum RunCheck<'a> {
 /// rerun is the repair. A different line that merely contains the command is
 /// not its record.
 fn successful_run<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
-    let matching = |label: &str, argv: Option<&[String]>| {
-        crate::executor::goal_verification::run_matches_command(label, argv, command)
-    };
-    if let Some(run) = facts
-        .runs
-        .iter()
-        .rev()
-        .find(|run| matching(&run.label, run.argv.as_deref()))
+    if let Some(run) =
+        facts.runs.iter().rev().find(|run| {
+            crate::executor::goal_verification::recorded_run_proves_command(run, command)
+        })
     {
         return classify(run, facts.mutation_ops);
     }
+    // A start is not evidence. The exact command identity is what the model
+    // declared; a segment of a still-running compound line has not been
+    // proven to start, so it must not be reported as running.
+    let matching = |label: &str, argv: Option<&[String]>| {
+        crate::executor::goal_verification::run_matches_command(label, argv, command)
+    };
     if let Some(started) = facts
         .pending
         .iter()
@@ -846,6 +848,7 @@ mod tests {
         VerificationRun {
             label: label.to_string(),
             argv: None,
+            shell: None,
             ok,
             exit_code: Some(if ok { 0 } else { 1 }),
             model_step: 1,
@@ -1054,10 +1057,91 @@ mod tests {
         );
     }
 
-    /// A `run_command` call carries a program and an argv, while the
-    /// requirement declares the command line as the user wrote it. A quoted
-    /// argument belongs to one argv element; the recorded label must keep that
-    /// boundary, otherwise the exact execution reads as a different command.
+    fn shell_run(label: &str, ok: bool, mutation_ops: u64, call_id: &str) -> VerificationRun {
+        let mut run = run(label, ok, mutation_ops, call_id);
+        run.shell = Some(true);
+        run
+    }
+
+    /// Production session 127d4780: `gofmt -w … && go build ./...` exited 0
+    /// at the current workspace version, but the requirement named only
+    /// `go build ./...`. The `&&` chain structurally proves both members ran
+    /// and exited zero, so the requirement is satisfied. The same line failing,
+    /// an `echo` that merely contains the text, a `;` chain, and a pipeline
+    /// prove nothing.
+    #[test]
+    fn a_successful_and_chain_proves_its_member_but_containment_does_not() {
+        let requirements = [item(
+            "R5",
+            RequirementKind::Command,
+            "the build passes",
+            Some("go build ./..."),
+        )];
+        let accounts = [account("R5", AccountStatus::Done, "go build ./...")];
+
+        let chained = [shell_run(
+            "gofmt -w internal/commerce/commerce.go && go build ./... && echo build-ok",
+            true,
+            0,
+            "call-chain",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &chained,
+            0,
+            &absent,
+            &unknown_literal,
+        );
+        accept_verified(decision);
+
+        let failed = [shell_run(
+            "gofmt -w internal/commerce/commerce.go && go build ./... && echo build-ok",
+            false,
+            0,
+            "call-failed",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &failed,
+            0,
+            &absent,
+            &unknown_literal,
+        );
+        assert!(
+            matches!(
+                decision,
+                ScopeDecision::Refuse(message)
+                    if message.contains("no successful run")
+            ),
+            "a failed chain does not prove the member ran, so the refusal must say \
+             the evidence is missing rather than claim the member failed"
+        );
+
+        for label in [
+            "echo go build ./...",
+            "go build ./...; echo done",
+            "true || go build ./...",
+            "go build ./... | tee build.log",
+            "(go build ./...)",
+        ] {
+            let runs = [shell_run(label, true, 0, "call-other")];
+            let decision = accept_with(
+                &requirements,
+                &accounts,
+                &runs,
+                0,
+                &absent,
+                &unknown_literal,
+            );
+            assert!(
+                matches!(decision, ScopeDecision::Refuse(_)),
+                "`{label}` must not prove `go build ./...`"
+            );
+        }
+    }
+
     #[test]
     fn a_quoted_run_command_argument_is_the_declared_execution() {
         let target = "python3 -c \"from pricing import quote_web, quote_store, quote_partner\"";
@@ -1110,6 +1194,7 @@ mod tests {
         let pending = [PendingCommand {
             label: "sh verify.sh".to_string(),
             argv: None,
+            shell: Some(true),
             task_id: Some("bg-1".to_string()),
             call_id: Some("call-1".to_string()),
             started_mutation_ops: Some(0),

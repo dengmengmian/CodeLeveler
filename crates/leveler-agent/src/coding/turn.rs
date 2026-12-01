@@ -816,6 +816,7 @@ async fn collect_goal_verification(
                         PendingCommand {
                             label: identity.label,
                             argv: Some(identity.argv),
+                            shell: Some(name == "shell_command"),
                             task_id: None,
                             call_id: Some(call_id),
                             started_mutation_ops: Some(started_mutation_ops),
@@ -879,6 +880,7 @@ async fn collect_goal_verification(
                     runs.push(VerificationRun {
                         label: identity.label,
                         argv: Some(identity.argv),
+                        shell: Some(name == "shell_command"),
                         ok: !is_error,
                         exit_code,
                         model_step,
@@ -904,6 +906,7 @@ async fn collect_goal_verification(
                         PendingCommand {
                             label: identity.label,
                             argv: Some(identity.argv),
+                            shell: Some(name == "shell_command"),
                             task_id: task_by_call.get(&call_id).cloned().or(existing_task),
                             call_id: Some(call_id.clone()),
                             started_mutation_ops: windows
@@ -980,6 +983,7 @@ fn background_result_run(
     Some(VerificationRun {
         label: identity.label,
         argv: Some(identity.argv),
+        shell: Some(name == "shell_command"),
         ok: !is_error,
         exit_code,
         model_step: *model_step,

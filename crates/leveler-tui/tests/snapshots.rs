@@ -1581,6 +1581,9 @@ fn sample_recap(unknown_truth: bool) -> leveler_client_protocol::UiGoalRecap {
         plan_completed: Some(3),
         plan_total: Some(5),
         completed_milestones: vec!["ownership / cleanup".to_string()],
+        completed_steps: Vec::new(),
+        stop_outcome: None,
+        stop_detail: None,
         findings_total: if unknown_truth { None } else { Some(3) },
         known_limitations: vec!["delayed popup 未覆盖".to_string()],
         unresolved_work: Vec::new(),
@@ -1627,6 +1630,31 @@ fn expanded_goal_recap_presents_structured_truth() {
         "unknown findings must not read as zero: {text}"
     );
     assert!(text.contains("delayed popup 未覆盖"), "{text}");
+}
+
+/// A stopped window's recap must show the plan steps that were already in the
+/// checkpoint and the runtime's own stop reason — not only "6/6 / 0".
+#[test]
+fn expanded_goal_recap_shows_steps_and_stop_reason() {
+    let mut state = opened_state();
+    state.transcript.push_user("检查这个仓库".to_string());
+    let mut recap = sample_recap(false);
+    recap.display_summary = "计划 6/6 · 窗口已停止".to_string();
+    recap.plan_completed = Some(6);
+    recap.plan_total = Some(6);
+    recap.completed_steps = vec!["survey".to_string(), "implement".to_string()];
+    recap.stop_outcome = Some("incomplete".to_string());
+    recap.stop_detail = Some("no-progress streak; refused calls short-circuited".to_string());
+    state.transcript.push_goal_recap(recap);
+    let idx = state.transcript.items().len() - 1;
+    state.transcript.toggle_tool_group_at(idx);
+    let text = render_at(110, 48, &mut state);
+    assert!(text.contains("▾ 阶段回顾"), "{text}");
+    assert!(text.contains("已完成步骤（模型声明）"), "{text}");
+    assert!(text.contains("survey"), "{text}");
+    assert!(text.contains("停止原因"), "{text}");
+    assert!(text.contains("连续拒绝后已停止"), "{text}");
+    assert!(text.contains("计划（模型声明）"), "{text}");
 }
 
 /// §73 (layout half): a historical recap coexists with the lower runtime

@@ -2086,7 +2086,18 @@ impl CodingRuntime {
                 .await
                 {
                     Ok(Some(scope)) => {
-                        crate::coding::checkpoint::create_goal_checkpoint(
+                        let stop_name = |stop: crate::StopReason| match stop {
+                            crate::StopReason::Completed => "completed",
+                            crate::StopReason::Answered => "answered",
+                            crate::StopReason::Incomplete => "incomplete",
+                            crate::StopReason::BudgetExhausted => "budget_exhausted",
+                            crate::StopReason::TurnLimitReached => "turn_limit_reached",
+                            crate::StopReason::Blocked => "blocked",
+                            crate::StopReason::Stalled => "stalled",
+                            crate::StopReason::Yielded => "yielded",
+                            crate::StopReason::Cancelled => "cancelled",
+                        };
+                        crate::coding::checkpoint::create_goal_checkpoint_with_terminal(
                             &self.engine,
                             session_id,
                             &scope,
@@ -2095,6 +2106,13 @@ impl CodingRuntime {
                                 .as_ref()
                                 .map(|w| w as &dyn crate::coding::checkpoint::WorkspaceFacts),
                             None,
+                            Some(crate::coding::checkpoint::CheckpointTerminalFact {
+                                outcome: terminal
+                                    .stop
+                                    .map(|stop| stop_name(stop).to_string())
+                                    .unwrap_or_else(|| terminal.outcome.as_str().to_string()),
+                                detail: terminal.reason.clone(),
+                            }),
                         )
                         .await
                     }
@@ -5294,16 +5312,25 @@ pub fn task_outcome_is_resumable(
     use crate::StopReason;
     match outcome {
         TaskOutcome::Interrupted | TaskOutcome::BudgetLimited => true,
-        TaskOutcome::Failed => failure.is_some_and(|error| {
-            matches!(
-                error.kind,
-                leveler_model::ModelErrorKind::ProviderUnavailable
-                    | leveler_model::ModelErrorKind::Transport
-                    | leveler_model::ModelErrorKind::StreamInterrupted
-                    | leveler_model::ModelErrorKind::Timeout
-                    | leveler_model::ModelErrorKind::RateLimit
-            )
-        }),
+        TaskOutcome::Failed => {
+            // A mechanical stop (the no-progress bound, the verification
+            // recovery bound) ends this work window, not the user's goal. The
+            // missing evidence is exactly what a continuation can supply, and
+            // the goal row stays owed so the next `继续` re-enters this same
+            // Goal with `update_goal` available. An unrecoverable fault still
+            // closes the work.
+            stop == Some(StopReason::Incomplete)
+                || failure.is_some_and(|error| {
+                    matches!(
+                        error.kind,
+                        leveler_model::ModelErrorKind::ProviderUnavailable
+                            | leveler_model::ModelErrorKind::Transport
+                            | leveler_model::ModelErrorKind::StreamInterrupted
+                            | leveler_model::ModelErrorKind::Timeout
+                            | leveler_model::ModelErrorKind::RateLimit
+                    )
+                })
+        }
         // An answer is not a completion declaration. Every other Completed
         // terminal (a declared `completed` stop, or a legacy row with no stop)
         // is one.
@@ -5351,10 +5378,11 @@ fn end_session_goal_route(terminal: &mut leveler_engine::TaskTerminal, goal_sess
     let paused = matches!(
         terminal.outcome,
         TaskOutcome::Interrupted | TaskOutcome::BudgetLimited | TaskOutcome::Yielded
-    ) || terminal
-        .reason
-        .as_deref()
-        .is_some_and(crate::executor::closeout::is_user_pause_detail);
+    ) || terminal.stop == Some(crate::StopReason::Incomplete)
+        || terminal
+            .reason
+            .as_deref()
+            .is_some_and(crate::executor::closeout::is_user_pause_detail);
     goal.ends_session_goal = goal_session && !paused;
 }
 
@@ -5881,6 +5909,15 @@ mod continuation_rule_tests {
         assert!(
             !task_outcome_is_resumable(TaskOutcome::Failed, None, None),
             "an untyped failure is not evidence of a recoverable fault"
+        );
+        assert!(
+            task_outcome_is_resumable(TaskOutcome::Failed, Some(StopReason::Incomplete), None),
+            "a mechanical stop ends the window, not the Goal: the goal stays owed so \
+             `继续` can supply the missing evidence"
+        );
+        assert!(
+            !task_outcome_is_resumable(TaskOutcome::Failed, Some(StopReason::Completed), None),
+            "only the mechanical Incomplete stop is a recoverable window boundary"
         );
     }
 

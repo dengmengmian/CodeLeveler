@@ -1157,7 +1157,22 @@ pub(crate) fn tool_lines(
         }
     } else {
         // Collapsed: exactly one preview row (truncated) + fold hint when long.
-        let first = lines.first().map(|s| s.as_str()).unwrap_or("");
+        // The runtime prefixes command output with `exit:` / `--- stderr ---`;
+        // those are framing, not the diagnostic. Showing `exit: 1` and hiding
+        // `undefined: owned` made a compound command's real failure invisible.
+        // This is presentation only: no failure position is guessed.
+        let first = lines
+            .iter()
+            .map(String::as_str)
+            .find(|line| {
+                let trimmed = line.trim();
+                !trimmed.is_empty()
+                    && !trimmed.starts_with("exit:")
+                    && !trimmed.starts_with("--- stdout")
+                    && !trimmed.starts_with("--- stderr")
+            })
+            .or_else(|| lines.first().map(String::as_str))
+            .unwrap_or("");
         let preview_w = inner.saturating_sub(18).max(12);
         let one = truncate_display(first, preview_w);
         let more = lines.len().saturating_sub(1);
@@ -2651,6 +2666,33 @@ mod tests {
         assert!(
             !text.iter().any(|l| l.contains("Ctrl+O")),
             "shortcuts are not advertised: {text:?}"
+        );
+    }
+
+    /// A compound command's failure is usually the LAST segment, and the
+    /// runtime prefixes the output with `exit:` / `--- stderr ---`. The
+    /// collapsed row must show the first real diagnostic, not the framing.
+    #[test]
+    fn a_failed_command_shows_a_diagnostic_instead_of_the_exit_marker() {
+        let preview = "exit: 1\n--- stderr ---\n# github.com/x/internal/commerce\n\
+                       internal/commerce/commerce.go:239:3: undefined: owned\n";
+        let mut out = Vec::new();
+        tool_lines(
+            &failed_block(preview),
+            &Theme::no_color(),
+            100,
+            false,
+            crate::i18n::Locale::Zh.text(),
+            &mut out,
+        );
+        let text: Vec<String> = out.iter().map(|l| l.to_string()).collect();
+        assert!(
+            text.iter().any(|l| l.contains("# github.com/x")),
+            "the collapsed row must show the first diagnostic: {text:?}"
+        );
+        assert!(
+            !text.iter().any(|l| l.contains("└ exit: 1")),
+            "the exit marker is framing, not the diagnostic: {text:?}"
         );
     }
 
