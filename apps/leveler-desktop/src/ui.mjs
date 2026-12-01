@@ -175,8 +175,10 @@ let activePopover = null;
 /** Close the header popover without moving focus. */
 export function closePopover() {
   if (!activePopover) return;
-  const { node } = activePopover;
+  const { node, anchor, controller } = activePopover;
   activePopover = null;
+  controller.abort();
+  anchor.setAttribute('aria-expanded', 'false');
   node.remove();
   window.dispatchEvent(new Event('ui-overlay-change'));
 }
@@ -204,7 +206,8 @@ export function openPopover({ anchor, width = 336, align = 'start', className = 
   render(node);
   overlayHost().append(node);
   window.dispatchEvent(new Event('ui-overlay-change'));
-  activePopover = { node, anchor };
+  const controller = new AbortController();
+  activePopover = { node, anchor, controller };
   anchor.setAttribute('aria-expanded', 'true');
   const rect = anchor.getBoundingClientRect();
   let box = node.getBoundingClientRect();
@@ -239,12 +242,10 @@ export function openPopover({ anchor, width = 336, align = 'start', className = 
   setTimeout(() => {
     const onPointer = event => {
       if (!node.contains(event.target) && !anchor.contains(event.target)) {
-        document.removeEventListener('pointerdown', onPointer, true);
         closePopover();
-        anchor.setAttribute('aria-expanded', 'false');
       }
     };
-    document.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('pointerdown', onPointer, { capture: true, signal: controller.signal });
   }, 0);
   return node;
 }

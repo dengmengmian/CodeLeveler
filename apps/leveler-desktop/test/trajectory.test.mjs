@@ -1,8 +1,23 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {projectTrajectory,searchTrajectory,buildTimeline,mergeTrajectoryEntries,trajectoryWindow} from '../src/trajectory.mjs';
+import {projectTrajectory,searchTrajectory,buildTimeline,mergeTrajectoryEntries,settledTrajectoryActivity,trajectoryWindow} from '../src/trajectory.mjs';
 
 const entry=(turn_elapsed_ms,event,turn_start=false)=>({turn_elapsed_ms,turn_start,event});
+
+test('footer counts settled model steps without counting tool calls or yielded windows as user rounds', () => {
+  const entries = [
+    entry(0, { type: 'user_message_added', message: { id:'u1', text:'Goal' } }, true),
+    entry(5, { type: 'tool_call_started', id:'tool-1', model_step:1 }),
+    entry(5, { type: 'tool_call_started', id:'tool-2', model_step:1 }),
+    entry(20, { type: 'turn_yielded' }),
+    entry(0, { type: 'assistant_message_started', message_id:'final' }, true),
+    entry(10, { type: 'assistant_message_completed', message_id:'final' }),
+    entry(20, { type: 'turn_completed' }),
+  ];
+  assert.deepEqual(settledTrajectoryActivity(projectTrajectory(entries).records), { rounds:1, steps:2 });
+  entries[4].turn_start = false;
+  assert.deepEqual(settledTrajectoryActivity(projectTrajectory(entries).records), { rounds:1, steps:2 });
+});
 
 test('trajectory projects recorded events into turn-aware rows without inventing data',()=>{
   const entries=[

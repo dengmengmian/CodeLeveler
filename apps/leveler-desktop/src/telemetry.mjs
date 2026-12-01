@@ -5,6 +5,34 @@ export function formatTokenCount(value) {
   return Number.isFinite(value) ? count.format(value) : '未提供';
 }
 
+export function contextComposition(accounting) {
+  const labels = { system: '系统提示词', tool_definitions: '工具定义', messages: '对话消息', other: '其他输入' };
+  const categories = new Map((accounting?.categories ?? []).map(({ name, tokens }) => [name, tokens]));
+  return Object.entries(labels).flatMap(([name, label]) => {
+    const tokens = categories.get(name);
+    return Number.isFinite(tokens) && tokens > 0 ? [{ name, label, tokens }] : [];
+  });
+}
+
+export function cacheHitReading(report) {
+  const input = report?.input_tokens;
+  const cached = report?.cached_input_tokens;
+  if (!Number.isFinite(input) || input <= 0 || !Number.isFinite(cached) || cached <= 0 || cached > input) return null;
+  const percent = Math.floor(cached * 100 / input);
+  // The aggregate identifies a cache count but does not prove coverage for
+  // every request. A single measured request has no such ambiguity.
+  return `${report.requests === 1 || percent === 100 ? '' : '≥'}${percent}%`;
+}
+
+export function streamedOutputRate(timing, tokens, reportedAt) {
+  if (!Number.isFinite(timing?.first) || !Number.isFinite(timing?.last) || reportedAt < timing.last
+    || !Number.isFinite(tokens) || tokens <= 0 || timing.last - timing.first < 100) return null;
+  const seconds = (reportedAt - timing.first) / 1000;
+  if (seconds <= 0) return null;
+  const rate = tokens / seconds;
+  return rate >= 1 ? Math.round(rate) : Number(rate.toPrecision(1));
+}
+
 function estimateCost(micros, partial = false) {
   if (!Number.isFinite(micros)) return '费用未知';
   const value = `$${(micros / 1_000_000).toFixed(4)}`;

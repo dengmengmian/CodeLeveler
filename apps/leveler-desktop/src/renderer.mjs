@@ -1,6 +1,6 @@
 import { DesktopTerminals } from './terminal.mjs';
 import { renderMarkdown } from './markdown.mjs';
-import { formatTokenCount, telemetryProjection } from './telemetry.mjs';
+import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
 import {
   modelLabel, workspaceLabel, toolLabel, toolTarget, browserActivity, sourceErrorSummary,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
@@ -35,7 +35,7 @@ import {
   isNotify, isEmail, notificationPermissionLabel, notificationDeliveryLabel, notificationChannelLabel,
   notificationResultText,
 } from './schedules.mjs';
-import { projectTrajectory, searchTrajectory, buildTimeline, formatDuration, mergeTrajectoryEntries, trajectoryWindow } from './trajectory.mjs';
+import { projectTrajectory, searchTrajectory, buildTimeline, formatDuration, mergeTrajectoryEntries, settledTrajectoryActivity, trajectoryWindow } from './trajectory.mjs';
 import {
   el, iconNode, iconButton, installTooltips, toast, openMenu, closeMenu, openPopover, closePopover, confirmDialog,
   copyText, trapTab,
@@ -2257,36 +2257,107 @@ function renderComposerMeta() {
 function contextUtilizationPercent(accounting) {
   const used = accounting?.used_tokens;
   const capacity = accounting?.input_capacity_tokens;
-  return Number.isFinite(used) && Number.isFinite(capacity) && capacity > 0
+  return Number.isFinite(used) && used >= 0 && Number.isFinite(capacity) && capacity > 0
     ? Math.min(100, Math.floor(used * 100 / capacity)) : null;
 }
 
-function contextMeterPanel() {
-  const accounting = current?.contextUsage;
-  if (!accounting) return null;
-  const button = el('button', 'context-pill');
-  button.type = 'button';
+function paintContextSummary(node, accounting) {
   const percent = contextUtilizationPercent(accounting);
-  const used = formatTokenCount(accounting.used_tokens);
-  const full = percent === null
-    ? `上下文 ${used}`
-    : `上下文 ${used} / ${formatTokenCount(accounting.input_capacity_tokens)} · ${percent}%`;
-  const compact = percent === null ? `上下文 ${used}` : `${percent}%`;
-  button.append(iconNode('layers', { size: 14 }));
-  button.append(el('span', 'context-full', full), el('span', 'context-compact', compact));
-  button.dataset.tooltip = percent === null ? '上下文统计' : `上下文占用 ${percent}%（点击查看明细）`;
-  button.setAttribute('aria-label', percent === null ? '上下文统计' : `上下文占用 ${percent}%`);
-  button.setAttribute('aria-haspopup', 'dialog');
-  button.addEventListener('click', () => openTokenStats('context'));
-  return button;
+  const head = el('div', 'context-overview-head');
+  head.append(el('strong', undefined, percent === null ? '上下文用量' : `上下文已用 ${percent}%`),
+    el('span', undefined, `${formatTokenCount(accounting.used_tokens)} / ${formatTokenCount(accounting.input_capacity_tokens)}`));
+  const parts = contextComposition(accounting);
+  const bar = el('div', 'context-overview-bar');
+  bar.setAttribute('aria-hidden', 'true');
+  if (percent !== null) {
+    const capacity = Math.max(accounting.input_capacity_tokens, accounting.used_tokens);
+    for (const part of parts.length ? parts : [{ name: 'total', tokens: accounting.used_tokens }]) {
+      const segment = el('span', 'context-overview-segment');
+      segment.dataset.category = part.name;
+      segment.style.width = `${part.tokens / capacity * 100}%`;
+      bar.append(segment);
+    }
+  }
+  const rows = tokenStatsRows(parts.map(({ label, tokens }) => [label, formatTokenCount(tokens)]), 'context-overview-rows');
+  [...rows.children].forEach((row, index) => { row.dataset.category = parts[index].name; });
+  const notes = [];
+  if (accounting.token_count_kind === 'estimated') notes.push('Token 按估算显示');
+  if (accounting.token_count_kind === 'mixed') notes.push('分类为估算');
+  if (accounting.fold_state === 'soft') notes.push('达到软压缩阈值');
+  if (accounting.fold_state === 'hard_required') notes.push('已达硬容量，需压缩');
+  const fold = accounting.last_compaction;
+  if (fold) notes.push(`最近压缩 ${formatTokenCount(fold.before_tokens)} → ${formatTokenCount(fold.after_tokens)} Token`);
+  node.replaceChildren(head, ...(percent === null ? [] : [bar]), rows,
+    ...notes.map(note => el('p', 'context-overview-note', note)));
+}
+
+function positionContextOverview() {
+  const overview = $('context-overview');
+  if (!overview) return;
+  const anchor = $('context-occupancy').getBoundingClientRect();
+  const width = overview.offsetWidth;
+  overview.style.left = `${Math.max(16, Math.min(anchor.right - width, innerWidth - width - 16))}px`;
+  overview.style.top = 'auto';
+  overview.style.bottom = `${innerHeight - anchor.top + 5}px`;
 }
 
 function renderContextMeter() {
   const host = $('context-stats');
   if (!host) return;
-  const pills = current && !openingTask ? [contextMeterPanel(), usagePill()].filter(Boolean) : [];
+  const accounting = openingTask ? null : current?.contextUsage;
+  const popover = $('context-overview');
+  if (popover && (!accounting || popover.dataset.owner !== current?.session.id)) closePopover();
   host.hidden = !current;
-  host.replaceChildren(...pills);
+  host.querySelector('.activity-pill')?.remove();
+  host.querySelector('.usage-pill')?.remove();
+  if (current && !openingTask) {
+    const activity = activityPill();
+    host.prepend(...(activity ? [activity, usagePill()] : [usagePill()]));
+  }
+  let trigger = $('context-occupancy');
+  if (!accounting) trigger?.remove();
+  else {
+    if (!trigger) {
+      trigger = el('button', 'context-pill context-occupancy');
+      trigger.id = 'context-occupancy';
+      trigger.type = 'button';
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.setAttribute('aria-expanded', 'false');
+      const ring = el('span', 'context-occupancy-ring');
+      ring.setAttribute('aria-hidden', 'true');
+      trigger.append(ring, el('span', 'context-compact'));
+      trigger.addEventListener('click', () => {
+        if ($('context-overview')) { closePopover(); return; }
+        openPopover({ anchor: trigger, width: 282, align: 'end', className: 'context-overview', render: node => {
+          node.id = 'context-overview';
+          node.dataset.owner = current.session.id;
+          node.setAttribute('aria-label', '上下文占用明细');
+          const body = el('div', 'context-overview-body');
+          paintContextSummary(body, current.contextUsage);
+          const details = el('button', 'context-overview-details', '完整统计');
+          details.type = 'button';
+          details.addEventListener('click', () => {
+            closePopover();
+            trigger.focus({ preventScroll: true });
+            openTokenStats('context');
+          });
+          node.append(body, details);
+        } });
+        positionContextOverview();
+      });
+      host.append(trigger);
+    }
+    const percent = contextUtilizationPercent(accounting);
+    trigger.dataset.pressure = accounting.pressure ?? '';
+    trigger.querySelector('.context-occupancy-ring').style.setProperty('--occupied', `${percent ?? 0}%`);
+    trigger.querySelector('.context-compact').textContent = percent === null ? '上下文' : `${percent}%`;
+    trigger.setAttribute('aria-label', percent === null ? '查看上下文占用明细' : `上下文占用 ${percent}%，查看明细`);
+    const body = $('context-overview')?.querySelector('.context-overview-body');
+    if (body) {
+      paintContextSummary(body, accounting);
+      positionContextOverview();
+    }
+  }
   const dialog = $('token-stats-dialog');
   if (dialog?.open) {
     if (openingTask) dialog.close();
@@ -3731,14 +3802,28 @@ function runningLabel() {
   return modelRetry ? `${base} 正在重试模型请求（${modelRetry.attempt}/${modelRetry.max}）` : base;
 }
 
+function activityPill() {
+  const { rounds, steps } = conversationActivity();
+  const rate = current.outputRate;
+  const reading = [rounds > 0 ? `${rounds} 轮 ${steps} 步` : null, rate ? `≈${rate} tok/s` : null].filter(Boolean).join(' · ');
+  if (!reading) return null;
+  const pill = el('span', 'context-pill activity-pill');
+  pill.append(iconNode('clock', { size: 14 }), el('span', 'telemetry-reading', reading));
+  pill.dataset.tooltip = `${reading} · 轮数与模型步骤按会话轨迹统计${rate ? '；速率按最近一次流式输出估算' : ''}`;
+  return pill;
+}
+
 function usagePill() {
   const { session, goal } = telemetryProjection(current);
   const usage = goal ?? session;
   const button = el('button', 'context-pill usage-pill');
   button.type = 'button';
-  button.append(iconNode('clock', { size: 14 }), el('span', 'usage-summary', usage.short));
+  const cache = cacheHitReading(current.sessionUsage);
+  const cacheLabel = cache && `${goal ? '会话缓存命中' : '缓存命中'} ${cache}`;
+  const label = [usage.short, cacheLabel].filter(Boolean).join(' · ');
+  button.append(iconNode('layers', { size: 14 }), el('span', 'usage-summary', label));
   if (goal?.warning) button.append(el('span', 'usage-warning', '接近预算'));
-  button.dataset.tooltip = `${goal ? '目标' : '会话'} Token ${usage.tokens} · ${usage.cost}${goal?.warning ? ' · 接近预算，执行继续' : ''}`;
+  button.dataset.tooltip = `${goal ? '目标' : '会话'} Token ${usage.tokens} · ${usage.cost}${cacheLabel ? ` · ${cacheLabel}` : ''}${goal?.warning ? ' · 接近预算，执行继续' : ''}`;
   button.setAttribute('aria-label', `${button.dataset.tooltip}，查看用量明细`);
   button.setAttribute('aria-haspopup', 'dialog');
   button.addEventListener('click', () => openTokenStats('usage'));
@@ -4708,6 +4793,19 @@ function scheduleTrajectory() {
 
 function trajectoryProjection() {
   return projectTrajectory(mergeTrajectoryEntries(history, liveTrajectory), { usage: current?.usage });
+}
+
+let activityProjection = null;
+function conversationActivity() {
+  const id = current.session.id;
+  const settled = liveTurnClosed;
+  const liveLength = settled ? liveTrajectory.length : 0;
+  if (activityProjection?.id === id && activityProjection.history === history
+    && activityProjection.live === liveTrajectory && activityProjection.liveLength === liveLength) return activityProjection.value;
+  const entries = settled ? mergeTrajectoryEntries(history, liveTrajectory) : history;
+  const value = settledTrajectoryActivity(projectTrajectory(entries).records);
+  activityProjection = { id, history, live: liveTrajectory, liveLength, value };
+  return value;
 }
 
 function trajectorySummary(record) {
@@ -9877,6 +9975,7 @@ function layout() {
   root.style.setProperty('--right-width', `${overlay && rightbarOpen ? innerWidth : renderedWidth}px`);
   $('right-resize').hidden = !rightbarOpen || overlay || rightbarExpanded;
   $('rightbar').hidden = !rightbarOpen;
+  positionContextOverview();
   scheduleBrowserSurface();
 }
 
@@ -14287,6 +14386,7 @@ api.onEvent(frame => {
     // current snapshot or event stream already projected.
     current.plan ??= replayed.plan;
     renderGoalStatus();
+    renderContextMeter();
     renderConversation();
     if (rightbarOpen) renderRightbar();
     if (activeView === 'trajectory') renderTrajectory();
@@ -14338,6 +14438,7 @@ api.onEvent(frame => {
     // breakdown is unreported, not the previous request's count.
     current = {
       ...current,
+      outputRate: streamedOutputRate(current.streamTiming, event.output_tokens, performance.now()) ?? current.outputRate,
       usage: {
         input_tokens: event.input_tokens ?? null,
         output_tokens: event.output_tokens ?? null,
@@ -14350,7 +14451,11 @@ api.onEvent(frame => {
     scheduleConversation();
     return;
   }
-  if (event.type === 'context_usage') { current = { ...current, contextUsage: event.accounting }; renderContextMeter(); return; }
+  if (event.type === 'context_usage') {
+    current = { ...current, contextUsage: event.accounting, streamTiming: { first: null, last: null } };
+    renderContextMeter();
+    return;
+  }
   if (event.type === 'context_loaded') { current = { ...current, contextUsage: event.accounting ?? current.contextUsage }; renderContextMeter(); return; }
   if (event.type === 'budget_loaded') {
     // A query answer, not conversation state. A stale correlation is dropped:
@@ -14402,6 +14507,16 @@ api.onEvent(frame => {
   const statusBefore = current.status;
   const activityBefore = current.activity;
   current = applyEvent(current, event);
+  if (event.type === 'assistant_message_started' || event.type === 'reasoning_started') {
+    current.streamTiming ??= { first: null, last: null };
+  }
+  if (current.streamTiming && (event.type === 'assistant_text_delta' || event.type === 'reasoning_delta') && event.delta) {
+    const now = performance.now();
+    current.streamTiming = { first: current.streamTiming.first ?? now, last: now };
+  } else if (['assistant_attempt_reset', 'tool_call_completed', 'turn_yielded'].includes(event.type)
+    || terminalEvents.has(event.type)) {
+    current.streamTiming = null;
+  }
   if ((event.type === 'user_message_added' && event.message?.kind == null) || event.type === 'goal_recovery') {
     if (displayedGoalTerminal?.sessionId === current.session.id) displayedGoalTerminal = null;
   }
@@ -14422,7 +14537,7 @@ api.onEvent(frame => {
   // they must be refreshed here, not only on the next full render.
   if (current.status !== statusBefore || current.activity !== activityBefore) { renderHeader(); renderComposerMeta(); }
   modelRetry = event.type === 'model_retrying' ? { attempt: event.attempt ?? 0, max: event.max_attempts ?? 0 } : null;
-  if (terminalEvents.has(event.type)) { pendingSubmit = false; setTimeout(flushQueuedMessage, 0); }
+  if (terminalEvents.has(event.type)) { pendingSubmit = false; renderContextMeter(); setTimeout(flushQueuedMessage, 0); }
   if (terminalEvents.has(event.type) && current?.session?.id) goalStatusProbes.delete(current.session.id);
   if (terminalEvents.has(event.type) && current?.session?.id) goalStops.delete(current.session.id);
   if (event.type === 'user_message_added' && current?.session?.id) goalStatusProbes.delete(current.session.id);
@@ -14914,7 +15029,14 @@ function boot() {
     event.preventDefault();
     floatTab(pane, tabId);
   });
-  window.addEventListener('resize', () => { layout(); renderRightbar(); });
+  window.addEventListener('resize', () => {
+    if ($('context-overview')) {
+      closePopover();
+      $('context-occupancy')?.focus({ preventScroll: true });
+    }
+    layout();
+    renderRightbar();
+  });
   setupRightResize();
   $('settings-dialog').addEventListener('click', event => { if (event.target === $('settings-dialog')) closeSettings(); });
 }

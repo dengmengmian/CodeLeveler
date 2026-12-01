@@ -153,6 +153,7 @@ export function projectTrajectory(entries, options = {}) {
         startedMs: at, endedMs: at, durationMs: null, usage: null, ttftMs: null, seq: index,
         ...observation,
       });
+      if (type === 'turn_yielded') { request = 0; lastModelStep = 0; }
     } else if (type === 'user_message_added') {
       const message = event.message ?? {};
       records.push({
@@ -377,6 +378,18 @@ export function trajectoryWindow(records, limit) {
   const size = Number.isInteger(limit) && limit > 0 ? limit : 50;
   if (total <= size) return { records, total, hasOlder: false };
   return { records: records.slice(-size), total, hasOlder: true };
+}
+
+/** Count turns with a settled model step, in the trajectory's request units. */
+export function settledTrajectoryActivity(records) {
+  const turns = new Map();
+  let yieldedSteps = 0;
+  for (const record of records) {
+    if (record.request <= 0) continue;
+    if (record.subtype === 'turn_yielded') yieldedSteps += record.request;
+    else if (terminalEvents.has(record.subtype)) turns.set(record.turn, Math.max(turns.get(record.turn) ?? 0, record.request));
+  }
+  return { rounds: turns.size, steps: [...turns.values()].reduce((total, steps) => total + steps, yieldedSteps) };
 }
 
 /** Return the ids whose recorded text, arguments, result, or tool name match the query. */

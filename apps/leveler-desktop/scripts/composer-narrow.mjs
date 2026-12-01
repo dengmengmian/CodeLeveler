@@ -13,7 +13,7 @@ const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-composer-narrow-'));
 const workspace = path.join(temporary, 'workspace');
 const home = path.join(temporary, 'home');
-const output = path.join(root, '../../test-output/desktop');
+const output = process.env.LEVELER_ACCEPTANCE_OUTPUT ?? path.join(root, '../../test-output/desktop');
 await mkdir(workspace); await mkdir(home); await mkdir(output, { recursive: true });
 const requests = [];
 const server = createServer(async (req, res) => {
@@ -35,7 +35,10 @@ const server = createServer(async (req, res) => {
     ...(second ? {} : { completion_tokens_details: { reasoning_tokens: 25 } }),
   };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
-  res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { content: second ? 'LATEST_USAGE_ACCEPTED' : 'NARROW_ACCEPTED' }, finish_reason: null }] })}\n\n`);
+  const streamText = content => res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`);
+  streamText(second ? 'LATEST_USAGE_' : 'NARROW_');
+  await new Promise(resolve => setTimeout(resolve, 220));
+  streamText('ACCEPTED');
   res.write(`data: ${JSON.stringify({ id: 'narrow', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage })}\n\n`);
   res.end('data: [DONE]\n\n');
 });
@@ -60,7 +63,7 @@ const measure = () => page.evaluate(() => {
     permission: box('#permission-picker'), permissionLabel: box('#permission-picker .trigger-label'),
     model: box('#model-picker'), modelLabel: box('#model-picker .trigger-label'),
     send: box('#send'), stats: box('#context-stats'), usage: box('.usage-pill'),
-    full: box('.context-full'), compact: box('.context-compact'),
+    compact: box('.context-compact'),
     accountings: globalThis.__narrowContext?.map(entry => entry.accounting) ?? [],
     usages: globalThis.__narrowUsage ?? [],
     sessionUsage: globalThis.__narrowSessionUsage ?? [],
@@ -137,7 +140,13 @@ try {
   assert.notEqual(wide.permissionLabel.display, 'none', 'wide composer keeps the permission mode name');
   assert.ok(wide.permissionLabel.height <= 21, `wide permission label must stay on one line: ${wide.permissionLabel.height}`);
   assert.ok(wide.usage.width > 0, 'wide composer keeps the readable usage summary');
-  assert.ok(wide.full.width > 0 && wide.compact.width === 0, 'wide composer shows the full context reading');
+  assert.match(await page.locator('.activity-pill').innerText(), /1 轮 1 步 · ≈\d+ tok\/s/);
+  assert.match(wide.usage.text, /缓存命中 20%/);
+  assert.deepEqual(await page.locator('#context-stats > *').evaluateAll(nodes => nodes.map(node =>
+    ['activity-pill', 'usage-pill', 'context-occupancy'].find(name => node.classList.contains(name)))),
+  ['activity-pill', 'usage-pill', 'context-occupancy']);
+  await page.screenshot({ path: path.join(output, 'composer-telemetry.png') });
+  assert.ok(wide.compact.width > 0, 'wide composer shows the compact context reading');
   assert.ok(wide.modelLabel.scrollWidth <= wide.modelLabel.clientWidth + 1, 'wide composer shows the full model name');
   assertNoOverflow(wide, 'wide');
   // Same window, right pane open: only the composer container narrows.
@@ -160,7 +169,7 @@ try {
   assert.ok(narrow.send.width >= 34, 'send stays visible and full size');
   assert.ok(narrow.usage.width > 0, 'narrow composer keeps the cumulative usage reading');
   assert.ok(narrow.usage.y >= narrow.card.bottom && narrow.usage.right <= narrow.stats.right + 1, 'usage stays below the composer without escaping its width');
-  assert.ok(narrow.compact.width > 0 && narrow.full.width === 0, 'narrow composer shows the compact reading');
+  assert.ok(narrow.compact.width > 0, 'narrow composer keeps the compact reading');
   assert.equal(narrow.stats.height, 28, 'context stats keep a stable 28px row');
   const accounting = narrow.accountings.at(-1);
   const percent = expectedPercent(accounting);
@@ -182,8 +191,28 @@ try {
   const heightAfter = await page.evaluate(() => document.querySelector('#composer-card').getBoundingClientRect().height);
   assert.equal(heightAfter, heightBefore, `composer height changed while statistics updated: ${heightBefore} -> ${heightAfter}`);
   evidence.statistics_refresh = { height_before: heightBefore, height_after: heightAfter };
-  // The narrow composer opens the same structured details as the slash command.
-  await page.locator('#context-stats .context-pill').first().click();
+  const occupancy = page.locator('#context-occupancy');
+  const overview = page.locator('#context-overview');
+  await occupancy.click();
+  await overview.waitFor();
+  assert.match(await overview.innerText(), new RegExp(`上下文已用 ${percent}%`));
+  for (const category of accounting.categories ?? []) {
+    assert.equal(await overview.locator(`dl [data-category="${category.name}"] dd`).innerText(), category.tokens.toLocaleString('en-US'));
+  }
+  const panelBox = await overview.boundingBox();
+  const triggerBox = await occupancy.boundingBox();
+  assert.ok(panelBox.y + panelBox.height <= triggerBox.y);
+  assert.ok(panelBox.x <= triggerBox.x && Math.abs(triggerBox.x + triggerBox.width - panelBox.x - panelBox.width) <= 1);
+  assert.equal(await occupancy.getAttribute('aria-expanded'), 'true');
+  await page.screenshot({ path: path.join(output, 'context-occupancy-popover.png') });
+  await page.keyboard.press('Escape');
+  assert.equal(await occupancy.getAttribute('aria-expanded'), 'false');
+  assert.equal(await occupancy.evaluate(node => node === document.activeElement), true);
+  await occupancy.click();
+  await page.locator('#view-tabs [data-view="chat"]').click();
+  await overview.waitFor({state: 'detached'});
+  await occupancy.click();
+  await overview.getByRole('button', { name: '完整统计' }).click();
   const stats = page.locator('#token-stats-dialog');
   const activeTab = () => stats.getByRole('tab', { selected: true });
   const detail = () => stats.locator('[role="tabpanel"]:visible');
@@ -213,12 +242,14 @@ try {
   assert.match(requestSummary, /推理（计入输出）\s+25/);
   await page.screenshot({ path: path.join(output, 'token-usage-dialog.png') });
   await page.keyboard.press('Escape');
+  await stats.waitFor({ state: 'detached' });
   await page.locator('#message').fill('/context');
   await page.locator('#message').press('Enter');
   assert.match(await activeTab().innerText(), /上下文/);
   assert.equal(await detail().innerText(), contextSummary);
-  evidence.context_detail = { same_on_click_and_slash: true, ...geometry };
+  evidence.context_detail = { popover_and_slash: true, ...geometry };
   await page.keyboard.press('Escape');
+  await stats.waitFor({ state: 'detached' });
   // Back to the same window with the pane closed: the full layout returns.
   await page.locator('#header-right-toggle:visible').click();
   await page.waitForFunction(() => !document.body.classList.contains('rightbar-open'));
@@ -233,6 +264,7 @@ try {
   assert.equal(await activeTab().innerText(), 'Token 用量');
   assert.equal(await detail().innerText(), requestSummary);
   await page.keyboard.press('Escape');
+  await stats.waitFor({ state: 'detached' });
 
   // The next provider request omits reasoning. That unknown must not inherit 25.
   await page.locator('#message').fill('second token sample');

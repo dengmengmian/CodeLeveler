@@ -1144,12 +1144,6 @@ body.home .composer-input, body.home .composer-input-wrap { min-height: 52px; }
 }
 .model-trigger { font-weight: 400; padding-right: 8px; }
 #mode-picker, #permission-picker, #model-picker { flex: 0 1 auto; }
-/* Default reading; the narrow rules below swap it for the percent. Declared
-   here, before the container queries, so source order cannot resurrect the
-   hidden variant. */
-.context-pill .context-full { display: inline; }
-.context-pill .context-compact { display: none; min-width: 4ch; text-align: right; }
-
 /* Composer-local breakpoints. 576px of card width is 560px of control row
    (the row has 8px side pads); 476px is 460px. Reference values, measured
    against these controls. Nothing here reads the window width. */
@@ -1157,8 +1151,6 @@ body.home .composer-input, body.home .composer-input-wrap { min-height: 52px; }
   .composer-row { column-gap: 8px; }
   .composer-tools, .composer-trailing { gap: 8px; }
   .context-stats { gap: 4px; }
-  .context-pill .context-full { display: none; }
-  .context-pill .context-compact { display: inline; }
 }
 @container composer (max-width: 476px) {
   /* The permission trigger carries a shield, so its text collapses first.
@@ -2279,7 +2271,33 @@ body.rightbar-overlay #floating-right-toggle, body.rightbar-overlay .header-acti
 }
 .context-pill:hover { background: var(--hover); color: var(--text-secondary); }
 .context-pill svg { flex: none; }
-.usage-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.activity-pill { flex: 0 1 auto; }
+.telemetry-reading, .usage-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.context-occupancy { flex: none; }
+.context-occupancy[aria-expanded='true'] { background: var(--hover); }
+.context-occupancy-ring {
+  flex: none; width: 13px; height: 13px; border-radius: 50%;
+  --ring-ink: var(--accent);
+  background: conic-gradient(var(--ring-ink) var(--occupied, 0%), var(--border-l3) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+}
+.context-occupancy[data-pressure='warning'] .context-occupancy-ring { --ring-ink: var(--warning); }
+.context-occupancy[data-pressure='critical'] .context-occupancy-ring { --ring-ink: var(--error); }
+.header-popover.context-overview { width: 282px; padding: 12px; font-size: 12px; color: var(--text-secondary); }
+.context-overview-head { display: flex; justify-content: space-between; gap: 12px; color: var(--text-primary); }
+.context-overview-bar { display: flex; height: 5px; margin: 9px 0; border-radius: 4px; background: var(--bg-module); overflow: hidden; }
+.context-overview [data-category='system'] { --category-ink: var(--text-caption); }
+.context-overview [data-category='tool_definitions'] { --category-ink: #9774d4; }
+.context-overview [data-category='messages'] { --category-ink: var(--accent); }
+.context-overview [data-category='other'] { --category-ink: var(--warning); }
+.context-overview-segment { background: var(--category-ink, var(--accent)); }
+.context-overview-rows { margin: 8px 0; }
+.context-overview-rows dt { display: flex; gap: 6px; align-items: center; }
+.context-overview-rows dt::before { content: ''; width: 7px; height: 7px; border-radius: 2px; background: var(--category-ink); }
+.context-overview-rows dd, .context-overview-head span { font-variant-numeric: tabular-nums; }
+.context-overview-note { margin: 4px 0 0; color: var(--text-tertiary); }
+.context-overview-details { display: block; margin: 8px 0 0 auto; padding: 4px 6px; border-radius: 4px; color: var(--text-link); }
+.context-overview-details:hover { background: var(--hover); }
 .usage-warning { color: var(--warning); flex: none; }
 
 :root[data-platform="darwin"] body.rightbar-expanded .pane-head { padding-left: 78px; }
