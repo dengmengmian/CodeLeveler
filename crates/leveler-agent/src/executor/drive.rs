@@ -6947,7 +6947,9 @@ impl AgentHarness for Drive<'_> {
                         };
                         let workspace = self.executor.tool_context.execution.workspace.as_deref();
                         let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
-                        let artifact = |path: &str| artifact_state(workspace, path, &recorded);
+                        let artifact = |path: &str, check| {
+                            artifact_state(workspace, path, &recorded, check)
+                        };
                         let literal = |path: &str, text: &str| literal_state(workspace, path, text);
                         match scope_gate::decide(&scope_gate::ScopeFacts {
                             requirements: &requirements,
@@ -11805,6 +11807,7 @@ fn artifact_state(
     workspace: Option<&leveler_execution::Workspace>,
     path: &str,
     recorded_paths: &[String],
+    check: scope_gate::ArtifactCheck,
 ) -> scope_gate::ArtifactState {
     use scope_gate::ArtifactState;
     let path = path.trim().trim_start_matches("./");
@@ -11827,13 +11830,18 @@ fn artifact_state(
     // A bare file name in the user's prose is shorthand for the file in its
     // real directory (`aggregate.go` for `internal/report/aggregate.go`). A
     // recorded change with that basename is evidence the named deliverable
-    // exists; demanding the shorthand exist at the workspace root refuses
-    // correct work.
-    if !path.contains(['/', '\\']) {
+    // exists — but only while that recorded path still exists. This is only
+    // valid for a PRESENT check: an absent-artifact requirement asks whether
+    // the path is gone, and a recorded change that shares its basename is
+    // history, not a current file.
+    if check == scope_gate::ArtifactCheck::Present && !path.contains(['/', '\\']) {
         let suffix = format!("/{path}");
         if recorded_paths.iter().any(|recorded| {
             let recorded = recorded.trim().trim_start_matches("./");
-            recorded == path || recorded.ends_with(&suffix)
+            (recorded == path || recorded.ends_with(&suffix))
+                && workspace
+                    .resolve_for_read(recorded)
+                    .is_ok_and(|resolved| resolved.exists())
         }) {
             return ArtifactState::Present;
         }
@@ -11925,8 +11933,37 @@ mod artifact_scope_tests {
         let recorded = vec!["internal/report/aggregate.go".to_string()];
 
         assert_eq!(
-            artifact_state(Some(&workspace), "aggregate.go", &recorded),
+            artifact_state(
+                Some(&workspace),
+                "aggregate.go",
+                &recorded,
+                scope_gate::ArtifactCheck::Present,
+            ),
             scope_gate::ArtifactState::Present
+        );
+    }
+
+    /// The shorthand is a hint, not a memory: a recorded path that was
+    /// deleted since must not keep a present-artifact claim alive.
+    #[test]
+    fn a_deleted_recorded_path_does_not_make_a_bare_name_present() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let nested = dir.path().join("internal/report");
+        std::fs::create_dir_all(&nested).expect("nested dir");
+        let file = nested.join("aggregate.go");
+        std::fs::write(&file, "package report\n").expect("file");
+        let workspace = leveler_execution::Workspace::new(dir.path()).expect("workspace");
+        let recorded = vec!["internal/report/aggregate.go".to_string()];
+        std::fs::remove_file(&file).expect("delete");
+
+        assert_eq!(
+            artifact_state(
+                Some(&workspace),
+                "aggregate.go",
+                &recorded,
+                scope_gate::ArtifactCheck::Present,
+            ),
+            scope_gate::ArtifactState::Absent
         );
     }
 
@@ -11936,8 +11973,44 @@ mod artifact_scope_tests {
         let workspace = leveler_execution::Workspace::new(dir.path()).expect("workspace");
 
         assert_eq!(
-            artifact_state(Some(&workspace), "done.txt", &[]),
+            artifact_state(
+                Some(&workspace),
+                "done.txt",
+                &[],
+                scope_gate::ArtifactCheck::Present,
+            ),
             scope_gate::ArtifactState::Absent
+        );
+    }
+
+    /// An `artifact_absent` requirement asks whether the path is gone NOW. A
+    /// recorded change that shares its basename is history — the file may have
+    /// been deleted since — so it cannot keep the path "present" forever.
+    #[test]
+    fn a_recorded_basename_does_not_make_an_absent_artifact_present() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workspace = leveler_execution::Workspace::new(dir.path()).expect("workspace");
+        let recorded = vec!["dogfood".to_string()];
+
+        assert_eq!(
+            artifact_state(
+                Some(&workspace),
+                "dogfood",
+                &recorded,
+                scope_gate::ArtifactCheck::Absent,
+            ),
+            scope_gate::ArtifactState::Absent,
+            "the file is gone even though the epoch once created it"
+        );
+        // The present check keeps the shorthand it needs.
+        assert_eq!(
+            artifact_state(
+                Some(&workspace),
+                "dogfood",
+                &recorded,
+                scope_gate::ArtifactCheck::Present,
+            ),
+            scope_gate::ArtifactState::Present
         );
     }
 
@@ -11948,7 +12021,12 @@ mod artifact_scope_tests {
         let workspace = leveler_execution::Workspace::new(dir.path()).expect("workspace");
 
         assert_eq!(
-            artifact_state(Some(&workspace), "done.txt", &[]),
+            artifact_state(
+                Some(&workspace),
+                "done.txt",
+                &[],
+                scope_gate::ArtifactCheck::Present,
+            ),
             scope_gate::ArtifactState::Present
         );
     }

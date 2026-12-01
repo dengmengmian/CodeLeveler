@@ -40,9 +40,9 @@ pub struct VerificationRun {
     /// record rebuilt from data written before this identity existed.
     pub argv: Option<Vec<String>>,
     /// Whether the execution was a `shell_command` (one shell line) rather
-    /// than a direct argv program. `None` for a record rebuilt before the
-    /// tool identity was stored: legacy evidence keeps the old matching rule
-    /// instead of being guessed.
+    /// than a direct argv program. `None` when the record does not carry the
+    /// tool identity (an old row, or a result observed without its start):
+    /// such a record matches only its exact command, never a segment.
     ///
     /// A shell line's exit code alone says nothing about its segments. Only
     /// [`member_proof`] may derive a segment from it, and only through the
@@ -1287,8 +1287,8 @@ pub(crate) fn member_may_precede_own_write(run: &VerificationRun, proof: MemberP
 /// citation that merely appears inside the line (`echo go build ./...`) is
 /// not a command that ran. A member whose own line also changed the workspace
 /// is not proof unless it is the last member (no later member could have
-/// written after it). Records without the tool identity keep the old
-/// exact-only rule: a window match cannot substitute for a structural proof.
+/// written after it). A record without the tool identity matches only its
+/// exact command: a window match cannot substitute for a structural proof.
 #[cfg(test)]
 pub(crate) fn recorded_run_proves_command(run: &VerificationRun, command: &str) -> bool {
     if run_matches_command(&run.label, run.argv.as_deref(), command) {

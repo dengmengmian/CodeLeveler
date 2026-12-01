@@ -9,11 +9,11 @@
 //! - an `artifact`, `artifact_absent`, `content` or `command` requirement is
 //!   checked against the current workspace or the recorded command runs;
 //! - a `tests` requirement declares its exact test command in `target` and
-//!   needs a passing recorded run of that exact line after the last change; a
-//!   different or compound command is not its record, and the newest matching
-//!   execution is the command's current state. The runtime does not recognise
-//!   a runner's name, and the declared command's execution record is its
-//!   evidence contract;
+//!   needs a passing recorded run of that exact line (or of a top-level `&&`
+//!   member) after the last change; a different command or a weaker shell
+//!   operator is not its record, and the newest matching execution is the
+//!   command's current state. The runtime does not recognise a runner's name,
+//!   and the declared command's execution record is its evidence contract;
 //! - a `named` requirement is a model judgement: a delivered `done` account is
 //!   recorded as `Reported`, a normal completion. A registered acceptance check
 //!   makes it mechanical instead, and `unverifiable` remains the explicit
@@ -65,6 +65,17 @@ pub(crate) enum ArtifactState {
     Unknown,
 }
 
+/// Which question an artifact requirement asks the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArtifactCheck {
+    /// The path (or a recorded file that shares its basename) must exist.
+    Present,
+    /// The path itself must be gone. A recorded change that shares its
+    /// basename is history — the file may have been deleted since — so it is
+    /// not evidence that the path is still there.
+    Absent,
+}
+
 /// What the runtime could observe about a content literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LiteralState {
@@ -86,7 +97,7 @@ pub(crate) struct ScopeFacts<'a> {
     /// the real reason (no result yet) instead of "no run".
     pub pending: &'a [PendingCommand],
     pub mutation_ops: u64,
-    pub artifact: &'a dyn Fn(&str) -> ArtifactState,
+    pub artifact: &'a dyn Fn(&str, ArtifactCheck) -> ArtifactState,
     /// Reads the workspace for a `content` requirement:
     /// `(target path, literal) -> state`.
     pub literal: &'a dyn Fn(&str, &str) -> LiteralState,
@@ -475,7 +486,7 @@ fn check_mechanical<'a>(
                     item.id
                 ));
             };
-            match (facts.artifact)(target) {
+            match (facts.artifact)(target, ArtifactCheck::Present) {
                 ArtifactState::Present => Mechanical::Satisfied(None),
                 ArtifactState::Absent => Mechanical::Failed(format!(
                     "`{}` [artifact] `{}` is accounted done, but `{target}` does not exist in \
@@ -502,7 +513,7 @@ fn check_mechanical<'a>(
                     item.id
                 ));
             };
-            match (facts.artifact)(target) {
+            match (facts.artifact)(target, ArtifactCheck::Absent) {
                 ArtifactState::Absent => Mechanical::Satisfied(None),
                 ArtifactState::Present => Mechanical::Failed(format!(
                     "`{}` [absent-artifact] `{}` is accounted deleted, but `{target}` still exists",
@@ -587,8 +598,10 @@ fn check_mechanical<'a>(
                 }
                 RunCheck::Missing => Mechanical::Failed(format!(
                     "`{}` [command] `{target}` is accounted done, but no successful run after \
-                     the last change matches it. Run the declared command exactly as written; a \
-                     different or compound command is not its execution record.",
+                     the last change matches it. Run the declared command exactly as written, or \
+                     as a member of a successful top-level `&&` chain, against the current \
+                     workspace; a different command or a weaker shell operator (`;`, `||`, a \
+                     pipeline) is not its execution record.",
                     item.id
                 )),
             }
@@ -650,8 +663,9 @@ fn check_mechanical<'a>(
                 RunCheck::Missing => Mechanical::Failed(format!(
                     "`{}` [tests] is accounted done, but no passing run of the declared test \
                      command `{target}` was recorded after the last change. Run the declared \
-                     command exactly as written; a different or compound command is not its \
-                     execution record.",
+                     command exactly as written, or as a member of a successful top-level `&&` \
+                     chain, against the current workspace; a different command or a weaker shell \
+                     operator (`;`, `||`, a pipeline) is not its execution record.",
                     item.id
                 )),
             }
@@ -937,7 +951,7 @@ mod tests {
         accounts: &[RequirementAccount],
         runs: &[VerificationRun],
         mutation_ops: u64,
-        artifact: &dyn Fn(&str) -> ArtifactState,
+        artifact: &dyn Fn(&str, ArtifactCheck) -> ArtifactState,
         literal: &dyn Fn(&str, &str) -> LiteralState,
     ) -> ScopeDecision {
         decide(&ScopeFacts {
@@ -951,7 +965,7 @@ mod tests {
         })
     }
 
-    fn absent(_: &str) -> ArtifactState {
+    fn absent(_: &str, _: ArtifactCheck) -> ArtifactState {
         ArtifactState::Absent
     }
 
@@ -1021,7 +1035,7 @@ mod tests {
             Some("done.txt"),
         )];
         let accounts = [account("R1", AccountStatus::Done, "created done.txt")];
-        let present = |_: &str| ArtifactState::Present;
+        let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
         let decision = accept_with(&requirements, &accounts, &[], 0, &present, &unknown_literal);
         let records = accept_verified(decision);
         assert_eq!(records.len(), 1);
@@ -1052,11 +1066,34 @@ mod tests {
             Some("old.toml"),
         )];
         let accounts = [account("R1", AccountStatus::Done, "deleted old.toml")];
-        let present = |_: &str| ArtifactState::Present;
+        let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
         let decision = accept_with(&requirements, &accounts, &[], 0, &present, &unknown_literal);
         assert!(
             matches!(decision, ScopeDecision::Refuse(message) if message.contains("still exists"))
         );
+    }
+
+    /// The two artifact kinds ask opposite questions. An absent-artifact
+    /// requirement must be checked for absence; a "present" check here would
+    /// let a recorded-but-deleted file block the goal forever.
+    #[test]
+    fn an_absent_artifact_asks_the_workspace_for_absence() {
+        use std::cell::RefCell;
+        let requirements = [item(
+            "R1",
+            RequirementKind::ArtifactAbsent,
+            "dogfood is gone",
+            Some("dogfood"),
+        )];
+        let accounts = [account("R1", AccountStatus::Done, "deleted dogfood")];
+        let seen = RefCell::new(Vec::new());
+        let probe = |_: &str, check: ArtifactCheck| {
+            seen.borrow_mut().push(check);
+            ArtifactState::Absent
+        };
+        let decision = accept_with(&requirements, &accounts, &[], 0, &probe, &unknown_literal);
+        accept_verified(decision);
+        assert_eq!(seen.borrow().as_slice(), &[ArtifactCheck::Absent]);
     }
 
     #[test]
@@ -1401,7 +1438,7 @@ mod tests {
             account("R1", AccountStatus::Done, "created done.txt"),
             account("R2", AccountStatus::Unverifiable, "rewrote the message"),
         ];
-        let present = |_: &str| ArtifactState::Present;
+        let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
         let decision = accept_with(&requirements, &accounts, &[], 0, &present, &unknown_literal);
         match decision {
             ScopeDecision::Accept {
@@ -1888,7 +1925,7 @@ mod tests {
             account("R1", AccountStatus::Done, "created done.txt"),
             account("R2", AccountStatus::Done, "总结已交付"),
         ];
-        let present = |_: &str| ArtifactState::Present;
+        let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
         let decision = accept_with(&requirements, &accounts, &[], 0, &present, &unknown_literal);
         match decision {
             ScopeDecision::Accept {
