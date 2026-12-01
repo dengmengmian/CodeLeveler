@@ -3,16 +3,81 @@
 // system-prompt content that the runtime did not record; absent data is
 // represented as `null` and surfaced by the view as unavailable.
 
+import { goalContinuationStopLabel, planActiveSteps, receiptMarker, receiptStats } from './presentation.mjs';
+import { skillDeliveryNotice } from './skills-settings.mjs';
+import { terminalEvents } from './state.mjs';
+
 const LABELS = {
   user: '用户',
   assistant: '助手',
   tool: '工具',
   context: '上下文',
   compaction: '压缩',
-  failure: '失败',
   shell: '用户命令',
   subagent: '子智能体',
 };
+
+const LIVE_OBSERVATIONS = new Set(['agent_activity', 'command_progress', 'turn_progress', 'notification']);
+
+function turnEventIdentity(entry) {
+  const event = entry.event ?? entry;
+  if (event.type === 'assistant_message_started' && event.message_id) return `assistant:${event.message_id}`;
+  if (event.type === 'tool_call_started' && event.id) return `tool:${event.id}`;
+  return null;
+}
+
+/** The same settled turn can arrive through the live stream and a snapshot's
+ * durable history. A runtime id, plus an equal terminal boundary, proves the
+ * overlap even when replay reassigns the seed user's id. Keep observations
+ * the history protocol excludes for as long as this live tail is attached. */
+export function mergeTrajectoryEntries(history, live) {
+  const liveEnd = live.findLastIndex(entry => terminalEvents.has(entry.event?.type ?? entry.type));
+  const historyEnd = history.findLastIndex(entry => terminalEvents.has(entry.event?.type ?? entry.type));
+  if (liveEnd < 0 || historyEnd < 0) return [...history, ...live];
+  const liveTerminal = live[liveEnd].event ?? live[liveEnd];
+  const replayedTerminal = history[historyEnd].event ?? history[historyEnd];
+  if (liveTerminal.type !== replayedTerminal.type) return [...history, ...live];
+  const historyStart = history.slice(0, historyEnd + 1).findLastIndex(entry => entry.turn_start);
+  const replayedIdentities = new Set(history.slice(Math.max(0, historyStart), historyEnd).map(turnEventIdentity).filter(Boolean));
+  if (!live.slice(0, liveEnd).some(entry => replayedIdentities.has(turnEventIdentity(entry)))) return [...history, ...live];
+  const observations = live.slice(0, liveEnd)
+    .filter(entry => LIVE_OBSERVATIONS.has(entry.event?.type ?? entry.type))
+    .map(entry => ({ ...entry, turn_start: false }));
+  return [...history.slice(0, historyEnd), ...observations, ...history.slice(historyEnd), ...live.slice(liveEnd + 1)];
+}
+
+function runtimeObservation(event) {
+  switch (event.type) {
+    case 'agent_activity':
+      return { kind: 'progress', label: '运行活动', text: textOf(event.label), status: 'running' };
+    case 'command_progress':
+      return { kind: 'progress', label: '命令进度', text: textOf(event.label), status: 'running', durationMs: number(event.elapsed_ms, null) };
+    case 'turn_progress': {
+      const parts = [textOf(event.phase)];
+      if (event.no_progress_streak > 0) parts.push(`未推进计数 ${event.no_progress_streak}`);
+      return { kind: 'progress', label: event.closing ? '收尾进度' : '执行进度', text: parts.filter(Boolean).join(' · '), status: 'recorded' };
+    }
+    case 'notification':
+      return { kind: 'notice', label: '运行通知', text: textOf(event.message), status: event.level ?? 'unknown' };
+    case 'turn_yielded':
+      return { kind: 'progress', label: '执行窗口已交接', text: textOf(event.reason), status: 'yielded' };
+    case 'goal_continuation_stopped':
+      return { kind: 'progress', label: '自动续跑已停止', text: goalContinuationStopLabel(event.consecutive_windows_without_work), status: 'stopped' };
+    case 'plan_updated': {
+      const steps = planActiveSteps(event.plan?.steps ?? []);
+      const done = steps.filter(step => step.status === 'done').length;
+      return { kind: 'progress', label: '计划更新', text: steps.length ? `${done}/${steps.length} 步` : '', status: 'recorded' };
+    }
+    case 'skill_delivery':
+      return { kind: 'notice', label: '技能', text: skillDeliveryNotice(event.delivery) ?? '', status: 'recorded' };
+    case 'goal_recap_created':
+      return { kind: 'notice', label: '目标回顾', text: textOf(event.recap?.display_summary), status: 'recorded' };
+    case 'away_summary':
+      return { kind: 'notice', label: '回合回顾', text: textOf(event.text), status: 'recorded' };
+    default:
+      return null;
+  }
+}
 
 function number(value, fallback = 0) {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -49,6 +114,7 @@ function usageOf(usage) {
 export function projectTrajectory(entries, options = {}) {
   const records = [];
   const tools = new Map();
+  const turnCalls = new Set();
   let turn = 1;
   let request = 0;
   let lastModelStep = 0;
@@ -77,9 +143,17 @@ export function projectTrajectory(entries, options = {}) {
       request = 0;
       lastModelStep = 0;
       assistant = null;
+      turnCalls.clear();
     }
     const type = event.type;
-    if (type === 'user_message_added') {
+    const observation = runtimeObservation(event);
+    if (observation) {
+      records.push({
+        id: `${type}:${index}`, turn, request, subtype: type,
+        startedMs: at, endedMs: at, durationMs: null, usage: null, ttftMs: null, seq: index,
+        ...observation,
+      });
+    } else if (type === 'user_message_added') {
       const message = event.message ?? {};
       records.push({
         id: `user:${message.id ?? index}`,
@@ -158,6 +232,7 @@ export function projectTrajectory(entries, options = {}) {
     } else if (type === 'tool_call_started') {
       closeReasoning('completed');
       const id = String(event.id ?? '');
+      if (id) turnCalls.add(id);
       if (Number.isFinite(Number(event.model_step))) {
         lastModelStep = Math.max(lastModelStep, Number(event.model_step));
         request = Number(event.model_step);
@@ -177,6 +252,7 @@ export function projectTrajectory(entries, options = {}) {
       records.push(record);
     } else if (type === 'tool_call_completed') {
       const id = String(event.id ?? '');
+      if (id) turnCalls.add(id);
       let record = findTool(id);
       if (!record) {
         record = {
@@ -223,11 +299,17 @@ export function projectTrajectory(entries, options = {}) {
       record.durationMs = Number.isFinite(Number(event.duration_ms)) ? Number(event.duration_ms) : null;
       record.status = textOf(event.status) || (event.exit_code === 0 ? 'success' : 'failed');
       record.exitCode = Number.isFinite(Number(event.exit_code)) ? Number(event.exit_code) : null;
-    } else if (type === 'turn_failed') {
+    } else if (terminalEvents.has(type)) {
+      const status = type.replace(/^(turn|task)_/, '');
+      const detail = textOf(event.failure?.message) || textOf(event.reason) || textOf(event.error);
+      const requirements = Array.isArray(event.requirements) ? event.requirements.filter(value => typeof value === 'string') : [];
+      const elapsedMs = number(entry.turn_elapsed_ms, null);
+      const stats = receiptStats({ elapsedMs, rounds: request, toolCalls: turnCalls.size });
       records.push({
-        id: `failure:${index}`, turn, request, kind: 'failure', label: LABELS.failure,
-        subtype: 'failure', text: textOf(event.failure?.message) || textOf(event.error) || 'Runtime 执行失败',
-        startedMs: at, endedMs: at, durationMs: null, status: 'failed',
+        id: `terminal:${index}`, turn, request, kind: status === 'failed' ? 'failure' : 'terminal',
+        label: receiptMarker(status).label, subtype: type,
+        text: [stats.join(' · '), detail || (status === 'failed' ? 'Runtime 执行失败' : ''), ...requirements].filter(Boolean).join('\n'),
+        startedMs: elapsedMs, endedMs: elapsedMs, durationMs: elapsedMs, status,
         usage: null, ttftMs: null, seq: index,
       });
     } else if (type === 'sub_agent_updated' || type === 'sub_agent_state_changed') {

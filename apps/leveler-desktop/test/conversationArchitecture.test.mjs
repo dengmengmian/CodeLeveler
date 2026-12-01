@@ -13,6 +13,7 @@ import { applyEvent, mergeRestoredConversation, projectSnapshot } from '../src/s
 import {
   confirmedChangeFiles, conversationItems, executionStatusLabel, executionView, receiptMarker,
 } from '../src/presentation.mjs';
+import { projectTrajectory } from '../src/trajectory.mjs';
 
 function state() {
   return projectSnapshot({ id: 's1', messages: [], task_status: 'idle' }, []);
@@ -61,7 +62,7 @@ test('pure chat is user, the answer, and its receipt — no execution card', () 
   assert.equal(items[1].streaming, false);
   assert.equal(items[2].terminal.status, 'answered');
   assert.equal(items[2].terminal.glyph, '✓');
-  assert.match(items[2].terminal.stats.join(' · '), /1 轮/);
+  assert.equal(items[2].terminal.stats, undefined, 'turn statistics belong in Trajectory');
 });
 
 test('narration, execution and the final answer keep true arrival order', () => {
@@ -215,7 +216,8 @@ test('a cancelled or failed turn keeps its own status word', () => {
   failed = send(failed, 'turn_failed', { error: 'provider down' });
   const receipt = conversationItems(failed).find(item => item.kind === 'turn_receipt');
   assert.equal(receipt.terminal.status, 'failed');
-  assert.equal(receipt.terminal.detail, 'provider down');
+  assert.equal(receipt.terminal.detail, null, 'the turn error already presents the reason');
+  assert.equal(conversationItems(failed).find(item => item.kind === 'turn_error').error.text, 'provider down');
 });
 
 test('an approval request is attached to the group that is waiting, once', () => {
@@ -240,15 +242,15 @@ test('an approval request is attached to the group that is waiting, once', () =>
   assert.equal(executionStatusLabel(view), '等待审批');
 });
 
-test('runtime notices stay runtime-authored and compaction summaries stay summaries', () => {
+test('process notices stay out of the conversation while compaction summaries remain', () => {
   let s = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: '真的问题' } });
   s = send(s, 'user_message_added', { message: { id: 'n1', role: 'user', kind: 'runtime_notice', text: '子任务已结束' } });
   s = send(s, 'assistant_message_started', { message_id: 'm1' });
   s = send(s, 'assistant_text_delta', { message_id: 'm1', delta: '答' });
   s = send(s, 'turn_answered');
   let items = conversationItems(s);
-  assert.deepEqual(kinds(items), ['user', 'notice', 'final', 'turn_receipt']);
-  assert.equal(items[1].message.id, 'n1');
+  assert.deepEqual(kinds(items), ['user', 'final', 'turn_receipt']);
+  assert.equal(s.messages.find(message => message.id === 'n1').kind, 'runtime_notice');
 
   let compacted = send(state(), 'user_message_added', { message: { id: 'u2', role: 'user', text: '之前聊过' }, seq: 0 });
   compacted.messages.push({ id: 'c1', role: 'user', kind: 'compaction_summary', text: '摘要正文', seq: 1 });
@@ -257,6 +259,27 @@ test('runtime notices stay runtime-authored and compaction summaries stay summar
   items = conversationItems(compacted);
   assert.deepEqual(kinds(items), ['user', 'summary', 'final', 'turn_receipt']);
   assert.equal(items[1].text, '摘要正文');
+});
+
+test('live and replay preserve one goal recap without reinserting progress or blocked detail', () => {
+  const snapshot = { id: 's1', messages: [], task_status: 'idle' };
+  const events = [
+    { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'goal' } },
+    { type: 'context_compacted', from: 100, to: 40 },
+    { type: 'goal_recap_created', recap: { checkpoint_id: 'c1', display_summary: 'First stage done' } },
+    { type: 'turn_blocked', reason: 'A long explanation belongs in Trajectory' },
+  ];
+  const history = events.map(event => ({ event }));
+  const restored = projectSnapshot(snapshot, history);
+  const live = events.reduce(applyEvent, projectSnapshot(snapshot));
+  for (const projected of [live, restored, mergeRestoredConversation(restored, live)]) {
+    const items = conversationItems(projected);
+    assert.deepEqual(kinds(items), ['user', 'notice', 'turn_receipt']);
+    assert.equal(items[1].message.noticeKind, 'goal_recap');
+    assert.equal(items[1].text, 'First stage done');
+    assert.equal(items[2].terminal.status, 'blocked');
+    assert.equal(items[2].terminal.detail, null);
+  }
 });
 
 test('the runtime compaction prefix marks a replacement message, not a user turn', () => {
@@ -286,12 +309,11 @@ test('multiple historical turns never bleed work, files or receipts into each ot
     'user', 'final', 'turn_receipt',
     'user', 'execution', 'final', 'turn_receipt',
   ]);
-  assert.equal(items[2].terminal.elapsedMs, 3300, 'the durable turn elapsed, not a replay wall clock');
-  assert.equal(items[2].terminal.endedHm, null, 'a replay has no clock');
   assert.deepEqual(items[4].execution.files.map(file => file.path), ['two.md']);
-  assert.equal(items[6].terminal.elapsedMs, 2000);
   assert.equal(items.filter(item => item.kind === 'final').length, 2);
   assert.equal(items.filter(item => item.kind === 'turn_receipt').length, 2);
+  const terminals = projectTrajectory(history).records.filter(record => record.kind === 'terminal');
+  assert.deepEqual(terminals.map(record => record.durationMs), [3300, 2000], 'Trajectory uses the durable turn elapsed');
 });
 
 test('confirmed change files and the workspace snapshot are different facts', () => {

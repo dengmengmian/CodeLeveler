@@ -1,5 +1,6 @@
 import { DesktopTerminals } from './terminal.mjs';
 import { renderMarkdown } from './markdown.mjs';
+import { formatTokenCount, telemetryProjection } from './telemetry.mjs';
 import {
   modelLabel, workspaceLabel, toolLabel, toolTarget, browserActivity, sourceErrorSummary,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
@@ -11,7 +12,7 @@ import {
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
   planActiveSteps,
 } from './presentation.mjs';
-import {goalContinuationStopLabel} from './presentation.mjs';
+import {goalContinuationStopLabel, goalStatus, goalTerminalFromEvent} from './presentation.mjs';
 import {
   outputMayBeTruncated, canViewFullOutput, sanitizeOutputText, toolOutputUnavailableLabel,
   toolOutputReferenceLabel,
@@ -34,7 +35,7 @@ import {
   isNotify, isEmail, notificationPermissionLabel, notificationDeliveryLabel, notificationChannelLabel,
   notificationResultText,
 } from './schedules.mjs';
-import { projectTrajectory, searchTrajectory, buildTimeline, formatDuration, trajectoryWindow } from './trajectory.mjs';
+import { projectTrajectory, searchTrajectory, buildTimeline, formatDuration, mergeTrajectoryEntries, trajectoryWindow } from './trajectory.mjs';
 import {
   el, iconNode, iconButton, installTooltips, toast, openMenu, closeMenu, openPopover, closePopover, confirmDialog,
   copyText, trapTab,
@@ -342,16 +343,17 @@ let pendingCollaboration = 'chat';
 // One axis switch in flight: {sessionId, target}. Presentation only.
 let collaborationSwitch = null;
 // Per-turn attempts to read the owed-goal projection. The snapshot is the only
-// source of the goal dock; the goal record can land after the submit
+// source of the Goal identity; the goal record can land after the submit
 // acknowledgement, so the first tool is the first reliable point to re-read
 // it. A probe that arrives too early is bounded and retried on a later tool of
 // the same turn, never on a timer.
-const goalDockProbes = new Map();
+const goalStatusProbes = new Map();
 // Session id -> the runtime's structured "automatic continuation stopped"
 // fact. Transient chrome keyed by the session it belongs to: it must survive a
 // snapshot refresh but never a new user instruction or a real terminal.
 const goalStops = new Map();
-const GOAL_DOCK_PROBE_LIMIT = 3;
+let displayedGoalTerminal = null;
+const GOAL_STATUS_PROBE_LIMIT = 3;
 // A submit that the Runtime acknowledged but whose first status event has not
 // reached the page yet is still work that a quit would interrupt.
 let pendingSubmit = false;
@@ -474,7 +476,7 @@ function controls() {
     if (button.closest('.definition-trust-card')) continue;
     button.disabled = loading || !!uncertain;
   }
-  $('conversation-status').textContent = loading ? '连接 Runtime…'
+  $('conversation-status').textContent = loading || openingTask ? '连接 Runtime…'
     : current ? (current.approvals.length || current.clarifications.length || (current.definitionTrust?.length ?? 0)
       ? '等待你处理' : current.activity || LABELS[current.status] || current.status) : '';
   refreshCommandMenu();
@@ -533,6 +535,7 @@ function applyConnection(frame) {
       banner.hidden = false;
     }
   }
+  renderGoalStatus();
   controls();
 }
 
@@ -1724,6 +1727,7 @@ function ensureHeaderActions() {
   headerSubagentButton.addEventListener('click', () => openSubagentPopover(headerSubagentButton));
   headerJobsButton.addEventListener('click', () => openJobsPopover(headerJobsButton));
   installViewTabs();
+  installGoalStatus();
 }
 
 /** One delegated handler owns both tabs. It survives any header re-render and
@@ -1885,9 +1889,69 @@ function renderHeaderCrumbs(text) {
   title.setAttribute('aria-current', 'page');
 }
 
+const GOAL_PHASE = {
+  running: '执行中', queued: '待继续', waiting: '需要处理', budget: '预算停止',
+  completed: '已完成', cancelled: '已取消', failed: '执行失败', unknown: '状态未知',
+};
+
+function currentGoalStatus() {
+  if (openingTask || isHome() || !$('entry-page').hidden) return null;
+  const { id, execution_task: execution, latest_turn_ordinal: turn } = current.session;
+  const belongsToTurn = fact => fact?.goalId === execution?.goal_id
+    && !(Number.isFinite(turn) && Number.isFinite(fact.turn) && turn > fact.turn);
+  const stop = goalStops.get(id);
+  return goalStatus(current, {
+    connected: connectionState.state === 'connected',
+    stop: stop && belongsToTurn(stop) ? goalContinuationStopLabel(stop.windows) : null,
+    terminal: displayedGoalTerminal?.sessionId === id && belongsToTurn(displayedGoalTerminal) ? displayedGoalTerminal : null,
+  });
+}
+
+function renderGoalStatus() {
+  const bar = $('goal-status');
+  const model = currentGoalStatus();
+  bar.hidden = !model;
+  if (!model) return;
+  bar.dataset.phase = model.phase;
+  const objective = $('goal-status-objective');
+  const title = `目标：${model.objective}`;
+  if (objective.textContent !== title) objective.textContent = title;
+  objective.title = model.objective;
+  const phase = $('goal-status-phase');
+  if (phase.textContent !== GOAL_PHASE[model.phase]) phase.textContent = GOAL_PHASE[model.phase];
+  phase.title = model.detail ?? '';
+  const plan = $('goal-status-plan');
+  plan.hidden = !model.progress;
+  if (!model.progress) return;
+  const {done, total} = model.progress;
+  $('goal-status-steps').textContent = `${done}/${total} 步`;
+  const progress = $('goal-status-progress');
+  progress.max = total;
+  progress.value = done;
+  plan.setAttribute('aria-label', `查看计划，已完成 ${done}/${total} 步`);
+}
+
+function installGoalStatus() {
+  $('goal-status-icon').append(iconNode('compass', {size: 16}));
+  $('goal-status-plan-icon').append(iconNode('chevronRight', {size: 12}));
+  $('goal-status-plan').addEventListener('click', () => openRightbarTab('plan'));
+  const objective = $('goal-status-objective');
+  objective.addEventListener('click', () => {
+    const model = currentGoalStatus();
+    if (!model) return;
+    openPopover({anchor: objective, width: 360, render: node => {
+      node.setAttribute('aria-label', '完整目标');
+      const detail = el('div', 'goal-objective-detail', model.objective);
+      detail.tabIndex = 0;
+      node.append(el('div', 'header-popover-title', '完整目标'), detail);
+    }});
+  });
+}
+
 function renderHeader() {
   const home = isHome();
   const pageOpen = !$('entry-page').hidden;
+  renderGoalStatus();
   document.body.classList.toggle('home', home && !pageOpen);
   document.body.classList.toggle('blank-session', home);
   $('conversation-header').hidden = home || pageOpen;
@@ -1910,7 +1974,8 @@ function renderHeader() {
   if (!titleEditing) renderHeaderCrumbs(current.session.title || current.session.goal || '新建会话');
   // The reference header carries no status sentence; runtime state is shown in
   // the transcript and the composer. Keep the element for assistive tech only.
-  $('conversation-status').textContent = current.approvals.length || current.clarifications.length
+  $('conversation-status').textContent = openingTask ? '连接 Runtime…'
+    : current.approvals.length || current.clarifications.length
     ? '等待你处理' : current.activity || LABELS[current.status] || current.status;
   $('conversation-status').dataset.tone = current.status === 'failed' ? 'error'
     : current.status === 'running' ? 'active' : current.approvals.length || current.clarifications.length ? 'waiting' : '';
@@ -2069,30 +2134,8 @@ function renderComposerDocks() {
   const host = $('composer-docks');
   if (!host) return;
   host.replaceChildren();
-  // An owed goal is runtime state, not transcript: a paused or continued goal
-  // keeps its dock even when the screen would otherwise look idle. Plans are
-  // not duplicated here — the transcript's single summary card is the only
-  // in-conversation plan surface, and the right panel owns the full list.
-  const execution = current?.session?.execution_task ?? null;
-  const goalStop = current ? goalStops.get(current.session.id) ?? null : null;
-  const budget = current?.budget ?? null;
-  const budgetVisible = !!budget && (!!execution || (budget.level ?? 'normal') !== 'normal');
-  if (!current || (isHome() && !execution && !goalStop && !budgetVisible)) { host.hidden = true; queuedMessages = queuedMessages.filter(item => item.sessionId === current?.session.id); return; }
-  queuedMessages = queuedMessages.filter(item => item.sessionId === current.session.id);
-  host.hidden = false;
-  // The runtime stopped opening empty Goal windows. This is a policy stop,
-  // not completion: the goal still owes its work, and the row stays until the
-  // person sends the next instruction (or a real terminal replaces the state).
-  if (goalStop) {
-    const dock = el('div', 'composer-dock goal-dock goal-stop-dock');
-    const head = el('div', 'composer-dock-head');
-    head.append(iconNode('alert', { size: 16 }), el('span', 'todo-title', '目标 · 自动续跑已停止'));
-    dock.append(head);
-    const row = el('div', 'composer-dock-row');
-    row.append(el('span', 'composer-dock-text', goalContinuationStopLabel(goalStop.windows)));
-    dock.append(row);
-    host.append(dock);
-  }
+  queuedMessages = queuedMessages.filter(item => item.sessionId === current?.session.id);
+  host.hidden = !queuedMessages.length;
   if (queuedMessages.length) {
     const dock = el('div', 'composer-dock queue-dock');
     const head = el('div', 'composer-dock-head');
@@ -2113,37 +2156,7 @@ function renderComposerDocks() {
     }
     host.append(dock);
   }
-  // The owed goal's own projection: objective and whether a window runs or
-  // the goal waits for the person. Both fields come from the Runtime snapshot.
-  if (execution) {
-    const state = execution.user_paused ? '已暂停 · 等待你的指令'
-      : execution.running ? '执行中' : '待继续';
-    const dock = el('div', 'composer-dock goal-dock');
-    const head = el('div', 'composer-dock-head');
-    head.append(iconNode('compass', { size: 16 }), el('span', 'todo-title', `目标 · ${state}`));
-    dock.append(head);
-    const row = el('div', 'composer-dock-row');
-    const objective = el('button', 'composer-dock-text goal-objective', execution.objective);
-    objective.type = 'button';
-    objective.setAttribute('aria-label', '查看完整目标');
-    objective.setAttribute('aria-haspopup', 'dialog');
-    objective.title = execution.objective;
-    objective.addEventListener('click', () => openPopover({ anchor: objective, width: 360, render: node => {
-      node.setAttribute('aria-label', '完整目标');
-      const detail = el('div', 'goal-objective-detail', execution.objective);
-      detail.tabIndex = 0;
-      node.append(el('div', 'header-popover-title', '完整目标'), detail);
-    } }));
-    row.append(objective);
-    dock.append(row);
-    host.append(dock);
-  }
-  if (budgetVisible) {
-    const dock = budgetDockNode(budget);
-    if (dock) host.append(dock);
-  }
-  // The transcript owns the single lightweight plan summary; a second
-  // expandable step list here would repeat the same Runtime plan facts.
+
 }
 
 async function flushQueuedMessage(attempt = 0) {
@@ -2163,18 +2176,16 @@ async function flushQueuedMessage(attempt = 0) {
   }
 }
 
-/** Keep one collaboration-mode control, placed where the decision belongs:
- *  the composer before a session exists, the conversation header once the
- *  Runtime has a session. Moving the same element keeps its listener and
- *  prevents two pickers from disagreeing. */
+/** Keep one collaboration-mode control on the visible surface, including an
+ *  empty Runtime session whose conversation header is still hidden. */
 function placeModePicker() {
   const trigger = $('mode-picker');
   const headerSlot = $('header-mode-slot');
   const composerTools = document.querySelector('.composer-tools');
   if (!trigger || !headerSlot || !composerTools) return;
-  const target = current ? headerSlot : composerTools;
+  const target = isHome() ? composerTools : headerSlot;
   if (trigger.parentElement === target) return;
-  if (current) headerSlot.append(trigger);
+  if (target === headerSlot) headerSlot.append(trigger);
   else composerTools.insertBefore(trigger, $('permission-picker'));
 }
 
@@ -2242,10 +2253,6 @@ function renderComposerMeta() {
   placeModePicker();
 }
 
-function formatTokenCount(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('en-US') : '未提供';
-}
-
 /** The effective input capacity is the denominator for context occupancy. */
 function contextUtilizationPercent(accounting) {
   const used = accounting?.used_tokens;
@@ -2277,11 +2284,14 @@ function contextMeterPanel() {
 function renderContextMeter() {
   const host = $('context-stats');
   if (!host) return;
-  const pills = [contextMeterPanel(), usagePill()].filter(Boolean);
-  host.hidden = pills.length === 0;
+  const pills = current && !openingTask ? [contextMeterPanel(), usagePill()].filter(Boolean) : [];
+  host.hidden = !current;
   host.replaceChildren(...pills);
   const dialog = $('token-stats-dialog');
-  if (dialog?.open) paintTokenStats(dialog);
+  if (dialog?.open) {
+    if (openingTask) dialog.close();
+    else paintTokenStats(dialog);
+  }
 }
 
 function refreshContextUsage() {
@@ -2293,25 +2303,54 @@ function refreshContextUsage() {
     .catch(() => { /* no accounting yet is not a visible failure */ });
 }
 
+let sessionUsageQuery = null;
+
+function refreshSessionUsage() {
+  if (!current || openingTask) return;
+  const sessionId = current.session.id;
+  const queryId = crypto.randomUUID();
+  sessionUsageQuery = { sessionId, queryId };
+  api.deliver(commandEnvelope(sessionId, {
+    type: 'query_usage', session_id: sessionId, query_id: queryId, scope: 'session', utc_offset_minutes: 0,
+  }, current.session.last_sequence ?? 0))
+    .catch(() => { /* an unavailable report stays unknown */ });
+}
+
 /* ----------------------------------------------------------- goal budget */
 
 // The runtime recomputes this from the durable progress ledger on every query.
 // The renderer never adds token counts itself: it replaces the whole status, so
 // a retry, a reconnect or a restart cannot double count.
 let budgetQueryId = null;
-let budgetQueriedAt = 0;
 
-function refreshBudget({ force = true } = {}) {
-  if (!current) return;
-  const now = Date.now();
-  if (!force && now - budgetQueriedAt < 1000) return;
-  budgetQueriedAt = now;
+function refreshBudget() {
+  if (current?.session.collaboration !== 'goal' || openingTask) return;
   const sessionId = current.session.id;
   const queryId = crypto.randomUUID();
   budgetQueryId = queryId;
   api.deliver(commandEnvelope(sessionId, { type: 'query_budget', session_id: sessionId, query_id: queryId }, current.session.last_sequence ?? 0))
     .then(result => { if (!result.ok) throw new Error(result.error.message); })
     .catch(() => { /* an older runtime has no budget projection; it is not a visible failure */ });
+}
+
+let telemetryRefresh = null;
+
+function refreshRunTelemetry() {
+  clearTimeout(telemetryRefresh?.timer);
+  telemetryRefresh = null;
+  refreshSessionUsage();
+  refreshBudget();
+}
+
+function scheduleRunTelemetry() {
+  const sessionId = current?.session.id;
+  if (!sessionId || openingTask || telemetryRefresh?.sessionId === sessionId) return;
+  clearTimeout(telemetryRefresh?.timer);
+  const timer = setTimeout(() => {
+    telemetryRefresh = null;
+    if (current?.session.id === sessionId) refreshRunTelemetry();
+  }, 500);
+  telemetryRefresh = { sessionId, timer };
 }
 
 function budgetTokenText(value) { return new Intl.NumberFormat('zh-CN').format(value ?? 0); }
@@ -2322,50 +2361,6 @@ function budgetDurationText(ms) {
   const minutes = Math.floor(total / 60);
   if (minutes < 60) return `${minutes}分${String(total % 60).padStart(2, '0')}秒`;
   return `${Math.floor(minutes / 60)}小时${String(minutes % 60).padStart(2, '0')}分`;
-}
-
-function budgetSummaryText(budget) {
-  const limits = budget.limits ?? {};
-  const tokens = [`Token ${budgetTokenText(budget.model_tokens)}`];
-  if (budget.estimated_model_tokens > 0) tokens.push(`含估算 ${budgetTokenText(budget.estimated_model_tokens)}`);
-  if (limits.max_model_tokens != null) tokens.push(`上限 ${budgetTokenText(limits.max_model_tokens)}`);
-  const parts = [tokens.join(' · ')];
-  const costLimit = limits.max_cost_usd_micros;
-  if (budget.cost_known) {
-    parts.push(costLimit != null ? `费用 ${budgetCostText(budget.cost_usd_micros)} / ${budgetCostText(costLimit)}` : `费用 ${budgetCostText(budget.cost_usd_micros)}`);
-  } else {
-    parts.push(costLimit != null ? '费用未知（模型缺少价格，费用上限无法生效）' : '费用未知（模型缺少价格）');
-  }
-  parts.push(limits.max_duration_ms != null
-    ? `时长 ${budgetDurationText(budget.duration_ms)} / ${budgetDurationText(limits.max_duration_ms)}`
-    : `时长 ${budgetDurationText(budget.duration_ms)}`);
-  if (limits.max_model_tokens == null && costLimit == null && limits.max_duration_ms == null) parts.push('未设置预算上限');
-  return parts.join(' · ');
-}
-
-function budgetDockNode(budget) {
-  if (!budget) return null;
-  const level = budget.level ?? 'normal';
-  const dock = el('div', `composer-dock budget-dock budget-${level}`);
-  const head = el('div', 'composer-dock-head');
-  const title = level === 'exhausted' ? '预算 · 已达上限'
-    : level === 'warning' ? `预算 · 接近上限（提醒阈值 ${budget.limits?.soft_limit_percent ?? 80}%）`
-      : '预算 · 本目标用量';
-  head.append(iconNode(level === 'normal' ? 'sliders' : 'alert', { size: 16 }), el('span', 'todo-title', title));
-  dock.append(head);
-  const row = el('div', 'composer-dock-row');
-  row.append(el('span', 'composer-dock-text', budgetSummaryText(budget)));
-  dock.append(row);
-  if (level === 'warning') {
-    const note = el('div', 'composer-dock-row');
-    note.append(el('span', 'composer-dock-note', '只是提醒：Agent 会继续执行，不会因软阈值停止。'));
-    dock.append(note);
-  } else if (level === 'exhausted') {
-    const note = el('div', 'composer-dock-row');
-    note.append(el('span', 'composer-dock-note', '硬限制已到：下一次模型调用会被预算停止。提高上限后说「继续」。'));
-    dock.append(note);
-  }
-  return dock;
 }
 
 function render() {
@@ -2626,7 +2621,7 @@ function runtimeNoticeNode(existing, item) {
     row.append(el('span', 'notice-pill'), el('span', 'notice-text'));
   }
   row.classList.toggle('summary-notice', item.kind === 'summary');
-  row.querySelector('.notice-pill').textContent = item.kind === 'summary' ? '上下文摘要' : '运行提示';
+  row.querySelector('.notice-pill').textContent = item.kind === 'summary' ? '上下文摘要' : item.label;
   row.querySelector('.notice-text').textContent = item.text;
   return row;
 }
@@ -3429,7 +3424,6 @@ function turnReceiptNode(existing, item) {
     row.append(
       el('span', 'turn-receipt-mark'),
       el('span', 'turn-receipt-label'),
-      el('span', 'turn-receipt-stats'),
       el('div', 'turn-receipt-detail'),
     );
   }
@@ -3437,7 +3431,6 @@ function turnReceiptNode(existing, item) {
   row.dataset.tone = terminal.tone;
   row.querySelector('.turn-receipt-mark').textContent = terminal.glyph;
   row.querySelector('.turn-receipt-label').textContent = terminal.label;
-  row.querySelector('.turn-receipt-stats').textContent = terminal.stats.join(' · ');
   const detail = row.querySelector('.turn-receipt-detail');
   detail.textContent = terminal.detail ?? '';
   detail.hidden = !terminal.detail;
@@ -3667,7 +3660,8 @@ function renderConversation() {
     }
   }
   const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
-  const running = current.status === 'running';
+  const goal = currentGoalStatus();
+  const running = current.status === 'running' && !goal;
   let runningRow = null;
   if (running) {
     runStartedAt ??= Date.now();
@@ -3690,7 +3684,9 @@ function renderConversation() {
   }
   if (!running && runClockTimer) { clearInterval(runClockTimer); runClockTimer = null; runStartedAt = null; }
   for (const shell of current.session.user_shells ?? []) nodes.push(userShellNode(shell));
-  const plan = planCard(); if (plan) nodes.push(plan);
+  if (!goal?.progress) {
+    const plan = planCard(); if (plan) nodes.push(plan);
+  }
   const presented = presentedFilesCard(); if (presented) nodes.push(presented);
   // The live analysis is the turn's latest activity: it sits above the running
   // line, never above the answer it belongs to.
@@ -3736,17 +3732,14 @@ function runningLabel() {
 }
 
 function usagePill() {
-  const usage = current?.usage;
-  if (!usage) return null;
-  if (!usage.input_tokens && !usage.output_tokens) return null;
-  const parts = [`输入 ${formatTokenCount(usage.input_tokens)}`, `输出 ${formatTokenCount(usage.output_tokens)}`];
-  if (usage.cached_input_tokens) parts.push(`缓存 ${formatTokenCount(usage.cached_input_tokens)}`);
-  if (settings.performance === 'detailed' && usage.reasoning_tokens) parts.push(`推理 ${formatTokenCount(usage.reasoning_tokens)}`);
+  const { session, goal } = telemetryProjection(current);
+  const usage = goal ?? session;
   const button = el('button', 'context-pill usage-pill');
   button.type = 'button';
-  button.append(el('span', undefined, parts.join(' · ')));
-  button.dataset.tooltip = '最近一次模型请求的 Token 用量';
-  button.setAttribute('aria-label', '查看最近一次模型请求的 Token 用量');
+  button.append(iconNode('clock', { size: 14 }), el('span', 'usage-summary', usage.short));
+  if (goal?.warning) button.append(el('span', 'usage-warning', '接近预算'));
+  button.dataset.tooltip = `${goal ? '目标' : '会话'} Token ${usage.tokens} · ${usage.cost}${goal?.warning ? ' · 接近预算，执行继续' : ''}`;
+  button.setAttribute('aria-label', `${button.dataset.tooltip}，查看用量明细`);
   button.setAttribute('aria-haspopup', 'dialog');
   button.addEventListener('click', () => openTokenStats('usage'));
   return button;
@@ -3799,18 +3792,32 @@ function tokenContextPanel(accounting) {
 }
 
 function tokenUsagePanel(usage) {
-  if (!usage) return [el('p', 'token-stats-empty', '暂无模型用量。当前窗口收到一次模型请求的用量后会显示明细。')];
-  return [
+  const { session, goal } = telemetryProjection(current);
+  const parts = [];
+  if (goal) {
+    const budget = goal.budget;
+    const limits = budget?.limits;
+    const rows = [['Token', goal.tokens], ['费用', goal.cost]];
+    if (Number.isFinite(budget?.duration_ms)) rows.push(['时长', budgetDurationText(budget.duration_ms)]);
+    if (limits?.max_model_tokens != null) rows.push(['Token 上限', formatTokenCount(limits.max_model_tokens)]);
+    if (limits?.max_cost_usd_micros != null) rows.push(['费用上限', budgetCostText(limits.max_cost_usd_micros)]);
+    if (limits?.max_duration_ms != null) rows.push(['时长上限', budgetDurationText(limits.max_duration_ms)]);
+    parts.push(el('p', 'token-stats-note', '目标累计'), tokenStatsRows(rows));
+  }
+  parts.push(
+    el('p', 'token-stats-note', '会话累计'),
+    tokenStatsRows([['Token', session.tokens], ['费用', session.cost]]),
+  );
+  if (usage) parts.push(
     el('p', 'token-stats-note', '最近一次模型请求'),
     tokenStatsRows([
       ['输入', formatTokenCount(usage.input_tokens)],
       ['输出', formatTokenCount(usage.output_tokens)],
-    ], 'token-stats-primary'),
-    tokenStatsRows([
       ['缓存读（计入输入）', formatTokenCount(usage.cached_input_tokens)],
       ['推理（计入输出）', usage.reasoning_tokens == null ? '未上报' : formatTokenCount(usage.reasoning_tokens)],
     ]),
-  ];
+  );
+  return parts;
 }
 
 function paintTokenStats(dialog) {
@@ -4647,19 +4654,15 @@ function updateScrollBottom() {
 
 /* ------------------------------------------------------------- trajectory */
 
-const TRAJECTORY_LIVE_ONLY = new Set([
-  'token_usage', 'context_usage', 'context_loaded', 'budget_loaded', 'agent_activity', 'command_progress',
-  'notification', 'session_opened', 'session_updated', 'session_history_loaded',
+const TRAJECTORY_IGNORED_EVENTS = new Set([
+  'token_usage', 'context_usage', 'context_loaded', 'budget_loaded',
+  'session_opened', 'session_updated', 'session_history_loaded',
   'agents_loaded', 'agent_loaded', 'agent_mutated', 'skills_loaded', 'skill_loaded', 'global_tasks_loaded',
   'observability_loaded', 'session_list', 'runtime_ready', 'model_retrying',
-  'turn_finalizing', 'plan_updated', 'diff_updated', 'diff_failed', 'attachment_added',
-  'attachment_processing_failed', 'prompt_suggestion', 'away_summary', 'project_rules_loaded',
+  'turn_finalizing', 'diff_updated', 'diff_failed', 'attachment_added',
+  'attachment_processing_failed', 'prompt_suggestion', 'project_rules_loaded',
   'context_updated', 'background_tasks_reconciled',
-  'goal_recap_created', 'unfinished_goals_loaded', 'child_contribution_loaded',
-]);
-const TRAJECTORY_TERMINALS = new Set([
-  'turn_completed', 'turn_completed_partially_unverified', 'turn_completed_with_warnings', 'turn_answered', 'turn_cancelled', 'turn_interrupted',
-  'task_cancelled', 'turn_truncated', 'turn_incomplete', 'turn_failed', 'session_completed',
+  'unfinished_goals_loaded', 'child_contribution_loaded',
 ]);
 
 /**
@@ -4675,9 +4678,10 @@ function staleSequence(sequence) {
 function recordLiveTrajectory(event) {
   if (!current || !event) return;
   if (event.type === 'session_history_loaded') { liveTrajectory = []; liveTurnStartAt = null; liveTurnClosed = false; return; }
-  if (TRAJECTORY_LIVE_ONLY.has(event.type)) return;
-  const startsTurn = event.type === 'user_message_added' && (liveTurnClosed || liveTrajectory.length === 0);
-  if (event.type === 'user_message_added' && liveTurnClosed) {
+  if (TRAJECTORY_IGNORED_EVENTS.has(event.type)) return;
+  const seed = event.type === 'user_message_added' && event.message?.kind == null;
+  const startsTurn = seed && (liveTurnClosed || !liveTrajectory.some(entry => entry.turn_start));
+  if (seed && liveTurnClosed) {
     liveTrajectory = [];
     liveTurnStartAt = null;
     liveTurnClosed = false;
@@ -4688,7 +4692,7 @@ function recordLiveTrajectory(event) {
     turn_start: startsTurn,
     event,
   });
-  if (TRAJECTORY_TERMINALS.has(event.type)) liveTurnClosed = true;
+  if (terminalEvents.has(event.type) || event.type === 'session_completed') liveTurnClosed = true;
   if (activeView === 'trajectory') scheduleTrajectory();
 }
 
@@ -4703,7 +4707,7 @@ function scheduleTrajectory() {
 }
 
 function trajectoryProjection() {
-  return projectTrajectory([...history, ...liveTrajectory], { usage: current?.usage });
+  return projectTrajectory(mergeTrajectoryEntries(history, liveTrajectory), { usage: current?.usage });
 }
 
 function trajectorySummary(record) {
@@ -5151,7 +5155,8 @@ function renderTrajectoryDetail(host, record, projection) {
 function trajectoryStatusLabel(status) {
   return {
     success: '已完成', completed: '已完成', failed: '失败', running: '进行中',
-    stopped: '已停止', interrupted: '已中断',
+    stopped: '已停止', interrupted: '已中断', recorded: '已记录', yielded: '已交接',
+    info: '信息', warning: '警告', error: '错误',
   }[status] ?? status ?? '未知';
 }
 
@@ -6466,7 +6471,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   if (id === 'trace') { document.querySelector('#view-tabs [data-view="trajectory"]')?.click(); return; }
   if (id === 'context') { openTokenStats('context'); return; }
   if (id === 'usage') {
-    if (!current?.usage) { composerError('当前会话还没有用量数据'); return; }
+    if (!current?.usage && !(current?.sessionUsage?.requests > 0) && !telemetryProjection(current).goal) { composerError('当前会话还没有用量数据'); return; }
     openTokenStats('usage');
     return;
   }
@@ -6627,7 +6632,7 @@ async function createTask() {
   }
   $('message').focus();
   setTimeout(refreshContextUsage, 80);
-  setTimeout(() => refreshBudget(), 100);
+  setTimeout(refreshRunTelemetry, 100);
 }
 
 async function createTaskInWorkspace(path) {
@@ -6652,6 +6657,7 @@ async function openTask(task) {
   openingTask = task;
   activeView = 'chat';
   renderHeader();
+  renderContextMeter();
   renderTrajectory();
   renderConversation();
   try {
@@ -6686,11 +6692,16 @@ async function openTask(task) {
     void refreshProviders({ quiet: true });
     if (embeddedHistory(result.session) === null) await loadHistory();
     setTimeout(refreshContextUsage, 80);
-    setTimeout(() => refreshBudget(), 100);
+    setTimeout(refreshRunTelemetry, 100);
     $('conversation-scroll').scrollTop = $('conversation-scroll').scrollHeight;
     closeNarrowSidebar();
   } finally {
-    if (version === opening && openingTask) { openingTask = null; renderConversation(); }
+    if (version === opening && openingTask) {
+      openingTask = null;
+      renderHeader();
+      renderContextMeter();
+      renderConversation();
+    }
   }
 }
 
@@ -6745,12 +6756,13 @@ async function refreshMetadata() {
   if (!current) return;
   const id = current.session.id;
   const snapshot = await api.snapshot(id);
-  if (current?.session.id !== id) return;
-  // This confirmation is fetched after a command and has no sequence, so it
-  // cannot prove the plan or diff a live event already produced were cleared.
+  if (current?.session.id !== id || staleSequence(snapshot.last_sequence)) return;
+  // A command-time confirmation cannot clear a plan or diff the event stream
+  // already produced.
   current = attachExtras(applySessionMetadata(current, snapshot, { liveProjection: false }), snapshot);
   renderHeader();
   renderComposerMeta();
+  renderContextMeter();
   renderSidebar();
 }
 
@@ -14164,7 +14176,7 @@ api.onEvent(frame => {
     render();
     applyConnection({ event: 'connection', state: 'connected', resumed: true });
     if (embeddedHistory(session) === null) reloadHistory();
-    refreshBudget();
+    refreshRunTelemetry();
     // A reconnect is where a settlement this client missed becomes visible.
     requestReviews();
     refreshTasks();
@@ -14256,6 +14268,14 @@ api.onEvent(frame => {
     }
     return;
   }
+  if (event.type === 'usage_loaded') {
+    if (sessionUsageQuery?.sessionId === current.session.id && event.query_id === sessionUsageQuery.queryId
+      && event.report?.scope === 'session') {
+      current = { ...current, sessionUsage: event.report };
+      renderContextMeter();
+    }
+    return;
+  }
   recordLiveTrajectory(event);
   if (typeof event.seq === 'number') lastEventSeq = Math.max(lastEventSeq, event.seq);
   if (event.type === 'session_history_loaded') {
@@ -14263,7 +14283,10 @@ api.onEvent(frame => {
     liveTrajectory = [];
     const replayed = projectSnapshot(current.session, history);
     current = retainInterruptedThoughts(mergeRestoredConversation(replayed, current), current);
-    current.plan = replayed.plan ?? current.plan;
+    // History answers can arrive after a live PlanUpdated. Keep the plan the
+    // current snapshot or event stream already projected.
+    current.plan ??= replayed.plan;
+    renderGoalStatus();
     renderConversation();
     if (rightbarOpen) renderRightbar();
     if (activeView === 'trajectory') renderTrajectory();
@@ -14286,7 +14309,7 @@ api.onEvent(frame => {
     liveTurnClosed = false;
     render();
     if (embeddedHistory(event.session) === null) reloadHistory();
-    refreshBudget();
+    refreshRunTelemetry();
     // A session's durable review index is read when the session is opened:
     // the replay carries the reviews its notices name, and this list also
     // reaches a row written before that mechanism. Terminal-time history
@@ -14302,6 +14325,7 @@ api.onEvent(frame => {
     renderHeader();
     renderComposerMeta();
     renderComposerDocks();
+    renderContextMeter();
     renderSidebar();
     // The status the runtime settles after a turn arrives here, not on the
     // terminal event. The transcript owns the running row and the plan/diff
@@ -14315,13 +14339,14 @@ api.onEvent(frame => {
     current = {
       ...current,
       usage: {
-        input_tokens: event.input_tokens ?? 0,
-        output_tokens: event.output_tokens ?? 0,
-        cached_input_tokens: event.cached_input_tokens ?? 0,
+        input_tokens: event.input_tokens ?? null,
+        output_tokens: event.output_tokens ?? null,
+        cached_input_tokens: event.cached_input_tokens ?? null,
         reasoning_tokens: event.reasoning_tokens ?? null,
       },
     };
     renderContextMeter();
+    scheduleRunTelemetry();
     scheduleConversation();
     return;
   }
@@ -14330,9 +14355,10 @@ api.onEvent(frame => {
   if (event.type === 'budget_loaded') {
     // A query answer, not conversation state. A stale correlation is dropped:
     // the status belongs to the session/epoch the client is showing now.
-    if (budgetQueryId && event.query_id && event.query_id !== budgetQueryId) return;
+    if (!budgetQueryId || event.query_id !== budgetQueryId) return;
     current = { ...current, budget: event.status ?? null };
-    renderComposerDocks();
+    renderContextMeter();
+    renderGoalStatus();
     return;
   }
   if (event.type.startsWith('sub_agent_')) {
@@ -14376,6 +14402,17 @@ api.onEvent(frame => {
   const statusBefore = current.status;
   const activityBefore = current.activity;
   current = applyEvent(current, event);
+  if ((event.type === 'user_message_added' && event.message?.kind == null) || event.type === 'goal_recovery') {
+    if (displayedGoalTerminal?.sessionId === current.session.id) displayedGoalTerminal = null;
+  }
+  const execution = current.session.execution_task;
+  if (execution && (execution.running || event.type === 'task_cancelled')
+    && current.session.collaboration === 'goal' && terminalEvents.has(event.type)) {
+    const terminal = goalTerminalFromEvent(event);
+    if (terminal) displayedGoalTerminal = {
+      ...terminal, sessionId: current.session.id, goalId: execution.goal_id, turn: current.session.latest_turn_ordinal,
+    };
+  }
   if (event.type.startsWith('btw_') || event.type === 'goal_recap_created') renderBtw();
   // A review card and the report tab both read the conversation projection.
   // The terminal arrives here (not through a query), so the pane is repainted
@@ -14386,34 +14423,33 @@ api.onEvent(frame => {
   if (current.status !== statusBefore || current.activity !== activityBefore) { renderHeader(); renderComposerMeta(); }
   modelRetry = event.type === 'model_retrying' ? { attempt: event.attempt ?? 0, max: event.max_attempts ?? 0 } : null;
   if (terminalEvents.has(event.type)) { pendingSubmit = false; setTimeout(flushQueuedMessage, 0); }
-  if (terminalEvents.has(event.type) && current?.session?.id) goalDockProbes.delete(current.session.id);
+  if (terminalEvents.has(event.type) && current?.session?.id) goalStatusProbes.delete(current.session.id);
   if (terminalEvents.has(event.type) && current?.session?.id) goalStops.delete(current.session.id);
-  if (event.type === 'user_message_added' && current?.session?.id) goalDockProbes.delete(current.session.id);
+  if (event.type === 'user_message_added' && current?.session?.id) goalStatusProbes.delete(current.session.id);
   if (event.type === 'user_message_added' && current?.session?.id) goalStops.delete(current.session.id);
   if (event.type === 'tool_call_started' && current?.session?.id
     && (current.session.collaboration ?? 'chat') === 'goal'
     && !current.session.execution_task
-    && (goalDockProbes.get(current.session.id) ?? 0) < GOAL_DOCK_PROBE_LIMIT) {
+    && (goalStatusProbes.get(current.session.id) ?? 0) < GOAL_STATUS_PROBE_LIMIT) {
     // The goal record can be committed after the submit acknowledgement. A
     // probe can therefore miss it; retry on a later tool of the same turn (at
-    // most three times) instead of leaving the dock absent or polling.
-    goalDockProbes.set(current.session.id, (goalDockProbes.get(current.session.id) ?? 0) + 1);
-    void refreshMetadata().then(() => renderComposerDocks()).catch(() => {});
+    // most three times) instead of leaving the bar absent or polling.
+    goalStatusProbes.set(current.session.id, (goalStatusProbes.get(current.session.id) ?? 0) + 1);
+    void refreshMetadata().catch(() => {});
   }
   if (event.type === 'goal_continuation_stopped' && current?.session?.id) {
     // The last window's yielded terminal already closed that window; the
     // runtime only refused to open another empty one. The goal still owes
     // work, so this is a warning — never a completion or failure receipt.
     const windows = event.consecutive_windows_without_work ?? 0;
-    goalStops.set(current.session.id, { windows });
-    toast(goalContinuationStopLabel(windows), { tone: 'warning', holdMs: 6000 });
-    renderComposerDocks();
+    goalStops.set(current.session.id, { goalId: execution?.goal_id, turn: current.session.latest_turn_ordinal, windows });
+    renderGoalStatus();
     return;
   }
   if (event.type === 'turn_yielded' && !openingTask) {
     // A goal window closed with work still owed; the runtime continues the
     // same logical turn in a fresh window. This is NOT a completion — no
-    // receipt is painted — and the snapshot is re-read so the goal dock shows
+    // receipt is painted — and the snapshot is re-read so the Goal bar shows
     // the runtime's own projection rather than a window-local guess.
     refreshSnapshot().catch(error => showError(error.message));
   }
@@ -14439,6 +14475,16 @@ api.onEvent(frame => {
     // is the authority; this only asks for it while the change is fresh.
     const tool = current.tools.find(item => item.id === event.id);
     if (tool && ['save_skill', 'delete_skill'].includes(tool.name)) requestSkills({ force: true });
+    if (event.ok && tool?.name === 'update_plan' && current.session.collaboration === 'goal'
+      && current.plan?.state !== 'active') {
+      // A fast tool can commit its plan just after the admission snapshot.
+      const sessionId = current.session.id;
+      void refreshMetadata().then(() => {
+        if (current?.session.id !== sessionId) return;
+        scheduleConversation();
+        if (rightbarOpen) renderRightbar();
+      }).catch(() => {});
+    }
   }
   if (event.type === 'definition_trust_resolved') {
     // The resolved event arrives for every client; the decision may have
@@ -14468,17 +14514,21 @@ api.onEvent(frame => {
     renderRightbar();
   }
   if (['approval_requested', 'approval_resolved', 'clarification_requested', 'clarification_resolved', 'definition_trust_requested', 'definition_trust_resolved'].includes(event.type)) renderInteractions();
+  if (terminalEvents.has(event.type) || [
+    'user_message_added', 'goal_recovery', 'plan_updated', 'approval_requested', 'approval_resolved',
+    'clarification_requested', 'clarification_resolved', 'definition_trust_requested', 'definition_trust_resolved',
+  ].includes(event.type)) renderGoalStatus();
   if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
-  if (event.type === 'turn_progress') refreshBudget({ force: false });
+  if (event.type === 'turn_progress') scheduleRunTelemetry();
   if (terminalEvents.has(event.type) && !openingTask) {
     // Read-only settlement refresh must not lock navigation or consume clicks.
     const sessionId = current.session.id;
     (async () => {
       const historyLoaded = await refreshSnapshot();
       if (openingTask || current?.session.id !== sessionId) return;
+      refreshRunTelemetry();
       if (!historyLoaded) await loadHistory();
       await refreshTasks();
-      refreshBudget();
     })().catch(error => showError(error.message));
   }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();

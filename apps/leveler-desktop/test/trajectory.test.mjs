@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {projectTrajectory,searchTrajectory,buildTimeline,trajectoryWindow} from '../src/trajectory.mjs';
+import {projectTrajectory,searchTrajectory,buildTimeline,mergeTrajectoryEntries,trajectoryWindow} from '../src/trajectory.mjs';
 
 const entry=(turn_elapsed_ms,event,turn_start=false)=>({turn_elapsed_ms,turn_start,event});
 
@@ -83,6 +83,57 @@ test('trajectory search matches recorded text, arguments, and results only',()=>
   ]);
   assert.deepEqual([...searchTrajectory(projected.records,'auth')].sort(),['tool:t1','user:u1']);
   assert.deepEqual([...searchTrajectory(projected.records,'missing')],[]);
+});
+
+test('trajectory keeps live progress and replays durable reasons with measured tool evidence',()=>{
+  const history = [
+    entry(0, { type: 'user_message_added', message: { id: 'u1', text: 'Complete the goal' } }, true),
+    entry(200, { type: 'user_message_added', message: { id: 'n1', kind: 'runtime_notice', text: 'Subtask settled' } }),
+    entry(400, { type: 'tool_call_started', id: 't1', name: 'run_command', model_step: 1 }),
+    entry(1300, { type: 'tool_call_completed', id: 't1', ok: false, preview: 'missing fixture', duration_ms: 900 }),
+    entry(1500, { type: 'turn_blocked', reason: 'Waiting on the fixture' }),
+  ];
+  const live = [
+    ...history.slice(0, 3),
+    entry(600, { type: 'agent_activity', label: 'Preparing a report' }),
+    entry(650, { type: 'command_progress', label: 'Waiting on command', elapsed_ms: 250 }),
+    entry(700, { type: 'turn_progress', phase: 'Closing', closing: true, no_progress_streak: 2 }),
+    entry(730, { type: 'notification', level: 'warning', message: 'Runtime warning' }),
+    ...history.slice(3),
+  ];
+  const observations = projectTrajectory(live).records;
+  assert.equal(observations.find(record => record.subtype === 'agent_activity').text, 'Preparing a report');
+  assert.equal(observations.find(record => record.subtype === 'command_progress').durationMs, 250);
+  assert.match(observations.find(record => record.subtype === 'turn_progress').text, /Closing/);
+  assert.equal(observations.find(record => record.subtype === 'notification').status, 'warning');
+  for (const records of [observations, projectTrajectory(history).records]) {
+    assert.equal(records.find(record => record.kind === 'context').text, 'Subtask settled');
+    assert.equal(records.find(record => record.kind === 'tool').status, 'failed');
+    const terminal = records.find(record => record.subtype === 'turn_blocked');
+    assert.equal(terminal.status, 'blocked');
+    assert.match(terminal.text, /Waiting on the fixture/);
+    assert.equal(terminal.durationMs, 1500);
+    assert.match(terminal.text, /1 次工具调用/);
+  }
+});
+
+test('settled history replaces the same live turn while keeping observed progress',()=>{
+  const user = id => entry(0, { type: 'user_message_added', message: { id, text: 'same prompt' } }, true);
+  const call = id => entry(400, { type: 'tool_call_started', id, name: 'run_command', model_step: 1 });
+  const progress = entry(600, { type: 'agent_activity', label: 'Preparing a report' });
+  const terminal = entry(1500, { type: 'turn_blocked', reason: 'Waiting on the fixture' });
+  const durable = [user('replayed-user'), call('durable-call'), terminal];
+  const overlapping = [user('live-user'), call('durable-call'), progress, terminal];
+  const merged = projectTrajectory(mergeTrajectoryEntries(durable, overlapping));
+  assert.equal(merged.turns.length, 1);
+  assert.equal(merged.records.filter(record => record.kind === 'tool').length, 1);
+  assert.equal(merged.records.filter(record => record.kind === 'terminal').length, 1);
+  assert.equal(merged.records.filter(record => record.subtype === 'agent_activity').length, 1);
+
+  const unrelated = [user('next-user'), call('next-live-call'), progress, terminal];
+  const unmerged = projectTrajectory(mergeTrajectoryEntries(durable, unrelated));
+  assert.equal(unmerged.turns.length, 2, 'the same prompt/reason does not identify a turn');
+  assert.equal(unmerged.records.filter(record => record.kind === 'terminal').length, 2);
 });
 
 test('timeline uses recorded spans when asked and equal slots otherwise',()=>{

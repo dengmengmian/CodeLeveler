@@ -79,7 +79,16 @@ try {
   const firstReceipt = page.locator('.turn-receipt').first();
   assert.equal(await firstReceipt.getAttribute('data-status'), 'answered');
   assert.match(await firstReceipt.innerText(), /回答结束/);
-  assert.match(await firstReceipt.innerText(), /轮/);
+  assert.equal(await firstReceipt.locator('.turn-receipt-stats').count(), 0);
+  assert.doesNotMatch(await page.locator('#conversation').innerText(), /后台工作已记录/);
+  await page.getByRole('tab', { name: '轨迹' }).click();
+  const firstTraceTerminal = page.locator('#trajectory-root .trajectory-row[data-kind="terminal"]');
+  assert.match(await firstTraceTerminal.innerText(), /回答结束/);
+  assert.match(await firstTraceTerminal.innerText(), /1 轮/);
+  const traceNotice = page.locator('#trajectory-root .trajectory-row[data-kind="context"]').filter({ hasText: '后台工作已记录' });
+  assert.equal(await traceNotice.count(), 1);
+  await shot('architecture-trajectory');
+  await page.getByRole('tab', { name: '对话' }).click();
 
   // ── 2. Narration, exploration, commands, failure and a real edit. ───────
   await send('调查配置和测试');
@@ -154,7 +163,7 @@ try {
   await page.waitForFunction(() => document.querySelector('#takeover')?.children.length === 1);
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent === '等待你处理');
   await page.waitForFunction(() => document.querySelectorAll('.message.user').length === 3
-    && document.querySelector('.tool-row[data-tool-id="w1"]'));
+    && document.querySelector('.tool-row[data-tool-id="w1"] .tool-summary')?.textContent.includes('等待审批'));
   const approval = await page.evaluate(() => {
     const writing = document.querySelector('.tool-row[data-tool-id="w1"]');
     return {
@@ -199,6 +208,10 @@ try {
   assert.match(running.running ?? '', /sleep 2/, 'the live status does not name the running command');
   assert.equal(running.rowOpen, false, 'a running single command auto-opened its details');
   await shot('architecture-running');
+  await page.getByRole('tab', { name: '轨迹' }).click();
+  const commandProgress = page.locator('#trajectory-root .trajectory-row[data-kind="progress"]').filter({ hasText: '命令进度' });
+  assert.match(await commandProgress.innerText(), /sleep 2/);
+  await page.getByRole('tab', { name: '对话' }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant.final')].some(node => node.textContent.includes('命令执行完成')), null, { timeout: 30000 });
   await settled();
   await page.waitForFunction(() => !document.querySelector('.running-row'));

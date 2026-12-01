@@ -246,7 +246,7 @@ try {
         .map(node => {
           if (node.classList.contains('execution-group')) return `group:${node.querySelector('.execution-summary')?.textContent.replace(/\s+/g, ' ')}`;
           if (node.classList.contains('message')) return `${node.className}:${node.textContent.trim().slice(0, 160)}`;
-          if (node.classList.contains('turn-receipt')) return `receipt:${node.dataset.status}:${node.querySelector('.turn-receipt-stats')?.textContent}`;
+          if (node.classList.contains('turn-receipt')) return `receipt:${node.dataset.status}`;
           return node.className;
         }),
       text: clone.textContent.replace(/\s+/g, ' ').trim(),
@@ -273,7 +273,7 @@ try {
         .map(node => {
           if (node.classList.contains('execution-group')) return `group:${node.querySelector('.execution-summary')?.textContent.replace(/\s+/g, ' ')}`;
           if (node.classList.contains('message')) return `${node.className}:${node.textContent.trim().slice(0, 160)}`;
-          if (node.classList.contains('turn-receipt')) return `receipt:${node.dataset.status}:${node.querySelector('.turn-receipt-stats')?.textContent}`;
+          if (node.classList.contains('turn-receipt')) return `receipt:${node.dataset.status}`;
           return node.className;
         }),
       text: clone.textContent.replace(/\s+/g, ' ').trim(),

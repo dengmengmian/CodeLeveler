@@ -174,8 +174,9 @@ try {
   const emptyReceipts = await receipts();
   await page.locator('#message').fill('R2C_GOAL_EMPTY 只做 yield 的目标');
   await page.locator('#send').click();
-  await page.waitForSelector('.goal-stop-dock', { timeout: 120000 });
-  const stopText = await page.locator('.goal-stop-dock').innerText();
+  const stop = page.locator('#goal-status[data-phase="queued"] #goal-status-phase[title*="自动续跑已停止"]');
+  await stop.waitFor({ timeout: 120000 });
+  const stopText = await stop.getAttribute('title');
   assert.ok(stopText.includes('自动续跑已停止'), stopText);
   assert.ok(stopText.includes('连续 2 个窗口没有执行工作'), stopText);
   assert.ok(!stopText.includes('已完成'), 'the stop must never read as completion');

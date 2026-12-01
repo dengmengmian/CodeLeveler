@@ -134,6 +134,14 @@ test('an unordered metadata confirmation cannot clear the live plan or diff',()=
  assert.equal(next.plan.steps[0].description,'Read');
  assert.equal(next.diffError,'not a work tree');
 });
+test('a metadata read can recover the active plan committed after admission', () => {
+  const prior = { state: 'completed', steps: [{ index: 0, description: 'Earlier plan', status: 'done' }] };
+  const active = { state: 'active', steps: [{ index: 0, description: 'Current goal', status: 'running' }] };
+  const state = projectSnapshot({ ...snapshot, plan: prior });
+  const confirmed = applySessionMetadata(state, { ...snapshot, plan: active }, { liveProjection: false });
+  assert.deepEqual(confirmed.plan, active);
+  assert.deepEqual(applySessionMetadata(confirmed, { ...snapshot, plan: prior }, { liveProjection: false }).plan, active);
+});
 test('reasoning never becomes transcript or exposed state (Contract v1 §I5)',()=>{
  let state=projectSnapshot({id:'s1',messages:[],status:'running'});
  state=applyEvent(state,{type:'reasoning_delta',delta:'Provider reasoning'});
@@ -440,6 +448,16 @@ test('an omitted owed goal in a SessionUpdated clears the previous projection', 
   const settled = applySessionMetadata(state, { id: 's', task_status: 'completed', collaboration: 'chat' });
   assert.equal(settled.session.execution_task, undefined);
   assert.equal(settled.session.collaboration, 'chat');
+});
+
+test('a resumed Goal does not inherit an omitted budget terminal', () => {
+  const snapshot = { id: 's', collaboration: 'goal', execution_task: { goal_id: 'g1', running: false },
+    task_terminal: { sequence: 24, outcome: 'budget_limited', stop: 'budget_exhausted' } };
+  const state = projectSnapshot(snapshot);
+  const resumed = applySessionMetadata(state, { id: 's', collaboration: 'goal', task_status: 'running',
+    execution_task: { goal_id: 'g1', running: true } });
+  assert.equal(resumed.session.task_terminal, undefined);
+  assert.equal(resumed.session.execution_task.goal_id, 'g1');
 });
 
 test('skill delivery is a runtime notice, deduplicated by sequence, and never a model answer', () => {

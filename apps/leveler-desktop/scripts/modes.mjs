@@ -27,6 +27,8 @@ const evidence = { scope: 'isolated real Desktop/Runtime; test-only SSE provider
 const requests = [];
 const providerErrors = [];
 let goalMultiWindows = 0;
+let releaseGoal;
+const inspectGoal = new Promise(resolve => { releaseGoal = resolve; });
 
 const chunk = (delta, finish) => JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] });
 const sseText = (text) => [
@@ -86,10 +88,12 @@ const provider = createServer(async (request, response) => {
     }
     if (turnText.includes('MODE_GOAL_SINGLE')) {
       if (!toolResults.length) {
-        // A real tool keeps the first window open long enough for the owed-
-        // goal dock (read from the Runtime snapshot) to be observed.
-        response.end(sseTools([{ id: 'goal-slow', name: 'run_command', arguments: { program: 'sh', args: ['-c', 'sleep 4'], reason: 'hold the goal window open' } }]));
+        response.end(sseTools([{ id: 'goal-plan', name: 'update_plan', arguments: { explanation: '验收目标', plan: [
+          { step: '检查工作区', status: 'completed' }, { step: '验证任务交付', status: 'in_progress' },
+        ] } }]));
       } else if (toolResults.length === 1) {
+        // Hold the next response until the test inspects the live plan.
+        await inspectGoal;
         response.end(sseTools([{ id: 'goal-single', name: 'update_goal', arguments: { status: 'complete', summary: 'GOAL_SINGLE_DONE', deliver_answer: true } }]));
       } else {
         response.end(sseText('GOAL_SINGLE_DONE'));
@@ -246,6 +250,7 @@ try {
   assert.equal(planRequest.toolNames.includes('update_goal'), false, 'plan must not expose the goal executor');
   assert.ok(planRequest.toolNames.includes('update_plan'), 'plan keeps the plan control');
   const planCardText = await page.locator('.plan-card-row').first().innerText();
+  assert.equal(await page.locator('#goal-status:visible').count(), 0);
   assert.match(planCardText, /执行计划/);
   assert.match(planCardText, /步骤已完成/);
   assert.equal(await page.locator('.todo-dock').count(), 0, 'the plan must not repeat beside its transcript summary');
@@ -276,6 +281,7 @@ try {
   const chatRequest = requests.find(request => request.turnText.includes('MODE_CHAT'));
   assert.ok(chatRequest);
   assert.equal(chatRequest.toolNames.includes('update_goal'), false);
+  assert.equal(await page.locator('#goal-status:visible').count(), 0);
   evidence.mode_switch_confirmed_by_runtime = true;
 
   // E. Goal session: the goal executor runs, completion settles the goal and
@@ -285,17 +291,29 @@ try {
   const beforeGoal = await taskCount();
   const receiptsBeforeGoal = await receipts();
   await send('MODE_GOAL_SINGLE 完成目标');
-  // The owed-goal dock must come from the Runtime snapshot and name the
-  // objective; it is read once per turn at the first tool.
-  await page.waitForSelector('.goal-dock', { timeout: 30000 });
-  const goalDock = await page.locator('.goal-dock').innerText();
-  assert.match(goalDock, /完成目标/, `goal dock: ${goalDock}`);
-  assert.match(goalDock, /执行中/, `goal dock: ${goalDock}`);
-  evidence.goal_dock = goalDock;
+  const goalBar = page.locator('#goal-status[data-phase="running"]');
+  await goalBar.waitFor({timeout: 30000});
+  await goalBar.locator('#goal-status-plan').waitFor();
+  const goalText = await goalBar.innerText();
+  assert.match(goalText, /完成目标/);
+  assert.match(goalText, /执行中/);
+  assert.match(goalText, /1\/2 步/);
+  await page.locator('.plan-card-row').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#composer-docks .goal-dock').count(), 0);
+  assert.equal(await page.evaluate(() => {
+    const bar = document.querySelector('#goal-status').getBoundingClientRect();
+    return bar.height === 50 && bar.top >= document.querySelector('#view-tabs').getBoundingClientRect().bottom
+      && bar.bottom <= document.querySelector('#conversation-scroll').getBoundingClientRect().top;
+  }), true);
+  await goalBar.locator('#goal-status-plan').click();
+  assert.match(await page.locator('.plan-view').innerText(), /验证任务交付/);
+  evidence.goal_status_bar = goalText;
+  releaseGoal();
   await waitTurn(receiptsBeforeGoal);
   const closed = await waitSnapshot(value => value.collaboration === 'chat', 'a completed goal ends its goal route');
   assert.equal(await taskCount(), beforeGoal, 'the goal ran in the same session');
   assert.equal(await triggerMode(), '对话');
+  assert.equal(await page.locator('#goal-status:visible').count(), 0);
   const goalRequests = requests.filter(request => request.turnText.includes('MODE_GOAL_SINGLE'));
   assert.ok(goalRequests.length >= 1);
   assert.equal(goalRequests[0].toolNames.includes('update_goal'), true, 'goal must expose update_goal');
@@ -401,6 +419,7 @@ try {
   if (page && !page.isClosed()) await page.screenshot({ path: path.join(output, 'r2b-modes-failure.png') }).catch(() => {});
   throw error;
 } finally {
+  releaseGoal();
   await writeFile(path.join(output, 'r2b-modes-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(JSON.stringify(evidence, null, 2));
   if (app) await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => {});

@@ -75,6 +75,17 @@
       </div>
     </header>
 
+    <section id="goal-status" class="goal-status" aria-label="当前目标" hidden>
+      <span id="goal-status-icon" class="goal-status-icon" aria-hidden="true"></span>
+      <button id="goal-status-objective" class="goal-status-objective" type="button" aria-haspopup="dialog"></button>
+      <span id="goal-status-phase" class="goal-status-phase" role="status"></span>
+      <button id="goal-status-plan" class="goal-status-plan" type="button" hidden>
+        <span id="goal-status-steps"></span>
+        <progress id="goal-status-progress" class="goal-status-progress" aria-hidden="true"></progress>
+        <span id="goal-status-plan-icon" aria-hidden="true"></span>
+      </button>
+    </section>
+
     <div id="find-bar" class="find-bar" hidden>
       <span class="find-icon"></span>
       <input id="find-input" type="search" placeholder="搜索对话内容" aria-label="搜索对话内容" autocomplete="off">

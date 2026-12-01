@@ -63,6 +63,7 @@ const measure = () => page.evaluate(() => {
     full: box('.context-full'), compact: box('.context-compact'),
     accountings: globalThis.__narrowContext?.map(entry => entry.accounting) ?? [],
     usages: globalThis.__narrowUsage ?? [],
+    sessionUsage: globalThis.__narrowSessionUsage ?? [],
     heights: globalThis.__narrowHeights ?? [],
   };
 });
@@ -83,7 +84,7 @@ function expectedPercent(accounting) {
   return Number.isFinite(used) && total !== undefined ? Math.min(100, Math.floor(used * 100 / total)) : null;
 }
 try {
-  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' } });
+  app = await electron.launch({ args: [root, `--user-data-dir=${temporary}/electron`], env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '30' } });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
   const pageErrors = [];
@@ -92,9 +93,11 @@ try {
   await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, workspace);
   const id = await page.evaluate(async () => { const folder = await window.desktop.chooseFolder(); return (await window.desktop.createTask(folder.id, crypto.randomUUID())).session.id; });
   await page.reload();
+  await page.waitForFunction(async () => (await window.desktop.connectionStatus()).state === 'connected');
   await page.locator(`.session-row[data-session-id="${id}"]`).click();
+  await page.waitForFunction(sessionId => document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId === sessionId, id);
   await page.evaluate(() => {
-    globalThis.__narrowContext = []; globalThis.__narrowUsage = []; globalThis.__narrowHeights = [];
+    globalThis.__narrowContext = []; globalThis.__narrowUsage = []; globalThis.__narrowSessionUsage = []; globalThis.__narrowHeights = [];
     window.desktop.onEvent(frame => {
       const type = frame.data?.type;
       if (type === 'context_usage' || type === 'context_loaded') {
@@ -105,16 +108,25 @@ try {
         globalThis.__narrowUsage.push(frame.data);
         globalThis.__narrowHeights.push(document.querySelector('#composer-card')?.getBoundingClientRect().height ?? null);
       }
+      if (type === 'usage_loaded' && frame.data.report?.scope === 'session') globalThis.__narrowSessionUsage.push(frame.data.report);
     });
   });
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
   await page.locator('#message').fill('narrow composer acceptance');
   await page.waitForFunction(() => !document.querySelector('#send')?.disabled, null, { timeout: 15000 }).catch(async error => {
-    throw new Error(`send stayed disabled: ${await page.evaluate(() => ({ status: document.querySelector('#conversation-status')?.textContent, error: document.querySelector('#composer-error')?.textContent, value: document.querySelector('#message')?.value }))}`, { cause: error });
+    const state = await page.evaluate(async () => ({
+      status: document.querySelector('#conversation-status')?.textContent,
+      error: document.querySelector('#composer-error')?.textContent,
+      value: document.querySelector('#message')?.value,
+      connection: await window.desktop.connectionStatus(),
+    }));
+    throw new Error(`send stayed disabled: ${JSON.stringify({ ...state, pageErrors })}`, { cause: error });
   });
   await page.locator('#send').click();
   await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.textContent.includes('NARROW_ACCEPTED') && ['已回答', '已完成'].includes(document.querySelector('#conversation-status')?.textContent), null, { timeout: 60000 });
   await page.waitForFunction(() => (globalThis.__narrowContext?.length ?? 0) > 0 && !document.querySelector('#context-stats')?.hidden, null, { timeout: 20000 });
+  await page.waitForFunction(() => globalThis.__narrowSessionUsage.some(report => report.input_tokens > 0)
+    && document.querySelector('.usage-pill')?.textContent.includes('Token'));
   if (await page.evaluate(() => document.body.classList.contains('sidebar-collapsed'))) await page.locator('#sidebar-toggle').click();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1200, 860));
   await page.waitForFunction(() => innerWidth === 1200);
@@ -146,7 +158,8 @@ try {
   assert.equal(await page.getAttribute('#model-picker', 'aria-label'), `选择模型，当前：${longModel}`, 'the full selection stays in the accessible name');
   assert.match(await page.getAttribute('#model-picker', 'data-tooltip'), new RegExp(longModel), 'the full selection stays in the tooltip');
   assert.ok(narrow.send.width >= 34, 'send stays visible and full size');
-  assert.equal(narrow.usage.display, 'none', 'narrow composer hides the separate usage pill');
+  assert.ok(narrow.usage.width > 0, 'narrow composer keeps the cumulative usage reading');
+  assert.ok(narrow.usage.y >= narrow.card.bottom && narrow.usage.right <= narrow.stats.right + 1, 'usage stays below the composer without escaping its width');
   assert.ok(narrow.compact.width > 0 && narrow.full.width === 0, 'narrow composer shows the compact reading');
   assert.equal(narrow.stats.height, 28, 'context stats keep a stable 28px row');
   const accounting = narrow.accountings.at(-1);
@@ -191,6 +204,9 @@ try {
   await page.screenshot({ path: path.join(output, 'token-context-dialog.png') });
   await stats.getByRole('tab', { name: 'Token 用量' }).click();
   const requestSummary = await detail().innerText();
+  const report = narrow.sessionUsage.at(-1);
+  assert.match(requestSummary, /会话累计/);
+  assert.ok(requestSummary.includes((report.input_tokens + report.output_tokens).toLocaleString('en-US')));
   assert.match(requestSummary, /最近一次模型请求/);
   assert.match(requestSummary, /1,200/);
   assert.match(requestSummary, /240/);

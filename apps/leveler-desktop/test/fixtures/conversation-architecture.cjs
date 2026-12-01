@@ -18,7 +18,7 @@ function send(frame) { process.stdout.write(JSON.stringify(frame) + '\n'); }
 function event(session, data) { send({ event: 'runtime', session_id: session, data }); }
 function record(session, data) {
   sequence += 1;
-  entries.push({ turn_elapsed_ms: entries.length * 40, turn_start: data.type === 'user_message_added', event: data });
+  entries.push({ turn_elapsed_ms: entries.length * 40, turn_start: data.type === 'user_message_added' && data.message.kind == null, event: data });
   if (data.type === 'assistant_message_started') messages.push({ id: data.message_id, role: 'assistant', text: '' });
   if (data.type === 'assistant_text_delta') {
     const message = messages.find(item => item.id === data.message_id);
@@ -76,6 +76,7 @@ const PATCH = [
 
 function pureChat(session) {
   assistant('chat-1', '这是纯聊天回答。');
+  record(session, { type: 'user_message_added', message: { id: 'chat-notice-1', role: 'user', kind: 'runtime_notice', text: '后台工作已记录' } });
   finish();
 }
 // Two assistant blocks after the last tool, with the runtime naming the real

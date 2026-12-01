@@ -301,10 +301,9 @@ export function applyEvent(state,event) {
     next.turnErrors=[...(state.turnErrors??[]),{id:`turn-error-${seq}`,text,anchor,turn,seq}];
   }
   if(event.type==='context_compacted'){
-    // The compaction is a durable conversation fact, not only a toast: a
-    // reopened session must still say where the context was re-based. The row
-    // is runtime-authored, never something the person typed.
-    next.messages=next.messages.some(m=>m.id===`compact-${event.from}-${event.to}`)?next.messages:[...next.messages,{id:`compact-${event.from}-${event.to}`,role:'user',kind:'runtime_notice',text:`上下文已压缩 ${event.from} → ${event.to} 条`,seq:event.seq??next.nextSeq++}];
+    // The semantic transcript keeps this runtime-authored context fact. The
+    // Conversation omits the process note; Trajectory projects the event.
+    next.messages=next.messages.some(m=>m.id===`compact-${event.from}-${event.to}`)?next.messages:[...next.messages,{id:`compact-${event.from}-${event.to}`,role:'user',kind:'runtime_notice',noticeKind:'compaction',text:`上下文已压缩 ${event.from} → ${event.to} 条`,seq:event.seq??next.nextSeq++}];
   }
   if(event.type==='skill_delivery'){
     // The runtime emits this only when a turn's Skill selection needs saying:
@@ -315,7 +314,7 @@ export function applyEvent(state,event) {
     if(text){
       const seq=event.seq??next.nextSeq++;
       const id=`skill-delivery-${seq}`;
-      if(!next.messages.some(m=>m.id===id)) next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',text,seq}];
+      if(!next.messages.some(m=>m.id===id)) next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'skill_delivery',text,seq}];
     }
   }
   if(event.type==='btw_started') next.btw={question:event.question??'',text:'',status:'running',error:null,tools:[]};
@@ -329,7 +328,7 @@ export function applyEvent(state,event) {
   // is not the person's words, so it reopens as a runtime notice.
   if(event.type==='goal_recap_created'&&event.recap){
     const recap=event.recap;const id=`recap-${recap.checkpoint_id}`;
-    if(!next.messages.some(message=>message.id===id))next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',text:recap.display_summary||'目标回顾',seq:event.seq??next.nextSeq++}];
+    if(!next.messages.some(message=>message.id===id))next.messages=[...next.messages,{id,role:'user',kind:'runtime_notice',noticeKind:'goal_recap',text:recap.display_summary||'目标回顾',seq:event.seq??next.nextSeq++}];
   }
   if(event.type==='diff_updated'){next.diff=event.diff;next.diffError=null;if(event.query_id)next.diffQuery={id:event.query_id,status:'confirmed',error:null};}
   if(event.type==='diff_failed'){next.diff=null;next.diffError=event.message;if(event.query_id)next.diffQuery={id:event.query_id,status:'failed',error:event.message};}
@@ -462,12 +461,13 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // goal that settled arrives without `execution_task`; spreading the old
   // session must not resurrect the owed-goal badge the Runtime just cleared.
   if(!Object.hasOwn(metadata,'execution_task'))metadata.execution_task=undefined;
+  if(!Object.hasOwn(metadata,'task_terminal'))metadata.task_terminal=undefined;
   const next={...state,session:{...state.session,...metadata},status:snapshot.task_status??snapshot.status??state.status};
   // A fetched confirmation snapshot carries no event sequence and may be taken
-  // before the turn produces its plan, so it cannot prove the plan or diff were
-  // cleared. Such callers keep the live projection; its status is still the
-  // admission-time signal that makes the running controls appear.
-  if(!liveProjection)return next;
+  // before the turn produces its plan, so absence cannot clear a live plan or
+  // diff. An explicit active plan can fill in a missing or historical one.
+  if(!liveProjection)return snapshot.plan?.state==='active'&&state.plan?.state!=='active'
+    ? {...next,plan:snapshot.plan} : next;
   return {...next,plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:snapshot.diff?null:state.diffError};
 }
 

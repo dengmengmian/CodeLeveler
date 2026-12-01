@@ -322,6 +322,13 @@ test('the epoch budget query is session-bound and exact',()=>{
    {type:'query_budget',session_id:'s1',query_id:'q1',extra:1},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),undefined,JSON.stringify(bad));
 });
+test('the desktop usage query is bound to one session and excludes wider ledger scopes',()=>{
+ const query={type:'query_usage',session_id:'s1',query_id:'q1',scope:'session',utc_offset_minutes:0};
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope(query)));
+ for(const overrides of [{scope:'all'},{scope:'turn'},{session_id:'s2'},{query_id:' '},{utc_offset_minutes:1},{arbitrary:true}]){
+   assert.throws(()=>security.validateEnvelope(envelope({...query,...overrides})),undefined,JSON.stringify(overrides));
+ }
+});
 test('desktop stop is a scoped interrupt with an explicit continuation choice',()=>{
  const interrupt=over=>({type:'interrupt_current_turn',session_id:'s1',start_next:true,...over});
  assert.doesNotThrow(()=>security.validateEnvelope(envelope(interrupt())));

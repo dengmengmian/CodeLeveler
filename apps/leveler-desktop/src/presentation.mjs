@@ -134,6 +134,54 @@ export function planStepLabel(status){const labels=/** @type {Record<string,stri
 /** Delivered/open steps, excluding history the model abandoned.
  *  @param {{status?:string}[]} steps */
 export function planActiveSteps(steps){return steps.filter(step=>step.status!=='abandoned');}
+
+/**
+ * Project the Runtime's current Goal only. A session terminal without an owed
+ * identity is historical; a budget level alone never proves the gate stopped it.
+ * @param {any} state
+ * @param {{connected?:boolean, stop?:string|null, terminal?:{goalId:string,state:string,detail?:string}|null}} [options]
+ */
+export function goalStatus(state, {connected = true, stop = null, terminal = null} = {}) {
+  const session = state?.session;
+  const goal = session?.execution_task;
+  if (session?.collaboration !== 'goal' || !goal?.goal_id) return null;
+  const outcome = session.task_terminal;
+  const matchesBudget = state.budget?.scope === goal.goal_id;
+  const pending = state.approvals?.length || state.clarifications?.length || state.definitionTrust?.length;
+  let phase = 'queued';
+  let detail = stop;
+  if (!connected || state.status === 'unknown') phase = 'unknown';
+  else if (pending && (goal.running || state.status === 'waiting_user')) phase = 'waiting';
+  else if (!goal.running && matchesBudget && outcome?.stop === 'budget_exhausted') { phase = 'budget'; detail = outcome.reason; }
+  else if (terminal && terminal.goalId === goal.goal_id) { phase = terminal.state; detail = terminal.detail ?? null; }
+  else if (goal.running && !goal.user_paused && !stop) phase = 'running';
+  else if (matchesBudget && outcome?.outcome === 'failed') { phase = 'failed'; detail = outcome.reason; }
+  else if (matchesBudget && outcome?.stop === 'blocked') detail ??= outcome.reason;
+
+  // Only a plan the Runtime classifies as active belongs in the current bar.
+  const active = state.plan && (state.plan.state ?? 'active') === 'active'
+    ? planActiveSteps(state.plan.steps ?? []) : [];
+  return { goalId: goal.goal_id, objective: goal.objective, phase, detail,
+    progress: active.length ? {done: active.filter(step => step.status === 'done').length, total: active.length} : null };
+}
+
+/** Terminal events observed while this Goal owns the turn.
+ * @param {{type:string, reason?:string, unregistered_task?:boolean, failure?:{message?:string}, error?:string}} event
+ */
+export function goalTerminalFromEvent(event) {
+  switch (event.type) {
+    case 'turn_completed':
+    case 'turn_completed_partially_unverified': return {state: 'completed'};
+    case 'turn_completed_with_warnings': return event.unregistered_task ? null : {state: 'completed', detail: event.reason};
+    case 'task_cancelled':
+    case 'turn_cancelled': return {state: 'cancelled'};
+    case 'turn_failed': return {state: 'failed', detail: event.failure?.message ?? event.error};
+    case 'turn_paused':
+    case 'turn_blocked': return {state: 'queued', detail: event.reason};
+    case 'turn_interrupted': return {state: 'unknown'};
+    default: return null;
+  }
+}
 /** @param {{plan?:{steps:unknown[]}|null,diff?:unknown,diffError?:string|null,hasWorkspace?:boolean}} state */
 export function availableWorkbenchViews(state){return ['overview',...(state.plan?.steps.length?['plan']:[]),...(state.hasWorkspace!==false&&(state.diff||state.diffError)?['changes']:[])];}
 
@@ -437,7 +485,7 @@ export function roundHeadline(round){
 /** @param {ExecutionRoundView} round */
 export function roundGlyph(round){switch(round.status){case 'running':return '●';case 'ok':return '✓';case 'failed':return '✗';case 'cancelled':return '■';default:return '◇';}}
 
-/** @typedef {{id?:string,role:string,text:string,kind?:string,btw?:string,seq?:number,anchor?:string}} ProjectionMessage */
+/** @typedef {{id?:string,role:string,text:string,kind?:string,noticeKind?:string,btw?:string,seq?:number,anchor?:string}} ProjectionMessage */
 
 /**
  * Arrival order for one tool row. A live call carries the runtime stream's own
@@ -932,7 +980,7 @@ export function executionStatusLabel(view) {
  * array. Classification (final vs narration, edit vs tools, receipt status)
  * happens here, never in the renderer.
  *
- * @param {{messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null}} state
+ * @param {{session?:{foreign_origin?:object|null},messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null}} state
  */
 export function conversationItems(state) {
   /** @param {{seq?:number}|null|undefined} entry @param {number} index @returns {number} */
@@ -995,7 +1043,14 @@ export function conversationItems(state) {
     for (const message of turnMessages) {
       const kind = messageKind(message);
       if (kind === 'user') items.push({ kind: 'user', seq: message.seq, message });
-      else if (kind === 'notice') items.push({ kind: 'notice', seq: message.seq, message, text: message.text });
+      else if (kind === 'notice') {
+        // The imported-session briefing is the one durable standalone
+        // runtime-authored user-role message in the history protocol.
+        const label = message.noticeKind === 'goal_recap' ? '目标回顾'
+          : message.noticeKind === 'skill_delivery' ? '技能'
+            : !message.noticeKind && state.session?.foreign_origin ? '导入说明' : null;
+        if (label) items.push({ kind: 'notice', seq: message.seq, message, text: message.text, label });
+      }
       else if (kind === 'summary') items.push({ kind: 'summary', seq: message.seq, message, text: compactionBody(message.text) });
     }
     for (const thought of foldedThoughts(state.thoughts ?? [])) {
@@ -1015,15 +1070,8 @@ export function conversationItems(state) {
       if (view.tools.length === 0) continue;
       items.push({ kind: 'execution', seq: block.seq, execution: view });
     }
-    for (const error of state.turnErrors ?? []) {
-      const seq = seqOf(error, 0);
-      if (seq >= segment.start && seq < segment.end) items.push({ kind: 'turn_error', seq, error });
-    }
-    const lastToolSeq = turnTools.length ? turnTools[turnTools.length - 1].seq : -Infinity;
-    const proseAfterTools = turnMessages.some(message =>
-      messageKind(message) === 'assistant' && message.seq > lastToolSeq && String(message.text ?? '').trim() !== '');
-    const toolCalls = turnTools.length;
-    const roundsCount = rounds.length + (proseAfterTools ? 1 : 0);
+    const turnErrors = (state.turnErrors ?? []).filter(error => inSegment({ seq: seqOf(error, 0) }));
+    for (const error of turnErrors) items.push({ kind: 'turn_error', seq: seqOf(error, 0), error });
     if (terminalRecord) {
       let status = terminalRecord.status;
       const hasFinal = items.some(item => item.kind === 'final'
@@ -1041,17 +1089,11 @@ export function conversationItems(state) {
         terminal: {
           ...receiptMarker(status),
           status,
-          endedHm: terminalRecord.endedHm ?? null,
-          elapsedMs: terminalRecord.elapsedMs ?? null,
-          rounds: roundsCount,
-          toolCalls,
-          detail: terminalRecord.detail ?? null,
-          stats: receiptStats({
-            endedHm: terminalRecord.endedHm ?? null,
-            elapsedMs: terminalRecord.elapsedMs ?? null,
-            rounds: roundsCount,
-            toolCalls,
-          }),
+          // The full terminal reason is in Trajectory. A failed turn already
+          // has a dedicated error row; a blocked or paused window has no
+          // separate approval until the runtime actually owns a waiter.
+          detail: (status === 'failed' && turnErrors.length > 0) || status === 'blocked' || status === 'paused'
+            ? null : terminalRecord.detail ?? null,
         },
       });
     }

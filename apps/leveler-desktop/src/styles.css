@@ -802,7 +802,6 @@ details[open] > .execution-summary .execution-chevron { transform: rotate(90deg)
 }
 .turn-receipt-mark { flex: none; font-size: 11px; }
 .turn-receipt-label { flex: none; color: var(--text-secondary); }
-.turn-receipt-stats { min-width: 0; }
 .turn-receipt[data-tone="success"] .turn-receipt-mark { color: var(--success); }
 .turn-receipt[data-tone="warning"] .turn-receipt-mark { color: var(--warning); }
 .turn-receipt[data-tone="error"] .turn-receipt-mark { color: var(--error); }
@@ -1158,9 +1157,6 @@ body.home .composer-input, body.home .composer-input-wrap { min-height: 52px; }
   .composer-row { column-gap: 8px; }
   .composer-tools, .composer-trailing { gap: 8px; }
   .context-stats { gap: 4px; }
-  /* Narrow: the occupancy reading is the one line that matters; the
-     cumulative usage totals stay one click away in its detail panel. */
-  .context-pill.usage-pill { display: none; }
   .context-pill .context-full { display: none; }
   .context-pill .context-compact { display: inline; }
 }
@@ -2277,13 +2273,14 @@ body.rightbar-overlay #floating-right-toggle, body.rightbar-overlay .header-acti
 }
 .context-pill {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 28px; padding: 1px 8px; border-radius: 8px;
+  height: 28px; min-width: 0; padding: 1px 8px; border-radius: 8px;
   color: var(--text-tertiary); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .context-pill:hover { background: var(--hover); color: var(--text-secondary); }
 .context-pill svg { flex: none; }
-body.home .context-stats { display: none; }
+.usage-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.usage-warning { color: var(--warning); flex: none; }
 
 :root[data-platform="darwin"] body.rightbar-expanded .pane-head { padding-left: 78px; }
 #takeover .interaction-card.approval-card h3::before,
@@ -2341,6 +2338,30 @@ body.home .context-stats { display: none; }
 #mode-picker:disabled:hover { background: transparent; color: var(--text-secondary); }
 .conversation-status[hidden] { display: none; }
 .view-tabs { display: flex; align-items: flex-end; gap: 36px; height: 25px; margin-top: 8px; padding-left: 8px; -webkit-app-region: no-drag; }
+.goal-status {
+  display: flex; flex: 0 0 50px; align-items: center; gap: 8px;
+  width: min(var(--chat-width), calc(100% - 32px)); min-width: 0; margin: 8px auto 0; padding: 0 12px;
+  border-radius: 8px; background: color-mix(in srgb, var(--bg-module) 68%, var(--bg-base));
+  font-size: 13px; line-height: 18px; -webkit-app-region: no-drag;
+}
+.goal-status[hidden], .goal-status-plan[hidden] { display: none; }
+.goal-status-icon, .goal-status-plan > span:last-child { display: inline-flex; flex: none; color: var(--text-tertiary); }
+.goal-status-objective { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-status-phase { flex: none; color: var(--text-secondary); white-space: nowrap; }
+.goal-status[data-phase='running'] .goal-status-phase { color: var(--accent); }
+.goal-status[data-phase='waiting'] .goal-status-phase,
+.goal-status[data-phase='budget'] .goal-status-phase { color: var(--text-primary); font-weight: 600; }
+.goal-status[data-phase='failed'] .goal-status-phase { color: var(--error); }
+.goal-status-plan {
+  display: inline-flex; align-items: center; flex: none; gap: 6px; min-height: 28px; padding: 0 4px;
+  border-radius: 5px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.goal-status-plan:hover { background: var(--hover); }
+.goal-status-progress { width: clamp(32px, 6vw, 80px); height: 4px; accent-color: var(--accent); }
+@media (max-width: 576px) {
+  .goal-status { gap: 5px; padding-inline: 8px; font-size: 12px; }
+  .goal-status-progress { width: 28px; }
+}
 .view-tab { position: relative; display: inline-flex; align-items: center; height: 25px; padding: 0; color: var(--text-secondary); font-size: 13px; line-height: 16px; font-weight: 500; }
 .view-tab:hover { color: var(--text-primary); }
 .view-tab[aria-selected="true"] { color: var(--text-primary); }
@@ -3400,6 +3421,3 @@ button.message-image-tile:hover { border-color: var(--border-l3); }
 .budget-unit { color: var(--text-tertiary); font-size: 12px; line-height: 18px; }
 .budget-effective-row { padding: 4px 0; }
 .budget-effective-text { color: var(--text-secondary); font-size: 12px; line-height: 18px; }
-.composer-dock-note { flex: 1; min-width: 0; color: var(--text-tertiary); font-size: 11px; line-height: 16px; white-space: normal; }
-.budget-warning { border-color: color-mix(in srgb, var(--warning, #b58900) 45%, var(--border-l2)); }
-.budget-exhausted { border-color: color-mix(in srgb, var(--error) 45%, var(--border-l2)); }
