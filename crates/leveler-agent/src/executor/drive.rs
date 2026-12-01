@@ -6947,9 +6947,8 @@ impl AgentHarness for Drive<'_> {
                         };
                         let workspace = self.executor.tool_context.execution.workspace.as_deref();
                         let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
-                        let artifact = |path: &str, check| {
-                            artifact_state(workspace, path, &recorded, check)
-                        };
+                        let artifact =
+                            |path: &str, check| artifact_state(workspace, path, &recorded, check);
                         let literal = |path: &str, text: &str| literal_state(workspace, path, text);
                         match scope_gate::decide(&scope_gate::ScopeFacts {
                             requirements: &requirements,
@@ -12002,7 +12001,8 @@ mod artifact_scope_tests {
             scope_gate::ArtifactState::Absent,
             "the file is gone even though the epoch once created it"
         );
-        // The present check keeps the shorthand it needs.
+        // The present check keeps the shorthand, but only while the recorded
+        // path still exists. Here it does not, so history is not a file.
         assert_eq!(
             artifact_state(
                 Some(&workspace),
@@ -12010,7 +12010,7 @@ mod artifact_scope_tests {
                 &recorded,
                 scope_gate::ArtifactCheck::Present,
             ),
-            scope_gate::ArtifactState::Present
+            scope_gate::ArtifactState::Absent
         );
     }
 

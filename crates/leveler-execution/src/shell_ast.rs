@@ -925,6 +925,20 @@ mod tests {
         );
     }
 
+    /// `&&` is the one operator whose zero exit speaks for every member, for
+    /// any chain length — not just the two-member grammar case.
+    #[test]
+    fn a_long_and_chain_proves_every_member() {
+        assert_eq!(
+            proven("gofmt -w x && go build ./... && gofmt -w y"),
+            vec![
+                vec!["gofmt".to_string(), "-w".to_string(), "x".to_string()],
+                vec!["go".to_string(), "build".to_string(), "./...".to_string()],
+                vec!["gofmt".to_string(), "-w".to_string(), "y".to_string()],
+            ]
+        );
+    }
+
     /// `&&` is the one operator whose zero exit speaks for every member.
     #[test]
     fn an_and_chain_proves_every_member() {

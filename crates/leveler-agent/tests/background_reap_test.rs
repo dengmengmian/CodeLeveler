@@ -2231,16 +2231,16 @@ async fn a_citation_of_a_started_service_names_the_task_whose_result_is_missing(
     );
 }
 
-/// LT-08: a goal that SETTLES must reap its goal-scoped services even when the
-/// session's terminal state still looks resumable.
+/// R2: a mechanical `Incomplete` stop ends the work WINDOW, not the Goal.
 ///
-/// Reproduced by the mock dogfood (`steer-match`): the model started a silent
-/// worker, cited a command that only STARTED three times, the gate's recovery
-/// bound stopped the turn as `incomplete`, and the goal SETTLED — no window can
-/// follow it — while the worker kept running. The cleanup gate read the draft
-/// session state ("execute") instead of the goal's own settle decision.
+/// The recovery bound stops a turn whose completion can never pass (three
+/// citations of a command that only STARTED). The goal stays owed, so its
+/// goal-scoped service must stay alive for the continuation — the same rule as
+/// a budget window. A goal that really settles (delivered, cancelled, or an
+/// unrecoverable provider fault) still reaps its services; see
+/// `an_unrecoverable_provider_failure_reaps_the_settled_goals_service`.
 #[tokio::test]
-async fn a_settled_goal_reaps_its_services_even_when_the_session_looks_resumable() {
+async fn a_mechanical_incomplete_stop_keeps_the_goal_owed_and_its_service_alive() {
     let (program, args) = leveler_test_support::sleep_command(300);
     let label = format!("{program} {}", args.join(" "));
     // Three identical citations of a start: verification refusals, bounded by
@@ -2292,11 +2292,16 @@ async fn a_settled_goal_reaps_its_services_even_when_the_session_looks_resumable
     assert!(
         goals
             .iter()
-            .all(|goal| goal.state == leveler_storage::GoalState::Settled),
-        "a failure nothing can re-enter must settle the goal: {goals:?}"
+            .all(|goal| goal.state == leveler_storage::GoalState::Running),
+        "an Incomplete window leaves the goal owed: {goals:?}"
     );
-    // Settled means no window can follow: the service must not outlive it.
-    assert_terminal_within(&h.registry, "bg-1", "settled goal").await;
+    // The window ended, but the goal can continue: its service survives the
+    // boundary so the next window does not rebuild the environment.
+    assert_eq!(
+        h.registry.kill_scope(SESSION_SCOPE).await,
+        1,
+        "a goal-owned service must survive a mechanical window boundary"
+    );
 }
 
 #[tokio::test]
