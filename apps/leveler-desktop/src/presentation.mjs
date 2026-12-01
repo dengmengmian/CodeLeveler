@@ -129,6 +129,7 @@ const RECAP_STOP_OUTCOMES = {
   incomplete: '本轮未完成',
   blocked: '目标受阻',
   budget_limited: '预算用尽',
+  turn_limit_reached: '预算用尽',
   interrupted: '已中断',
   cancelled: '已取消',
   failed: '失败',
@@ -142,7 +143,7 @@ const RECAP_STOP_OUTCOMES = {
 export function recapStopLabel(detail, outcome) {
   const text = typeof detail === 'string' ? detail.trim() : '';
   if (text.startsWith('no-progress streak')) return '无进展 · 连续拒绝后已停止';
-  if (text.includes('budget_exhausted') || text.includes('budget exhausted') || text.includes('预算已耗尽') || text.includes('model token budget') || text.includes('model cost budget')) return '预算用尽 · 可以说「继续」接着做';
+  if (text.includes('budget_exhausted') || text.includes('budget exhausted') || text.includes('预算已耗尽') || text.includes('model token budget') || text.includes('model cost budget') || text.includes('model_step_ceiling') || text.includes('mechanical safety breaker')) return '预算用尽 · 可以说「继续」接着做';
   if (text.includes('update_goal')) return 'goal 未确认完成';
   if (text) return text;
   const key = typeof outcome === 'string' ? outcome.trim() : '';

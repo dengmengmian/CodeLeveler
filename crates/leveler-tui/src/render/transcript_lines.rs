@@ -1429,7 +1429,11 @@ fn localized_turn_detail<'a>(detail: &'a str, t: &'a crate::i18n::UiText) -> &'a
             || s.contains("budget_exhausted")
             || s.contains("budget exhausted")
             || s.contains("model token budget")
-            || s.contains("model cost budget") =>
+            || s.contains("model cost budget")
+            // A step ceiling is a resource boundary too; its machine sentence
+            // must not reach the reader.
+            || s.contains("model_step_ceiling")
+            || s.contains("mechanical safety breaker") =>
         {
             t.turn_budget_exhausted
         }
@@ -2438,6 +2442,15 @@ mod tests {
                       short-circuited";
         assert_eq!(localized_turn_detail(detail, t), t.turn_refused_calls);
         assert_ne!(localized_turn_detail(detail, t), t.turn_observe_thrash);
+        // A model-step ceiling is a resource boundary, not a raw machine
+        // sentence on screen.
+        assert_eq!(
+            localized_turn_detail(
+                "model_step_ceiling=1; mechanical safety breaker, not a task budget",
+                t
+            ),
+            t.turn_budget_exhausted
+        );
         // Legacy replay tokens still render as what they said.
         assert_eq!(
             localized_turn_detail("observe thrash: repeated reads", t),

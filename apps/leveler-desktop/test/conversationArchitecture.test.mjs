@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { applyEvent, mergeRestoredConversation, projectSnapshot } from '../src/state.mjs';
 import {
   confirmedChangeFiles, conversationItems, executionStatusLabel, executionView, receiptMarker,
-  recapDetail,
+  recapDetail, recapStopLabel,
 } from '../src/presentation.mjs';
 import { projectTrajectory } from '../src/trajectory.mjs';
 
@@ -308,6 +308,13 @@ test('a reopened snapshot restores durable goal recaps with the new detail field
   const detail = recapDetail(notice.message.recap);
   assert.deepEqual(detail.steps, ['调研现状', '实现接口']);
   assert.equal(detail.stop, '无进展 · 连续拒绝后已停止');
+
+  // A model-step ceiling is a resource stop, not a machine sentence.
+  assert.equal(
+    recapStopLabel('model_step_ceiling=1; mechanical safety breaker, not a task budget', 'turn_limit_reached'),
+    '预算用尽 · 可以说「继续」接着做',
+  );
+  assert.equal(recapStopLabel('', 'turn_limit_reached'), '预算用尽');
 
   // Old protocol data (summary only) still renders as the plain notice.
   const legacy = projectSnapshot({ id: 's1', messages: [], task_status: 'idle', recaps: [{ checkpoint_id: 'c0', display_summary: '旧版回顾' }] }, []);
