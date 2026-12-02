@@ -953,7 +953,7 @@ pub(super) fn open_plan_screen(state: &mut AppState) {
     if state
         .plan
         .as_ref()
-        .is_some_and(crate::workbench::plan_panel_should_show)
+        .is_some_and(|plan| crate::workbench::plan_indicator_should_show(plan, state.is_busy()))
     {
         state.active_screen = Screen::Plan;
         state.screen_scroll = 0;

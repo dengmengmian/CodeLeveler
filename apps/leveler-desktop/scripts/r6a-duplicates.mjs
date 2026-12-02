@@ -1,5 +1,5 @@
-// Real Electron renderer + synthetic runtime peer: the two duplicate-display
-// regressions fixed in R6-A-D.
+// Real Electron renderer + synthetic runtime peer: duplicate rendering and
+// repeated send gestures.
 //
 // The peer is a fixture (no provider/tool execution is claimed); the renderer,
 // reducer, merge and DOM are the real ones. This is the visual companion to
@@ -113,6 +113,80 @@ try {
   await shot('duplicates-turn-error');
   assert.equal(failure.errors.length, 1, 'the same durable failure appears once after the reload');
   assert.match(failure.errors[0], /synthetic provider exploded/);
+  // Delay the scan reply while recording submit IPC attempts.
+  const repeatedDraft = '纯聊天发送反馈';
+  const rejectedDraft = '纯聊天发送失败后重试';
+  await application.evaluate(({ ipcMain }, { repeatedDraft, rejectedDraft }) => {
+    const scanChannel = 'desktop:secret-scan';
+    const deliverChannel = 'desktop:deliver';
+    const scan = ipcMain._invokeHandlers.get(scanChannel);
+    const deliver = ipcMain._invokeHandlers.get(deliverChannel);
+    const state = { sends: 0, rejectOnce: true };
+    const waiting = new Promise(resolve => { state.release = resolve; });
+    state.restore = () => {
+      state.release();
+      for (const [channel, handler] of [[scanChannel, scan], [deliverChannel, deliver]]) {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, handler);
+      }
+    };
+    globalThis.__composerTestSend = state;
+    ipcMain.removeHandler(scanChannel);
+    ipcMain.removeHandler(deliverChannel);
+    ipcMain.handle(scanChannel, async (_, content) => {
+      if (content === repeatedDraft) await waiting;
+      return { findings: [] };
+    });
+    ipcMain.handle(deliverChannel, (event, envelope) => {
+      const command = envelope.command;
+      if (command.type === 'submit_message') {
+        if (command.content === repeatedDraft) state.sends += 1;
+        if (command.content === rejectedDraft && state.rejectOnce) {
+          state.rejectOnce = false;
+          return { ok: false, error: { kind: 'rejected', message: '发送测试拒绝' } };
+        }
+      }
+      return deliver(event, envelope);
+    });
+  }, { repeatedDraft, rejectedDraft });
+  try {
+    await page.locator('#message').fill(repeatedDraft);
+    const pending = await page.locator('#message').evaluate(input => {
+      const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      enter();
+      enter();
+      const send = document.querySelector('#send');
+      send.click();
+      const status = document.querySelector('#composer-send-status');
+      return { text: status?.textContent ?? '', visible: Boolean(status?.getClientRects().length), disabled: send.disabled };
+    });
+    if (pending.visible) await shot('send-pending');
+    await application.evaluate(() => globalThis.__composerTestSend.release());
+    await page.locator('.message.user').filter({ hasText: repeatedDraft }).first().waitFor();
+    await settled();
+    const sends = await application.evaluate(() => globalThis.__composerTestSend.sends);
+    assert.equal(sends, 1, 'repeated Enter or click during the scan must send exactly one command');
+    assert.deepEqual(pending, { text: '正在发送…', visible: true, disabled: true });
+    assert.equal(await page.locator('#message').inputValue(), '');
+    await page.locator('#composer-send-status').waitFor({ state: 'hidden' });
+    evidence.single_send_and_immediate_feedback = true;
+
+    await send(rejectedDraft);
+    await page.getByRole('alert').filter({ hasText: '发送测试拒绝' }).waitFor();
+    assert.equal(await page.locator('#message').inputValue(), rejectedDraft);
+    assert.equal(await page.locator('.message.user').filter({ hasText: rejectedDraft }).count(), 0);
+    await page.locator('#send').click();
+    await page.locator('.message.user').filter({ hasText: rejectedDraft }).waitFor();
+    await settled();
+    assert.equal(await page.locator('#message').inputValue(), '');
+    evidence.rejected_send_keeps_draft_and_can_retry = true;
+  } finally {
+    await application.evaluate(() => {
+      globalThis.__composerTestSend.restore();
+      delete globalThis.__composerTestSend;
+    });
+  }
+
   evidence.passed = errors.length === 0;
 } catch (error) {
   evidence.error = error.stack ?? error.message;

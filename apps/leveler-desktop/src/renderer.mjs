@@ -357,6 +357,7 @@ const GOAL_STATUS_PROBE_LIMIT = 3;
 // A submit that the Runtime acknowledged but whose first status event has not
 // reached the page yet is still work that a quit would interrupt.
 let pendingSubmit = false;
+let composerSubmitting = false;
 // Transient retry status: the runtime marks these as ephemeral, so they sit in
 // the running row rather than creating a transcript item.
 let modelRetry = null;
@@ -450,7 +451,10 @@ function controls() {
   const running = ['running', 'waiting_user'].includes(current?.status);
   const offline = connectionState.state !== 'connected';
   const frozen = loading || !!uncertain || uploads || offline;
-  $('send').disabled = frozen || !hasContent;
+  $('send').disabled = composerSubmitting || frozen || !hasContent;
+  const sendStatus = $('composer-send-status');
+  const sendStatusText = composerSubmitting ? '正在发送…' : '';
+  if (sendStatus.textContent !== sendStatusText) sendStatus.textContent = sendStatusText;
   $('attachment-add').disabled = frozen;
   $('model-picker').disabled = frozen;
   const modePicker = $('mode-picker');
@@ -476,7 +480,7 @@ function controls() {
     if (button.closest('.definition-trust-card')) continue;
     button.disabled = loading || !!uncertain;
   }
-  $('conversation-status').textContent = loading || openingTask ? '连接 Runtime…'
+  $('conversation-status').textContent = openingTask || (loading && !composerSubmitting) ? '连接 Runtime…'
     : current ? (current.approvals.length || current.clarifications.length || (current.definitionTrust?.length ?? 0)
       ? '等待你处理' : current.activity || LABELS[current.status] || current.status) : '';
   refreshCommandMenu();
@@ -7001,7 +7005,11 @@ async function deliver(command, envelope = commandEnvelope(current.session.id, c
   }
   if (uncertain?.command_id === envelope.command_id) uncertain = null;
   if (command.type === 'submit_message' && command.session_id === current?.session.id) {
-    if ($('message').value.trim() === command.content) $('message').value = '';
+    if ($('message').value.trim() === command.content) {
+      $('message').value = '';
+      clearDraft();
+      resizeComposer();
+    }
     const sent = new Set((command.attachments ?? []).map(ref => ref.id));
     attachmentDrafts.set(draftKey(), attachments().filter(item => !sent.has(item.attachment?.id)));
     renderAttachments();
@@ -11632,8 +11640,11 @@ async function refreshSearchSettings() {
 function searchKeyState(data) {
   if (searchForm?.clearApiKey) return '保存后将清除已存储的 Key';
   if (data.api_key_configured) return '已在配置文件中保存（不会回显）';
-  if (data.env_present) return `使用环境变量 ${data.api_key_env}`;
-  return '尚未配置 Key；搜索调用会失败';
+  if (data.env_present) return `桌面端已读取环境变量 ${data.api_key_env}`;
+  if (data.configured && data.api_key_env) {
+    return `桌面端未读取到环境变量 ${data.api_key_env}。Runtime 缺少搜索凭据时不会提供网页搜索工具。可在这里填写并保存搜索 API Key。`;
+  }
+  return '启用网页搜索后可填写 API Key，或使用已设置的环境变量。';
 }
 
 function searchNumberInput(value, min, max, label, onChange) {
@@ -15066,7 +15077,7 @@ function boot() {
     // `loading` also covers passive refreshes that follow a completed turn;
     // it is not evidence that a task would be interrupted. Only a submit in
     // flight, an uncertain delivery, queued work, uploads or live tasks are.
-    const busy = pendingSubmit || uncertain || uploadPending() || queuedMessages.length > 0
+    const busy = composerSubmitting || pendingSubmit || uncertain || uploadPending() || queuedMessages.length > 0
       || (current ? active(current.status) : false)
       || tasks.some(task => active(task.status));
     api.quitInspectResult?.(busy);
@@ -15351,66 +15362,82 @@ function paintComposerCommand() {
 }
 
 async function submitComposer(complement = false) {
+  if (composerSubmitting) return;
   const content = $('message').value.trim();
   const intent = slashIntent(content, commandCatalog());
   if (intent.kind === 'action') { executeCommand(intent.id, intent.argument ?? ''); return; }
   if (intent.kind === 'goal') { executeCommand('goal', intent.content); return; }
   if (intent.kind === 'blocked') { composerError(intent.reason); return; }
-  if (!current) await ensureProviderState();
-  if (!current && providerConfigurationBlocksStart()) { composerError(providerSetupMessage()); return; }
   const refs = attachments().filter(item => item.status === 'ready').map(item => item.attachment);
   if (connectionState.state !== 'connected') { composerError('连接已断开，消息未发送；正在重连'); return; }
   if ((!content && !refs.length) || loading || uncertain || uploadPending()) return;
   const unsupported = attachmentSubmissionError(refs);
   if (unsupported) { composerError(unsupported); return; }
-  // Review before anything leaves the client. A scan that has not finished is
-  // awaited for this exact text; a draft containing a candidate never uses
-  // the plain submission path.
-  const secretScan = content ? await scanForSubmit(content) : null;
-  if (secretScan?.findings?.length) {
-    const running = ['running', 'waiting_user'].includes(current?.status);
-    const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');
-    if (running && !steer) { composerError('回合仍在运行：排队发送不支持凭据接管；请选择插话发送或等待回合结束'); return; }
-    if (steer && refs.length) { composerError('运行中插话不支持附件；请移除附件或等待回合结束'); return; }
-    openSecretReview({ original: content, refs, scan: secretScan, complement });
-    return;
-  }
   composerError('');
-  action(async () => {
-    if (!current) await createTask();
-    const running = ['running', 'waiting_user'].includes(current.status);
-    const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');
-    if (running && !steer) {
-      queuedMessages.push({ id: crypto.randomUUID(), sessionId: current.session.id, content, attachments: refs });
-      const sent = new Set(refs.map(ref => ref.id));
-      attachmentDrafts.set(draftKey(), attachments().filter(item => !sent.has(item.attachment?.id)));
-      renderAttachments();
-      if ($('message').value.trim() === content) { $('message').value = ''; clearDraft(); resizeComposer(); }
-      renderComposerDocks();
+  const sourceDraft = draftKey();
+  const sourceWorkspace = selection?.id;
+  const sameDraftOwner = () => draftKey() === sourceDraft && selection?.id === sourceWorkspace;
+  // Reserve the send before credentials or provider settings cross IPC.
+  composerSubmitting = true;
+  controls();
+  try {
+    if (!current) await ensureProviderState();
+    if (!current && providerConfigurationBlocksStart()) { composerError(providerSetupMessage()); return; }
+    if (!sameDraftOwner()) return;
+    // Review before anything leaves the client. A scan that has not finished
+    // is awaited for the exact text taken from the composer.
+    const secretScan = content ? await scanForSubmit(content) : null;
+    if (!sameDraftOwner()) return;
+    if (secretScan?.findings?.length) {
+      const running = ['running', 'waiting_user'].includes(current?.status);
+      const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');
+      if (running && !steer) { composerError('回合仍在运行：排队发送不支持凭据接管；请选择插话发送或等待回合结束'); return; }
+      if (steer && refs.length) { composerError('运行中插话不支持附件；请移除附件或等待回合结束'); return; }
+      openSecretReview({ original: content, refs, scan: secretScan, complement });
       return;
     }
-    if (steer && refs.length) {
-      // A steer carries text only. Sending it would silently drop the image
-      // the person attached, so ask them to choose explicitly instead.
-      composerError('运行中插话不支持附件；请移除附件或等待回合结束');
-      return;
-    }
-    if (steer) {
-      await deliver({ type: 'steer_current_turn', session_id: current.session.id, content });
-      // A steer is queued for the running turn's next model call; no message
-      // event acknowledges it immediately. Say so instead of silently
-      // clearing the composer as if the text had been submitted as a turn.
-      toast('已插话：将在当前回合的下一次模型调用中送达', { tone: 'info', holdMs: 2800 });
-    } else {
-      await deliver({ type: 'submit_message', session_id: current.session.id, content, attachments: refs });
-      pendingSubmit = true;
-    }
-    if ($('message').value.trim() === content) { $('message').value = ''; clearDraft(); resizeComposer(); }
-    const sent = new Set(refs.map(ref => ref.id));
-    attachmentDrafts.set(draftKey(), attachments().filter(item => !sent.has(item.attachment?.id)));
-    renderAttachments();
-    await refreshMetadata();
-  }, { onError: composerError, clearGlobal: false });
+    await action(async () => {
+      if (!current) await createTask();
+      const sessionId = current.session.id;
+      const running = ['running', 'waiting_user'].includes(current.status);
+      const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');
+      if (running && !steer) {
+        queuedMessages.push({ id: crypto.randomUUID(), sessionId, content, attachments: refs });
+        const sent = new Set(refs.map(ref => ref.id));
+        attachmentDrafts.set(draftKey(), attachments().filter(item => !sent.has(item.attachment?.id)));
+        renderAttachments();
+        if ($('message').value.trim() === content) { $('message').value = ''; clearDraft(); resizeComposer(); }
+        renderComposerDocks();
+        return;
+      }
+      if (steer && refs.length) {
+        // A steer carries text only. Sending it would silently drop the image
+        // the person attached, so ask them to choose explicitly instead.
+        composerError('运行中插话不支持附件；请移除附件或等待回合结束');
+        return;
+      }
+      if (steer) {
+        await deliver({ type: 'steer_current_turn', session_id: sessionId, content });
+        // A steer is queued for the running turn's next model call; no message
+        // event acknowledges it immediately.
+        toast('已插话：将在当前回合的下一次模型调用中送达', { tone: 'info', holdMs: 2800 });
+        if (current?.session.id === sessionId && $('message').value.trim() === content) {
+          $('message').value = '';
+          clearDraft();
+          resizeComposer();
+        }
+      } else {
+        await deliver({ type: 'submit_message', session_id: sessionId, content, attachments: refs });
+        if (current?.session.id === sessionId) pendingSubmit = true;
+      }
+      if (current?.session.id === sessionId) void refreshMetadata().catch(error => showError(error.message));
+    }, { onError: composerError, clearGlobal: false });
+  } catch (error) {
+    composerError(error.message);
+  } finally {
+    composerSubmitting = false;
+    controls();
+  }
 }
 
 function setupRightResize() {

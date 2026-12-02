@@ -12,7 +12,7 @@ import path from 'node:path';
 
 import os from 'node:os';
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const temporary = await mkdtemp(path.join(os.tmpdir(), 'leveler-desktop-search-'));
+const temporary = await mkdtemp(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'leveler-desktop-search-'));
 const home = path.join(temporary, 'home');
 const workspace = path.join(temporary, 'workspace');
 const output = process.env.LEVELER_ACCEPTANCE_OUTPUT || path.join(root, '../../test-output/desktop');
@@ -68,8 +68,8 @@ const modelServer = createServer(async (request, response) => {
 });
 await new Promise(resolve => modelServer.listen(0, '127.0.0.1', resolve));
 
-await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${modelServer.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n`, { mode: 0o600 });
 const configPath = path.join(home, 'config.toml');
+await writeFile(configPath, `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${modelServer.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n\n[web.search]\nprovider = "deepseek"\napi_key_env = "LEVELER_FIXTURE_SEARCH_KEY"\n`, { mode: 0o600 });
 
 const evidence = { scope: 'real Electron + real bridge/runtime/config lock; local model and search servers' };
 const errors = [];
@@ -78,7 +78,7 @@ let page;
 async function launch() {
   app = await electron.launch({
     args: [root, `--user-data-dir=${path.join(temporary, 'profile')}`],
-    env: { ...process.env, LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
+    env: { ...process.env, LEVELER_FIXTURE_SEARCH_KEY: '', LEVELER_HOME: home, LEVELER_BINARY: process.env.LEVELER_BINARY ?? path.resolve(root, '../../target/debug/leveler'), LEVELER_DAEMON_IDLE_TIMEOUT_SECS: '10' },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(20000);
@@ -103,14 +103,15 @@ try {
   await launch();
   await openSearchSettings();
   const before = await page.evaluate(() => window.desktop.searchSettings());
-  assert.equal(before.configured, false);
+  assert.equal(before.configured, true);
   assert.equal(before.api_key_configured, false);
-  evidence.initial_unconfigured = true;
+  assert.equal(before.env_present, false);
+  const missingKey = await page.locator('.setting-row').filter({ has: page.locator('input[aria-label="搜索 API Key"]') }).innerText();
+  assert.match(missingKey, /未读取到环境变量 LEVELER_FIXTURE_SEARCH_KEY/);
+  assert.match(missingKey, /Runtime 缺少搜索凭据时不会提供网页搜索工具/);
+  evidence.missing_credential_shown = true;
 
-  // Enable through the actual controls: switch, provider default (deepseek),
-  // a key, and an advanced endpoint pointing at the local search server.
-  const enableRow = page.locator('.setting-row').filter({ hasText: '启用网页搜索' }).first();
-  await enableRow.locator('.switch').click();
+  // Save a key and point the configured provider at the local search server.
   await page.waitForFunction(() => { const input = document.querySelector('input[aria-label="搜索 API Key"]'); return input && !input.disabled; });
   await page.locator('input[aria-label="搜索 API Key"]').fill('sk-r4-search-test');
   await page.locator('details.search-advanced summary').click();
@@ -147,7 +148,12 @@ try {
   await page.waitForFunction(() => document.querySelector('#workspace-picker')?.textContent.includes('workspace'));
   await page.locator('#message').fill('请用 web_search 搜索 R4_SEARCH 验证搜索配置');
   await page.locator('#send').click();
-  await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.textContent.includes('SEARCH_DONE'), null, { timeout: 120000 });
+  const submission = await page.waitForFunction(() => {
+    const error = document.querySelector('#composer-error');
+    if (error && !error.hidden && error.textContent) return error.textContent;
+    if (document.querySelector('.message.assistant .markdown')?.textContent.includes('SEARCH_DONE')) return true;
+  }, null, { timeout: 120000 });
+  assert.equal(await submission.jsonValue(), true);
   assert.ok(searchRequests.length >= 1, 'the search endpoint was never called');
   const searchBody = JSON.parse(searchRequests[0].body);
   assert.equal(searchBody.query, 'R4_SEARCH_QUERY');

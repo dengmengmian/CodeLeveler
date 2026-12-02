@@ -579,8 +579,9 @@ fn build_prompt_index(storage: &MemoryStorage, config: MemoryConfig) -> Result<A
          and prefer current evidence when memory and the workspace disagree. The index below \
          is generated and bounded; read a topic file with `read_file` before relying on its \
          facts. Do not edit `MEMORY.md` — it is regenerated. When the user asks you to \
-         remember something durable, write it to a topic file under the scope root with the \
-         ordinary file tools.\n\n\
+         remember something durable, write it to a Markdown file directly under the scope \
+         root's `topics/` directory with the ordinary file tools; read an existing topic \
+         before editing it.\n\n\
          ### Global memory\nScope root: `{}`\n\n{}\n\n{}",
         storage.global_dir().display(),
         if global_body.is_empty() {
@@ -591,4 +592,30 @@ fn build_prompt_index(storage: &MemoryStorage, config: MemoryConfig) -> Result<A
         workspace_section,
     );
     Ok(Arc::from(text))
+}
+
+#[cfg(test)]
+mod prompt_index_tests {
+    use super::*;
+    use leveler_memory::MemoryStorage;
+
+    /// The briefing tells the model to persist durable notes "with the
+    /// ordinary file tools". Those tools write through the memory access
+    /// policy, which only accepts Markdown directly under `topics/`; a file
+    /// directly under the scope root is Protected and the write is denied.
+    /// The instruction must name the directory the policy actually accepts.
+    #[test]
+    fn the_memory_briefing_names_the_writable_topic_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        let storage = MemoryStorage::for_workspace(&repo, &dir.path().join("memory"));
+
+        let text = build_prompt_index(&storage, MemoryConfig::default()).expect("index");
+
+        assert!(
+            text.contains("`topics/`"),
+            "the briefing must name the writable topic directory: {text}"
+        );
+    }
 }

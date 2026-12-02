@@ -1278,7 +1278,10 @@ body.home .composer-input, body.home .composer-input-wrap { min-height: 52px; }
 .attachment-error-details { font-size: 11px; color: var(--text-tertiary); }
 .attachment-error-details pre { max-width: 320px; overflow: auto; }
 
-.composer-error { margin: 0; padding: 0 16px; color: var(--error); font-size: 12px; line-height: 18px; }
+.composer-status, .composer-error { margin: 0; padding: 0 16px; font-size: 12px; line-height: 18px; }
+.composer-status { color: var(--text-secondary); }
+.composer-status:empty { position: absolute; padding: 0; }
+.composer-error { color: var(--error); }
 
 /* ----------------------------------------------------------------- rightbar */
 

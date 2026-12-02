@@ -1075,8 +1075,19 @@ fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {
         ));
     }
     if state.workbench_focus == crate::state::WorkbenchFocus::Plan {
+        let focus = if theme.monochrome {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            let selection = Style::default().bg(theme.surface.selection);
+            // A reduced palette can map both surfaces to the same color.
+            if theme.surface.selection == theme.surface.canvas {
+                selection.add_modifier(Modifier::UNDERLINED)
+            } else {
+                selection
+            }
+        };
         for span in &mut spans {
-            span.style = span.style.add_modifier(Modifier::REVERSED);
+            span.style = span.style.patch(focus);
         }
     }
     Some(Line::from(spans))
@@ -4164,31 +4175,81 @@ mod tests {
         assert_eq!(counts.fg, state.theme.plan.primary);
     }
 
-    /// Keyboard focus still lands on the plan half of the strip: the plan
-    /// spans reverse, the runtime's do not.
     #[test]
-    fn plan_focus_reverses_only_the_plan_half() {
+    fn plan_focus_keeps_status_inks_and_uses_one_background() {
+        use crate::theme::Theme;
+
+        for theme in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::high_contrast(),
+            crate::theme::ansi16_theme(Theme::high_contrast()),
+            Theme::no_color(),
+        ] {
+            let mut state = test_state();
+            state.status = leveler_client_protocol::RuntimeStatus::Busy;
+            state.activity = Some("运行 cargo test".into());
+            state.theme = theme;
+            let plain = strip_buffer(&mut state, Some(completed_plan()), 100);
+            state.workbench_focus = crate::state::WorkbenchFocus::Plan;
+            let focused = strip_buffer(&mut state, Some(completed_plan()), 100);
+            let (row, x0, x1) = state.plan_hit.expect("plan hit published");
+            for x in 0..focused.area.width {
+                let cell = &focused[(x, row)];
+                // A double-width glyph owns the style of its continuation.
+                if x > 0 && focused[(x - 1, row)].symbol().width() == 2 {
+                    continue;
+                }
+                if (x0..x1).contains(&x) {
+                    assert_eq!(cell.fg, plain[(x, row)].fg, "foreground at {x}");
+                    assert_eq!(cell.bg, state.theme.surface.selection, "background at {x}");
+                    assert_eq!(
+                        cell.modifier.contains(Modifier::REVERSED),
+                        state.theme.monochrome,
+                        "reverse video at {x}",
+                    );
+                    assert_eq!(
+                        cell.modifier.contains(Modifier::UNDERLINED),
+                        !state.theme.monochrome
+                            && state.theme.surface.selection == state.theme.surface.canvas,
+                        "underline fallback at {x}",
+                    );
+                } else {
+                    assert_eq!(cell, &plain[(x, row)]);
+                }
+                assert_eq!(focused[(x, row + 1)], plain[(x, row + 1)]);
+            }
+        }
+    }
+
+    #[test]
+    fn plan_focus_opens_a_completed_live_plan_from_click_or_enter() {
+        use crate::action::Action;
+        use crate::reducer::reduce;
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
         let mut state = test_state();
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
-        state.activity = Some("运行 cargo test".into());
-        state.workbench_focus = crate::state::WorkbenchFocus::Plan;
-        let buf = strip_buffer(&mut state, Some(sample_plan()), 100);
-        let cells = strip_buffer_cells(&buf);
-        let (_, x0, x1) = state.plan_hit.expect("plan hit published");
-        for (x, (symbol, _)) in cells.iter().enumerate() {
-            // A wide char owns two cells and only the first carries both the
-            // glyph and its style; the continuation cell is painted by it.
-            let continuation =
-                x > 0 && UnicodeWidthStr::width(cells[x - 1].0.as_str()) == 2 && symbol == " ";
-            if continuation {
-                continue;
-            }
-            let reversed = buf[(x as u16, 0)].modifier.contains(Modifier::REVERSED);
-            let in_plan = (x0 as usize..x1 as usize).contains(&x);
-            assert_eq!(
-                reversed, in_plan,
-                "x={x} ({symbol:?}): focus reverses exactly the plan half"
+        strip_buffer(&mut state, Some(completed_plan()), 100);
+        let (row, column, _) = state.plan_hit.expect("completed live plan is clickable");
+        let click = Action::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        });
+        let enter = Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()));
+        for action in [click, enter] {
+            assert!(reduce(&mut state, action).is_empty());
+            assert_eq!(state.active_screen, Screen::Plan);
+            reduce(
+                &mut state,
+                Action::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty())),
             );
+            assert_eq!(state.active_screen, Screen::Conversation);
+            assert_eq!(state.workbench_focus, crate::state::WorkbenchFocus::Plan);
         }
     }
 
