@@ -293,14 +293,25 @@ fn alive(pid: u32) -> bool {
 /// The debug fault marker records the dying host's pid. Reading the ready
 /// file after the fault is racy now that an unknown spawn outcome triggers
 /// recovery (which removes readiness); the marker is written before death.
+/// The hook creates the file before writing the line, so waiting only for
+/// `exists()` can observe an empty file under load; wait for a parseable
+/// second token instead (the content itself is still required).
 fn pid_from_marker(marker: &Path) -> u32 {
-    std::fs::read_to_string(marker)
-        .expect("fault marker")
-        .split_whitespace()
-        .nth(1)
-        .expect("marker pid")
-        .parse()
-        .expect("numeric marker pid")
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(marker)
+            && let Some(pid) = text.split_whitespace().nth(1)
+            && let Ok(pid) = pid.parse()
+        {
+            return pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fault marker never held a pid: {}",
+            marker.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn host_pid(state_dir: &Path) -> u32 {

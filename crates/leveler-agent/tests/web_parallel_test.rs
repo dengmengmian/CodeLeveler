@@ -459,17 +459,23 @@ async fn three_web_fetches_overlap_on_the_wire_and_keep_call_order() {
         3,
         "three distinct requests reached the server"
     );
-    assert_eq!(
-        requests
-            .iter()
-            .map(|record| record.path.split('?').next().unwrap())
-            .collect::<Vec<_>>(),
-        ["/fetch/a", "/fetch/b", "/fetch/c"]
-    );
+    // Parallel dispatch does not promise the OS/network order in which three
+    // concurrent loopback connections arrive. The product contract is the
+    // result order below (the model's call order); assert the request set and
+    // check overlap on the server's own arrival clock instead of equating
+    // arrival order with declaration order.
+    let mut paths = requests
+        .iter()
+        .map(|record| record.path.split('?').next().unwrap())
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    assert_eq!(paths, ["/fetch/a", "/fetch/b", "/fetch/c"]);
     assert!(requests.iter().all(|record| record.status == 200));
+    let mut by_arrival = (0..requests.len()).collect::<Vec<_>>();
+    by_arrival.sort_by_key(|&index| requests[index].arrived_us);
     assert!(
-        requests[0].finished_us > requests[1].arrived_us
-            && requests[1].finished_us > requests[2].arrived_us,
+        requests[by_arrival[0]].finished_us > requests[by_arrival[1]].arrived_us
+            && requests[by_arrival[1]].finished_us > requests[by_arrival[2]].arrived_us,
         "successive request windows overlap on the server clock: {requests:?}"
     );
     assert_eq!(
