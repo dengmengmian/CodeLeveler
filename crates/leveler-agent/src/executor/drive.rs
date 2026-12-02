@@ -10434,8 +10434,10 @@ fn capability_discovery_fact(inventory: &[(crate::capability::CapabilityId, usiz
 const COMMAND_HEARTBEAT_SECS: u64 = 3;
 
 /// The command line a heartbeat should name, or `None` if this call is not a
-/// long-running command tool (only those get a heartbeat). Reads the `cmd`
-/// argument the command tools take; falls back to the tool name.
+/// long-running command tool (only those get a heartbeat). `shell_command`
+/// carries the line in `cmd`; `run_command` carries `program` plus `args`.
+/// Never fall back to the tool identifier: `run_command` is an internal name,
+/// not something a person reads as status.
 fn command_progress_label(registry: &ToolRegistry, call: &ToolCall) -> Option<String> {
     if !registry.runs_command(&call.name) {
         return None;
@@ -10446,7 +10448,27 @@ fn command_progress_label(registry: &ToolRegistry, call: &ToolCall) -> Option<St
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    Some(cmd.map_or_else(|| call.name.clone(), str::to_string))
+    if let Some(cmd) = cmd {
+        return Some(cmd.to_string());
+    }
+    let program = call
+        .arguments
+        .get("program")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let mut label = program.to_string();
+    if let Some(args) = call
+        .arguments
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+    {
+        for arg in args.iter().filter_map(serde_json::Value::as_str) {
+            label.push(' ');
+            label.push_str(arg);
+        }
+    }
+    Some(label)
 }
 
 /// Whether a user-named artifact exists in this agent's workspace.
@@ -13527,5 +13549,56 @@ mod compaction_projection_tests {
         );
         let projected = registered_scrubbed_messages(session, std::slice::from_ref(&message));
         assert_eq!(projected, vec![message]);
+    }
+}
+
+#[cfg(test)]
+mod command_progress_label_tests {
+    use super::command_progress_label;
+    use leveler_core::ToolCallId;
+    use leveler_model::ToolCall;
+    use leveler_tools::default_registry;
+
+    fn tool_call(name: &str, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: ToolCallId::new("call_test"),
+            name: name.to_string(),
+            arguments,
+        }
+    }
+
+    #[test]
+    fn run_command_heartbeat_names_the_program_and_arguments() {
+        let registry = default_registry();
+        let call = tool_call(
+            "run_command",
+            serde_json::json!({"program": "cargo", "args": ["test", "-p", "leveler-app"]}),
+        );
+        assert_eq!(
+            command_progress_label(&registry, &call).as_deref(),
+            Some("cargo test -p leveler-app")
+        );
+    }
+
+    #[test]
+    fn shell_command_heartbeat_keeps_the_shell_line() {
+        let registry = default_registry();
+        let call = tool_call(
+            "shell_command",
+            serde_json::json!({"cmd": "sleep 5; echo DONE"}),
+        );
+        assert_eq!(
+            command_progress_label(&registry, &call).as_deref(),
+            Some("sleep 5; echo DONE")
+        );
+    }
+
+    #[test]
+    fn a_command_without_a_command_line_has_no_internal_name_label() {
+        let registry = default_registry();
+        let call = tool_call("run_command", serde_json::json!({}));
+        assert_eq!(command_progress_label(&registry, &call), None);
+        let read = tool_call("read_file", serde_json::json!({"path": "README.md"}));
+        assert_eq!(command_progress_label(&registry, &read), None);
     }
 }

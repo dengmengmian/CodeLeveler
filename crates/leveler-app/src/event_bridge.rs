@@ -1415,8 +1415,10 @@ impl EventBridge {
                         label: "计划已完成 · 收口中".into(),
                     });
                 } else if ledger.no_progress_streak > 0 {
+                    // This label is user-visible in every client; the TUI
+                    // already renders the same count as `无进展 ×N`.
                     let _ = self.events.send(RuntimeEvent::AgentActivity {
-                        label: format!("无进展 streak {}", ledger.no_progress_streak),
+                        label: format!("无进展 ×{}", ledger.no_progress_streak),
                     });
                 }
             }
