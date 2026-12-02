@@ -243,14 +243,19 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
             }
         }
     }
-    let present: Vec<String> = out
+    let mut present: Vec<String> = out
         .iter()
         .filter(|message| is_user_authored(message))
         .map(|message| normalize(message.text_content().trim()))
         .collect();
     let mut missing: Vec<String> = Vec::new();
     for text in sources {
-        if present.contains(&text) || missing.contains(&text) {
+        // One retained occurrence accounts for one source row. Text is not an
+        // identity: two messages that happen to say the same thing are two
+        // messages, so cancel one retained copy per source instead of dropping
+        // every duplicate by content.
+        if let Some(index) = present.iter().position(|seen| seen == &text) {
+            present.remove(index);
             continue;
         }
         missing.push(text);
@@ -1063,6 +1068,90 @@ mod span_tests {
                 "the fold lost {expected:?}: {carry:?}"
             );
         }
+    }
+
+    #[test]
+    fn identical_user_text_from_distinct_messages_is_not_collapsed() {
+        // The same words sent several times are several user messages. Text
+        // alone cannot tell them apart, so the carry row keeps one bullet per
+        // occurrence instead of deduplicating by content.
+        let mut msgs = vec![
+            user_input("task"),
+            user_input("继续"),
+            msg(Role::Assistant, "step a"),
+            user_input("继续"),
+        ];
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+        let folded = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let carry: Vec<String> = folded
+            .iter()
+            .filter(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .map(|m| m.text_content())
+            .collect();
+        assert_eq!(carry.len(), 1, "one carry row: {carry:?}");
+        assert_eq!(
+            carry[0].matches("- 继续").count(),
+            2,
+            "two distinct messages with the same text became one: {carry:?}"
+        );
+    }
+
+    #[test]
+    fn carried_user_messages_are_bounded_and_drop_the_oldest() {
+        let mut msgs = vec![user_input("task")];
+        for i in 0..8 {
+            msgs.push(user_input(&format!("marker-{i} {}", "x".repeat(680))));
+        }
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+        let folded = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .expect("carry row");
+        let text = carry.text_content();
+        assert!(
+            !text.contains("marker-0"),
+            "the capacity bound must evict the oldest first"
+        );
+        assert!(
+            text.contains("marker-7"),
+            "the newest carried message must survive the bound"
+        );
+        // The bound applies to the carried text, not to the fixed preamble.
+        let bullets: usize = text
+            .lines()
+            .filter(|line| line.starts_with("- marker-"))
+            .map(|line| line.len() + 1)
+            .sum();
+        assert!(
+            bullets <= MAX_CARRIED_USER_CHARS,
+            "carry row grew past its bound"
+        );
+    }
+
+    #[test]
+    fn carried_text_keeps_unicode_and_collapses_multiline_markdown() {
+        let mut msgs = vec![
+            user_input("task"),
+            user_input("第一行\n\n- **不要** 改代码\n第三行 emoji 🚀"),
+        ];
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+        let folded = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let text = folded
+            .iter()
+            .find(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .expect("carry row")
+            .text_content();
+        assert!(
+            text.contains("- 第一行 - **不要** 改代码 第三行 emoji 🚀"),
+            "multiline unicode text was not carried as one bullet: {text}"
+        );
     }
 
     #[test]

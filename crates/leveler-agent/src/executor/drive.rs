@@ -71,6 +71,25 @@ use leveler_agent_core::{
 use leveler_lifecycle::ProgressLedger;
 use leveler_model::ToolDefinition;
 
+/// Prefix of the deterministic facts row a fold inserts (`retained_facts_after_fold`).
+const RETAINED_FACTS_MARKER: &str = "## Retained execution facts";
+
+/// Rows the compaction lifecycle leaves in the model-visible transcript.
+///
+/// The drive strips stored `Role::System` rows because their bodies are stale
+/// scoped-rule copies that must be re-read from source. These two rows are not
+/// stored rule bodies: they are current harness facts, and the carry row is
+/// the only remaining copy of user messages an earlier fold elided. Stripping
+/// them here loses that content on the next fold.
+fn is_compaction_control_row(message: &Message) -> bool {
+    if message.role != Role::System {
+        return false;
+    }
+    let text = message.text_content();
+    text.starts_with(RETAINED_FACTS_MARKER)
+        || text.starts_with(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)
+}
+
 /// One still-running background delegation (V2). The join handle is owned by
 /// the drive loop — there is no second scheduler; settlement is read at round
 /// boundaries and at the explicit drain points.
@@ -1041,15 +1060,18 @@ impl Executor {
                     collect_scoped_paths_from_call(call, &mut scoped_paths);
                 }
             }
-            if message.role == Role::System {
+            if message.role == Role::System && !is_compaction_control_row(message) {
                 // The stored body is not an instruction. A scoped-rule marker
-                // is only a path; the current file is re-read later.
+                // is only a path; the current file is re-read later. Compaction
+                // control rows are current harness text, not a legacy body, so
+                // their content is not a source of scoped-rule paths.
                 for source in scoped_rule_paths_in_legacy_system(&message.text_content()) {
                     push_unique_path(&mut scoped_paths, &source);
                 }
             }
         }
-        messages.retain(|message| message.role != Role::System);
+        messages
+            .retain(|message| message.role != Role::System || is_compaction_control_row(message));
 
         let mut progress = self
             .seeded_progress
@@ -4044,7 +4066,6 @@ async fn retained_facts_after_fold(
     progress: leveler_lifecycle::ProgressLedger,
     verification_runs: Vec<crate::executor::goal_verification::VerificationRun>,
 ) -> Option<leveler_model::Message> {
-    const MARKER: &str = "## Retained execution facts";
     const MAX: usize = 3_500;
     let scope = match binder.as_ref() {
         Some(binder) => binder.scope().await.ok().flatten(),
@@ -4058,7 +4079,7 @@ async fn retained_facts_after_fold(
         Some(binder) => binder.requirements().await.unwrap_or_default(),
         None => Vec::new(),
     };
-    let mut text = format!("{MARKER} (deterministic, not the model summary)\n");
+    let mut text = format!("{RETAINED_FACTS_MARKER} (deterministic, not the model summary)\n");
     if !objective.trim().is_empty() {
         text.push_str(&format!(
             "Task objective: {}\n",

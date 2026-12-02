@@ -35,6 +35,18 @@ CodeLeveler builds a reliable, continuous, autonomous and efficient agent harnes
 
 Metrics without trustworthy data are marked `UNKNOWN` or `N/A`. Results from different tasks, models, permissions, configurations or cache conditions must not be attributed to the harness without controlling for them.
 
+## Compaction context fidelity
+
+Compaction acceptance is judged by the requests the model actually received and by durable facts — never by a summary's self-description, a fold count or a status field:
+
+- The first real user message is the task anchor. Host objective pins, fold breadcrumbs, background-task results and synthetic rows are not task anchors.
+- User messages elided by a fold are carried verbatim in a bounded, deterministic carry row. The harness records their source and identity; it does not decide their importance from natural language.
+- The carry stays consistent across successive folds, context rebuilds and resume. Each fold emits exactly one carry row, and messages still visible are not injected again.
+- Distinct user messages that happen to share the same text are preserved by occurrence; text is not message identity.
+- Capacity bounds are explicit and reproducible; eviction happens only under real overflow and keeps the newest content.
+- When a summary conflicts with deterministic runtime facts, the runtime facts win. A summary cannot lift a user constraint.
+- Deterministic regressions and real-model pressure evidence are reported separately; a sample that never exercised the target path does not pass that path.
+
 ## Unified acceptance gates
 
 | Gate | Scope |

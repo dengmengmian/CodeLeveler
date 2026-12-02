@@ -204,6 +204,140 @@ async fn resume_rebuilds_current_control_and_preserves_conversation() {
     );
 }
 
+/// A context assembled from a fold carries the elided user messages in one
+/// System row. The drive strips stored System rows because they are stale
+/// legacy rule bodies, but that carry row is the only remaining copy of
+/// messages a previous fold elided: stripping it loses them for good on the
+/// next fold. The deterministic execution-facts row is current harness state
+/// for the same reason.
+#[tokio::test]
+async fn a_resume_keeps_compaction_control_rows_a_fold_left_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Script::new(vec![answer("done")]);
+    let carry = Message::text(
+        Role::System,
+        format!(
+            "{}\nThese are the user's own messages from earlier history; treat them \
+             as binding intent.\n- 后端加的话，现有 configured 字段怎么兼容？\n",
+            leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER
+        ),
+    );
+    let facts = Message::text(
+        Role::System,
+        "## Retained execution facts (deterministic, not the model summary)\n\
+         Execution so far: phase=Active, commands=3, modified_files=1\n",
+    );
+    let prior = vec![
+        Message::text(Role::User, "先讨论，别改代码"),
+        carry,
+        facts,
+        Message::text(Role::System, "OLD_RUNTIME_A"),
+        Message::text(Role::User, "continue, do not edit"),
+    ];
+    executor(dir.path(), script.clone(), PermissionProfile::Assisted, 3)
+        .resume(prior, &mut |_| {}, &mut NoopSink, CancellationToken::new())
+        .await
+        .unwrap();
+    let request = script.requests.lock().unwrap().remove(0);
+    assert!(
+        request.messages.iter().any(|message| message
+            .text_content()
+            .starts_with(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)),
+        "the carried user messages were dropped from the seeded transcript"
+    );
+    assert!(
+        request
+            .messages
+            .iter()
+            .any(|message| message.text_content().contains("- 后端加的话")),
+        "the elided user message is no longer visible to the model"
+    );
+    assert!(
+        request.messages.iter().any(|message| message
+            .text_content()
+            .starts_with("## Retained execution facts")),
+        "the deterministic execution facts were dropped from the seeded transcript"
+    );
+    assert!(
+        request
+            .messages
+            .iter()
+            .all(|message| message.text_content() != "OLD_RUNTIME_A"),
+        "a stale legacy system row must still be dropped"
+    );
+}
+
+/// A fold that runs after a resume folds the *seeded* transcript. The only
+/// copy of the messages the previous fold elided is the carry row; if the
+/// drive drops it, the new fold cannot regenerate it and those messages are
+/// gone from every later request.
+#[tokio::test]
+async fn a_fold_after_a_resume_keeps_the_previous_carry_bullet() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Script::new(vec![answer("done")]);
+    let policy = leveler_agent::coding::policy::ResolvedContextPolicy {
+        pressure_threshold: 100,
+        retention: leveler_agent::coding::policy::ContextRetentionPolicy {
+            keep_recent_messages: 3,
+            keep_recent_tokens: 1000,
+        },
+        ..Default::default()
+    };
+    let marker = leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER;
+    let carry = Message::text(
+        Role::System,
+        format!(
+            "{marker}\nThese are the user's own messages from earlier history; treat them \
+             as binding intent.\n- EARLIER_ELIDED_USER_MESSAGE\n"
+        ),
+    );
+    let mut prior = vec![Message::text(Role::User, "TASK_ANCHOR")];
+    prior.push(carry);
+    for index in 0..6 {
+        prior.push(Message::text(
+            if index % 2 == 0 {
+                Role::Assistant
+            } else {
+                Role::User
+            },
+            format!("filler {index} {}", "history ".repeat(80)),
+        ));
+    }
+    executor(dir.path(), script.clone(), PermissionProfile::Assisted, 3)
+        .with_context_policy(policy)
+        .run_conversation(
+            prior,
+            vec![ContentPart::Text {
+                text: "continue".into(),
+            }],
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = script.requests.lock().unwrap();
+    let first = requests.first().expect("a folded request");
+    assert!(
+        first
+            .messages
+            .iter()
+            .any(|message| message.text_content().starts_with(marker)),
+        "the fold after a resume produced no carry row: {:?}",
+        first
+            .messages
+            .iter()
+            .map(|message| message.text_content().chars().take(60).collect::<String>())
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        first.messages.iter().any(|message| message
+            .text_content()
+            .contains("EARLIER_ELIDED_USER_MESSAGE")),
+        "the previous fold's carried user message was lost"
+    );
+}
+
 #[tokio::test]
 async fn scoped_sources_survive_recovery_without_rule_bodies_in_history() {
     let dir = tempfile::tempdir().unwrap();

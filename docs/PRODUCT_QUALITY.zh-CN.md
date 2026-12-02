@@ -35,6 +35,18 @@ CodeLeveler 构建可靠、连续、自主、高效的 Agent Harness：
 
 没有可信数据的指标标记 `UNKNOWN` 或 `N/A`。不同任务、模型、权限、配置或缓存条件不能直接归因于 Harness。
 
+## Compaction 上下文保真
+
+Compaction 的验收以模型实际收到的请求和真实持久化事实为准，不以摘要自述、fold 次数或状态字段代替：
+
+- 第一条真实用户任务是任务锚点；Host objective pin、fold 面包屑、后台任务结果和 synthetic 行不是任务锚点。
+- 被 fold 折叠的用户消息以有界、确定性的 carry 行保留原文；来源与身份由 Harness 记录，Harness 不通过自然语言判断哪条消息重要。
+- carry 在连续 fold、Context Rebuild 和 Resume 后保持一致；每次 fold 只有一行 carry，已可见的消息不重复注入。
+- 相同文本的不同用户消息按出现次数保留；文本内容不是消息身份。
+- 容量上限必须显式、可复现；只在真实超限时淘汰，并优先保留最新内容。
+- 摘要与 Runtime 确定性事实冲突时，以 Runtime 事实为准；摘要不能解除用户约束。
+- 确定性回归与真实模型压力证据分别报告，未触发目标路径的样本不计为对应路径 PASS。
+
 ## 统一验收门禁
 
 | Gate | 范围 |
