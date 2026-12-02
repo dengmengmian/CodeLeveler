@@ -24,7 +24,9 @@ pub(crate) const COMPACT_PROMPT: &str = "You are performing a CONTEXT CHECKPOINT
      resumed model neither repeats it nor claims a result nobody observed\n\
      - What you learned about the codebase: the real paths, symbols, and their roles\n\
      - Approaches already tried that FAILED, so they are not attempted again\n\
-     - Constraints, requirements, and user preferences stated so far\n\
+     - Constraints, requirements, and user preferences stated so far. A constraint stays \
+     in force until a LATER USER message explicitly changes it; work done by the \
+     assistant never lifts it. Do not claim the user authorized anything they did not say.\n\
      - What remains to be done, as concrete next steps\n\
      Keep it under 600 words. If an earlier briefing above already carries the task or \
      goal, do not restate it. Be specific and cite real paths. Reply with ONLY the briefing.";
@@ -47,6 +49,9 @@ pub(crate) const COMPACT_UPDATE_PROMPT: &str = "You are performing a CONTEXT CHE
      Rules:\n\
      - Carry forward every fact still needed for the remaining work: decisions, real paths, \
      constraints, failed approaches, and verification commands with their outcomes.\n\
+     - A constraint or preference stays in force until a LATER USER message explicitly \
+     changes it. Work done by the assistant never lifts a user constraint. Do not claim \
+     the user authorized anything they did not say.\n\
      - Fold in what happened since: new progress, decisions, findings, and failed approaches.\n\
      - Drop what later work has made obsolete or superseded, and say what replaced it. \
      An update may be SHORTER than the earlier briefing.\n\
@@ -99,10 +104,16 @@ pub fn compaction_span(
     keep_recent: usize,
     keep_recent_tokens: u64,
 ) -> Option<(usize, usize)> {
-    // Head: the system prompt(s) plus the first user message (the task anchor).
+    // Head: the system prompt(s) plus the first message a person wrote — the
+    // task anchor. A host objective pin is a runtime notice for the CURRENT
+    // turn, and a fold breadcrumb is model-written; either can precede the
+    // real user message after the engine re-pins before a turn. Anchoring on
+    // those rows elides the user's task and its constraints on the first fold,
+    // leaving only the model summary to carry them.
     let head_end = messages
         .iter()
-        .position(|m| m.role == Role::User)
+        .position(is_task_anchor)
+        .or_else(|| messages.iter().position(|m| m.role == Role::User))
         .map(|i| i + 1)
         .unwrap_or(0);
 
@@ -170,6 +181,101 @@ pub fn retention_tail_budget(
         return None;
     }
     Some((dynamic / LOW_WATER_DIVISOR).saturating_sub(summary_budget))
+}
+
+/// Marker for the deterministic row that carries user-authored messages the
+/// fold would otherwise elide. A briefing is model-written and can drop or
+/// misstate a constraint; the user's own words are durable intent and must
+/// survive every fold.
+pub const CARRIED_USER_MESSAGES_MARKER: &str =
+    "## User messages carried through compaction (verbatim)";
+
+/// Bound on the carried user text. Bounded like every other control row: when
+/// the messages exceed it, the oldest missing ones are dropped first.
+const MAX_CARRIED_USER_CHARS: usize = 4_000;
+
+/// The first row that can serve as the task anchor. A real user message and a
+/// legacy persisted user row both qualify; host notices, fold breadcrumbs and
+/// background results satisfy `Role::User` on the wire but are not the task.
+fn is_task_anchor(message: &Message) -> bool {
+    message.role == Role::User
+        && !matches!(
+            message.origin,
+            Some(TranscriptOrigin::RuntimeNotice { .. })
+                | Some(TranscriptOrigin::CompactionSummary { .. })
+                | Some(TranscriptOrigin::BackgroundTaskResults { .. })
+        )
+}
+
+/// A user row that carries intent. Only a row the harness recorded as a
+/// person's input qualifies. Host notices, fold breadcrumbs, protocol repairs,
+/// background-task results and synthetic in-memory rows all use `Role::User`
+/// on the wire, but none is known to be a message the person wrote.
+fn is_user_authored(message: &Message) -> bool {
+    message.role == Role::User && matches!(message.origin, Some(TranscriptOrigin::UserInput))
+}
+
+/// Build the row of user messages present in the input but absent from the
+/// folded output. Inserted after the briefing so a resumed request sees the
+/// person's own constraints next to the model-written summary.
+fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Message> {
+    // A previous fold already elided the original user rows; its carry row is
+    // the only remaining copy, so it is a source for the next fold too.
+    let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut sources: Vec<String> = Vec::new();
+    for message in messages {
+        if is_user_authored(message) {
+            let text = normalize(message.text_content().trim());
+            if !text.is_empty() {
+                sources.push(text);
+            }
+        } else if message
+            .text_content()
+            .starts_with(CARRIED_USER_MESSAGES_MARKER)
+        {
+            for line in message.text_content().lines() {
+                if let Some(text) = line.strip_prefix("- ") {
+                    let text = normalize(text);
+                    if !text.is_empty() {
+                        sources.push(text);
+                    }
+                }
+            }
+        }
+    }
+    let present: Vec<String> = out
+        .iter()
+        .filter(|message| is_user_authored(message))
+        .map(|message| normalize(message.text_content().trim()))
+        .collect();
+    let mut missing: Vec<String> = Vec::new();
+    for text in sources {
+        if present.contains(&text) || missing.contains(&text) {
+            continue;
+        }
+        missing.push(text);
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    let mut chosen: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    for text in missing.iter().rev() {
+        if used + text.len() > MAX_CARRIED_USER_CHARS {
+            continue;
+        }
+        used += text.len() + 3;
+        chosen.push(text.as_str());
+    }
+    chosen.reverse();
+    let mut body = String::from(CARRIED_USER_MESSAGES_MARKER);
+    body.push_str(
+        "\nThese are the user's own messages from earlier history; treat them as binding intent.\n",
+    );
+    for text in chosen {
+        body.push_str(&format!("- {text}\n"));
+    }
+    Some(Message::text(Role::System, body))
 }
 
 /// Marker for the host-pinned active objective re-injected after compaction.
@@ -305,7 +411,9 @@ pub fn compact_messages(
         Some(summary) => format!(
             "[Earlier context was compacted to fit the window: {elided} steps elided.{files_note}]\n\n\
              Earlier conversation history was compacted. {elided} steps were elided.\n\
-             The following summary was generated from the elided history and may omit details:\n\
+             The following summary was generated from the elided history and may omit details.\n\
+             Where it disagrees with execution facts the runtime retains, those facts are \
+             authoritative.\n\
              {summary}\n"
         ),
         None => format!(
@@ -350,6 +458,27 @@ pub fn compact_messages(
             .filter(|message| !(replaces_pin && is_pin(message)))
             .cloned(),
     );
+    // The fold regenerates one carry row from the input: a prior row is
+    // replaced, never stacked, and messages already visible in the retained
+    // head/tail are not repeated.
+    out.retain(|message| {
+        !message
+            .text_content()
+            .starts_with(CARRIED_USER_MESSAGES_MARKER)
+    });
+    if let Some(row) = carried_user_messages(messages, &out) {
+        let at = out
+            .iter()
+            .position(|message| {
+                matches!(
+                    message.origin,
+                    Some(TranscriptOrigin::CompactionSummary { .. })
+                )
+            })
+            .map(|index| index + 1)
+            .unwrap_or(out.len());
+        out.insert(at, row);
+    }
     out
 }
 
@@ -663,6 +792,19 @@ mod span_tests {
         Message::text(role, text)
     }
 
+    /// A row the harness recorded as a person's input. Synthetic `Role::User`
+    /// rows (origin `None`) are not user intent, so carry tests must use this.
+    fn user_input(text: &str) -> Message {
+        Message {
+            origin: Some(TranscriptOrigin::UserInput),
+            role: Role::User,
+            content: vec![ContentPart::Text {
+                text: text.to_string(),
+            }],
+            route: None,
+        }
+    }
+
     fn assistant_call(id: &str, name: &str) -> Message {
         Message {
             origin: None,
@@ -796,6 +938,170 @@ mod span_tests {
         assert_ne!(msgs[tail_start].role, Role::Tool);
     }
 
+    /// A host objective pin is not the task anchor. The engine pins the
+    /// current turn's objective ahead of the transcript, so the first `User`
+    /// row is a runtime notice; using it as the head anchor elides the real
+    /// user message that carries the task and its constraints. The briefing is
+    /// model-written and may later drop them, so the fold must keep the real
+    /// anchor verbatim — through repeated folds, with one pin in the result.
+    #[test]
+    fn the_task_anchor_survives_a_fold_even_when_a_host_pin_precedes_it() {
+        let mut msgs = vec![
+            msg(Role::System, "sys"),
+            objective_pin_message("latest request"),
+            user_input("original task: discuss only, do not change code"),
+        ];
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+
+        let once = compact_messages(&msgs, 4, 0, Some("brief"), Some("latest request"));
+        assert!(
+            once.iter()
+                .any(|m| m.text_content().contains("original task")),
+            "the first fold dropped the task anchor: {once:?}"
+        );
+        assert_eq!(
+            once.iter()
+                .filter(|m| m.text_content().contains(ACTIVE_OBJECTIVE_MARKER))
+                .count(),
+            1,
+            "the fold must not stack a second objective pin"
+        );
+
+        let twice = compact_messages(&once, 4, 0, Some("brief 2"), Some("latest request"));
+        assert!(
+            twice
+                .iter()
+                .any(|m| m.text_content().contains("original task")),
+            "the second fold dropped the task anchor: {twice:?}"
+        );
+    }
+
+    #[test]
+    fn a_fold_carries_elided_user_messages_through_successive_folds() {
+        let mut msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("discuss only, no code changes"),
+            msg(Role::Assistant, "ok"),
+            user_input("do not add a new manager"),
+        ];
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+        let carry = |messages: &[Message]| -> Vec<String> {
+            messages
+                .iter()
+                .filter(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+                .map(|m| m.text_content())
+                .collect()
+        };
+
+        let once = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let first = carry(&once);
+        assert_eq!(first.len(), 1, "exactly one carry row: {first:?}");
+        assert!(
+            first[0].contains("do not add a new manager"),
+            "the elided user constraint did not survive: {first:?}"
+        );
+        // The head anchor already holds the first message verbatim; the carry
+        // row must not repeat it.
+        assert_eq!(
+            once.iter()
+                .filter(|m| m.text_content().contains("discuss only, no code changes"))
+                .count(),
+            1
+        );
+
+        let twice = compact_messages(&once, 3, 0, Some("brief 2"), None);
+        let second = carry(&twice);
+        assert_eq!(
+            second.len(),
+            1,
+            "successive folds stack carry rows: {second:?}"
+        );
+        assert!(
+            second[0].contains("do not add a new manager"),
+            "the second fold lost the carried constraint: {second:?}"
+        );
+        assert_eq!(
+            twice
+                .iter()
+                .filter(|m| m.text_content().contains("do not add a new manager"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_new_carry_row_keeps_the_previous_rows_bullets() {
+        // The first fold may already have elided a user message; its carry row
+        // is then the only copy. A later fold must treat those bullets as
+        // sources, not drop them because the original user row is gone.
+        let prior_row = format!(
+            "{CARRIED_USER_MESSAGES_MARKER}\nThese are the user's own messages from earlier history; treat them as binding intent.\n- alpha constraint\n- beta constraint\n"
+        );
+        let mut msgs = vec![
+            user_input("original task"),
+            objective_pin_message("latest"),
+            msg(Role::System, &prior_row),
+            user_input("gamma constraint"),
+        ];
+        for i in 0..16 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+        let folded = compact_messages(&msgs, 6, 0, Some("brief"), Some("latest"));
+        let carry: Vec<String> = folded
+            .iter()
+            .filter(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .map(|m| m.text_content())
+            .collect();
+        assert_eq!(carry.len(), 1, "one carry row: {carry:?}");
+        for expected in ["alpha constraint", "beta constraint", "gamma constraint"] {
+            assert!(
+                carry[0].contains(expected),
+                "the fold lost {expected:?}: {carry:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_background_task_result_is_not_a_task_anchor_or_user_intent() {
+        let background = Message {
+            origin: Some(TranscriptOrigin::BackgroundTaskResults {
+                task_ids: vec!["bg".into()],
+            }),
+            role: Role::User,
+            content: vec![ContentPart::Text {
+                text: "Background task terminal result: not user intent".into(),
+            }],
+            route: None,
+        };
+        let mut msgs = vec![
+            msg(Role::System, "sys"),
+            background,
+            user_input("original task"),
+        ];
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("step {i}")));
+        }
+        let (head_end, _) = compaction_span(&msgs, 3, 0).expect("a foldable middle");
+        assert_eq!(
+            head_end, 3,
+            "the task anchor must be the user message, not the background result"
+        );
+        let folded = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let carry: Vec<String> = folded
+            .iter()
+            .filter(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .map(|m| m.text_content())
+            .collect();
+        assert!(
+            carry.iter().all(|row| !row.contains("not user intent")),
+            "a background result was carried as user intent: {carry:?}"
+        );
+    }
+
     #[test]
     fn token_cap_disabled_keeps_last_n_by_count() {
         // keep_recent_tokens = 0 → pure message-count behavior (engine path).
@@ -878,6 +1184,10 @@ mod span_tests {
             assert!(
                 lower.contains("do not restate"),
                 "the carried goal may be restated: {prompt}"
+            );
+            assert!(
+                lower.contains("later user message") && lower.contains("never lifts"),
+                "a user constraint may be dropped without a user superseding it: {prompt}"
             );
         }
         assert!(
