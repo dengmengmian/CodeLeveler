@@ -785,14 +785,18 @@ fn regeneration_atomically_replaces_existing_manifest() {
 #[test]
 fn two_workspaces_share_global_but_not_workspace_memory() {
     // A durable workspace: the system temp directory is deliberately treated
-    // as ephemeral and gets no workspace scope. Keep the fixture under the
-    // workspace build directory instead.
-    let target_tmp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/tmp-memory-scope-tests");
-    std::fs::create_dir_all(&target_tmp).unwrap();
+    // as ephemeral and gets no workspace scope. The checkout itself can live
+    // under a temp directory (an isolated release copy), and the build target
+    // under it inherits that location, so anchor the fixture at the user's
+    // home instead of the build directory.
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .expect("workspace-memory tests need a durable home directory");
+    let durable_tmp = std::path::PathBuf::from(home).join(".leveler-test-tmp");
+    std::fs::create_dir_all(&durable_tmp).unwrap();
     let temp = tempfile::Builder::new()
         .prefix("scope-isolation-")
-        .tempdir_in(&target_tmp)
+        .tempdir_in(&durable_tmp)
         .unwrap();
     let root = temp.path().join("memory");
     let ws_a = temp.path().join("ws-a");
