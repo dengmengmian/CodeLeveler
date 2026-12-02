@@ -190,7 +190,7 @@ try {
   await page.waitForTimeout(800);
   await waitIdle(420000);
   const goalText = await page.locator('#conversation').innerText();
-  const planRows = await page.locator('.plan-card-row').count();
+  const planRows = await page.locator('#conversation-plan:visible').count();
   const afterGoal = await page.locator('.message.assistant .markdown').last().innerText();
   const goalAnswerCount = await page.locator('.message.assistant .markdown').count();
   const dirtyAfter = gitStatus();

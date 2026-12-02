@@ -101,20 +101,22 @@ try {
   // 1. Plan dock refreshes from plan_updated before any work message commits.
   await send('PLAN regression');
   const planSession = await selectedId();
-  await page.waitForSelector('.plan-card-row', { timeout: 30000 });
-  // One lightweight summary in the transcript; the full step list belongs to
-  // the right panel, not a second expandable copy beside the composer.
-  const planCardText = await page.locator('.plan-card-row').first().innerText();
+  await page.waitForSelector('#conversation-plan', { timeout: 30000 });
+  // The summary is over the conversation viewport. Full steps are in the right panel.
+  const planCardText = await page.locator('#conversation-plan').first().innerText();
   assert.match(planCardText, /执行计划/);
-  assert.match(planCardText, /\d+ \/ \d+ 步骤已完成/);
+  assert.match(planCardText, /\d+\s*\/\s*\d+/);
   assert.equal(await page.locator('.todo-dock').count(), 0, 'plan steps must not be duplicated');
-  await page.locator('.plan-card-row').first().click();
+  await page.locator('#conversation-plan').first().click();
   await page.waitForSelector('.plan-view');
+  await page.locator('#conversation-plan').waitFor({ state: 'hidden' });
   const planViewText = await page.locator('.plan-view').innerText();
   assert.match(planViewText, /已完成|进行中|待执行/);
   cases.plan_summary_on_event = true;
   await page.locator('#stop').click();
   await page.waitForFunction(() => document.querySelector('#conversation-status').textContent === '已中断');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+b' : 'Control+Alt+b');
+  await page.locator('#conversation-plan[data-state="interrupted"]').waitFor();
 
   // 2. The session ··· menu rename enters the header editor and lands in Runtime.
   const row = page.locator(`.session-row[data-session-id="${planSession}"]`);
@@ -190,7 +192,7 @@ try {
   await launch();
   await page.locator(`.session-row[data-session-id="${draftSession}"]`).click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
-  assert.equal(await page.locator('#message').inputValue(), 'DRAFT-SURVIVES-RESTART');
+  await page.waitForFunction(() => document.querySelector('#message')?.value === 'DRAFT-SURVIVES-RESTART');
   cases.draft_survives_restart = true;
 
   Object.assign(evidence, { cases, passed: true });

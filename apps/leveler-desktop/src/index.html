@@ -79,11 +79,6 @@
       <span id="goal-status-icon" class="goal-status-icon" aria-hidden="true"></span>
       <button id="goal-status-objective" class="goal-status-objective" type="button" aria-haspopup="dialog"></button>
       <span id="goal-status-phase" class="goal-status-phase" role="status"></span>
-      <button id="goal-status-plan" class="goal-status-plan" type="button" hidden>
-        <span id="goal-status-steps"></span>
-        <progress id="goal-status-progress" class="goal-status-progress" aria-hidden="true"></progress>
-        <span id="goal-status-plan-icon" aria-hidden="true"></span>
-      </button>
     </section>
 
     <div id="find-bar" class="find-bar" hidden>
@@ -98,8 +93,23 @@
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
     <div id="connection-banner" class="connection-banner" role="status" hidden></div>
 
-    <div id="conversation-scroll" class="conversation-scroll">
-      <div id="conversation" class="conversation" aria-label="对话"></div>
+    <div id="conversation-viewport" class="conversation-viewport">
+      <button id="conversation-plan" class="conversation-plan" type="button" aria-controls="right-panes" hidden>
+        <span class="conversation-plan-head">
+          <span class="conversation-plan-mark" aria-hidden="true"></span>
+          <span class="conversation-plan-title">执行计划</span>
+          <span class="conversation-plan-state" hidden></span>
+          <span class="conversation-plan-count" hidden></span>
+          <span class="conversation-plan-arrow" aria-hidden="true"></span>
+        </span>
+        <span class="conversation-plan-detail">
+          <progress class="conversation-plan-progress" aria-hidden="true" hidden></progress>
+          <span class="conversation-plan-current" hidden></span>
+        </span>
+      </button>
+      <div id="conversation-scroll" class="conversation-scroll">
+        <div id="conversation" class="conversation" aria-label="对话"></div>
+      </div>
     </div>
     <div id="turn-rail" class="turn-rail" role="navigation" aria-label="轮次导航" hidden></div>
     <button id="scroll-bottom" class="scroll-bottom" type="button" aria-label="回到底部" data-tooltip="回到底部" hidden></button>

@@ -16,16 +16,6 @@ test('the Goal bar follows the current Runtime identity and route', () => {
   assert.equal(goalStatus(view({ status: 'unknown' })).phase, 'unknown');
 });
 
-test('Goal progress uses the effective active plan steps', () => {
-  const plan = { state: 'active', steps: [{ status: 'done' }, { status: 'running' }, { status: 'abandoned' }] };
-  const active = view({ plan }, { execution_task: { ...owed, running: true } });
-  assert.equal(goalStatus(active).phase, 'running');
-  assert.deepEqual(goalStatus(active).progress, { done: 1, total: 2 });
-  assert.equal(goalStatus({ ...active, plan: { ...plan, state: 'completed' } }).progress, null);
-  assert.equal(goalStatus(view()).progress, null);
-  assert.equal(goalStatus({ ...active, plan: { steps: [{ status: 'abandoned' }] } }).progress, null);
-});
-
 test('waiting and budget stops require a genuine waiter or matching durable stop', () => {
   const running = { ...owed, running: true };
   const terminal = { outcome: 'budget_limited', stop: 'budget_exhausted', reason: 'Token budget exhausted' };

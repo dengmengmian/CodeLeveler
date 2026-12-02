@@ -169,8 +169,34 @@ export function contractRoundStatus(round){const statuses=round.tools.map(tool=>
 /** @param {string} status */
 export function planStepLabel(status){const labels=/** @type {Record<string,string>} */({pending:'待执行',running:'进行中',done:'已完成',failed:'失败',skipped:'已跳过',abandoned:'已弃用'});return labels[status]??`未知状态：${status}`;}
 /** Delivered/open steps, excluding history the model abandoned.
- *  @param {{status?:string}[]} steps */
+ *  @template {{status?:string}} T
+ *  @param {T[]} steps */
 export function planActiveSteps(steps){return steps.filter(step=>step.status!=='abandoned');}
+
+/** One session's latest plan. The Runtime's plan lifecycle describes the task
+ * that owned the declaration; only the step statuses prove what was done.
+ * @param {{plan?:{state?:string,steps:{status:string,description:string}[]}|null,status?:string}|null} state */
+export function conversationPlan(state) {
+  const plan = state?.plan;
+  if (!plan?.steps.length) return null;
+  const status = state?.status ?? '';
+  const steps = planActiveSteps(plan.steps);
+  const total = steps.length;
+  const done = steps.filter(step => step.status === 'done').length;
+  let phase = 'active';
+  let current = null;
+  if (total === 0) phase = 'abandoned';
+  else if (done === total) phase = 'completed';
+  else if (plan.state === 'interrupted') phase = steps.some(step => step.status === 'failed') ? 'failed' : 'interrupted';
+  else if (plan.state === 'completed') phase = 'incomplete';
+  else if (status === 'running') {
+    phase = 'running';
+    current = steps.find(step => step.status === 'running')?.description ?? null;
+  } else if (['answered', 'completed', 'incomplete'].includes(status)) phase = 'incomplete';
+  else if (['interrupted', 'cancelled'].includes(status)) phase = 'interrupted';
+  else if (['failed', 'blocked', 'waiting_user'].includes(status)) phase = status;
+  return { phase, done, total, current };
+}
 
 /**
  * Project the Runtime's current Goal only. A session terminal without an owed
@@ -195,11 +221,7 @@ export function goalStatus(state, {connected = true, stop = null, terminal = nul
   else if (matchesBudget && outcome?.outcome === 'failed') { phase = 'failed'; detail = outcome.reason; }
   else if (matchesBudget && outcome?.stop === 'blocked') detail ??= outcome.reason;
 
-  // Only a plan the Runtime classifies as active belongs in the current bar.
-  const active = state.plan && (state.plan.state ?? 'active') === 'active'
-    ? planActiveSteps(state.plan.steps ?? []) : [];
-  return { goalId: goal.goal_id, objective: goal.objective, phase, detail,
-    progress: active.length ? {done: active.filter(step => step.status === 'done').length, total: active.length} : null };
+  return { goalId: goal.goal_id, objective: goal.objective, phase, detail };
 }
 
 /** Terminal events observed while this Goal owns the turn.

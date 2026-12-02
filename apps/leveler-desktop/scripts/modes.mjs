@@ -240,7 +240,7 @@ try {
   await page.locator('#send').click();
   await waitSnapshot(value => value.collaboration === 'plan', 'created session must carry the plan axis');
   const planId = await selectedId();
-  await page.waitForSelector('.plan-card-row', { timeout: 120000 });
+  await page.waitForSelector('#conversation-plan', { timeout: 120000 });
   await waitTurn(receiptsBeforePlan);
   const planSnapshot = await snapshot();
   assert.equal(planSnapshot.collaboration, 'plan');
@@ -249,16 +249,17 @@ try {
   assert.ok(planRequest, 'the plan turn must reach the provider');
   assert.equal(planRequest.toolNames.includes('update_goal'), false, 'plan must not expose the goal executor');
   assert.ok(planRequest.toolNames.includes('update_plan'), 'plan keeps the plan control');
-  const planCardText = await page.locator('.plan-card-row').first().innerText();
+  const planCardText = await page.locator('#conversation-plan').first().innerText();
   assert.equal(await page.locator('#goal-status:visible').count(), 0);
   assert.match(planCardText, /执行计划/);
-  assert.match(planCardText, /步骤已完成/);
-  assert.equal(await page.locator('.todo-dock').count(), 0, 'the plan must not repeat beside its transcript summary');
-  await page.locator('.plan-card-row').first().click();
+  assert.match(planCardText, /\d+\s*\/\s*\d+/);
+  assert.equal(await page.locator('.todo-dock').count(), 0, 'the plan must not repeat beside its viewport summary');
+  await page.locator('#conversation-plan').first().click();
   await page.waitForSelector('.plan-view');
   const planViewText = await page.locator('.plan-view').innerText();
   for (const step of planSnapshot.plan.steps) assert.ok(planViewText.includes(step.description), `plan view must show ${step.description}`);
   evidence.plan_runtime_plan = planSnapshot.plan;
+  await page.locator('.right-pane').getByRole('button', {name:'收起右侧边栏'}).click();
 
   // C. Plan is genuinely read-only: a write is held for approval, and a
   //    denial leaves the workspace untouched.
@@ -293,20 +294,20 @@ try {
   await send('MODE_GOAL_SINGLE 完成目标');
   const goalBar = page.locator('#goal-status[data-phase="running"]');
   await goalBar.waitFor({timeout: 30000});
-  await goalBar.locator('#goal-status-plan').waitFor();
+  await page.locator('#conversation-plan').waitFor();
   const goalText = await goalBar.innerText();
   assert.match(goalText, /完成目标/);
   assert.match(goalText, /执行中/);
-  assert.match(goalText, /1\/2 步/);
-  await page.locator('.plan-card-row').waitFor({ state: 'detached' });
+  assert.match(await page.locator('#conversation-plan').innerText(), /1\/2/);
   assert.equal(await page.locator('#composer-docks .goal-dock').count(), 0);
   assert.equal(await page.evaluate(() => {
     const bar = document.querySelector('#goal-status').getBoundingClientRect();
     return bar.height === 50 && bar.top >= document.querySelector('#view-tabs').getBoundingClientRect().bottom
       && bar.bottom <= document.querySelector('#conversation-scroll').getBoundingClientRect().top;
   }), true);
-  await goalBar.locator('#goal-status-plan').click();
+  await page.locator('#conversation-plan').click();
   assert.match(await page.locator('.plan-view').innerText(), /验证任务交付/);
+  await page.locator('.right-pane').getByRole('button', {name:'收起右侧边栏'}).click();
   evidence.goal_status_bar = goalText;
   releaseGoal();
   await waitTurn(receiptsBeforeGoal);

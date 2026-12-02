@@ -594,6 +594,16 @@ body.sidebar-collapsed .conversation-header { padding-left: 160px; }
 
 /* ------------------------------------------------------------ conversation */
 
+.conversation-viewport {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  container: conversation-viewport / size;
+}
+body.home .conversation-viewport { display: none; }
 .conversation-scroll {
   flex: 1;
   min-height: 0;
@@ -617,7 +627,65 @@ body.sidebar-collapsed .conversation-header { padding-left: 160px; }
 .conversation > .flow-response { margin-top: 10px; }
 .conversation > .flow-response + :is(.execution-group, .tool-row) { margin-top: 10px; }
 .conversation > .flow-turn { margin-top: 10px; }
-body.home .conversation-scroll { display: none; }
+
+.conversation-plan {
+  position: absolute;
+  z-index: 2;
+  inset: 16px 16px auto auto;
+  inline-size: 226px;
+  max-inline-size: calc(100% - 32px);
+  block-size: 38px;
+  overflow: hidden;
+  padding: 6px 10px;
+  border: .5px solid var(--border-l1);
+  border-radius: var(--radius-md);
+  background: var(--bg-layer-1);
+  color: var(--text-primary);
+  box-shadow: var(--composer-shadow);
+  font-size: 12px;
+  text-align: start;
+  transition: inline-size var(--duration) var(--ease), block-size var(--duration) var(--ease);
+  -webkit-app-region: no-drag;
+}
+.conversation-plan:hover { background: color-mix(in srgb, var(--bg-layer-1), var(--hover-solid) 48%); }
+.conversation-plan:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.conversation-plan:is([data-state="active"], [data-state="completed"]) { inline-size: 154px; }
+.conversation-plan[data-state="running"] { inline-size: 272px; block-size: 49px; }
+.conversation-plan[data-state="running"]:has(.conversation-plan-current:not([hidden])) { block-size: 68px; }
+.conversation-plan-head { display: flex; align-items: center; gap: 7px; min-block-size: 24px; white-space: nowrap; }
+.conversation-plan-mark, .conversation-plan-arrow { display: inline-flex; flex: none; color: var(--text-tertiary); }
+.conversation-plan[data-state="completed"] .conversation-plan-mark { color: var(--success); }
+.conversation-plan[data-state="failed"] .conversation-plan-mark { color: var(--error); }
+.conversation-plan:is([data-state="interrupted"], [data-state="blocked"]) .conversation-plan-mark { color: var(--warning); }
+.conversation-plan-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.conversation-plan-state, .conversation-plan-count { flex: none; color: var(--text-secondary); }
+.conversation-plan-count { font-variant-numeric: tabular-nums; }
+.conversation-plan-detail { display: grid; align-content: start; gap: 6px; margin-block-start: 5px; }
+.conversation-plan-progress {
+  appearance: none;
+  inline-size: 100%;
+  block-size: 3px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-module);
+}
+.conversation-plan-progress::-webkit-progress-bar { background: var(--bg-module); }
+.conversation-plan-progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; transition: width var(--duration) var(--ease); }
+.conversation-plan-current { overflow: hidden; color: var(--text-secondary); line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Keep selectable text below the floating control. Every plan state uses the
+   same clearance so live step changes and completion leave the scrollport put. */
+.conversation-plan:not([hidden]) + .conversation-scroll { margin-block-start: 84px; }
+@container conversation-viewport (max-width: 640px) or (max-height: 220px) {
+  .conversation-plan { inset: 8px 12px auto auto; }
+  .conversation-plan[data-state="running"] { inline-size: 154px; }
+  .conversation-plan[data-state="running"],
+  .conversation-plan[data-state="running"]:has(.conversation-plan-current:not([hidden])) { block-size: 38px; }
+  .conversation-plan-detail { display: none; }
+  .conversation-plan:not([hidden]) + .conversation-scroll { margin-block-start: 46px; }
+}
+body:is(.rightbar-overlay, .rightbar-expanded) .conversation-plan { visibility: hidden; }
 
 .message { position: relative; min-width: 0; }
 .message.user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
@@ -2141,23 +2209,6 @@ body.rightbar-overlay #floating-right-toggle, body.rightbar-overlay .header-acti
 .delivered-meta { color: var(--text-tertiary); font-size: 10px; line-height: 16px; }
 
 
-/* plan card in the turn tail */
-.plan-card-row {
-  display: flex; align-items: center; gap: 10px;
-  min-height: 60px; padding: 8px 10px; margin-top: 4px;
-  border: .5px solid var(--border-l1); border-radius: 16px;
-  background: #fafafa; text-align: left; width: 100%;
-}
-:root[data-theme="dark"] .plan-card-row { background: #212123; }
-.plan-card-row:hover { background: #f5f5f5; }
-:root[data-theme="dark"] .plan-card-row:hover { background: #292929; }
-.plan-card-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: .5px solid var(--border-l1); border-radius: 10px; background: rgba(255,255,255,.5); color: var(--text-secondary); }
-:root[data-theme="dark"] .plan-card-icon { background: rgba(255,255,255,.05); }
-.plan-card-copy { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.plan-card-title { font-size: 13px; line-height: 20px; font-weight: 500; }
-.plan-card-desc { color: var(--text-tertiary); font-size: 10px; line-height: 16px; }
-.plan-card-open { height: 28px; padding: 4px 8px; border: .5px solid var(--border-l3); border-radius: 8px; font-size: 12px; line-height: 18px; background: var(--bg-layer-1); }
-
 /* title editing */
 .title-input {
   height: 30px; max-width: min(55vw, 520px); padding: 4px 8px;
@@ -2377,23 +2428,15 @@ body.rightbar-overlay #floating-right-toggle, body.rightbar-overlay .header-acti
   border-radius: 8px; background: color-mix(in srgb, var(--bg-module) 68%, var(--bg-base));
   font-size: 13px; line-height: 18px; -webkit-app-region: no-drag;
 }
-.goal-status[hidden], .goal-status-plan[hidden] { display: none; }
-.goal-status-icon, .goal-status-plan > span:last-child { display: inline-flex; flex: none; color: var(--text-tertiary); }
+.goal-status-icon { display: inline-flex; flex: none; color: var(--text-tertiary); }
 .goal-status-objective { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-status-phase { flex: none; color: var(--text-secondary); white-space: nowrap; }
 .goal-status[data-phase='running'] .goal-status-phase { color: var(--accent); }
 .goal-status[data-phase='waiting'] .goal-status-phase,
 .goal-status[data-phase='budget'] .goal-status-phase { color: var(--text-primary); font-weight: 600; }
 .goal-status[data-phase='failed'] .goal-status-phase { color: var(--error); }
-.goal-status-plan {
-  display: inline-flex; align-items: center; flex: none; gap: 6px; min-height: 28px; padding: 0 4px;
-  border-radius: 5px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.goal-status-plan:hover { background: var(--hover); }
-.goal-status-progress { width: clamp(32px, 6vw, 80px); height: 4px; accent-color: var(--accent); }
 @media (max-width: 576px) {
   .goal-status { gap: 5px; padding-inline: 8px; font-size: 12px; }
-  .goal-status-progress { width: 28px; }
 }
 .view-tab { position: relative; display: inline-flex; align-items: center; height: 25px; padding: 0; color: var(--text-secondary); font-size: 13px; line-height: 16px; font-weight: 500; }
 .view-tab:hover { color: var(--text-primary); }
@@ -2843,13 +2886,6 @@ body.blank-session .view-tabs, body.home .view-tabs { display: none; }
   background: var(--bg-layer-1); color: var(--text-tertiary); font-size: 13px; line-height: 20px;
 }
 .subagent-readonly strong { color: var(--text-primary); font-weight: 510; }
-
-.plan-card-row { padding: 0; }
-.plan-card-main {
-  display: flex; flex: 1; min-width: 0; min-height: 58px; align-items: center; gap: 10px;
-  padding: 8px 10px; border: 0; border-radius: 16px; background: transparent;
-  color: inherit; font: inherit; text-align: left; cursor: pointer;
-}
 
 .workflow-run-panel { display: flex; flex-direction: column; gap: 4px; }
 .workflow-run-header { display: flex; min-height: 32px; align-items: center; gap: 6px; padding: 0 8px; border-radius: 12px; background: var(--bg-module, #f5f6f7); }

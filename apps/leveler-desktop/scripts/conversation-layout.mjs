@@ -28,13 +28,29 @@ try{
    await page.screenshot({path:path.join(output,`${id}-${width}.png`)});
   }
   await open('plan');
-  const spaced=await page.evaluate(()=>{const a=document.querySelector('.plan-card-title').getBoundingClientRect(),b=document.querySelector('.plan-card-desc').getBoundingClientRect();return b.y>=a.bottom||b.x-a.right>=4;});
-  check(spaced,'plan title and progress have no separation');
-  await open('abandoned');check(!(await page.locator('.plan-card-main').innerText()).includes('0 / 0'),'abandoned plan has misleading 0/0 progress');
-  await open('goal');const objective=page.getByRole('button',{name:'查看完整目标',exact:true});
+  await page.locator('#conversation-plan').waitFor();
+  const spaced=await page.locator('#conversation-plan').evaluate(card=>{const rect=card.getBoundingClientRect();const viewport=document.querySelector('#conversation-viewport').getBoundingClientRect();return rect.left>=viewport.left&&rect.right<=viewport.right&&rect.top>=viewport.top&&rect.bottom<=viewport.bottom;});
+  check(spaced,'plan summary extends outside the conversation viewport');
+  await open('abandoned');check(!(await page.locator('#conversation-plan').innerText()).match(/0\s*\/\s*0/),'abandoned plan has misleading 0/0 progress');
+  await open('goal');const objective=page.locator('#goal-status-objective:visible');
   if(await objective.count()){await objective.click();await page.locator('.goal-objective-detail').waitFor();check(await page.locator('.goal-objective-detail').innerText()===await objective.getAttribute('title'),'goal disclosure truncated the objective');await page.screenshot({path:path.join(output,`goal-${width}.png`)});await page.keyboard.press('Escape');}else failures.push('long objective has no disclosure');
  }
- await resize(1240,900);await open('children');await page.getByRole('button',{name:'3 个子智能体，正在运行',exact:true}).click();await page.locator('.header-agent-row').first().click();
+ await resize(1240,900);
+ await page.evaluate(() => {
+  window.desktop.onEvent(frame => {
+   if (frame.session_id === 'replay' && frame.data?.type === 'plan_updated' && frame.data.plan.steps.length === 1) {
+    globalThis.__stalePlanUpdateSeen = true;
+   }
+  });
+ });
+ await open('replay');
+ await page.waitForFunction(() => globalThis.__stalePlanUpdateSeen &&
+   document.querySelector('#conversation-plan')?.dataset.state === 'completed');
+ const replayed = page.locator('#conversation-plan:visible');
+ check(await replayed.count() === 1 && await replayed.locator('.conversation-plan-count').textContent() === '2/2',
+   'duplicate live events and older sequenced frames must leave the restored plan intact');
+ observations.push({id:'replay',duplicate_updates:true,stale_snapshot_ignored:true,stale_sequenced_event_ignored:true});
+ await open('children');await page.getByRole('button',{name:'3 个子智能体，正在运行',exact:true}).click();await page.locator('.header-agent-row').first().click();
  const colors=await page.locator('.subagent-state').evaluateAll(nodes=>nodes.map(n=>({text:n.textContent,color:getComputedStyle(n).color})));check(colors.find(n=>n.text==='失败')?.color!==colors.find(n=>n.text==='已完成')?.color,'failed child uses success color');
  await page.screenshot({path:path.join(output,'children.png')});
  await open('failedchildren');const childHeader=page.getByRole('button',{name:'3 个子智能体',exact:true});check(await childHeader.evaluate(node=>node.querySelector('.header-state-dot').dataset.state)==='failed','settled failed children show a success indicator in the header');

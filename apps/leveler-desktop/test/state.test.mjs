@@ -134,6 +134,18 @@ test('an unordered metadata confirmation cannot clear the live plan or diff',()=
  assert.equal(next.plan.steps[0].description,'Read');
  assert.equal(next.diffError,'not a work tree');
 });
+test('a delayed running admission update cannot clear or rewind a streamed plan', () => {
+  const before = { ...snapshot, plan: null, last_sequence: 1 };
+  const prior = { state: 'completed', steps: [{ description: 'Prior turn', status: 'done' }] };
+  const live = applyEvent(projectSnapshot(before), {
+    type: 'plan_updated', plan: { steps: [{ description: 'Current turn', status: 'running' }] },
+  });
+  assert.deepEqual(applySessionMetadata(live, before).plan, live.plan);
+  assert.deepEqual(applySessionMetadata(live, { ...before, plan: prior }).plan, live.plan);
+  assert.deepEqual(applySessionMetadata(live, {
+    ...before, task_status: 'completed', plan: { ...live.plan, state: 'completed' },
+  }).plan, { ...live.plan, state: 'completed' });
+});
 test('a metadata read can recover the active plan committed after admission', () => {
   const prior = { state: 'completed', steps: [{ index: 0, description: 'Earlier plan', status: 'done' }] };
   const active = { state: 'active', steps: [{ index: 0, description: 'Current goal', status: 'running' }] };
@@ -157,14 +169,14 @@ test('plan updates and metadata come only from runtime projections',()=>{
  assert.equal(state.plan.steps[0].status,'pending');
  state=applyEvent(state,{type:'plan_updated',plan:{steps:[{index:0,description:'Read',status:'done'}]}});
  assert.equal(state.plan.steps[0].status,'done');
- assert.equal(applySessionMetadata(state,{...snapshot,plan:null}).plan,null);
+ assert.equal(applySessionMetadata(state,{...snapshot,task_status:'answered',plan:null}).plan,null);
 });
 test('plan lifecycle survives restore and only a live update becomes active',()=>{
  let state=projectSnapshot({...snapshot,plan:{steps:[{index:0,description:'Read',status:'done'}],state:'completed'}});
  assert.equal(state.plan.state,'completed');
  state=applyEvent(state,{type:'plan_updated',plan:{steps:[{index:0,description:'Next',status:'running'}]}});
  assert.equal(state.plan.state,'active');
- state=applySessionMetadata(state,{...snapshot,plan:{steps:[{index:0,description:'Done',status:'done'}],state:'interrupted'}});
+ state=applySessionMetadata(state,{...snapshot,task_status:'interrupted',plan:{steps:[{index:0,description:'Done',status:'done'}],state:'interrupted'}});
  assert.equal(state.plan.state,'interrupted');
 });
 test('history tools retain their message boundary across multiple turns',()=>{

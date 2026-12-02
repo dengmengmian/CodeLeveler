@@ -10,7 +10,7 @@ import {
   contractToolStatus, displayPreview,
   confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
-  planActiveSteps,
+  conversationPlan,
 } from './presentation.mjs';
 import {goalContinuationStopLabel, goalStatus, goalTerminalFromEvent, recapDetail} from './presentation.mjs';
 import {
@@ -432,7 +432,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
 
 function isHome() {
   return !current || (!current.messages.length && !current.tools.length
-    && !current.approvals.length && !current.clarifications.length);
+    && !current.approvals.length && !current.clarifications.length && !current.plan?.steps.length);
 }
 function hasWorkspace() {
   return typeof current?.session.repository === 'string' && current.session.repository !== '';
@@ -1728,6 +1728,7 @@ function ensureHeaderActions() {
   headerJobsButton.addEventListener('click', () => openJobsPopover(headerJobsButton));
   installViewTabs();
   installGoalStatus();
+  installConversationPlan();
 }
 
 /** One delegated handler owns both tabs. It survives any header re-render and
@@ -1920,21 +1921,10 @@ function renderGoalStatus() {
   const phase = $('goal-status-phase');
   if (phase.textContent !== GOAL_PHASE[model.phase]) phase.textContent = GOAL_PHASE[model.phase];
   phase.title = model.detail ?? '';
-  const plan = $('goal-status-plan');
-  plan.hidden = !model.progress;
-  if (!model.progress) return;
-  const {done, total} = model.progress;
-  $('goal-status-steps').textContent = `${done}/${total} 步`;
-  const progress = $('goal-status-progress');
-  progress.max = total;
-  progress.value = done;
-  plan.setAttribute('aria-label', `查看计划，已完成 ${done}/${total} 步`);
 }
 
 function installGoalStatus() {
   $('goal-status-icon').append(iconNode('compass', {size: 16}));
-  $('goal-status-plan-icon').append(iconNode('chevronRight', {size: 12}));
-  $('goal-status-plan').addEventListener('click', () => openRightbarTab('plan'));
   const objective = $('goal-status-objective');
   objective.addEventListener('click', () => {
     const model = currentGoalStatus();
@@ -3556,26 +3546,60 @@ function openConfirmedChanges(toolIds, selected = null) {
 }
 
 
-function planCard() {
-  const steps = current?.plan?.steps ?? [];
-  if (!steps.length) return null;
-  // Abandoned steps are replacement history, never delivered work; the ratio
-  // counts the plan's live steps only (the same rule the terminal uses).
-  const active = planActiveSteps(steps);
-  const done = active.filter(step => step.status === 'done').length;
-  const card = el('div', 'plan-card-row');
-  card.dataset.key = 'plan-card';
-  const main = el('button', 'plan-card-main');
-  main.type = 'button';
-  const icon = el('span', 'plan-card-icon');
-  icon.append(iconNode('list', { size: 20 }));
-  const copy = el('span', 'plan-card-copy');
-  const planStateLabel = current?.plan?.state === 'completed' ? '（已完成）' : current?.plan?.state === 'interrupted' ? '（已中断）' : '';
-  copy.append(el('span', 'plan-card-title', `执行计划${planStateLabel}`), el('span', 'plan-card-desc', active.length ? `${done} / ${active.length} 步骤已完成` : '无待执行步骤'));
-  main.append(icon, copy, el('span', 'plan-card-open', '打开'));
-  main.addEventListener('click', () => openRightbarTab('plan'));
-  card.append(main);
-  return card;
+const PLAN_MARKS = { completed: 'check', interrupted: 'alert', failed: 'alert', blocked: 'alert' };
+
+function installConversationPlan() {
+  const card = $('conversation-plan');
+  card.querySelector('.conversation-plan-arrow').append(iconNode('arrowRight', { size: 14 }));
+  card.addEventListener('click', event => {
+    const tab = openRightbarTab('plan');
+    if (event.detail === 0 && tab) {
+      $('right-panes').querySelector(`[data-tab-id="${CSS.escape(tab.id)}"]`)?.focus({ preventScroll: true });
+    }
+  });
+}
+
+function visiblePlanDetail() {
+  if (rightbarSessionKey !== current?.session.id) return false;
+  return (rightbarOpen && rightbarPanes.some(pane => rightbarTabs[pane.activeId]?.kind === 'plan'))
+    || rightbarFloats.some(float => rightbarTabs[float.tabId]?.kind === 'plan');
+}
+
+function displayedConversationPlan() {
+  return openingTask || activeView !== 'chat' || !$('entry-page').hidden || visiblePlanDetail()
+    ? null : conversationPlan(current);
+}
+
+function renderConversationPlan(plan = displayedConversationPlan()) {
+  const card = $('conversation-plan');
+  card.hidden = !plan;
+  if (!plan) return;
+  const { phase, done, total, current: step } = plan;
+  if (card.dataset.state !== phase) {
+    card.dataset.state = phase;
+    card.querySelector('.conversation-plan-mark').replaceChildren(iconNode(PLAN_MARKS[phase] ?? 'list', { size: 15 }));
+  }
+  const label = phase === 'abandoned' ? '无待执行步骤' : LABELS[phase];
+  const state = card.querySelector('.conversation-plan-state');
+  state.hidden = !label || phase === 'completed' || phase === 'running';
+  if (state.textContent !== label) state.textContent = label ?? '';
+  const count = card.querySelector('.conversation-plan-count');
+  const countText = total ? `${done}/${total}` : '';
+  count.hidden = !total;
+  if (count.textContent !== countText) count.textContent = countText;
+  const progress = /** @type {HTMLProgressElement} */ (card.querySelector('.conversation-plan-progress'));
+  progress.hidden = phase !== 'running';
+  if (!progress.hidden) {
+    progress.max = total;
+    progress.value = done;
+  }
+  const currentStep = card.querySelector('.conversation-plan-current');
+  currentStep.hidden = !step;
+  const detail = step ? `正在执行：${step}` : '';
+  if (currentStep.textContent !== detail) currentStep.textContent = detail;
+  const name = ['查看执行计划', label, countText, detail].filter(Boolean).join('，');
+  card.setAttribute('aria-label', name);
+  card.title = name;
 }
 
 function presentedFiles() {
@@ -3707,6 +3731,7 @@ function renderConversation() {
   const list = $('conversation');
   const scroller = $('conversation-scroll');
   const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+  renderConversationPlan();
   if (openingTask) {
     document.body.classList.remove('home', 'blank-session');
     const status = el('div', 'conversation-loading', `正在加载 ${openingTask.title || '会话'}…`);
@@ -3798,9 +3823,6 @@ function renderConversation() {
   }
   if (!running && runClockTimer) { clearInterval(runClockTimer); runClockTimer = null; runStartedAt = null; }
   for (const shell of current.session.user_shells ?? []) nodes.push(userShellNode(shell));
-  if (!goal?.progress) {
-    const plan = planCard(); if (plan) nodes.push(plan);
-  }
   const presented = presentedFilesCard(); if (presented) nodes.push(presented);
   // The live analysis is the turn's latest activity: it sits above the running
   // line, never above the answer it belongs to.
@@ -5313,7 +5335,7 @@ function renderTrajectory() {
   const root = ensureTrajectoryDom();
   const active = !!current && !isHome() && $('entry-page').hidden && activeView === 'trajectory';
   root.hidden = !active;
-  $('conversation-scroll').hidden = active;
+  $('conversation-viewport').hidden = active;
   if (!active) {
     const separator = root.querySelector('.trajectory-detail-resize');
     if (separator) separator.hidden = true;
@@ -6902,6 +6924,7 @@ async function refreshMetadata() {
   // already produced.
   current = attachExtras(applySessionMetadata(current, snapshot, { liveProjection: false }), snapshot);
   renderHeader();
+  renderConversationPlan();
   renderComposerMeta();
   renderContextMeter();
   renderSidebar();
@@ -8230,7 +8253,7 @@ function canCloseTab(pane, tabId) {
   return tab.kind !== 'start';
 }
 
-async function closeTab(pane, tabId) {
+async function closeTab(pane, tabId, keyboard = false) {
   const index = pane.tabs.indexOf(tabId);
   if (index < 0 || !canCloseTab(pane, tabId)) return;
   const closing = rightbarTabs[tabId];
@@ -8266,6 +8289,9 @@ async function closeTab(pane, tabId) {
   normalizePanes();
   persistRightbar();
   renderRightbar();
+  if (keyboard && closing.kind === 'plan' && !$('conversation-plan').hidden) {
+    $('conversation-plan').focus({ preventScroll: true });
+  }
   // A dock tab can disappear while its native browser binding is already null.
   // Recompute the surface so a stale WebContentsView never sits above the page.
   scheduleBrowserSurface();
@@ -8308,11 +8334,21 @@ function toggleRightbarFullscreen() {
 function renderRightbar() {
   ensureRightbarSession();
   const bar = $('rightbar');
+  const plan = displayedConversationPlan();
+  const planWasVisible = !$('conversation-plan').hidden;
+  const dockChanged = !bar.hidden !== rightbarOpen;
+  const viewportChanged = planWasVisible !== Boolean(plan) || (dockChanged && (planWasVisible || plan));
+  const scroller = $('conversation-scroll');
+  // The card clearance and dock width can expand the scroll range after the
+  // browser has clamped it. Keep a reader who was at the bottom pinned there.
+  const keepBottom = viewportChanged && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2;
+  renderConversationPlan(plan);
   const overlay = document.body.classList.contains('rightbar-overlay');
   document.body.classList.toggle('rightbar-open', rightbarOpen);
   document.body.classList.toggle('rightbar-expanded', rightbarOpen && rightbarExpanded);
   bar.hidden = !rightbarOpen;
   $('right-resize').hidden = !rightbarOpen || overlay || rightbarExpanded;
+  if (keepBottom) scroller.scrollTop = scroller.scrollHeight;
   updateRightbarButtons();
   if (!rightbarOpen) { renderFloats(); scheduleBrowserSurface(); return; }
   const container = $('right-panes');
@@ -8348,7 +8384,7 @@ function renderRightbar() {
         close.type = 'button';
         close.setAttribute('aria-label', `关闭 ${tab.title}`);
         close.append(iconNode('close', { size: 14 }));
-        close.addEventListener('click', event => { event.stopPropagation(); closeTab(pane, tabId); });
+        close.addEventListener('click', event => { event.stopPropagation(); closeTab(pane, tabId, event.detail === 0); });
         button.append(close);
       }
       button.addEventListener('click', () => {
@@ -8359,8 +8395,9 @@ function renderRightbar() {
         void selectBrowserTab(rightbarTabs[tabId]);
       });
       button.addEventListener('keydown', event => {
+        if (event.target !== button) return;
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); button.click(); return; }
-        if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); closeTab(pane, tabId); return; }
+        if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); closeTab(pane, tabId, true); return; }
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         const tabs = [...items.querySelectorAll('.pane-tab')];
@@ -12092,6 +12129,7 @@ function openPage(kind) {
   if (kind === 'automation') openSchedulesPage();
   renderEntryPage();
   renderHeader();
+  renderConversationPlan();
   layout();
 }
 function closePage() {
@@ -14418,6 +14456,10 @@ api.onEvent(frame => {
     }
     return;
   }
+  // Some bridges attach durable sequence numbers to live events. Once a
+  // newer snapshot or event is applied, an earlier declaration cannot reopen
+  // an older plan. Untagged Desktop streams retain their transport order.
+  if (event.type === 'plan_updated' && typeof event.seq === 'number' && event.seq <= lastEventSeq) return;
   recordLiveTrajectory(event);
   if (typeof event.seq === 'number') lastEventSeq = Math.max(lastEventSeq, event.seq);
   if (event.type === 'session_history_loaded') {
@@ -14464,6 +14506,7 @@ api.onEvent(frame => {
   if (event.type === 'session_updated') {
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
+    const planBefore = current.plan;
     current = attachExtras(applySessionMetadata(current, event.session), event.session);
     renderHeader();
     renderComposerMeta();
@@ -14471,8 +14514,8 @@ api.onEvent(frame => {
     renderContextMeter();
     renderSidebar();
     // The status the runtime settles after a turn arrives here, not on the
-    // terminal event. The transcript owns the running row and the plan/diff
-    // cards, so it has to re-render or a finished turn keeps saying 运行中.
+    // terminal event. Refresh the running row and plan with the new status.
+    if (current.plan !== planBefore && visiblePlanDetail()) renderRightbar();
     scheduleConversation();
     return;
   }
@@ -14659,14 +14702,10 @@ api.onEvent(frame => {
     }
     renderRightbar();
     renderConversation();
-  } else if (event.type === 'plan_updated') {
-    // The transcript's plan summary and the right panel both project the same
-    // snapshot; scheduleConversation below refreshes the summary.
-    renderRightbar();
   }
   controls();
   scheduleConversation();
-  if (['plan_updated', 'diff_updated', 'diff_failed'].includes(event.type)
+  if ((event.type === 'plan_updated' && visiblePlanDetail()) || ['diff_updated', 'diff_failed'].includes(event.type)
     || (['tool_call_started', 'tool_call_completed'].includes(event.type)
       && current.tools.some(tool => tool.id === event.id && browserActivity(tool)))) {
     renderRightbar();

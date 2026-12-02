@@ -487,7 +487,13 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // diff. An explicit active plan can fill in a missing or historical one.
   if(!liveProjection)return snapshot.plan?.state==='active'&&state.plan?.state!=='active'
     ? {...next,plan:snapshot.plan} : next;
-  return {...next,plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:snapshot.diff?null:state.diffError};
+  // A running admission broadcast is captured asynchronously. It can arrive
+  // after a newer PlanUpdated, with no plan or with earlier steps. Its
+  // settings sequence does not order those plan facts. PlanUpdated owns live
+  // changes; a settled snapshot can supply the durable lifecycle.
+  const plan = ['running', 'waiting_user'].includes(next.status) && state.plan?.state === 'active'
+    ? state.plan : snapshot.plan ?? null;
+  return {...next,plan,diff:snapshot.diff??null,diffError:snapshot.diff?null:state.diffError};
 }
 
 export function uploadDraft(draft,update){

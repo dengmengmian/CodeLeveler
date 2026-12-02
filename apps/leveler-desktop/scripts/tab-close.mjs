@@ -61,14 +61,7 @@ const waitConnected = async () => {
 };
 const openDock = async () => {
   if (await page.evaluate(() => document.querySelector('#rightbar').hidden)) {
-    const header = page.locator('#header-right-toggle');
-    if (await header.isVisible()) await header.click();
-    else {
-      const floating = page.locator('#floating-right-toggle');
-      const box = await floating.boundingBox();
-      assert.ok(box, 'a dock toggle is visible');
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    }
+    await page.locator('#header-right-toggle:visible, #floating-right-toggle:visible').first().click();
     await page.waitForFunction(() => !document.querySelector('#rightbar').hidden);
   }
   await page.waitForSelector('.right-pane .pane-tab');
