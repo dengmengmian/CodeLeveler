@@ -124,7 +124,8 @@ export function messageKind(message){if(message.kind==='runtime_notice')return '
 /** @param {{role:string,kind?:string}} message */
 export function messageRoleLabel(message){if(message.kind==='runtime_notice')return '运行提示';if(message.kind==='compaction_summary')return '上下文摘要';return message.role==='user'?'你':message.role==='assistant'?'CodeLeveler':message.role;}
 
-/** The runtime stop words a Goal recap's machine reason maps to. */
+/** The runtime stop words a Goal recap's machine reason maps to.
+ * @type {Record<string, string>} */
 const RECAP_STOP_OUTCOMES = {
   incomplete: '本轮未完成',
   blocked: '目标受阻',
@@ -154,9 +155,9 @@ export function recapStopLabel(detail, outcome) {
  * @param {any} recap */
 export function recapDetail(recap) {
   if (!recap || typeof recap !== 'object') return { steps: [], stop: '' };
-  const steps = Array.isArray(recap.completed_steps)
-    ? recap.completed_steps.filter(step => typeof step === 'string' && step.trim() !== '')
-    : [];
+  /** @type {any[]} */
+  const completed = Array.isArray(recap.completed_steps) ? recap.completed_steps : [];
+  const steps = completed.filter(step => typeof step === 'string' && step.trim() !== '');
   return { steps, stop: recapStopLabel(recap.stop_detail, recap.stop_outcome) };
 }
 /** @template {{role:string,kind?:string}} T @param {T[]} messages @returns {T[]} */
