@@ -19,21 +19,51 @@ class Bridge {
     this.pending = new Map(); this.nextId = 0;
     this.child = null; this.connectedChild = null; this.retryTimer = null;
     this.closed = false; this.everConnected = false; this.attempt = 0;
+    // Two independent facts. `bridgeState` is this process channel; runtime
+    // state is what the child proved about the runtime (handshake + a real
+    // operation). A live child never implies a usable runtime.
+    this.bridgeState = 'starting';
+    this.runtimeState = { state: 'unverified' };
     this.spawn();
   }
 
   state(state, extra = {}) {
-    this.current = { event: 'connection', state, ...extra };
+    this.bridgeState = state;
+    this.current = {
+      event: 'connection',
+      state,
+      ...extra,
+      runtime: this.runtimeState,
+    };
     try { this.onState(this.current); } catch { /* a UI listener must not break transport */ }
   }
 
   status() {
-    return this.current ?? { event: 'connection', state: this.closed ? 'closed' : 'connecting' };
+    return this.current ?? {
+      event: 'connection',
+      state: this.closed ? 'closed' : 'connecting',
+      runtime: this.runtimeState,
+    };
+  }
+
+  /** Apply a runtime-plane fact emitted by the child bridge. */
+  applyRuntime(runtime) {
+    if (!runtime || typeof runtime !== 'object') return;
+    // A state transition is a fresh fact: fields that belonged to the previous
+    // state (a failure, an attempt count, a message) must not leak into it.
+    // Same-state updates merge, so a reconnect attempt can add its counter.
+    this.runtimeState = runtime.state && runtime.state !== this.runtimeState.state
+      ? { ...runtime }
+      : { ...this.runtimeState, ...runtime };
+    this.state(this.closed ? 'closed' : 'connected');
   }
 
   spawn() {
     this.retryTimer = null;
     if (this.closed) return;
+    // A new child has attached to no runtime yet. Readiness has to be
+    // re-proven by this bridge process before the UI may call it ready.
+    this.runtimeState = { state: 'unverified' };
     let child;
     try {
       child = spawn(this.binary, this.args, { stdio: ['pipe', 'pipe', 'pipe'], env: this.env, windowsHide: true });
@@ -45,7 +75,13 @@ class Bridge {
       if (this.child !== child) return;
       let frame; try { frame = JSON.parse(line); } catch { this.drop(child, new Error('Runtime bridge returned invalid JSON')); return; }
       this.markConnected(child);
-      if (frame.event) { this.onEvent(frame); return; }
+      if (frame.event) {
+        // Connection-plane facts are the child's proof about the runtime.
+        // They are merged into the one status the renderer reads, not
+        // forwarded as opaque runtime events.
+        if (frame.event === 'connection' && frame.runtime) { this.applyRuntime(frame.runtime); return; }
+        this.onEvent(frame); return;
+      }
       const pending = this.pending.get(String(frame.id));
       if (!pending) return;
       this.pending.delete(String(frame.id)); clearTimeout(pending.timer);
@@ -82,6 +118,7 @@ class Bridge {
   lost(child, error) {
     if (child !== null && this.child !== child) return;
     this.child = null; this.connectedChild = null;
+    this.runtimeState = { state: 'unverified' };
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       const failure = new Error(error?.message ?? 'Runtime bridge disconnected');
@@ -107,12 +144,23 @@ class Bridge {
     this.retryTimer = setTimeout(() => this.spawn(), delay);
   }
 
-  retry() {
-    if (this.closed) return;
-    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
-    if (this.child) return;
-    this.attempt = 0;
-    this.spawn();
+  /**
+   * The user-visible retry. A dead child is respawned; a live child performs a
+   * real runtime re-handshake and re-watch, so this is never a timer reset or
+   * a UI-only status change.
+   */
+  async reconnect() {
+    if (this.closed) {
+      const error = new Error('Desktop is closing'); error.kind = 'closed';
+      throw error;
+    }
+    if (!this.child) {
+      if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+      this.attempt = 0;
+      this.spawn();
+      return { ok: true };
+    }
+    return this.request('reconnect_runtime');
   }
 
   request(method, params = {}) {

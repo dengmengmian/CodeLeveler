@@ -227,6 +227,8 @@ impl LocalRuntimeService for FakeOldRuntime {
             runtime_id: RuntimeId::new("previous-runtime"),
             version: self.build.version.clone(),
             build: self.build.clone(),
+            protocol: None,
+            capabilities: Vec::new(),
             config_fingerprint: None,
             pid: state.pid,
             idle_eviction: None,
@@ -586,6 +588,8 @@ impl LocalRuntimeService for AnonymousRuntime {
             // A runtime that predates build identity reports the default, which
             // `is_known()` rejects.
             build: BuildIdentity::default(),
+            protocol: None,
+            capabilities: Vec::new(),
             config_fingerprint: None,
             pid: std::process::id(),
             idle_eviction: None,

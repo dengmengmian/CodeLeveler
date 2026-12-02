@@ -1,3 +1,6 @@
+import {
+  connectionDetails, connectionProblem, connectionUsable, runtimeOf,
+} from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
@@ -449,7 +452,7 @@ function controls() {
   const uploads = uploadPending();
   const hasContent = $('message').value.trim() !== '' || attachments().some(item => item.status === 'ready');
   const running = ['running', 'waiting_user'].includes(current?.status);
-  const offline = connectionState.state !== 'connected';
+  const offline = !connectionUsable(connectionState);
   const frozen = loading || !!uncertain || uploads || offline;
   $('send').disabled = composerSubmitting || frozen || !hasContent;
   const sendStatus = $('composer-send-status');
@@ -486,14 +489,24 @@ function controls() {
   refreshCommandMenu();
 }
 
-// One visible state, sourced from the bridge's real transport lifecycle.
+// One visible state, sourced from both layers the bridge reports: the child
+// process channel (`state`) and what the runtime itself proved (`runtime`).
+// A live child is never rendered as a usable runtime on its own.
 function applyConnection(frame) {
+  const wasUsable = connectionUsable(connectionState);
+  const previousRuntime = runtimeOf(connectionState);
+  const runtime = frame.runtime === undefined
+    ? previousRuntime
+    : frame.runtime.state && frame.runtime.state !== previousRuntime.state
+      ? { ...frame.runtime }
+      : { ...previousRuntime, ...frame.runtime };
   if (connectionState.state !== frame.state) settingsRuntimeProbe = null;
-  connectionState = { ...frame };
+  connectionState = { ...connectionState, ...frame, runtime };
+  const usable = connectionUsable(connectionState);
   paintSettingsRuntime();
   // An MCP request that was in flight when the stream dropped has an unknown
   // outcome. Release its latch and say so; reconnecting reads the authority.
-  if (frame.state !== 'connected') {
+  if (!usable && wasUsable) {
     mcpTransportLost();
     // A memory request in flight when the stream dropped has an unknown
     // outcome; releasing its latch says so instead of leaving a false "pending".
@@ -508,7 +521,7 @@ function applyConnection(frame) {
       skillRead = { ...skillRead, status: 'unknown', error: 'Runtime 连接中断；技能状态未确认。重新连接后会重新读取。' };
       paintSkills();
     }
-  } else {
+  } else if (usable && (!wasUsable || frame.resumed)) {
     if (settingsSection === 'mcp' && $('settings-dialog').open) refreshMcp();
     // A reconnect invalidates every in-flight answer; re-read the registry
     // rather than leaving a stale list or an unanswered query.
@@ -518,21 +531,30 @@ function applyConnection(frame) {
   }
   // Old drafts are rescanned only once the host bridge answers; retry on a
   // later connection instead of leaving them permanently unpersisted.
-  if (frame.state === 'connected' && legacyDrafts.size) void migrateLegacyDrafts();
+  if (usable && legacyDrafts.size) void migrateLegacyDrafts();
   const banner = $('connection-banner');
   if (banner) {
-    if (frame.state === 'connected') {
+    const problem = connectionProblem(connectionState);
+    if (!problem) {
       banner.hidden = true;
       banner.replaceChildren();
+      delete banner.dataset.tone;
       if (frame.resumed) toast('已重新连接 Runtime', { tone: 'success', holdMs: 2200 });
     } else {
-      const text = frame.state === 'connecting' ? '正在连接 Runtime…'
-        : frame.state === 'restoring' ? '连接已恢复，正在恢复会话…'
-        : frame.state === 'restore_failed' ? `会话恢复失败：${frame.message ?? '未知错误'}`
-        : frame.state === 'failed' ? (frame.message ?? '无法连接 Runtime')
-        : `连接已断开，正在重连${frame.attempt ? `（第 ${frame.attempt} 次）` : ''}…`;
-      banner.replaceChildren(el('span', 'connection-text', text));
-      if (frame.state === 'failed' || frame.state === 'restore_failed') {
+      banner.dataset.tone = problem.tone;
+      banner.replaceChildren(el('span', 'connection-text', problem.text));
+      if (problem.tone === 'error') {
+        const details = connectionDetails(connectionState, $('brand-version').textContent);
+        if (details.length) {
+          const box = el('details', 'connection-details');
+          box.append(el('summary', undefined, '诊断信息'));
+          for (const [label, value] of details) {
+            box.append(el('div', 'connection-detail-row', `${label}：${value}`));
+          }
+          banner.append(box);
+        }
+      }
+      if (problem.retry) {
         const retry = el('button', 'button secondary', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => action(() => api.reconnect()));
@@ -1908,7 +1930,7 @@ function currentGoalStatus() {
     && !(Number.isFinite(turn) && Number.isFinite(fact.turn) && turn > fact.turn);
   const stop = goalStops.get(id);
   return goalStatus(current, {
-    connected: connectionState.state === 'connected',
+    connected: connectionUsable(connectionState),
     stop: stop && belongsToTurn(stop) ? goalContinuationStopLabel(stop.windows) : null,
     terminal: displayedGoalTerminal?.sessionId === id && belongsToTurn(displayedGoalTerminal) ? displayedGoalTerminal : null,
   });
@@ -7764,7 +7786,7 @@ function paintReviewEntry() {
   const button = $('review-entry');
   if (!button) return;
   const state = reviewEntry();
-  button.disabled = state.enabled ? (loading || connectionState.state !== 'connected') : true;
+  button.disabled = state.enabled ? (loading || !connectionUsable(connectionState)) : true;
   button.dataset.tooltip = state.reason ?? '发起审查';
 }
 
@@ -10436,12 +10458,17 @@ function renderGeneralSettings(content) {
 let settingsRuntimeProbe = null;
 const RUNTIME_CONNECTION_LABELS = {
   connecting: '正在连接…',
+  starting: '正在启动…',
   disconnected: '连接已断开',
   reconnecting: '正在重连…',
   restoring: '正在恢复会话…',
   restore_failed: '会话恢复失败',
   failed: '连接失败',
   closed: '连接已关闭',
+  handshaking: '正在连接 Runtime…',
+  incompatible: '协议不兼容',
+  unavailable: 'Runtime 不可用',
+  unverified: '打开会话后连接',
 };
 
 function paintSettingsRuntime() {
@@ -10455,10 +10482,24 @@ function paintSettingsRuntime() {
   if (version.textContent !== versionText) version.textContent = versionText;
 
   const sessionId = current?.session.id;
+  const runtimeState = runtimeOf(connectionState);
   let state = connectionState.state;
   let label = RUNTIME_CONNECTION_LABELS[state] ?? '连接状态未知';
   if (state === 'connected') {
-    if (openingTask) {
+    if (runtimeState.state === 'incompatible') {
+      state = 'incompatible'; label = RUNTIME_CONNECTION_LABELS.incompatible;
+    } else if (runtimeState.state === 'unavailable') {
+      state = 'unavailable'; label = RUNTIME_CONNECTION_LABELS.unavailable;
+    } else if (runtimeState.state === 'restore_failed') {
+      state = 'restore_failed'; label = RUNTIME_CONNECTION_LABELS.restore_failed;
+    } else if (runtimeState.state === 'reconnecting') {
+      state = 'reconnecting'; label = RUNTIME_CONNECTION_LABELS.reconnecting;
+    } else if (runtimeState.state === 'handshaking') {
+      state = 'handshaking'; label = RUNTIME_CONNECTION_LABELS.handshaking;
+    } else if (runtimeState.state === 'ready') {
+      const runtimeVersion = runtimeState.version ? ` · ${productVersionLabel(runtimeState.version) || runtimeState.version}` : '';
+      label = `已连接${runtimeVersion}${runtimeState.build_differs ? '（与 Desktop 构建不同）' : ''}`;
+    } else if (openingTask) {
       state = 'opening';
       label = '正在打开会话…';
     } else if (!sessionId) {
@@ -14117,7 +14158,7 @@ function mcpMetaLine() {
   const meta = el('div', 'provider-config-meta');
   meta.append(el('span', 'provider-config-path', `配置：${source || '全局 config.toml（与 CLI/TUI 共享）'}`));
   meta.append(el('span', 'provider-runtime', `${counts.configured} 个服务 · ${counts.connected} 个已连接 · ${counts.tools} 个工具`));
-  if (connectionState.state !== 'connected') {
+  if (!connectionUsable(connectionState)) {
     meta.append(el('span', 'mcp-runtime-state warn', 'Runtime 未连接：连接状态暂不可确认'));
   }
   return meta;
@@ -15417,7 +15458,7 @@ async function submitComposer(complement = false) {
   if (intent.kind === 'goal') { executeCommand('goal', intent.content); return; }
   if (intent.kind === 'blocked') { composerError(intent.reason); return; }
   const refs = attachments().filter(item => item.status === 'ready').map(item => item.attachment);
-  if (connectionState.state !== 'connected') { composerError('连接已断开，消息未发送；正在重连'); return; }
+  if (!connectionUsable(connectionState)) { composerError('Runtime 连接不可用，消息未发送；请重试连接'); return; }
   if ((!content && !refs.length) || loading || uncertain || uploadPending()) return;
   const unsupported = attachmentSubmissionError(refs);
   if (unsupported) { composerError(unsupported); return; }

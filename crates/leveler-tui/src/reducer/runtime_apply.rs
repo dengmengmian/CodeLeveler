@@ -114,6 +114,11 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             settings,
         } => crate::settings::apply_loaded(state, &requester_session_id, &query_id, *settings),
         RuntimeEvent::RuntimeReady => {}
+        // Link-level facts (a terminal build conflict or an exhausted retry
+        // sequence) are rendered by the shells that own a connection surface.
+        // The terminal already states a build mismatch from
+        // `RuntimeBuildObserved`; there is no separate terminal page state.
+        RuntimeEvent::RuntimeLinkChanged { .. } => {}
         RuntimeEvent::RuntimeBuildObserved { runtime_build } => {
             let was_mismatched = state.runtime_version_mismatch;
             observe_runtime_build(state, &runtime_build);

@@ -348,6 +348,8 @@ impl LocalRuntimeService for OldBuildRuntime {
             runtime_id: RuntimeId::new("old-build-runtime"),
             version: self.build.version.clone(),
             build: self.build.clone(),
+            protocol: None,
+            capabilities: Vec::new(),
             config_fingerprint: None,
             pid: std::process::id(),
             idle_eviction: None,

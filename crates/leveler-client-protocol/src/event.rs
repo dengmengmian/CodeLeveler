@@ -240,6 +240,70 @@ pub struct RecoveryStop {
     pub tool: String,
 }
 
+/// A typed reason a runtime could not be attached to.
+///
+/// `detail` is diagnostic text for logs and support; a client MUST branch on
+/// [`Self::kind`], never on the wording. Every identity here was observed, not
+/// inferred: a field is `None` when that fact was not proven.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RuntimeLinkFailure {
+    pub kind: RuntimeLinkFailureKind,
+    /// Diagnostic detail (transport error, changed conflict facts). Never the
+    /// user-facing message: presentation owns wording.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// This client's own build, when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<leveler_core::BuildIdentity>,
+    /// The build that answered, when it could be observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_build: Option<leveler_core::BuildIdentity>,
+    /// The protocol the peer answered with, when the envelope carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_protocol: Option<crate::ProtocolVersion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeLinkFailureKind {
+    /// The endpoint serves a known build this client's lifecycle policy will
+    /// not adopt. Desktop may attach when its policy allows compatible
+    /// builds; a terminal mismatch means the policy did not.
+    BuildMismatch,
+    /// The peer's protocol major cannot be understood by this build.
+    ProtocolIncompatible,
+    /// The runtime process is gone and a replacement could not be started.
+    StartupFailed,
+    /// A listener exists but did not complete a handshake.
+    Unresponsive,
+    /// The endpoint stopped answering after this client had attached.
+    RuntimeGone,
+    /// A retryable failure repeated until the reconnect policy's boundary.
+    AttemptsExhausted,
+    /// No more specific fact was proven.
+    Unknown,
+}
+
+/// What a client observed about its link to the runtime, when that link is not
+/// serving normally. Readiness is deliberately absent: a client only says it
+/// is ready after it has proven the runtime answers its own operations (a
+/// handshake plus the first real read or write), not because a transport
+/// object exists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RuntimeLinkState {
+    /// The event stream broke and is being re-established.
+    Reconnecting { attempt: u32, retry_in_ms: u64 },
+    /// Attaching cannot succeed until a person changes something (a different
+    /// protocol incompatible peer, an unadoptable build).
+    Incompatible { failure: RuntimeLinkFailure },
+    /// The reconnect policy reached its boundary without a usable runtime.
+    Unavailable { failure: RuntimeLinkFailure },
+}
+
 /// An event flowing from the runtime to clients.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -321,6 +385,10 @@ pub enum RuntimeEvent {
         /// The load/snapshot failure, unformatted. Presentation owns wording.
         error: String,
     },
+    /// The client's own link state changed. Emitted by the transport (or by a
+    /// host that performed a handshake), never by the runtime; it carries only
+    /// what the client observed.
+    RuntimeLinkChanged { link: RuntimeLinkState },
     /// The user acknowledged this session's crash window. `closed` interrupted
     /// tool calls were marked "outcome unknown, not replayed"; zero means
     /// there was nothing left to close (a retry or a concurrent
@@ -1513,6 +1581,34 @@ mod tests {
     #[test]
     fn runtime_ready_roundtrips() {
         roundtrip(RuntimeEvent::RuntimeReady, "runtime_ready");
+    }
+
+    #[test]
+    fn runtime_link_states_carry_typed_failures() {
+        roundtrip(
+            RuntimeEvent::RuntimeLinkChanged {
+                link: RuntimeLinkState::Reconnecting {
+                    attempt: 3,
+                    retry_in_ms: 800,
+                },
+            },
+            "runtime_link_changed",
+        );
+        let event = RuntimeEvent::RuntimeLinkChanged {
+            link: RuntimeLinkState::Incompatible {
+                failure: RuntimeLinkFailure {
+                    kind: RuntimeLinkFailureKind::ProtocolIncompatible,
+                    detail: "peer speaks major 2".into(),
+                    expected_build: Some(leveler_core::BuildIdentity::current()),
+                    observed_build: None,
+                    observed_protocol: Some(crate::ProtocolVersion { major: 2, minor: 0 }),
+                },
+            },
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["link"]["state"], "incompatible");
+        assert_eq!(json["link"]["failure"]["kind"], "protocol_incompatible");
+        assert_eq!(json["link"]["failure"]["observed_protocol"]["major"], 2);
     }
 
     /// An older runtime does not send this field at all; the default identity

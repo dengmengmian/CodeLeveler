@@ -124,7 +124,9 @@ impl RuntimeLifecycleState {
             EnsureError::LegacyRetirementPending { .. } => Self::Retiring,
             // A different build answered and cannot be adopted by this client.
             // The runtime is untouched and a human must restart the client.
-            EnsureError::BuildMismatch { .. } => Self::Incompatible,
+            // A wire contract cannot be fixed by reconnecting; the runtime or
+            // the client has to be replaced.
+            EnsureError::ProtocolIncompatible { .. } => Self::Incompatible,
             EnsureError::ReadyTimeout { .. } | EnsureError::StartupFailed { .. } => {
                 Self::Unresponsive
             }

@@ -40,3 +40,52 @@ test('closing stops respawn and rejects later calls as closed',async()=>{
    assert.equal(states.some(state=>state.state==='reconnecting'&&state.attempt>0),false);
  }finally{/* closed above */}
 });
+test('a live bridge child is not reported as a ready runtime',async()=>{
+ const {binary,args}=peer();const states=[];const bridge=new bridgeModule.Bridge(binary,{args,onState:state=>states.push(state),retryDelaysMs:[]});
+ try{
+   await bridge.request('one');
+   const status=bridge.status();
+   assert.equal(status.state,'connected');
+   assert.equal(status.runtime.state,'unverified','a ping only proves the child channel');
+   assert.equal(states.at(-1).runtime.state,'unverified');
+ }finally{await bridge.close();}
+});
+test('runtime connection facts merge into the one status and are not runtime events',async()=>{
+ const {binary,args}=peer();const frames=[];const states=[];const bridge=new bridgeModule.Bridge(binary,{args,onEvent:frame=>frames.push(frame),onState:state=>states.push(state),retryDelaysMs:[]});
+ try{
+   await bridge.request('link',{state:'ready',version:'1.2.3',pid:42});
+   const status=bridge.status();
+   assert.equal(status.state,'connected');
+   assert.equal(status.runtime.state,'ready');
+   assert.equal(status.runtime.version,'1.2.3');
+   assert.equal(frames.filter(frame=>frame.event==='connection').length,0,'connection facts are not forwarded as session events');
+ }finally{await bridge.close();}
+});
+test('an incompatible runtime is a terminal status a live child cannot overwrite',async()=>{
+ const {binary,args}=peer();const bridge=new bridgeModule.Bridge(binary,{args,retryDelaysMs:[]});
+ try{
+   await bridge.request('link',{state:'incompatible',failure:{kind:'protocol_incompatible'}});
+   await bridge.request('one');
+   const status=bridge.status();
+   assert.equal(status.state,'connected');
+   assert.equal(status.runtime.state,'incompatible');
+   assert.equal(status.runtime.failure.kind,'protocol_incompatible');
+ }finally{await bridge.close();}
+});
+test('a recovered state does not carry the previous failure forward',async()=>{
+ const {binary,args}=peer();const bridge=new bridgeModule.Bridge(binary,{args,retryDelaysMs:[]});
+ try{
+   await bridge.request('link',{state:'incompatible',failure:{kind:'protocol_incompatible'}});
+   await bridge.request('link',{state:'ready',version:'1.2.3'});
+   const status=bridge.status();
+   assert.equal(status.runtime.state,'ready');
+   assert.equal(status.runtime.failure,undefined,'a fresh state must not inherit the old failure');
+ }finally{await bridge.close();}
+});
+test('manual reconnect re-handshakes a live child instead of resetting a timer',async()=>{
+ const {binary,args}=peer();const bridge=new bridgeModule.Bridge(binary,{args,retryDelaysMs:[]});
+ try{
+   const result=await bridge.reconnect();
+   assert.equal(result.method,'reconnect_runtime');
+ }finally{await bridge.close();}
+});

@@ -1766,6 +1766,26 @@
         }
       ]
     },
+    "ProtocolVersion": {
+      "description": "A semantic-ish protocol version. Same `major` = compatible; `minor` is forward/backward compatible within a major.",
+      "type": "object",
+      "required": [
+        "major",
+        "minor"
+      ],
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        }
+      }
+    },
     "ReasoningIntegrity": {
       "description": "How the route requires retained reasoning to be preserved.\n\nOrthogonal to representation: a route may never carry reasoning, carry it as an editable field, or carry it as an opaque block — and separately it either accepts a harness decision to fold/drop a retained turn, or it does not. This is the dimension the context lifecycle consults when it asks \"may I cut this boundary?\": it never asks \"is this model DeepSeek?\".",
       "oneOf": [
@@ -2258,6 +2278,25 @@
               "type": "string",
               "enum": [
                 "session_resync_failed"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The client's own link state changed. Emitted by the transport (or by a host that performed a handshake), never by the runtime; it carries only what the client observed.",
+          "type": "object",
+          "required": [
+            "link",
+            "type"
+          ],
+          "properties": {
+            "link": {
+              "$ref": "#/definitions/RuntimeLinkState"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "runtime_link_changed"
               ]
             }
           }
@@ -5599,6 +5638,178 @@
         }
       ]
     },
+    "RuntimeLinkFailure": {
+      "description": "A typed reason a runtime could not be attached to.\n\n`detail` is diagnostic text for logs and support; a client MUST branch on [`Self::kind`], never on the wording. Every identity here was observed, not inferred: a field is `None` when that fact was not proven.",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "detail": {
+          "description": "Diagnostic detail (transport error, changed conflict facts). Never the user-facing message: presentation owns wording.",
+          "type": "string"
+        },
+        "expected_build": {
+          "description": "This client's own build, when it is known.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BuildIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/definitions/RuntimeLinkFailureKind"
+        },
+        "observed_build": {
+          "description": "The build that answered, when it could be observed.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BuildIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observed_protocol": {
+          "description": "The protocol the peer answered with, when the envelope carried it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ProtocolVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "RuntimeLinkFailureKind": {
+      "oneOf": [
+        {
+          "description": "The endpoint serves a known build this client's lifecycle policy will not adopt. Desktop may attach when its policy allows compatible builds; a terminal mismatch means the policy did not.",
+          "type": "string",
+          "enum": [
+            "build_mismatch"
+          ]
+        },
+        {
+          "description": "The peer's protocol major cannot be understood by this build.",
+          "type": "string",
+          "enum": [
+            "protocol_incompatible"
+          ]
+        },
+        {
+          "description": "The runtime process is gone and a replacement could not be started.",
+          "type": "string",
+          "enum": [
+            "startup_failed"
+          ]
+        },
+        {
+          "description": "A listener exists but did not complete a handshake.",
+          "type": "string",
+          "enum": [
+            "unresponsive"
+          ]
+        },
+        {
+          "description": "The endpoint stopped answering after this client had attached.",
+          "type": "string",
+          "enum": [
+            "runtime_gone"
+          ]
+        },
+        {
+          "description": "A retryable failure repeated until the reconnect policy's boundary.",
+          "type": "string",
+          "enum": [
+            "attempts_exhausted"
+          ]
+        },
+        {
+          "description": "No more specific fact was proven.",
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        }
+      ]
+    },
+    "RuntimeLinkState": {
+      "description": "What a client observed about its link to the runtime, when that link is not serving normally. Readiness is deliberately absent: a client only says it is ready after it has proven the runtime answers its own operations (a handshake plus the first real read or write), not because a transport object exists.",
+      "oneOf": [
+        {
+          "description": "The event stream broke and is being re-established.",
+          "type": "object",
+          "required": [
+            "attempt",
+            "retry_in_ms",
+            "state"
+          ],
+          "properties": {
+            "attempt": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "retry_in_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "reconnecting"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Attaching cannot succeed until a person changes something (a different protocol incompatible peer, an unadoptable build).",
+          "type": "object",
+          "required": [
+            "failure",
+            "state"
+          ],
+          "properties": {
+            "failure": {
+              "$ref": "#/definitions/RuntimeLinkFailure"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "incompatible"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The reconnect policy reached its boundary without a usable runtime.",
+          "type": "object",
+          "required": [
+            "failure",
+            "state"
+          ],
+          "properties": {
+            "failure": {
+              "$ref": "#/definitions/RuntimeLinkFailure"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "ScheduleActionWire": {
       "description": "The declared work of a schedule, in wire form.",
       "oneOf": [
@@ -8541,6 +8752,13 @@
             "type": "string"
           }
         },
+        "completed_steps": {
+          "description": "The plan's completed step texts (model-declared progress, not verified delivery). The checkpoint already stores them; a client that shows only \"6/6\" throws away the only meaningful part of the recap.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "created_at": {
           "description": "RFC3339. When the checkpoint was cut.",
           "type": "string"
@@ -8599,6 +8817,19 @@
         "reason": {
           "description": "`manual` | `milestone` | `context_compaction` | `interrupted`.",
           "type": "string"
+        },
+        "stop_detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop_outcome": {
+          "description": "Why the window ended, when it ended on a runtime terminal rather than an accepted model resolution. `None` for an accepted window.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "transcript_ordinal": {
           "description": "Transcript position the checkpoint represents (messages `[0..n)`), so a reopened session can interleave the Recap where it happened. `None` = unknown; append after existing history.",

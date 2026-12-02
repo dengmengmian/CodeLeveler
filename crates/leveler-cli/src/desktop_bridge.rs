@@ -4,14 +4,16 @@ use leveler_client_protocol::schedule::{
     ScheduleActionWire, ScheduleDraft, SchedulePatch, ScheduleRequest, ScheduleTriggerWire,
 };
 use leveler_client_protocol::{
-    ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient, SessionId,
+    ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient, RuntimeLinkState,
+    SessionId,
 };
 use leveler_local_transport::{
     CreateSessionRequest, CreateWorkspaceSelection, LocalRuntimeService, LocalSocketRuntimeClient,
 };
 use leveler_project::Layout;
 use leveler_runtime_host::{
-    DaemonReviver, DetachedRuntimeLaunch, HandoffAction, HandoffEvent, HandoffUi,
+    DaemonReviver, DetachedRuntimeLaunch, EnsureError, HandoffAction, HandoffEvent, HandoffUi,
+    RuntimeLifecycleState, ensure_desktop_runtime,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -837,6 +839,10 @@ struct Bridge {
     selected: Option<SessionId>,
     terminal_clients: std::collections::HashMap<(SessionId, String), Arc<LocalSocketRuntimeClient>>,
     subscription: Option<JoinHandle<()>>,
+    /// The identity the attached runtime reported at install time. It is a
+    /// diagnostic snapshot, not liveness: readiness is re-proven by the
+    /// request or snapshot that follows the attach.
+    runtime_info: Option<leveler_client_protocol::RuntimeInfo>,
     output: mpsc::Sender<Value>,
 }
 impl Drop for Bridge {
@@ -845,6 +851,46 @@ impl Drop for Bridge {
     }
 }
 impl Bridge {
+    /// Publish one connection-plane fact to the Desktop.
+    ///
+    /// The child process owning this bridge is NOT evidence of a usable
+    /// runtime: the renderer only enables work when the runtime state says it
+    /// answered a handshake and a real operation. These frames are the one
+    /// path that state travels on.
+    fn emit_connection(&self, runtime: Value) {
+        let _ = self
+            .output
+            .try_send(json!({"event": "connection", "runtime": runtime}));
+    }
+
+    /// State the evidence a Desktop needs: which runtime answered, with which
+    /// build, protocol and process identity.
+    fn emit_ready(&self, resumed: bool) {
+        let (Some(info), Some(layout)) = (&self.runtime_info, &self.layout) else {
+            return;
+        };
+        self.emit_connection(ready_report(info, layout, resumed));
+    }
+
+    /// State a failed attach with a typed cause. The request that failed also
+    /// returns an error; this frame exists so the connection surface can stay
+    /// terminal after the toast/error is dismissed, and so a retry has real
+    /// facts to check.
+    fn emit_ensure_failure(&self, error: &anyhow::Error, next_step: &'static str) {
+        let report = ensure_failure_report(error);
+        let mut frame = json!({
+            "state": report.0,
+            "failure": report.1,
+            "next_step": next_step,
+        });
+        if let Some(ensure) = error.downcast_ref::<EnsureError>() {
+            let lifecycle = RuntimeLifecycleState::from_ensure_error(ensure);
+            frame["lifecycle"] = json!(lifecycle.as_str());
+            frame["lifecycle_next_step"] = json!(lifecycle.next_step().as_str());
+        }
+        self.emit_connection(frame);
+    }
+
     fn clear_subscription(&mut self) {
         if let Some(handle) = self.subscription.take() {
             handle.abort();
@@ -888,6 +934,7 @@ impl Bridge {
         self.clear_subscription();
         self.client = Some(Arc::new(client));
         self.layout = Some(layout.clone());
+        self.runtime_info = Some(info.clone());
         Ok(json!({"runtime_info": info, "source_id": layout.database_path().display().to_string()}))
     }
     fn client(&self) -> anyhow::Result<Arc<LocalSocketRuntimeClient>> {
@@ -900,6 +947,7 @@ impl Bridge {
         let client = self.client()?;
         let mut events = client.subscribe_session(&session);
         let output = self.output.clone();
+        let layout = self.layout.clone();
         self.selected = Some(session.clone());
         self.subscription = Some(tokio::spawn(async move {
             loop {
@@ -915,7 +963,47 @@ impl Bridge {
                             attachment.source_path = None;
                             attachment.preview_path = None;
                         }
-                        json!({"event":"runtime", "session_id":session, "data":event})
+                        // Link-level facts travel on the connection plane, not
+                        // as session runtime events: the renderer has exactly
+                        // one place that decides whether work is allowed.
+                        match &event {
+                            leveler_client_protocol::RuntimeEvent::RuntimeLinkChanged { link } => {
+                                json!({"event":"connection", "runtime": link_report(link)})
+                            }
+                            leveler_client_protocol::RuntimeEvent::RuntimeReconnected {
+                                runtime_build,
+                                runtime_restarted,
+                            } => {
+                                // A reconnect is Ready only with fresh facts: the
+                                // runtime that answered may be a new process on
+                                // a new build. Re-read its identity instead of
+                                // presenting install-time values as current.
+                                let mut report = match client.runtime_info().await {
+                                    Ok(info) => match &layout {
+                                        Some(layout) => ready_report(&info, layout, true),
+                                        None => json!({
+                                            "state": "ready",
+                                            "resumed": true,
+                                            "build": runtime_build,
+                                        }),
+                                    },
+                                    Err(_) => json!({
+                                        "state": "ready",
+                                        "resumed": true,
+                                        "build": runtime_build,
+                                    }),
+                                };
+                                report["runtime_restarted"] = json!(runtime_restarted);
+                                json!({"event":"connection", "runtime": report, "session_id": session})
+                            }
+                            leveler_client_protocol::RuntimeEvent::SessionResyncFailed {
+                                error,
+                            } => json!({"event":"connection", "runtime": {
+                                "state": "restore_failed",
+                                "message": error,
+                            }, "session_id": session}),
+                            _ => json!({"event":"runtime", "session_id":session, "data":event}),
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         match client.snapshot(&session).await {
@@ -961,16 +1049,23 @@ impl Bridge {
             sources.next().is_none(),
             "terminal session has ambiguous source ownership"
         );
-        let client = leveler_runtime_host::connect_global_task_runtime(
+        // The terminal is another Desktop surface on the same source. It must
+        // use the Desktop attachment policy: a strict generation handover here
+        // could retire the very runtime the main window adopted after an
+        // upgrade.
+        let layout = leveler_runtime_host::resolve_global_task_layout(
             &self.home,
             &source.source_id,
             session,
             self.config_dir.clone(),
+        )
+        .await?;
+        let client = ensure_desktop_runtime(
+            &layout,
             &self.launch()?,
             Arc::new(DesktopHandoff(self.output.clone())),
         )
         .await?;
-        let layout = self.layout_for(source.primary_workspace.as_deref())?;
         client.set_reviver(Arc::new(DaemonReviver::new(
             layout,
             self.launch()?,
@@ -1145,7 +1240,7 @@ impl Bridge {
                         "无法确认会话的工作区归属。"
                     );
                     Arc::new(
-                        leveler_runtime_host::ensure_default_runtime(
+                        leveler_runtime_host::ensure_desktop_runtime(
                             &layout,
                             &self.launch()?,
                             Arc::new(DesktopHandoff(self.output.clone())),
@@ -1187,13 +1282,32 @@ impl Bridge {
             }
             "connect" => {
                 let layout = self.layout_for(workspace_param(&params)?)?;
-                let client = leveler_runtime_host::ensure_default_runtime(
+                // Remember the intended source even if the attach fails, so
+                // the user's Retry can re-handshake the same workspace.
+                self.layout = Some(layout.clone());
+                self.emit_connection(json!({"state": "handshaking"}));
+                let client = match ensure_desktop_runtime(
                     &layout,
                     &self.launch()?,
                     Arc::new(DesktopHandoff(self.output.clone())),
                 )
-                .await?;
-                self.install(client, layout).await
+                .await
+                {
+                    Ok(client) => client,
+                    Err(error) => {
+                        self.emit_ensure_failure(&error, "retry");
+                        return Err(error);
+                    }
+                };
+                let result = match self.install(client, layout).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        self.emit_ensure_failure(&error, "retry");
+                        return Err(error);
+                    }
+                };
+                self.emit_ready(false);
+                Ok(result)
             }
             "open" => {
                 let source = required_string(&params, "source_id")?;
@@ -1205,16 +1319,97 @@ impl Bridge {
                     self.config_dir.clone(),
                 )
                 .await?;
-                let client = leveler_runtime_host::ensure_default_runtime(
+                // Keep the intended source for Retry even when this attach
+                // fails; a failed handshake must not remove the recovery path.
+                self.layout = Some(layout.clone());
+                self.emit_connection(json!({"state": "handshaking"}));
+                let client = match ensure_desktop_runtime(
                     &layout,
                     &self.launch()?,
                     Arc::new(DesktopHandoff(self.output.clone())),
                 )
-                .await?;
-                let mut result = self.install(client, layout).await?;
+                .await
+                {
+                    Ok(client) => client,
+                    Err(error) => {
+                        self.emit_ensure_failure(&error, "retry");
+                        return Err(error);
+                    }
+                };
+                let mut result = match self.install(client, layout).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        self.emit_ensure_failure(&error, "retry");
+                        return Err(error);
+                    }
+                };
                 self.watch(session.clone())?;
-                result["session"] = serde_json::to_value(self.client()?.snapshot(&session).await?)?;
+                // A session that cannot be read is not a Ready link: the
+                // caller must not show a conversation it could not verify.
+                let snapshot = match self.client()?.snapshot(&session).await {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        self.emit_connection(json!({
+                            "state": "restore_failed",
+                            "message": error.to_string(),
+                        }));
+                        return Err(error.into());
+                    }
+                };
+                result["session"] = serde_json::to_value(snapshot)?;
+                self.emit_ready(false);
                 Ok(result)
+            }
+            "reconnect_runtime" => {
+                // The user-visible retry: a real re-handshake and re-watch,
+                // never a timer reset. A session that is still selected is
+                // re-read and published as `restored` so the view is
+                // authoritative again.
+                let layout = self
+                    .layout
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("connect a runtime first"))?;
+                let selected = self.selected.clone();
+                self.emit_connection(json!({"state": "handshaking", "resumed": true}));
+                let client = match ensure_desktop_runtime(
+                    &layout,
+                    &self.launch()?,
+                    Arc::new(DesktopHandoff(self.output.clone())),
+                )
+                .await
+                {
+                    Ok(client) => client,
+                    Err(error) => {
+                        self.emit_ensure_failure(&error, "retry");
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = self.install(client, layout.clone()).await {
+                    self.emit_ensure_failure(&error, "retry");
+                    return Err(error);
+                }
+                if let Some(session) = selected {
+                    self.watch(session.clone())?;
+                    let snapshot = match self.client()?.snapshot(&session).await {
+                        Ok(snapshot) => snapshot,
+                        Err(error) => {
+                            self.emit_connection(json!({
+                                "state": "restore_failed",
+                                "message": error.to_string(),
+                            }));
+                            return Err(error.into());
+                        }
+                    };
+                    let _ = self.output.try_send(json!({
+                        "event": "restored",
+                        "data": {
+                            "source_id": layout.database_path().display().to_string(),
+                            "session": snapshot,
+                        },
+                    }));
+                }
+                self.emit_ready(true);
+                Ok(json!({"ok": true}))
             }
             "create" | "create_identified" => {
                 let request_id = params
@@ -1259,6 +1454,7 @@ impl Bridge {
                 };
                 let bootstrap = client.create_session(request).await?;
                 self.watch(bootstrap.session.id.clone())?;
+                self.emit_ready(false);
                 Ok(serde_json::to_value(bootstrap)?)
             }
             "snapshot" => {
@@ -1392,6 +1588,7 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         selected: None,
         terminal_clients: Default::default(),
         subscription: None,
+        runtime_info: None,
         output: output.clone(),
     };
     serve_requests(bridge, BufReader::new(tokio::io::stdin())).await?;
@@ -1487,6 +1684,95 @@ fn lifecycle_state(error: &anyhow::Error) -> Option<leveler_runtime_host::Runtim
         .map(leveler_runtime_host::RuntimeLifecycleState::from_ensure_error)
 }
 
+/// The facts a Desktop shows for a runtime that has proven it serves this
+/// protocol. `build_differs` is informational: a compatible runtime of another
+/// build is normal after an upgrade and must not read as a failure.
+fn ready_report(
+    info: &leveler_client_protocol::RuntimeInfo,
+    layout: &Layout,
+    resumed: bool,
+) -> Value {
+    let current = leveler_core::BuildIdentity::current();
+    json!({
+        "state": "ready",
+        "resumed": resumed,
+        "version": info.version,
+        "build": info.build,
+        "build_differs": info.build.is_known()
+            && current.is_known()
+            && !info.build.matches(&current),
+        "pid": info.pid,
+        "protocol": info.protocol,
+        "capabilities": info.capabilities,
+        "health": {
+            "accepting_work": info.health.accepting_work,
+            "active_turns": info.health.active_turns,
+            "shutting_down": info.health.shutting_down,
+        },
+        "socket": layout.socket_path().display().to_string(),
+        "source_id": layout.database_path().display().to_string(),
+    })
+}
+
+/// The typed cause of a failed attach: `(state, failure)`. The state is the
+/// only thing the UI branches on; `detail` is diagnostic.
+fn ensure_failure_report(error: &anyhow::Error) -> (&'static str, Value) {
+    match error.downcast_ref::<EnsureError>() {
+        Some(EnsureError::ProtocolIncompatible { ours, peer }) => (
+            "incompatible",
+            json!({
+                "kind": "protocol_incompatible",
+                "detail": error.to_string(),
+                "expected_protocol": {"major": ours},
+                "observed_protocol": {"major": peer},
+            }),
+        ),
+        // A runtime that cannot state which generation it is cannot be driven
+        // safely by this build. The shell has to change the runtime.
+        Some(EnsureError::UnknownGeneration | EnsureError::LegacyMigrationRefused { .. }) => (
+            "incompatible",
+            json!({
+                "kind": "runtime_generation_unverified",
+                "detail": error.to_string(),
+            }),
+        ),
+        Some(EnsureError::ReadyTimeout { .. }) => (
+            "unavailable",
+            json!({"kind": "startup_timeout", "detail": error.to_string()}),
+        ),
+        Some(EnsureError::StartupFailed { .. }) => (
+            "unavailable",
+            json!({"kind": "startup_failed", "detail": error.to_string()}),
+        ),
+        _ => (
+            "unavailable",
+            json!({"kind": "runtime_unavailable", "detail": error.to_string()}),
+        ),
+    }
+}
+
+/// A transport-observed link state, shaped for the Desktop connection frame.
+fn link_report(link: &RuntimeLinkState) -> Value {
+    match link {
+        RuntimeLinkState::Reconnecting {
+            attempt,
+            retry_in_ms,
+        } => json!({
+            "state": "reconnecting",
+            "attempt": attempt,
+            "retry_in_ms": retry_in_ms,
+        }),
+        RuntimeLinkState::Incompatible { failure } => json!({
+            "state": "incompatible",
+            "failure": serde_json::to_value(failure).unwrap_or(Value::Null),
+        }),
+        RuntimeLinkState::Unavailable { failure } => json!({
+            "state": "unavailable",
+            "failure": serde_json::to_value(failure).unwrap_or(Value::Null),
+        }),
+    }
+}
+
 /// The structured error a Desktop client receives.
 ///
 /// `kind` is the protocol error class; `state` and `next_step` are present only
@@ -1512,6 +1798,17 @@ fn error_kind(error: &anyhow::Error) -> &'static str {
         Some(ClientError::SteerConflict(_)) => "steer_conflict",
         Some(ClientError::SessionNotFound(_)) => "session_not_found",
         Some(ClientError::Runtime(_)) => "rejected",
+        None if matches!(
+            error.downcast_ref::<EnsureError>(),
+            Some(
+                EnsureError::ProtocolIncompatible { .. }
+                    | EnsureError::UnknownGeneration
+                    | EnsureError::LegacyMigrationRefused { .. }
+            )
+        ) =>
+        {
+            "incompatible"
+        }
         None if error
             .downcast_ref::<leveler_local_transport::TransportError>()
             .is_some() =>
@@ -1574,6 +1871,7 @@ mod tests {
             selected: None,
             terminal_clients: Default::default(),
             subscription: None,
+            runtime_info: None,
             output,
         };
         let (mut input, reader) = tokio::io::duplex(4096);
@@ -2921,5 +3219,41 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             )
             .is_err()
         );
+    }
+
+    /// The Desktop branches on `(state, failure.kind)`, never on a sentence.
+    /// Every attach failure must land in that vocabulary.
+    #[test]
+    fn attach_failures_map_to_typed_connection_states() {
+        let protocol = anyhow::Error::new(EnsureError::ProtocolIncompatible { ours: 1, peer: 2 });
+        let (state, failure) = ensure_failure_report(&protocol);
+        assert_eq!(state, "incompatible");
+        assert_eq!(failure["kind"], "protocol_incompatible");
+        assert_eq!(failure["observed_protocol"]["major"], 2);
+
+        let startup = anyhow::Error::new(EnsureError::StartupFailed {
+            log_path: PathBuf::from("/tmp/daemon.log"),
+            tail: "boom".into(),
+        });
+        let (state, failure) = ensure_failure_report(&startup);
+        assert_eq!(state, "unavailable");
+        assert_eq!(failure["kind"], "startup_failed");
+
+        let timeout = anyhow::Error::new(EnsureError::ReadyTimeout {
+            seconds: 30,
+            log_path: PathBuf::from("/tmp/daemon.log"),
+            observation: leveler_runtime_host::StartupObservation::ChildExited,
+        });
+        let (state, failure) = ensure_failure_report(&timeout);
+        assert_eq!(state, "unavailable");
+        assert_eq!(failure["kind"], "startup_timeout");
+
+        let spawn = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "runtime executable is missing",
+        ));
+        let (state, failure) = ensure_failure_report(&spawn);
+        assert_eq!(state, "unavailable");
+        assert_eq!(failure["kind"], "runtime_unavailable");
     }
 }

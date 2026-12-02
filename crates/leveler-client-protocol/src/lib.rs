@@ -120,8 +120,8 @@ pub use skills::{
 pub use command::SteerAction;
 pub use event::{
     ChildContribution, ChildLimit, ChildOutcome, ChildStop, NotificationLevel, RecoveryStop,
-    RuntimeEvent, UiChildAgent, UiChildState, UiCommandStop, UiHistoryEntry, UiPendingSteer,
-    UiTurnUsage, parse_runtime_event,
+    RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind, RuntimeLinkState, UiChildAgent,
+    UiChildState, UiCommandStop, UiHistoryEntry, UiPendingSteer, UiTurnUsage, parse_runtime_event,
 };
 pub use global_tasks::{
     UiGlobalTaskIndex, UiGlobalTaskSourceError, UiGlobalTaskSourceErrorKind, UiGlobalTaskSummary,
@@ -165,6 +165,7 @@ pub use snapshot::{
 pub use usage::{UiModelUsage, UiUsageReport, UiUsageScope};
 pub use version::{
     PROTOCOL_VERSION, ProtocolCapability, ProtocolEnvelope, ProtocolError, ProtocolVersion,
+    current_capabilities,
 };
 pub use wire_types::{
     AnswerEffect, ApprovalDecision, ApprovalPolicy, PermissionContract, PermissionProfile,

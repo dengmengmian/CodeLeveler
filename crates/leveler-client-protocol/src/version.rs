@@ -16,6 +16,8 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // 1.19: structured diagnostics query/answer (additive command + event).
     // 1.20: MCP management + settings projection (additive commands/events).
     // 1.21: structured startup recovery on the session snapshot (additive field).
+    // 1.22: runtime link failures + the runtime's own protocol/capabilities in
+    //       RuntimeInfo (additive event and fields).
     //
     // Minor bumps are additive per-message changes, not envelope changes: a
     // peer that does not know an event variant skips it. The envelope major is
@@ -24,8 +26,21 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // lifecycle contract (an idle previous generation may be atomically
     // retired, a busy one is deferred) could never be applied across the
     // upgrade it exists for.
-    minor: 21,
+    minor: 22,
 };
+
+/// Features this build announces on every envelope it writes.
+pub const CURRENT_CAPABILITIES: [ProtocolCapability; 2] = [
+    ProtocolCapability::OptionalWorkspace,
+    ProtocolCapability::ToolExecutionTiming,
+];
+
+/// The capability list a peer of this build carries. Kept as one function so
+/// the envelope and the identity a runtime reports in `RuntimeInfo` cannot
+/// drift.
+pub fn current_capabilities() -> Vec<ProtocolCapability> {
+    CURRENT_CAPABILITIES.to_vec()
+}
 
 /// Features explicitly supported by the peer. Absence means a legacy peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,10 +98,7 @@ impl<T> ProtocolEnvelope<T> {
         Self {
             protocol: PROTOCOL_VERSION,
             body,
-            capabilities: vec![
-                ProtocolCapability::OptionalWorkspace,
-                ProtocolCapability::ToolExecutionTiming,
-            ],
+            capabilities: current_capabilities(),
         }
     }
 
@@ -144,7 +156,7 @@ mod tests {
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"protocol":{"major":1,"minor":21},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
+            r#"{"protocol":{"major":1,"minor":22},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
         );
         // And it round-trips.
         let back: ProtocolEnvelope<ClientCommand> = serde_json::from_str(&json).unwrap();

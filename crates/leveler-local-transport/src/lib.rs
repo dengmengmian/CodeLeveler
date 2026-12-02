@@ -9,7 +9,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use leveler_client_protocol::{
     ApprovalPolicy, ClientCommand, ClientError, InteractiveRuntimeClient, ModelRef,
-    PermissionProfile, ProtocolError, RuntimeEvent, SessionId, UiSessionSnapshot,
+    PermissionProfile, ProtocolError, RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind,
+    RuntimeLinkState, SessionId, UiSessionSnapshot,
 };
 #[cfg(any(unix, windows))]
 use leveler_client_protocol::{CommandEnvelope, ProtocolEnvelope};
@@ -156,6 +157,19 @@ pub trait RuntimeReviver: Send + Sync {
     /// honest user-facing answer would be silence. `None` means nothing was
     /// proven and must not be read as a match.
     fn observed_build(&self) -> Option<leveler_client_protocol::BuildIdentity> {
+        None
+    }
+
+    /// The failure that makes another revive attempt pointless.
+    ///
+    /// `revive()` returning `Err` only says this attempt failed; it does not
+    /// say whether trying again could work. A pinned build conflict or a
+    /// protocol major mismatch is resolved by a person (replacing/restarting
+    /// the runtime), not by asking again every few seconds — that loop is how
+    /// one 7.3-hour incident produced thousands of warnings and zero turns.
+    /// The default is `None`: a reviver that cannot classify keeps the old
+    /// retryable behavior.
+    fn terminal_failure(&self) -> Option<leveler_client_protocol::RuntimeLinkFailure> {
         None
     }
 }
@@ -657,6 +671,19 @@ impl From<ClientError> for WireError {
 
 #[cfg(any(unix, windows))]
 impl WireError {
+    /// A generic runtime error with no structured flags.
+    fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            session_id: None,
+            outcome_unknown: false,
+            unresolvable: false,
+            ownership_conflict: false,
+            recovery_required: false,
+            steer_conflict: None,
+        }
+    }
+
     fn into_client_error(self) -> ClientError {
         if let Some(conflict) = self.steer_conflict {
             return ClientError::SteerConflict(conflict);
@@ -1010,7 +1037,18 @@ mod transport {
             Legacy(serde_json::Value),
         }
         let hello = read_frame::<Hello>(stream).await?;
-        match hello.body {
+        let hello = match hello.into_body() {
+            Ok(hello) => hello,
+            Err(error) => {
+                let _ = send_response(
+                    stream,
+                    WireResponse::Error(WireError::message(error.to_string())),
+                )
+                .await;
+                return Err(error.into());
+            }
+        };
+        match hello {
             Hello::Handshake(handshake) => {
                 if !tokens_match(expected, &handshake.token) {
                     return Err(TransportError::Unavailable(
@@ -1108,7 +1146,21 @@ mod transport {
         let understands_tool_timing = envelope
             .capabilities
             .contains(&leveler_client_protocol::ProtocolCapability::ToolExecutionTiming);
-        let request = envelope.into_body()?;
+        let request = match envelope.into_body() {
+            Ok(request) => request,
+            Err(error) => {
+                // A peer on another protocol major must learn which side
+                // rejected it. Closing without a frame is indistinguishable
+                // from a dead listener, and that ambiguity is what turns a
+                // version conflict into an unattended reconnect loop.
+                let _ = send_response(
+                    &mut stream,
+                    WireResponse::Error(WireError::message(error.to_string())),
+                )
+                .await;
+                return Err(error.into());
+            }
+        };
         if !runtime.has_primary_workspace() && !understands_optional_workspace {
             return send_result(
                 &mut stream,
@@ -1693,6 +1745,13 @@ mod transport {
         /// the composition root, consulted by request retries and the
         /// subscription reconnect loop.
         reviver: Arc<std::sync::OnceLock<Arc<dyn RuntimeReviver>>>,
+        /// Whether a different build may be attached when it speaks this
+        /// protocol. Strict by default so a terminal refuses an unplanned
+        /// generation; the Desktop's own host opts in because it must survive
+        /// an upgraded runtime while the app is open.
+        allow_compatible_builds: Arc<std::sync::atomic::AtomicBool>,
+        /// Bounds for each subscription's reattach sequence.
+        reconnect: Arc<ReconnectPolicy>,
     }
 
     /// An authenticated runtime observation for a subsequent retirement decision.
@@ -1865,12 +1924,22 @@ mod transport {
         }
 
         async fn open(endpoint: Endpoint, client_kind: ClientKind) -> Result<Self, TransportError> {
+            Self::open_with_reconnect(endpoint, client_kind, ReconnectPolicy::default()).await
+        }
+
+        async fn open_with_reconnect(
+            endpoint: Endpoint,
+            client_kind: ClientKind,
+            reconnect: ReconnectPolicy,
+        ) -> Result<Self, TransportError> {
             let stream = open_subscription_deadline(&endpoint, None, client_kind).await?;
             let (events, _) = broadcast::channel(2048);
             let session_events = Arc::new(Mutex::new(std::collections::HashMap::new()));
             let shutdown = CancellationToken::new();
             let reviver: Arc<std::sync::OnceLock<Arc<dyn RuntimeReviver>>> =
                 Arc::new(std::sync::OnceLock::new());
+            let allow_compatible_builds = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reconnect = Arc::new(reconnect);
             tokio::spawn(subscription_loop(
                 endpoint.clone(),
                 stream,
@@ -1879,6 +1948,8 @@ mod transport {
                 shutdown.clone(),
                 client_kind,
                 reviver.clone(),
+                reconnect.clone(),
+                allow_compatible_builds.clone(),
             ));
             Ok(Self {
                 endpoint,
@@ -1887,7 +1958,36 @@ mod transport {
                 session_events,
                 shutdown,
                 reviver,
+                allow_compatible_builds,
+                reconnect,
             })
+        }
+
+        /// Allow this client to attach to a runtime of a different build when
+        /// the peer speaks this protocol.
+        ///
+        /// The decision is the host's, not a property of the transport: the
+        /// Desktop is a long-lived shell that must keep working after the
+        /// runtime binary is upgraded, while a terminal keeps its strict
+        /// handover contract. It applies to reconnects on every subscription
+        /// this client opens.
+        pub fn allow_compatible_builds(&self) {
+            self.allow_compatible_builds
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Test-only: use short bounds so a terminal state is observable
+        /// without waiting on production pacing.
+        #[cfg(test)]
+        pub(crate) async fn connect_with_reconnect_policy(
+            path: impl AsRef<Path>,
+            policy: ReconnectPolicy,
+        ) -> Result<Self, TransportError> {
+            #[cfg(unix)]
+            let endpoint = Endpoint::Unix(path.as_ref().to_path_buf());
+            #[cfg(windows)]
+            let endpoint = Endpoint::Windows(path.as_ref().to_path_buf());
+            Self::open_with_reconnect(endpoint, ClientKind::LocalInteractive, policy).await
         }
 
         /// Install the daemon revival hook. All existing and future
@@ -1981,6 +2081,8 @@ mod transport {
                 self.shutdown.clone(),
                 self.client_kind,
                 self.reviver.clone(),
+                self.reconnect.clone(),
+                self.allow_compatible_builds.clone(),
             ));
             Ok(events)
         }
@@ -2261,34 +2363,34 @@ mod transport {
             let shutdown = self.shutdown.clone();
             let client_kind = self.client_kind;
             let reviver = self.reviver.clone();
+            let policy = self.reconnect.clone();
+            let allow_compatible_builds = self.allow_compatible_builds.clone();
             tokio::spawn(async move {
-                loop {
-                    match open_subscription_deadline(
-                        &endpoint,
-                        Some(session_id.clone()),
-                        client_kind,
-                    )
-                    .await
-                    {
-                        Ok(stream) => {
-                            subscription_loop(
-                                endpoint,
-                                stream,
-                                events,
-                                Some(session_id),
-                                shutdown,
-                                client_kind,
-                                reviver,
-                            )
-                            .await;
-                            return;
-                        }
-                        Err(_) => tokio::select! {
-                            _ = shutdown.cancelled() => return,
-                            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-                        },
-                    }
-                }
+                let Some(stream) = open_initial_subscription(
+                    &endpoint,
+                    &session_id,
+                    &events,
+                    &shutdown,
+                    client_kind,
+                    &reviver,
+                    &policy,
+                )
+                .await
+                else {
+                    return;
+                };
+                subscription_loop(
+                    endpoint,
+                    stream,
+                    events,
+                    Some(session_id),
+                    shutdown,
+                    client_kind,
+                    reviver,
+                    policy,
+                    allow_compatible_builds,
+                )
+                .await;
             });
             receiver
         }
@@ -2631,17 +2733,18 @@ mod transport {
         signature: Option<String>,
         delay: Duration,
         attempts: u32,
+        initial: Duration,
+        max: Duration,
     }
 
     impl RetryPace {
-        const INITIAL: Duration = Duration::from_millis(200);
-        const MAX: Duration = Duration::from_secs(5);
-
-        pub(crate) fn new() -> Self {
+        pub(crate) fn new(initial: Duration, max: Duration) -> Self {
             Self {
                 signature: None,
-                delay: Self::INITIAL,
+                delay: initial,
                 attempts: 0,
+                initial,
+                max,
             }
         }
 
@@ -2652,10 +2755,10 @@ mod transport {
         pub(crate) fn next(&mut self, signature: String) -> Duration {
             if self.signature.as_deref() == Some(signature.as_str()) {
                 self.attempts = self.attempts.saturating_add(1);
-                self.delay = (self.delay * 2).min(Self::MAX);
+                self.delay = (self.delay * 2).min(self.max);
             } else {
                 self.signature = Some(signature);
-                self.delay = Self::INITIAL;
+                self.delay = self.initial;
                 self.attempts = 1;
             }
             self.delay
@@ -2663,8 +2766,243 @@ mod transport {
 
         pub(crate) fn reset(&mut self) {
             self.signature = None;
-            self.delay = Self::INITIAL;
+            self.delay = self.initial;
             self.attempts = 0;
+        }
+    }
+
+    /// Bounds for one subscription's reattach sequence.
+    ///
+    /// Retrying is a bounded repair, not a permanent condition: after
+    /// `max_attempts` consecutive identical failures the link states
+    /// `Unavailable` once and falls back to a sparse health probe. A
+    /// transport-level failure that cannot change on its own (an incompatible
+    /// protocol or a pinned build conflict) skips the attempts and states
+    /// `Incompatible` immediately.
+    #[derive(Debug, Clone)]
+    pub(crate) struct ReconnectPolicy {
+        pub(crate) initial: Duration,
+        pub(crate) max: Duration,
+        pub(crate) max_attempts: u32,
+        /// How often a terminal link is re-probed. This is not a retry loop:
+        /// it is how a link recovers when a person replaces or restarts the
+        /// runtime, without a timer storm in the meantime.
+        pub(crate) passive_interval: Duration,
+    }
+
+    impl Default for ReconnectPolicy {
+        fn default() -> Self {
+            Self {
+                initial: Duration::from_millis(200),
+                max: Duration::from_secs(5),
+                max_attempts: 8,
+                passive_interval: Duration::from_secs(30),
+            }
+        }
+    }
+
+    /// Whether a build difference is a reason to refuse an attach.
+    ///
+    /// A host that has proven it can drive this protocol may set the client's
+    /// policy to adopt a compatible runtime regardless of the commit it was
+    /// built from (the Desktop does this: an upgraded runtime must not strand
+    /// the app that is already open). The default stays strict: a terminal
+    /// that is not this build is reported, not silently driven.
+    fn strict_build_identity(allow_compatible_builds: &std::sync::atomic::AtomicBool) -> bool {
+        !allow_compatible_builds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The terminal failure a transport error proves on its own, if any.
+    ///
+    /// A protocol-major mismatch cannot be fixed by reconnecting: the peer
+    /// will answer with the same major every time. It is stated once and the
+    /// link falls back to a sparse probe until a person replaces it.
+    fn protocol_link_failure(error: &TransportError) -> Option<RuntimeLinkFailure> {
+        match error {
+            TransportError::Protocol(
+                leveler_client_protocol::ProtocolError::IncompatibleMajor { got, ours: _ },
+            ) => Some(RuntimeLinkFailure {
+                kind: RuntimeLinkFailureKind::ProtocolIncompatible,
+                detail: error.to_string(),
+                expected_build: Some(leveler_client_protocol::BuildIdentity::current()),
+                observed_build: None,
+                observed_protocol: Some(leveler_client_protocol::ProtocolVersion {
+                    major: *got,
+                    minor: 0,
+                }),
+            }),
+            _ => None,
+        }
+    }
+
+    fn link_failure(
+        kind: RuntimeLinkFailureKind,
+        detail: String,
+        observed_build: Option<leveler_client_protocol::BuildIdentity>,
+    ) -> RuntimeLinkFailure {
+        RuntimeLinkFailure {
+            kind,
+            detail,
+            expected_build: Some(leveler_client_protocol::BuildIdentity::current()),
+            observed_build,
+            observed_protocol: None,
+        }
+    }
+
+    /// Whether an attempt deserves a warning line.
+    ///
+    /// A stable failure that keeps repeating must not print the same warning
+    /// forever; the first attempt, a changed signature and every tenth repeat
+    /// are enough to keep the state observable without flooding the log.
+    pub(crate) fn warn_on_attempt(attempt: u32, signature_changed: bool) -> bool {
+        signature_changed || attempt == 1 || attempt.is_multiple_of(10)
+    }
+
+    /// Open a session's first event stream, bounded like every later reattach.
+    ///
+    /// A runtime that has not finished starting is retried briefly. A stable
+    /// failure (a protocol-major mismatch) is stated once and the task falls
+    /// back to a sparse probe, so a session that cannot attach never becomes a
+    /// 200ms busy loop.
+    async fn open_initial_subscription(
+        endpoint: &Endpoint,
+        session_id: &SessionId,
+        events: &broadcast::Sender<RuntimeEvent>,
+        shutdown: &CancellationToken,
+        client_kind: ClientKind,
+        reviver: &Arc<std::sync::OnceLock<Arc<dyn RuntimeReviver>>>,
+        policy: &ReconnectPolicy,
+    ) -> Option<ClientStream> {
+        let mut pace = RetryPace::new(policy.initial, policy.max);
+        let mut terminal: Option<RuntimeLinkFailure> = None;
+        let mut first_failure = None;
+        let mut last_signature: Option<String> = None;
+        // Total failures in THIS attach sequence. Kept separate from the
+        // per-signature attempt count: a crash loop whose error text changes
+        // every time must still reach the policy boundary instead of retrying
+        // at the initial delay forever.
+        let mut consecutive_failures: u32 = 0;
+        loop {
+            if shutdown.is_cancelled() {
+                return None;
+            }
+            if let Some(_failure) = terminal.clone() {
+                tokio::select! {
+                    _ = shutdown.cancelled() => return None,
+                    _ = tokio::time::sleep(policy.passive_interval) => {}
+                }
+                match runtime_identity(endpoint).await {
+                    Some(_) => match open_subscription_deadline(
+                        endpoint,
+                        Some(session_id.clone()),
+                        client_kind,
+                    )
+                    .await
+                    {
+                        Ok(stream) => return Some(stream),
+                        Err(error) => {
+                            if let Some(next) = protocol_link_failure(&error)
+                                && terminal.as_ref().map(|failure| &failure.kind)
+                                    != Some(&next.kind)
+                            {
+                                let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                                    link: RuntimeLinkState::Incompatible {
+                                        failure: next.clone(),
+                                    },
+                                });
+                                terminal = Some(next);
+                            }
+                            continue;
+                        }
+                    },
+                    None => {
+                        if let Some(reviver) = reviver.get() {
+                            let _ = reviver.revive().await;
+                        }
+                        continue;
+                    }
+                }
+            }
+            match open_subscription_deadline(endpoint, Some(session_id.clone()), client_kind).await
+            {
+                Ok(stream) => return Some(stream),
+                Err(error) => {
+                    if let Some(failure) = protocol_link_failure(&error) {
+                        tracing::warn!(
+                            session = Some(session_id.as_str()),
+                            observed_protocol = ?failure.observed_protocol,
+                            "local runtime session attach is protocol-incompatible; retrying stops"
+                        );
+                        let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                            link: RuntimeLinkState::Incompatible {
+                                failure: failure.clone(),
+                            },
+                        });
+                        terminal = Some(failure);
+                        first_failure = None;
+                        continue;
+                    }
+                    let signature = format!("not-subscribed:{error}");
+                    let signal = first_failure.get_or_insert_with(std::time::Instant::now);
+                    let changed = last_signature.as_deref() != Some(signature.as_str());
+                    last_signature = Some(signature.clone());
+                    let delay = pace.next(signature.clone());
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    let attempt = consecutive_failures;
+                    let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                        link: RuntimeLinkState::Reconnecting {
+                            attempt,
+                            retry_in_ms: delay.as_millis() as u64,
+                        },
+                    });
+                    if consecutive_failures >= policy.max_attempts {
+                        let failure = link_failure(
+                            RuntimeLinkFailureKind::AttemptsExhausted,
+                            format!(
+                                "session attach attempts exhausted after {}s: {signature}",
+                                signal.elapsed().as_secs()
+                            ),
+                            reviver.get().and_then(|reviver| reviver.observed_build()),
+                        );
+                        tracing::warn!(
+                            session = Some(session_id.as_str()),
+                            attempts = attempt,
+                            elapsed_secs = signal.elapsed().as_secs(),
+                            failure = %signature,
+                            "local runtime session attach reached its policy boundary"
+                        );
+                        let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                            link: RuntimeLinkState::Unavailable {
+                                failure: failure.clone(),
+                            },
+                        });
+                        terminal = Some(failure);
+                        first_failure = None;
+                        continue;
+                    }
+                    if warn_on_attempt(attempt, changed) {
+                        tracing::warn!(
+                            session = Some(session_id.as_str()),
+                            attempt,
+                            next_delay_ms = delay.as_millis() as u64,
+                            failure = %signature,
+                            "local runtime session attach failed; backing off"
+                        );
+                    } else {
+                        tracing::debug!(
+                            session = Some(session_id.as_str()),
+                            attempt,
+                            next_delay_ms = delay.as_millis() as u64,
+                            failure = %signature,
+                            "local runtime session attach failed; backing off"
+                        );
+                    }
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return None,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
+            }
         }
     }
 
@@ -2676,6 +3014,8 @@ mod transport {
         shutdown: CancellationToken,
         client_kind: ClientKind,
         reviver: Arc<std::sync::OnceLock<Arc<dyn RuntimeReviver>>>,
+        policy: Arc<ReconnectPolicy>,
+        allow_compatible_builds: Arc<std::sync::atomic::AtomicBool>,
     ) {
         // Captured while this stream is known to be served, before any break:
         // it is the only fact that separates a runtime restart from a benign
@@ -2683,7 +3023,7 @@ mod transport {
         let mut live = runtime_identity(&endpoint).await;
         // Pacing belongs to THIS stream's reattach sequence: a fresh
         // subscription starts at the initial interval again.
-        let mut pace = RetryPace::new();
+        let mut pace = RetryPace::new(policy.initial, policy.max);
         // The first observation is not a reconnect: it only tells the client
         // which build serves it. A known-different build is the version
         // mismatch presentation state; unknown is not a change.
@@ -2723,31 +3063,192 @@ mod transport {
                 }
             }
 
-            while !shutdown.is_cancelled() {
+            // `Some` once the current sequence proved that retrying cannot
+            // help. The link then states that fact once and re-probes at a
+            // sparse cadence instead of rebuilding the same failed attempt
+            // every few seconds.
+            let mut terminal: Option<RuntimeLinkFailure> = None;
+            let mut first_failure = None;
+            let mut last_signature: Option<String> = None;
+            // Total failures in THIS reattach sequence (see
+            // `open_initial_subscription`): changing error wording must not
+            // reset the policy boundary.
+            let mut consecutive_failures: u32 = 0;
+            'reattach: while !shutdown.is_cancelled() {
+                // A terminal link is not retried. It is re-probed: when a
+                // person replaces or restarts the runtime, the next probe
+                // either sees a different identity or a failed one, and only
+                // a successful subscribe produces a Ready/reconnected fact.
+                if let Some(failure) = terminal.clone() {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = tokio::time::sleep(policy.passive_interval) => {}
+                    }
+                    match runtime_identity(&endpoint).await {
+                        Some((_, build)) => {
+                            if strict_build_identity(&allow_compatible_builds)
+                                && build_is_foreign(&build)
+                            {
+                                // Still a build this client refuses. Report
+                                // the observation only when it changes.
+                                if failure.observed_build.as_ref() != Some(&build) {
+                                    let _ = events.send(RuntimeEvent::RuntimeBuildObserved {
+                                        runtime_build: build.clone(),
+                                    });
+                                    let failure = link_failure(
+                                        RuntimeLinkFailureKind::BuildMismatch,
+                                        format!(
+                                            "the runtime serving this endpoint is a different build: {}",
+                                            build.diagnostic()
+                                        ),
+                                        Some(build),
+                                    );
+                                    let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                                        link: RuntimeLinkState::Incompatible {
+                                            failure: failure.clone(),
+                                        },
+                                    });
+                                    terminal = Some(failure);
+                                }
+                                continue 'reattach;
+                            }
+                            match open_subscription_deadline(
+                                &endpoint,
+                                session_id.clone(),
+                                client_kind,
+                            )
+                            .await
+                            {
+                                Ok(new_stream) => {
+                                    // Attach through the normal success path
+                                    // below so the resync and the
+                                    // RuntimeReconnected fact are identical
+                                    // to any other reattach.
+                                    stream = new_stream;
+                                    pace.reset();
+                                    let attached = runtime_identity(&endpoint).await;
+                                    if let Some((_, build)) = &attached
+                                        && strict_build_identity(&allow_compatible_builds)
+                                        && build_is_foreign(build)
+                                    {
+                                        let _ = events.send(RuntimeEvent::RuntimeBuildObserved {
+                                            runtime_build: build.clone(),
+                                        });
+                                        continue 'reattach;
+                                    }
+                                    if let Some((_, build)) = &attached {
+                                        let _ = events.send(RuntimeEvent::RuntimeBuildObserved {
+                                            runtime_build: build.clone(),
+                                        });
+                                    }
+                                    pace.reset();
+                                    let runtime_build = attached
+                                        .as_ref()
+                                        .map(|(_, build)| build.clone())
+                                        .unwrap_or_default();
+                                    let runtime_restarted = match (&live, &attached) {
+                                        (Some((before, _)), Some((after, _))) => {
+                                            Some(before != after)
+                                        }
+                                        _ => None,
+                                    };
+                                    tracing::info!(
+                                        session = session_id.as_ref().map(SessionId::as_str),
+                                        before_pid = live.as_ref().map(|(pid, _)| *pid),
+                                        after_pid = attached.as_ref().map(|(pid, _)| *pid),
+                                        "local runtime event stream recovered from a terminal state"
+                                    );
+                                    if let Some(identity) = attached {
+                                        live = Some(identity);
+                                    }
+                                    let _ = events.send(RuntimeEvent::RuntimeReconnected {
+                                        runtime_build,
+                                        runtime_restarted,
+                                    });
+                                    if let Some(session_id) = session_id.clone() {
+                                        resync_session(&endpoint, session_id, events.clone()).await;
+                                    }
+                                    break 'reattach;
+                                }
+                                Err(error) => {
+                                    // A changed terminal cause is reported;
+                                    // repeats stay silent.
+                                    if let Some(next) = protocol_link_failure(&error)
+                                        && terminal.as_ref().map(|f| &f.kind) != Some(&next.kind)
+                                    {
+                                        let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                                            link: RuntimeLinkState::Incompatible {
+                                                failure: next.clone(),
+                                            },
+                                        });
+                                        terminal = Some(next);
+                                    }
+                                    continue 'reattach;
+                                }
+                            }
+                        }
+                        None => {
+                            // Nothing listens. A sparse revive is the repair
+                            // for an idle-evicted or crashed runtime; it is
+                            // not a retry loop, and its own ensure path owns
+                            // the startup bounds.
+                            if let Some(reviver) = reviver.get() {
+                                let _ = reviver.revive().await;
+                            }
+                            continue 'reattach;
+                        }
+                    }
+                }
+
                 // Subscribing proves the endpoint ANSWERS, not that it is this
-                // build. A live daemon of another build keeps answering, and
-                // the revival path — the only other place that compares build
-                // identity — is never reached on a successful subscribe.
-                // Adopting it here would bypass that gate; refusing keeps the
-                // conflict visible and lets the reviver re-evaluate its pin.
-                let opened =
-                    match open_subscription_deadline(&endpoint, session_id.clone(), client_kind)
-                        .await
-                    {
-                        Ok(new_stream) => match runtime_identity(&endpoint).await {
-                            Some((_, build)) if build_is_foreign(&build) => {
-                                let _ = events.send(RuntimeEvent::RuntimeBuildObserved {
-                                    runtime_build: build.clone(),
-                                });
-                                Err(TransportError::Unavailable(format!(
+                // build. A strict client refuses to drive a live daemon of
+                // another build; a host that has opted into compatible builds
+                // (the Desktop) attaches and reports the difference instead.
+                let opened = match open_subscription_deadline(
+                    &endpoint,
+                    session_id.clone(),
+                    client_kind,
+                )
+                .await
+                {
+                    Ok(new_stream) => match runtime_identity(&endpoint).await {
+                        Some((_, build))
+                            if strict_build_identity(&allow_compatible_builds)
+                                && build_is_foreign(&build) =>
+                        {
+                            let _ = events.send(RuntimeEvent::RuntimeBuildObserved {
+                                runtime_build: build.clone(),
+                            });
+                            let failure = link_failure(
+                                RuntimeLinkFailureKind::BuildMismatch,
+                                format!(
                                     "the runtime serving this endpoint is a different build: {}",
                                     build.diagnostic()
-                                )))
-                            }
-                            identity => Ok((new_stream, identity)),
-                        },
-                        Err(error) => Err(error),
-                    };
+                                ),
+                                Some(build),
+                            );
+                            let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                                link: RuntimeLinkState::Incompatible {
+                                    failure: failure.clone(),
+                                },
+                            });
+                            tracing::warn!(
+                                session = session_id.as_ref().map(SessionId::as_str),
+                                expected = %leveler_client_protocol::BuildIdentity::current().diagnostic(),
+                                observed = %failure
+                                    .observed_build
+                                    .as_ref()
+                                    .map(|build| build.diagnostic())
+                                    .unwrap_or_default(),
+                                "local runtime build conflict is terminal; reconnects stop"
+                            );
+                            terminal = Some(failure);
+                            continue 'reattach;
+                        }
+                        identity => Ok((new_stream, identity)),
+                    },
+                    Err(error) => Err(error),
+                };
                 match opened {
                     Ok((new_stream, reconnected)) => {
                         stream = new_stream;
@@ -2786,41 +3287,16 @@ mod transport {
                             runtime_restarted,
                         });
                         if let Some(session_id) = session_id.clone() {
-                            let resync =
-                                request_endpoint(&endpoint, WireRequest::Snapshot { session_id })
-                                    .await;
-                            match resync {
-                                Ok(WireResponse::Snapshot(snapshot)) => {
-                                    let _ = events
-                                        .send(RuntimeEvent::SessionOpened { session: snapshot });
-                                }
-                                // The client is now watching a session whose
-                                // state it could not re-read. Staying silent
-                                // would present pre-break state as current.
-                                Ok(WireResponse::Error(error)) => {
-                                    let _ = events.send(RuntimeEvent::SessionResyncFailed {
-                                        error: error.message,
-                                    });
-                                }
-                                Ok(response) => {
-                                    let _ = events.send(RuntimeEvent::SessionResyncFailed {
-                                        error: format!("unexpected response: {response:?}"),
-                                    });
-                                }
-                                Err(error) => {
-                                    let _ = events.send(RuntimeEvent::SessionResyncFailed {
-                                        error: error.to_string(),
-                                    });
-                                }
-                            }
+                            resync_session(&endpoint, session_id, events.clone()).await;
                         }
-                        break;
+                        break 'reattach;
                     }
                     // A timeout means nobody ANSWERED. Reviving would start a
                     // second daemon against one that is merely slow, so the
                     // endpoint gets another attempt, not a competitor — the
                     // same distinction `request` makes.
                     Err(error) => {
+                        let mut revive_terminal = None;
                         let signature = if matches!(error, TransportError::NoAnswer { .. }) {
                             format!("no-answer:{error}")
                         } else if let Some(reviver) = reviver.get() {
@@ -2839,26 +3315,134 @@ mod transport {
                                             runtime_build,
                                         });
                                     }
+                                    revive_terminal = reviver.terminal_failure();
                                     format!("revive:{revive_error}")
                                 }
                             }
                         } else {
                             format!("not-subscribed:{error}")
                         };
+                        // A cause that retrying cannot change is stated once
+                        // and stops the sequence. The reviver's classification
+                        // is preferred because it observed the endpoint; a
+                        // protocol error is terminal even without a reviver.
+                        if let Some(failure) =
+                            revive_terminal.or_else(|| protocol_link_failure(&error))
+                        {
+                            let state = match failure.kind {
+                                RuntimeLinkFailureKind::BuildMismatch
+                                | RuntimeLinkFailureKind::ProtocolIncompatible => {
+                                    RuntimeLinkState::Incompatible {
+                                        failure: failure.clone(),
+                                    }
+                                }
+                                _ => RuntimeLinkState::Unavailable {
+                                    failure: failure.clone(),
+                                },
+                            };
+                            tracing::warn!(
+                                session = session_id.as_ref().map(SessionId::as_str),
+                                kind = ?failure.kind,
+                                detail = %failure.detail,
+                                "local runtime link is terminal; retrying stops until the runtime changes"
+                            );
+                            let _ = events.send(RuntimeEvent::RuntimeLinkChanged { link: state });
+                            terminal = Some(failure);
+                            first_failure = None;
+                            continue 'reattach;
+                        }
+                        let signal = first_failure.get_or_insert_with(std::time::Instant::now);
+                        let changed = last_signature.as_deref() != Some(signature.as_str());
+                        last_signature = Some(signature.clone());
                         let delay = pace.next(signature.clone());
-                        tracing::warn!(
-                            session = session_id.as_ref().map(SessionId::as_str),
-                            attempt = pace.attempts,
-                            next_delay_ms = delay.as_millis() as u64,
-                            failure = %signature,
-                            "local runtime reattach failed; backing off"
-                        );
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        let attempt = consecutive_failures;
+                        let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                            link: RuntimeLinkState::Reconnecting {
+                                attempt,
+                                retry_in_ms: delay.as_millis() as u64,
+                            },
+                        });
+                        if consecutive_failures >= policy.max_attempts {
+                            let failure = link_failure(
+                                RuntimeLinkFailureKind::AttemptsExhausted,
+                                format!(
+                                    "reconnect attempts exhausted after {}s: {signature}",
+                                    signal.elapsed().as_secs()
+                                ),
+                                reviver.get().and_then(|reviver| reviver.observed_build()),
+                            );
+                            tracing::warn!(
+                                session = session_id.as_ref().map(SessionId::as_str),
+                                attempts = attempt,
+                                elapsed_secs = signal.elapsed().as_secs(),
+                                failure = %signature,
+                                "local runtime reconnect policy boundary reached; link is unavailable"
+                            );
+                            let _ = events.send(RuntimeEvent::RuntimeLinkChanged {
+                                link: RuntimeLinkState::Unavailable {
+                                    failure: failure.clone(),
+                                },
+                            });
+                            terminal = Some(failure);
+                            first_failure = None;
+                            continue 'reattach;
+                        }
+                        if warn_on_attempt(attempt, changed) {
+                            tracing::warn!(
+                                session = session_id.as_ref().map(SessionId::as_str),
+                                attempt,
+                                next_delay_ms = delay.as_millis() as u64,
+                                failure = %signature,
+                                "local runtime reattach failed; backing off"
+                            );
+                        } else {
+                            tracing::debug!(
+                                session = session_id.as_ref().map(SessionId::as_str),
+                                attempt,
+                                next_delay_ms = delay.as_millis() as u64,
+                                failure = %signature,
+                                "local runtime reattach failed; backing off"
+                            );
+                        }
                         tokio::select! {
                             _ = shutdown.cancelled() => return,
                             _ = tokio::time::sleep(delay) => {}
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Re-read the selected session after a reconnect. A failure is reported
+    /// as a fact (the view may be pre-break state), never as success.
+    async fn resync_session(
+        endpoint: &Endpoint,
+        session_id: SessionId,
+        events: broadcast::Sender<RuntimeEvent>,
+    ) {
+        let resync = request_endpoint(endpoint, WireRequest::Snapshot { session_id }).await;
+        match resync {
+            Ok(WireResponse::Snapshot(snapshot)) => {
+                let _ = events.send(RuntimeEvent::SessionOpened { session: snapshot });
+            }
+            // The client is now watching a session whose state it could not
+            // re-read. Staying silent would present pre-break state as current.
+            Ok(WireResponse::Error(error)) => {
+                let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                    error: error.message,
+                });
+            }
+            Ok(response) => {
+                let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                    error: format!("unexpected response: {response:?}"),
+                });
+            }
+            Err(error) => {
+                let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                    error: error.to_string(),
+                });
             }
         }
     }
@@ -2904,7 +3488,20 @@ mod transport {
         let presented = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return Ok(()),
-            frame = read_frame::<Handshake>(&mut stream) => frame?.into_body()?,
+            frame = read_frame::<Handshake>(&mut stream) => match frame {
+                Ok(frame) => match frame.into_body() {
+                    Ok(handshake) => handshake,
+                    Err(error) => {
+                        let _ = send_response(
+                            &mut stream,
+                            WireResponse::Error(WireError::message(error.to_string())),
+                        )
+                        .await;
+                        return Err(error.into());
+                    }
+                },
+                Err(error) => return Err(error),
+            },
         };
         if !constant_time_eq(presented.token.as_bytes(), token.as_bytes()) {
             send_response(
@@ -3817,6 +4414,8 @@ mod tests {
                 runtime_id: leveler_client_protocol::RuntimeId::new("rt-test"),
                 version: "test".to_string(),
                 build: leveler_client_protocol::BuildIdentity::default(),
+                protocol: None,
+                capabilities: Vec::new(),
                 config_fingerprint: None,
                 pid: std::process::id(),
                 idle_eviction: None,
@@ -4914,6 +5513,8 @@ mod tests {
                 runtime_id: leveler_client_protocol::RuntimeId::new("rt-reconnect"),
                 version: "test".to_string(),
                 build: self.build.lock().unwrap().clone(),
+                protocol: None,
+                capabilities: Vec::new(),
                 config_fingerprint: None,
                 pid: self.pid.load(std::sync::atomic::Ordering::SeqCst),
                 idle_eviction: None,
@@ -5219,6 +5820,116 @@ mod tests {
             Some(other),
             "refusing the attach must still report which build answers"
         );
+        shutdown.cancel();
+    }
+
+    /// A host that has proven it can drive this protocol (the Desktop) may
+    /// keep serving a runtime of another build. An upgrade replaces the
+    /// runtime binary while the app is open; refusing the new generation is
+    /// what left a live Desktop reattaching forever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_host_that_allows_compatible_builds_reconnects_to_a_different_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rt.sock");
+        let runtime = Arc::new(ReconnectRuntime::new(7001));
+        let server = LocalSocketServer::bind(&path, runtime.clone())
+            .await
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        tokio::spawn(server.serve(shutdown.clone()));
+        let client = LocalSocketRuntimeClient::connect_with_reconnect_policy(
+            &path,
+            super::transport::ReconnectPolicy {
+                initial: std::time::Duration::from_millis(10),
+                max: std::time::Duration::from_millis(20),
+                max_attempts: 3,
+                passive_interval: std::time::Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+        client.allow_compatible_builds();
+        let mut rx = client.subscribe_session(&SessionId::new("s1"));
+        await_subscribed(&runtime, &mut rx).await;
+
+        let mut other = leveler_client_protocol::BuildIdentity::current();
+        other.revision = "4444444444444444444444444444444444444444".into();
+        other.fingerprint = "a-compatible-different-build".into();
+        runtime.set_build(other.clone());
+        runtime.reset_stream();
+
+        let (build, _) = await_reconnect(&mut rx, "a compatible different build").await;
+        assert_eq!(
+            build, other,
+            "an opted-in host attaches to the build that answers the protocol"
+        );
+        shutdown.cancel();
+    }
+
+    /// A strict build conflict is stated once and stops the sequence. The
+    /// 2026-12-02 incident is 5,000+ identical reattach warnings over 7.3
+    /// hours with zero turns; the link must become terminal instead of
+    /// asking the same unchangeable question every five seconds.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_strict_build_conflict_is_terminal_and_stops_retrying() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rt.sock");
+        let runtime = Arc::new(ReconnectRuntime::new(7001));
+        let server = LocalSocketServer::bind(&path, runtime.clone())
+            .await
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        tokio::spawn(server.serve(shutdown.clone()));
+        let client = LocalSocketRuntimeClient::connect_with_reconnect_policy(
+            &path,
+            super::transport::ReconnectPolicy {
+                initial: std::time::Duration::from_millis(10),
+                max: std::time::Duration::from_millis(20),
+                max_attempts: 2,
+                passive_interval: std::time::Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+        let mut rx = client.subscribe_session(&SessionId::new("s1"));
+        await_subscribed(&runtime, &mut rx).await;
+
+        let mut other = leveler_client_protocol::BuildIdentity::current();
+        other.revision = "5555555555555555555555555555555555555555".into();
+        other.fingerprint = "a-strict-terminal-build".into();
+        runtime.set_build(other.clone());
+        runtime.reset_stream();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut terminal = None;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(RuntimeEvent::RuntimeLinkChanged {
+                link: RuntimeLinkState::Incompatible { failure },
+            })) = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+            {
+                terminal = Some(failure);
+                break;
+            }
+        }
+        let failure = terminal.expect("a strict conflict must become a terminal state");
+        assert_eq!(
+            failure.kind,
+            leveler_client_protocol::RuntimeLinkFailureKind::BuildMismatch
+        );
+        assert_eq!(failure.observed_build, Some(other));
+
+        // The terminal state is not retried. The passive probe is 10s away, so
+        // this window must contain no further link or reconnect facts.
+        let quiet_until = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
+        while tokio::time::Instant::now() < quiet_until {
+            if let Ok(Ok(RuntimeEvent::RuntimeLinkChanged { link })) =
+                tokio::time::timeout(std::time::Duration::from_millis(100), rx.recv()).await
+            {
+                panic!("a terminal link must not keep retrying: {link:?}");
+            }
+        }
         shutdown.cancel();
     }
 
@@ -6514,6 +7225,57 @@ mod tests {
         panic!("expected {expected} local waiters, saw {}", waiters.count());
     }
 
+    /// A major-version mismatch must not look like a dead listener. The
+    /// server answers in its own envelope before closing, so the client can
+    /// learn the peer's major and stop (instead of retrying an unreachable
+    /// endpoint forever).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_protocol_major_mismatch_gets_a_versioned_refusal_not_a_bare_close() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.sock");
+        let runtime = Arc::new(TestRuntime::new());
+        let server = LocalSocketServer::bind(&path, runtime).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(server.serve(shutdown.clone()));
+
+        let token = std::fs::read_to_string(path.with_extension("token")).unwrap();
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let hello = serde_json::json!({
+            "protocol": {"major": 2, "minor": 0},
+            "body": {"token": token.trim()},
+            "capabilities": [],
+        });
+        let bytes = serde_json::to_vec(&hello).unwrap();
+        stream
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let length = stream.read_u32().await.unwrap() as usize;
+        let mut reply = vec![0u8; length];
+        stream.read_exact(&mut reply).await.unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(
+            reply["protocol"]["major"], 1,
+            "the refusal comes in the server's envelope"
+        );
+        assert_eq!(reply["body"]["type"], "error");
+        assert!(
+            reply["body"]["body"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("major")),
+            "the refusal names the incompatible major: {reply}"
+        );
+
+        shutdown.cancel();
+        let _ = task.await;
+    }
+
     #[tokio::test]
     async fn socket_round_trips_session_snapshot_command_and_event() {
         let dir = tempfile::tempdir().unwrap();
@@ -6840,11 +7602,26 @@ mod tests {
         second_task.await.unwrap().unwrap();
     }
 
+    /// Repeated identical failures must not each print a warning. The first
+    /// attempt and a changed signature are loud; repeats are debug, with one
+    /// periodic warning so a long sequence is still visible.
+    #[test]
+    fn repeated_failures_do_not_log_every_attempt() {
+        let loud: Vec<u32> = (1..=25)
+            .filter(|attempt| super::transport::warn_on_attempt(*attempt, false))
+            .collect();
+        assert_eq!(loud, vec![1, 10, 20]);
+        assert!(super::transport::warn_on_attempt(7, true));
+    }
+
     /// The pacing policy in isolation: identical failures double up to a
     /// ceiling; a new failure or a successful attach starts over immediately.
     #[test]
     fn identical_failures_back_off_and_a_new_failure_resets_the_delay() {
-        let mut pace = super::transport::RetryPace::new();
+        let mut pace = super::transport::RetryPace::new(
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_secs(5),
+        );
         let delays: Vec<u64> = (0..6)
             .map(|_| pace.next("same".into()).as_millis() as u64)
             .collect();

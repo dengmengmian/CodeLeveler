@@ -385,29 +385,6 @@ pub fn classify_runtime(
     }
 }
 
-pub fn verify_replacement(
-    reported: Option<&leveler_core::BuildIdentity>,
-    expected: &leveler_core::BuildIdentity,
-) -> anyhow::Result<()> {
-    if reported.is_some_and(|reported| reported.is_known() && reported == expected) {
-        return Ok(());
-    }
-    match classify_runtime(reported, expected) {
-        RuntimeConsistency::Current => Ok(()),
-        RuntimeConsistency::Outdated { runtime, expected } => Err(EnsureError::BuildMismatch {
-            expected,
-            observed: runtime,
-        }
-        .into()),
-        RuntimeConsistency::ConfigChanged => {
-            anyhow::bail!("the replacement runtime loaded a different configuration generation")
-        }
-        RuntimeConsistency::Unknown => {
-            anyhow::bail!("the local runtime started but did not report a usable build identity")
-        }
-    }
-}
-
 /// The configuration generation a runtime serving `layout` must have loaded.
 ///
 /// Re-exported so anything that has to *stand in* for such a runtime — a test
@@ -660,22 +637,15 @@ pub enum EnsureError {
         socket.display()
     )]
     LegacyRetirementPending { socket: PathBuf },
-    /// The runtime that answered is a different artifact from this client.
-    ///
-    /// Typed, not prose: the revive loop must be able to recognise a stable
-    /// build conflict without parsing a sentence. Both identities are carried
-    /// because the diagnosis needs the side that refused as well as the side
-    /// that was expected.
+    /// The endpoint answered with a protocol major this build cannot
+    /// understand. No amount of reconnecting changes a wire contract; a
+    /// person has to replace the runtime (or the client) with a compatible
+    /// build.
     #[error(
-        "the local runtime started as {} but this CodeLeveler is {}; \
-         the runtime was not replaced correctly",
-        observed.diagnostic(),
-        expected.diagnostic()
+        "the local runtime speaks protocol major {peer}, but this CodeLeveler speaks major {ours}; \
+         they are not wire-compatible"
     )]
-    BuildMismatch {
-        expected: leveler_core::BuildIdentity,
-        observed: leveler_core::BuildIdentity,
-    },
+    ProtocolIncompatible { ours: u16, peer: u16 },
     #[error(
         "runtime did not become ready within {seconds}s ({observation:?}); log: {}",
         log_path.display()
@@ -1938,6 +1908,23 @@ pub async fn reconcile_runtime_generation(
     Ok(None)
 }
 
+/// Turn a transport-level protocol rejection into the lifecycle error every
+/// shell already renders. A major mismatch is not a transport flake: it is the
+/// peer's wire contract, and no reconnect can change it.
+#[cfg(any(unix, windows))]
+fn map_protocol_error(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<TransportError>() {
+        Some(TransportError::Protocol(
+            leveler_client_protocol::ProtocolError::IncompatibleMajor { got, ours },
+        )) => EnsureError::ProtocolIncompatible {
+            ours: *ours,
+            peer: *got,
+        }
+        .into(),
+        _ => error,
+    }
+}
+
 #[cfg(any(unix, windows))]
 pub async fn ensure_default_runtime(
     layout: &Layout,
@@ -1945,7 +1932,10 @@ pub async fn ensure_default_runtime(
     ui: Arc<dyn HandoffUi>,
 ) -> anyhow::Result<LocalSocketRuntimeClient> {
     let socket_path = layout.socket_path();
-    if let Some(client) = reconcile_runtime_generation(&socket_path, layout, ui.as_ref()).await? {
+    if let Some(client) = reconcile_runtime_generation(&socket_path, layout, ui.as_ref())
+        .await
+        .map_err(map_protocol_error)?
+    {
         return Ok(client);
     }
 
@@ -1988,7 +1978,10 @@ pub async fn ensure_default_runtime(
         // accepts and then stalls cannot outlive `DAEMON_ENSURE_TIMEOUT`.
         if ready_path.is_file() {
             observation = StartupObservation::Unresponsive;
-            if let Some(client) = connect_within(&socket_path, READY_CONNECT_TIMEOUT).await? {
+            if let Some(client) = connect_within(&socket_path, READY_CONNECT_TIMEOUT)
+                .await
+                .map_err(|error| map_protocol_error(error.into()))?
+            {
                 break client;
             }
         }
@@ -2004,7 +1997,10 @@ pub async fn ensure_default_runtime(
             if probe.is_zero() {
                 observation = StartupObservation::ChildExited;
             } else {
-                match probe_endpoint(&socket_path, probe).await? {
+                match probe_endpoint(&socket_path, probe)
+                    .await
+                    .map_err(|error| map_protocol_error(error.into()))?
+                {
                     EndpointProbe::Ready(client) => break client,
                     EndpointProbe::Absent => observation = StartupObservation::ChildExited,
                     // A listener whose credential was published mid-probe is
@@ -2052,27 +2048,114 @@ pub async fn ensure_default_runtime(
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let _ = std::fs::remove_file(&ready_path);
-    match LocalRuntimeService::runtime_info(&client).await {
-        Ok(info) => tracing::info!(
-            runtime_id = %info.runtime_id,
-            pid = info.pid,
-            "connected to local runtime"
+    // A runtime that answered the transport handshake and this request speaks
+    // this protocol, whatever commit it was built from. Build identity stays
+    // diagnostic: an upgrade can legitimately leave a newer artifact serving
+    // while an older client is attached, and refusing it is what stranded
+    // open Desktops behind a 5s reattach loop.
+    let reported = match LocalRuntimeService::runtime_info(&client).await {
+        Ok(info) => {
+            tracing::info!(
+                runtime_id = %info.runtime_id,
+                pid = info.pid,
+                build = %info.build.diagnostic(),
+                "connected to local runtime"
+            );
+            info
+        }
+        Err(error) => anyhow::bail!(
+            "the local runtime started but did not answer the identity handshake: {error}"
         ),
-        Err(error) => tracing::debug!(%error, "local runtime did not report an identity"),
-    }
-    let reported = LocalRuntimeService::runtime_info(&client).await.ok();
-    verify_replacement(
-        reported.as_ref().map(|info| &info.build),
-        &leveler_core::BuildIdentity::current(),
-    )?;
+    };
     let expected_config = leveler_app::runtime_config_fingerprint(layout)?;
-    if reported
-        .as_ref()
-        .and_then(|info| info.config_fingerprint.as_deref())
-        != Some(expected_config.as_str())
-    {
+    if reported.config_fingerprint.as_deref() != Some(expected_config.as_str()) {
         anyhow::bail!("the replacement runtime did not load the current configuration generation");
     }
+    Ok(client)
+}
+
+/// Ensure a runtime for a Desktop bridge.
+///
+/// The Desktop is a long-lived shell: an upgrade may replace the runtime
+/// binary (or start a newer runtime from another CLI) while the app is open.
+/// A runtime that answers `runtime_info` under this protocol is usable even
+/// when its build identity differs, so an existing endpoint is attached
+/// directly instead of being retired and downgraded. The client is also told
+/// to keep that policy on reconnects, where the transport would otherwise
+/// refuse a foreign build and loop.
+#[cfg(any(unix, windows))]
+pub async fn ensure_desktop_runtime(
+    layout: &Layout,
+    launch: &DetachedRuntimeLaunch,
+    ui: Arc<dyn HandoffUi>,
+) -> anyhow::Result<LocalSocketRuntimeClient> {
+    let socket_path = layout.socket_path();
+    match probe_endpoint(&socket_path, DEFAULT_DAEMON_CONNECT_TIMEOUT).await {
+        Err(error)
+            if matches!(
+                &error,
+                TransportError::Protocol(
+                    leveler_client_protocol::ProtocolError::IncompatibleMajor { .. }
+                )
+            ) =>
+        {
+            return Err(map_protocol_error(error.into()));
+        }
+        // Any other probe failure — a legacy pre-token endpoint, a stale
+        // socket, a timeout — belongs to the generation/handover path below.
+        Err(error) => tracing::debug!(
+            %error,
+            "the Desktop probe did not produce a client; falling back to ensure"
+        ),
+        Ok(EndpointProbe::Ready(client)) => {
+            match LocalRuntimeService::runtime_info(&client).await {
+                // A runtime that already closed admission is not Ready, even
+                // though it answers. Let the generation path retire it.
+                Ok(info) if info.health.shutting_down => tracing::info!(
+                    runtime_id = %info.runtime_id,
+                    pid = info.pid,
+                    "the serving runtime is shutting down; falling back to the generation path"
+                ),
+                Ok(info) => {
+                    // The response arriving at all proves the wire major is
+                    // understood; the build is a diagnostic, not a gate.
+                    tracing::info!(
+                        runtime_id = %info.runtime_id,
+                        pid = info.pid,
+                        build = %info.build.diagnostic(),
+                        "attached to a compatible local runtime"
+                    );
+                    client.allow_compatible_builds();
+                    if let Ok(expected_config) = leveler_app::runtime_config_fingerprint(layout)
+                        && info.config_fingerprint.as_deref() != Some(expected_config.as_str())
+                    {
+                        // The runtime is still usable; a stale provider
+                        // generation is refreshed when it can be. It is
+                        // reported if the reload itself is refused.
+                        match reload_runtime_config(&client).await {
+                            Ok(()) => tracing::info!(
+                                "attached runtime reloaded the current configuration generation"
+                            ),
+                            Err(error) => tracing::warn!(
+                                %error,
+                                "attached runtime could not reload its configuration generation"
+                            ),
+                        }
+                    }
+                    return Ok(client);
+                }
+                Err(error) => tracing::debug!(
+                    %error,
+                    "a listener answered the handshake but not runtime_info; falling back to ensure"
+                ),
+            }
+        }
+        Ok(EndpointProbe::Absent | EndpointProbe::NoAnswer { .. }) => {}
+        #[cfg(unix)]
+        Ok(EndpointProbe::NotReady) => {}
+    }
+    let client = ensure_default_runtime(layout, launch, ui).await?;
+    client.allow_compatible_builds();
     Ok(client)
 }
 
@@ -2085,18 +2168,10 @@ pub struct DaemonReviver {
     /// transport to report it: the attach stays refused, but a known-different
     /// generation is a fact the user needs in order to restart.
     observed_build: std::sync::Mutex<Option<leveler_client_protocol::BuildIdentity>>,
-    /// A revival that cannot make progress by trying again.
-    ///
-    /// `ensure_default_runtime` retires a different-build runtime it finds and
-    /// spawns a replacement from `launch.executable`. When this client is a
-    /// stale process, that replacement is the NEW binary on disk, so
-    /// verification refuses it — and the next attempt retires that runtime and
-    /// spawns yet another, forever. The 2026-10-09 logs are 137 such attempts
-    /// in 6.7 minutes. The record pins the exact conflict (client build,
-    /// observed build + pid, launch artifact) so an unchanged conflict is
-    /// reported without touching the runtime; a change to any of those facts
-    /// clears it and revival is attempted again.
-    conflict: std::sync::Mutex<Option<BuildConflict>>,
+    /// The last revival failure that reconnecting cannot fix. Cleared by the
+    /// next successful revival; the transport reads it to stop a retry
+    /// sequence instead of asking again every few seconds.
+    terminal: std::sync::Mutex<Option<leveler_client_protocol::RuntimeLinkFailure>>,
     /// One revival at a time. The request path and the event-stream reconnect
     /// path revive the same runtime, and `ensure_default_runtime` only probes
     /// the endpoint once at its start: two concurrent revivals each spawn a
@@ -2104,45 +2179,6 @@ pub struct DaemonReviver {
     /// whatever bookkeeping its caller keeps about the process it launched.
     /// Serialized, the second caller adopts the first one's daemon instead.
     gate: tokio::sync::Mutex<()>,
-}
-
-/// Identity of the artifact a revival re-executes. `len` plus `modified` is a
-/// portable change detector; the endpoint's own build+pid is the primary
-/// signal and this only answers "was the launch file replaced?".
-#[cfg(any(unix, windows))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LaunchStamp {
-    path: PathBuf,
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-}
-
-#[cfg(any(unix, windows))]
-impl LaunchStamp {
-    fn of(path: &Path) -> Self {
-        let metadata = std::fs::metadata(path).ok();
-        Self {
-            path: path.to_path_buf(),
-            len: metadata.as_ref().map(std::fs::Metadata::len).unwrap_or(0),
-            modified: metadata.as_ref().and_then(|m| m.modified().ok()),
-        }
-    }
-}
-
-/// A stable build conflict, kept as one record so repeated attempts log and
-/// report the same correlation id instead of looking like fresh failures.
-#[cfg(any(unix, windows))]
-#[derive(Debug, Clone)]
-struct BuildConflict {
-    expected: leveler_core::BuildIdentity,
-    observed: leveler_core::BuildIdentity,
-    /// Diagnostic only: the instance that answered when the conflict was
-    /// recorded. A later restart serving the SAME build does not clear it.
-    observed_pid: Option<u32>,
-    launch: LaunchStamp,
-    correlation: String,
-    attempts: u32,
-    first_seen: std::time::Instant,
 }
 
 /// What a probe of the endpoint proved.
@@ -2153,43 +2189,14 @@ struct BuildConflict {
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone)]
 enum RuntimeObservation {
-    /// The endpoint answered with this process instance and build.
+    /// The endpoint answered and reported this build.
     Serving {
-        pid: u32,
         build: leveler_client_protocol::BuildIdentity,
     },
     /// There is no listener at the endpoint.
     Absent,
     /// The probe failed: whether a runtime exists was not established.
     Unknown,
-}
-
-/// Whether a recorded conflict still describes reality. Only a fact that could
-/// resolve the conflict is a reason to try again: the client build (not
-/// possible without a restart, but stated), the launch artifact, an absent
-/// runtime, or a runtime that now serves a different build.
-///
-/// A pid change alone does NOT clear it. A restarted instance that still serves
-/// the same unconvertible build is the same conflict — retrying would retire it
-/// and respawn from the same artifact, which is exactly the loop this record
-/// exists to stop (observed live: a new pid every ~10s). A probe that cannot
-/// verify the runtime is also NOT a change: replacing on an unproven absence is
-/// the unsafe direction.
-#[cfg(any(unix, windows))]
-fn build_conflict_still_applies(
-    recorded: &BuildConflict,
-    expected: &leveler_core::BuildIdentity,
-    launch: &LaunchStamp,
-    observed: &RuntimeObservation,
-) -> bool {
-    if recorded.expected != *expected || recorded.launch != *launch {
-        return false;
-    }
-    match observed {
-        RuntimeObservation::Serving { build, .. } => *build == recorded.observed,
-        RuntimeObservation::Absent => false,
-        RuntimeObservation::Unknown => true,
-    }
 }
 
 #[cfg(any(unix, windows))]
@@ -2200,7 +2207,7 @@ impl DaemonReviver {
             launch,
             ui,
             observed_build: std::sync::Mutex::new(None),
-            conflict: std::sync::Mutex::new(None),
+            terminal: std::sync::Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
         }
     }
@@ -2211,85 +2218,43 @@ impl DaemonReviver {
 impl RuntimeReviver for DaemonReviver {
     async fn revive(&self) -> Result<(), String> {
         let _gate = self.gate.lock().await;
-        let recorded = self.conflict.lock().unwrap().clone();
-        if let Some(recorded) = recorded {
-            let expected = leveler_core::BuildIdentity::current();
-            let launch = LaunchStamp::of(&self.launch.executable);
-            let observed = observe_runtime_identity(&self.layout).await;
-            if build_conflict_still_applies(&recorded, &expected, &launch, &observed) {
-                let mut updated = recorded;
-                updated.attempts = updated.attempts.saturating_add(1);
-                tracing::warn!(
-                    correlation = %updated.correlation,
-                    attempt = updated.attempts,
-                    elapsed_secs = updated.first_seen.elapsed().as_secs(),
-                    expected = %updated.expected.diagnostic(),
-                    observed = %updated.observed.diagnostic(),
-                    observed_pid = ?updated.observed_pid,
-                    observation = ?observed,
-                    launch = %updated.launch.path.display(),
-                    "runtime build conflict is unchanged; replacement is not re-attempted"
-                );
-                *self.observed_build.lock().unwrap() = Some(updated.observed.clone());
-                *self.conflict.lock().unwrap() = Some(updated.clone());
-                let error = EnsureError::BuildMismatch {
-                    expected: updated.expected,
-                    observed: updated.observed,
-                };
-                return Err(self.ui.render_ensure_error(&error));
-            }
-            tracing::info!(
-                correlation = %recorded.correlation,
-                "runtime build conflict no longer applies; revival may be attempted again"
-            );
-            *self.conflict.lock().unwrap() = None;
-        }
-
         let result = ensure_default_runtime(&self.layout, &self.launch, self.ui.clone()).await;
         match &result {
             Ok(_) => {
                 *self.observed_build.lock().unwrap() = None;
-                *self.conflict.lock().unwrap() = None;
+                *self.terminal.lock().unwrap() = None;
             }
             Err(error) => {
-                // A mismatch is the only failure that a retry cannot resolve:
-                // every attempt retires the runtime that just answered and
-                // spawns another from the same artifact. Pin it instead.
-                if let Some(EnsureError::BuildMismatch { expected, observed }) =
+                if let Some(EnsureError::ProtocolIncompatible { ours, peer }) =
                     error.downcast_ref::<EnsureError>()
                 {
-                    let observed_pid = match observe_runtime_identity(&self.layout).await {
-                        RuntimeObservation::Serving { pid, build } if build == *observed => {
-                            Some(pid)
-                        }
-                        _ => None,
-                    };
-                    *self.observed_build.lock().unwrap() = Some(observed.clone());
-                    let conflict = BuildConflict {
-                        expected: expected.clone(),
-                        observed: observed.clone(),
-                        observed_pid,
-                        launch: LaunchStamp::of(&self.launch.executable),
-                        correlation: leveler_core::new_uuid_string(),
-                        attempts: 1,
-                        first_seen: std::time::Instant::now(),
-                    };
+                    *self.terminal.lock().unwrap() =
+                        Some(leveler_client_protocol::RuntimeLinkFailure {
+                            kind:
+                                leveler_client_protocol::RuntimeLinkFailureKind::ProtocolIncompatible,
+                            detail: error.to_string(),
+                            expected_build: Some(leveler_core::BuildIdentity::current()),
+                            observed_build: self.observed_build.lock().unwrap().clone(),
+                            observed_protocol: Some(
+                                leveler_client_protocol::ProtocolVersion {
+                                    major: *peer,
+                                    minor: 0,
+                                },
+                            ),
+                        });
                     tracing::warn!(
-                        correlation = %conflict.correlation,
-                        expected = %expected.diagnostic(),
-                        observed = %observed.diagnostic(),
-                        observed_pid = ?conflict.observed_pid,
-                        launch = %self.launch.executable.display(),
-                        "runtime build conflict detected; pausing replacement until the observed runtime or launch artifact changes"
+                        ours = *ours,
+                        peer = *peer,
+                        "the local runtime speaks an incompatible protocol major; \
+                         reconnecting is not re-attempted"
                     );
-                    *self.conflict.lock().unwrap() = Some(conflict);
                 } else {
-                    // A transient failure keeps no conflict: the runtime may
-                    // still be starting, busy with work worth preserving, or
-                    // gone by the next attempt.
-                    *self.observed_build.lock().unwrap() =
-                        observe_runtime_build(&self.layout).await;
+                    *self.terminal.lock().unwrap() = None;
                 }
+                // A transient failure keeps no observation: the runtime may
+                // still be starting, busy with work worth preserving, or gone
+                // by the next attempt.
+                *self.observed_build.lock().unwrap() = observe_runtime_build(&self.layout).await;
             }
         }
         result.map(|_probe_client| ()).map_err(|error| {
@@ -2302,6 +2267,10 @@ impl RuntimeReviver for DaemonReviver {
 
     fn observed_build(&self) -> Option<leveler_client_protocol::BuildIdentity> {
         self.observed_build.lock().unwrap().clone()
+    }
+
+    fn terminal_failure(&self) -> Option<leveler_client_protocol::RuntimeLinkFailure> {
+        self.terminal.lock().unwrap().clone()
     }
 }
 
@@ -2336,10 +2305,7 @@ async fn observe_runtime_identity(layout: &Layout) -> RuntimeObservation {
         Ok(Err(_)) | Err(_) => return RuntimeObservation::Unknown,
     };
     match LocalRuntimeService::runtime_info(&client).await {
-        Ok(info) => RuntimeObservation::Serving {
-            pid: info.pid,
-            build: info.build,
-        },
+        Ok(info) => RuntimeObservation::Serving { build: info.build },
         Err(_) => RuntimeObservation::Unknown,
     }
 }
@@ -2557,153 +2523,6 @@ mod probe_tests {
     }
 }
 
-/// Whether a recorded build conflict must suppress another replacement
-/// attempt. Each fact is a separate re-trigger condition: a changed launch
-/// artifact may be the build this client expects, an absent runtime can be
-/// started again, a runtime that now serves a different build may be the one
-/// this client expects, and a changed client build means this is a new
-/// generation. None of them is a permanent abandonment: all of them clear the
-/// record and let the next attempt observe reality again. An unverifiable
-/// runtime and a same-build restart are not changes.
-#[cfg(all(test, unix))]
-mod build_conflict_tests {
-    use super::*;
-
-    fn build(revision: &str, fingerprint: &str) -> leveler_core::BuildIdentity {
-        leveler_core::BuildIdentity {
-            version: "1.0.23".into(),
-            revision: revision.into(),
-            dirty: true,
-            fingerprint: fingerprint.into(),
-        }
-    }
-
-    fn conflict(dir: &Path) -> BuildConflict {
-        let launch = dir.join("leveler");
-        std::fs::write(&launch, b"build-one").unwrap();
-        BuildConflict {
-            expected: build("samecommit", "samecommit-00000000000000aa"),
-            observed: build("samecommit", "samecommit-00000000000000bb"),
-            observed_pid: Some(4242),
-            launch: LaunchStamp::of(&launch),
-            correlation: "corr-1".into(),
-            attempts: 1,
-            first_seen: std::time::Instant::now(),
-        }
-    }
-
-    fn serving(pid: u32, build: &leveler_core::BuildIdentity) -> RuntimeObservation {
-        RuntimeObservation::Serving {
-            pid,
-            build: build.clone(),
-        }
-    }
-
-    #[test]
-    fn an_unchanged_conflict_suppresses_the_next_attempt() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        assert!(build_conflict_still_applies(
-            &recorded,
-            &recorded.expected,
-            &launch,
-            &serving(4242, &recorded.observed),
-        ));
-    }
-
-    /// The 2026-10-11 shape: same revision, same short string, different
-    /// artifact. A same-pid runtime serving the other fingerprint is a
-    /// different conflict and must be re-evaluated, not merged.
-    #[test]
-    fn a_same_short_different_fingerprint_runtime_clears_the_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        let other = build("samecommit", "samecommit-00000000000000cc");
-        assert!(!build_conflict_still_applies(
-            &recorded,
-            &recorded.expected,
-            &launch,
-            &serving(4242, &other),
-        ));
-    }
-
-    /// A pid change is not progress when the replacement still serves the same
-    /// unconvertible build. Observed live: keying on the pid let the reviver
-    /// retire and respawn the same wrong artifact every ~10s while the pin
-    /// reported a fresh conflict each time.
-    #[test]
-    fn a_restarted_runtime_serving_the_same_build_keeps_the_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        assert!(build_conflict_still_applies(
-            &recorded,
-            &recorded.expected,
-            &launch,
-            &serving(9001, &recorded.observed),
-        ));
-    }
-
-    /// A probe that cannot establish what is running must not be read as an
-    /// absent runtime: replacing on an unproven observation is unsafe.
-    #[test]
-    fn an_unverifiable_runtime_keeps_the_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        assert!(build_conflict_still_applies(
-            &recorded,
-            &recorded.expected,
-            &launch,
-            &RuntimeObservation::Unknown,
-        ));
-    }
-
-    #[test]
-    fn an_absent_runtime_clears_the_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        assert!(!build_conflict_still_applies(
-            &recorded,
-            &recorded.expected,
-            &launch,
-            &RuntimeObservation::Absent,
-        ));
-    }
-
-    #[test]
-    fn a_replaced_launch_artifact_clears_the_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        std::fs::write(&recorded.launch.path, b"a different build").unwrap();
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        assert_ne!(launch, recorded.launch);
-        assert!(!build_conflict_still_applies(
-            &recorded,
-            &recorded.expected,
-            &launch,
-            &serving(4242, &recorded.observed),
-        ));
-    }
-
-    #[test]
-    fn a_changed_client_build_clears_the_conflict() {
-        let dir = tempfile::tempdir().unwrap();
-        let recorded = conflict(dir.path());
-        let launch = LaunchStamp::of(&recorded.launch.path);
-        let restarted_client = build("samecommit", "samecommit-00000000000000dd");
-        assert!(!build_conflict_still_applies(
-            &recorded,
-            &restarted_client,
-            &launch,
-            &serving(4242, &recorded.observed),
-        ));
-    }
-}
-
 /// Platform process isolation only; discovery and lifetime remain shared.
 #[cfg(any(unix, windows))]
 fn configure_detached_runtime(command: &mut tokio::process::Command) {
@@ -2848,6 +2667,8 @@ mod generation_attach_tests {
                 runtime_id: leveler_core::RuntimeId::new("generation-test"),
                 version: build.version.clone(),
                 build,
+                protocol: Some(leveler_client_protocol::PROTOCOL_VERSION),
+                capabilities: leveler_client_protocol::current_capabilities(),
                 config_fingerprint: Some(expected_config_fingerprint(layout).unwrap()),
                 pid: std::process::id(),
                 idle_eviction: None,
@@ -3607,6 +3428,8 @@ while True:
                     dirty: false,
                     fingerprint: "legacy".into(),
                 },
+                protocol: None,
+                capabilities: Vec::new(),
                 config_fingerprint: None,
                 pid: 42,
                 idle_eviction: None,
@@ -4174,6 +3997,75 @@ while True:
         assert_eq!(
             info.health.retiring_reason,
             Some(RestartReason::BuildMismatch)
+        );
+    }
+
+    /// The Desktop opt-in: a runtime that answers the protocol is adopted
+    /// without being retired or downgraded, even when its build differs. This
+    /// is the live-upgrade case that used to strand the app in a build
+    /// conflict loop.
+    #[tokio::test]
+    async fn a_desktop_attaches_to_a_compatible_runtime_of_another_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = layout(tmp.path());
+        let (runtime, serving) = runtime(
+            &layout,
+            previous_build(),
+            RetireDecision::Busy {
+                active_turns: 0,
+                active_background_tasks: 1,
+            },
+        )
+        .await;
+        let launch = DetachedRuntimeLaunch {
+            executable: layout.home().root().join("leveler"),
+            ready_prefix: "desktop-test".into(),
+        };
+        let client = tokio::time::timeout(
+            Duration::from_secs(2),
+            ensure_desktop_runtime(&layout, &launch, Arc::new(Ui::default())),
+        )
+        .await
+        .expect("a serving runtime must be adopted promptly")
+        .expect("a protocol-compatible runtime is usable");
+
+        assert_eq!(
+            runtime.retire_calls.load(Ordering::SeqCst),
+            0,
+            "adopting a compatible runtime must not ask it to retire"
+        );
+        client
+            .send(ClientCommand::RequestSessionList)
+            .await
+            .expect("the adopted runtime serves real requests");
+        assert!(
+            runtime.commands.load(Ordering::SeqCst) >= 1,
+            "the Desktop is attached to the runtime that answered"
+        );
+        serving.abort();
+    }
+
+    /// A protocol major is a wire contract, not a flaky transport. It must
+    /// land in the typed lifecycle vocabulary the shells already render, so
+    /// no caller has to parse a sentence to decide to stop reconnecting.
+    #[test]
+    fn a_protocol_major_mismatch_becomes_a_typed_incompatible_state() {
+        let error = map_protocol_error(
+            leveler_local_transport::TransportError::Protocol(
+                leveler_client_protocol::ProtocolError::IncompatibleMajor { got: 2, ours: 1 },
+            )
+            .into(),
+        );
+        let ensure = error
+            .downcast_ref::<EnsureError>()
+            .expect("a protocol rejection must be a lifecycle error");
+        assert!(matches!(
+            ensure,
+            EnsureError::ProtocolIncompatible { ours: 1, peer: 2 }
+        ));
+        assert_eq!(
+            crate::RuntimeLifecycleState::from_ensure_error(ensure),
+            crate::RuntimeLifecycleState::Incompatible
         );
     }
 }

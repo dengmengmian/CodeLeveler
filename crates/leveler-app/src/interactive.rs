@@ -11717,6 +11717,8 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
             // The daemon says which build it IS, not just which version it
             // calls itself: that difference is the whole point of the field.
             build: leveler_core::BuildIdentity::current(),
+            protocol: Some(leveler_client_protocol::PROTOCOL_VERSION),
+            capabilities: leveler_client_protocol::current_capabilities(),
             config_fingerprint: Some(self.app.config_fingerprint().to_string()),
             pid: std::process::id(),
             idle_eviction: self.idle_eviction.status(),

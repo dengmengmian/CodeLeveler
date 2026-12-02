@@ -590,7 +590,28 @@ body.sidebar-collapsed .conversation-header { padding-left: 160px; }
   line-height: 18px;
 }
 .connection-banner[hidden] { display: none; }
-.connection-banner .connection-text { flex: 1; }
+.connection-banner .connection-text { flex: 1 1 240px; }
+.connection-banner[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg-base));
+}
+.connection-banner[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--error) 35%, transparent);
+  background: color-mix(in srgb, var(--error) 8%, var(--bg-base));
+  color: var(--error);
+}
+.connection-banner .connection-details {
+  flex: 1 1 100%;
+  color: var(--text-secondary);
+}
+.connection-banner .connection-details summary { cursor: pointer; }
+.connection-banner .connection-detail-row {
+  margin-top: 2px;
+  font-family: var(--font-code);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* ------------------------------------------------------------ conversation */
 

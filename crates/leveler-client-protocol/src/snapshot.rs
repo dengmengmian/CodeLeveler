@@ -398,6 +398,15 @@ pub struct RuntimeInfo {
     /// rather than reading as agreement.
     #[serde(default)]
     pub build: leveler_core::BuildIdentity,
+    /// The protocol the serving process speaks, when it reports one. A peer
+    /// that predates the field reports `None`; the envelope major is still
+    /// enforced on every frame, so absence is diagnostic only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<crate::ProtocolVersion>,
+    /// Capabilities the serving process announced for itself. Additive
+    /// features are optional; a client must require only what it truly needs.
+    #[serde(default)]
+    pub capabilities: Vec<crate::ProtocolCapability>,
     /// Digest of the global, project and repository model/provider sources
     /// loaded by this process. Clients compare it with their current files so
     /// a same-build daemon never serves a stale configuration generation.

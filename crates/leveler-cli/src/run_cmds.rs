@@ -28,7 +28,7 @@ use leveler_runtime_host::{
 #[cfg(all(test, unix))]
 use leveler_runtime_host::{
     RuntimeConsistency, bind_daemon_transports, classify_runtime, classify_runtime_generation,
-    force_handover_allowed, handoff_key, stalled_turn_sessions, verify_replacement,
+    force_handover_allowed, handoff_key, stalled_turn_sessions,
 };
 
 use crate::cli::{OutputFormat, RunMode};
@@ -1013,21 +1013,21 @@ fn format_ensure_error(host: &leveler_runtime_host::EnsureError) -> String {
                 ),
             )
         }
-        EnsureError::BuildMismatch { expected, observed } => {
+        EnsureError::ProtocolIncompatible { ours, peer } => {
             let lang = HandoffLang::current();
             format!(
                 "{}\n  {} {}\n  {} {}\n  {}",
                 lang.pick(
-                    "后台运行时与当前 CodeLeveler 不是同一次构建，无法接管。",
-                    "The background runtime and this CodeLeveler are different builds; it cannot be adopted.",
+                    "后台运行时与当前 CodeLeveler 的协议版本不兼容，无法接管。",
+                    "The background runtime and this CodeLeveler speak incompatible protocol versions; it cannot be adopted.",
                 ),
-                lang.pick("当前应用", "app"),
-                expected.diagnostic(),
-                lang.pick("后台运行时", "runtime"),
-                observed.diagnostic(),
+                lang.pick("当前应用协议", "client protocol"),
+                ours,
+                lang.pick("后台运行时协议", "runtime protocol"),
+                peer,
                 lang.pick(
-                    "未终止任何进程，也未取消任何任务；请重启 CodeLeveler 以使用当前版本。",
-                    "No process was terminated and no work was cancelled; restart CodeLeveler to use this build.",
+                    "未终止任何进程，也未取消任何任务；请更新或重启 Runtime 以使用兼容版本。",
+                    "No process was terminated and no work was cancelled; update or restart the runtime with a compatible build.",
                 ),
             )
         }
@@ -2763,6 +2763,8 @@ mod runtime_consistency_tests {
             runtime_id: RuntimeId::new("runtime"),
             version: build.version.clone(),
             build,
+            protocol: Some(leveler_client_protocol::PROTOCOL_VERSION),
+            capabilities: leveler_client_protocol::current_capabilities(),
             config_fingerprint: fingerprint.map(str::to_string),
             pid: 1,
             idle_eviction: None,
@@ -2880,98 +2882,6 @@ mod runtime_consistency_tests {
             classify_runtime(Some(&rebuilt), &me),
             RuntimeConsistency::Outdated { .. }
         ));
-    }
-}
-
-#[cfg(all(test, unix))]
-mod replacement_verification_tests {
-    use super::verify_replacement;
-    use leveler_core::BuildIdentity;
-
-    fn build(revision: &str, dirty: bool) -> BuildIdentity {
-        BuildIdentity {
-            version: "0.2.0-beta.1".into(),
-            revision: revision.into(),
-            dirty,
-            fingerprint: String::new(),
-        }
-    }
-
-    #[test]
-    fn a_replacement_that_is_the_expected_build_is_accepted() {
-        let expected = build("newbuild", false);
-        assert!(verify_replacement(Some(&expected.clone()), &expected).is_ok());
-    }
-
-    /// Starting a process is not replacing a runtime. If what came up is some
-    /// third build, the bootstrap fails — and it fails once, since relaunching
-    /// a wrong build repeatedly only burns the machine.
-    #[test]
-    fn a_replacement_of_the_wrong_build_is_rejected_once() {
-        let err = verify_replacement(
-            Some(&build("someothersha", false)),
-            &build("expected", false),
-        )
-        .expect_err("a different build is not a replacement");
-        let message = err.to_string();
-        assert!(message.contains("not replaced correctly"), "{message}");
-        assert!(
-            message.contains("someothersha") && message.contains("expected"),
-            "the failure names both builds so it can be acted on: {message}"
-        );
-    }
-
-    /// Two artifacts built from the SAME revision but different working-tree
-    /// deltas have identical `short()` strings. A refusal that prints only the
-    /// short form is the 2026-10-11 log: three fingerprints, one message.
-    /// The diagnostic must carry the digest half of the fingerprint.
-    #[test]
-    fn a_same_revision_different_artifact_names_the_fingerprint_digest() {
-        let expected = BuildIdentity {
-            version: "0.2.0-beta.1".into(),
-            revision: "samecommit".into(),
-            dirty: true,
-            fingerprint: "samecommit-00000000000000aa".into(),
-        };
-        let observed = BuildIdentity {
-            fingerprint: "samecommit-00000000000000bb".into(),
-            ..expected.clone()
-        };
-        let error = verify_replacement(Some(&observed), &expected)
-            .expect_err("different working-tree deltas are different artifacts");
-        let message = error.to_string();
-        assert!(message.contains("fp:00000000000000aa"), "{message}");
-        assert!(message.contains("fp:00000000000000bb"), "{message}");
-    }
-
-    /// A replacement that came up but says nothing about itself cannot be
-    /// verified, so it is not accepted either — silence is not proof.
-    #[test]
-    fn a_replacement_that_reports_no_identity_is_rejected() {
-        assert!(verify_replacement(None, &build("expected", false)).is_err());
-        assert!(
-            verify_replacement(Some(&BuildIdentity::default()), &build("expected", false)).is_err()
-        );
-    }
-
-    /// A dirty replacement is not the clean build that was expected.
-    #[test]
-    fn a_dirty_replacement_is_rejected() {
-        assert!(verify_replacement(Some(&build("same", true)), &build("same", false)).is_err());
-    }
-
-    /// A developer's build is dirty, and the replacement was spawned from this
-    /// process's own executable. Refusing it because "two dirty trees may
-    /// differ" refuses the binary we just launched ourselves: the TUI then
-    /// never starts on any modified tree, and says so with a message whose two
-    /// build names are the same string.
-    #[test]
-    fn a_dirty_replacement_of_this_very_build_is_accepted() {
-        let me = build("same", true);
-        assert!(
-            verify_replacement(Some(&me.clone()), &me).is_ok(),
-            "the runtime spawned from our own exe reports our own identity"
-        );
     }
 }
 

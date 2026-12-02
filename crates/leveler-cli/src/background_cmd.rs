@@ -474,6 +474,8 @@ mod tests {
                 runtime_id: leveler_core::RuntimeId::new("runtime"),
                 version: "old-runtime".into(),
                 build: leveler_core::BuildIdentity::current(),
+                protocol: None,
+                capabilities: Vec::new(),
                 config_fingerprint: None,
                 pid: std::process::id(),
                 idle_eviction: None,
