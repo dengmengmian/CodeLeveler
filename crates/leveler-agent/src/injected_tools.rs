@@ -616,6 +616,13 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                     "minItems": 1,
                     "maxItems": 8,
                     "description": "At most 8 operations per call. Split a larger declaration into multiple calls.",
+                    "examples": [[{
+                        "op": "add",
+                        "kind": "artifact",
+                        "text": "the file the user asked for",
+                        "target": "report.json",
+                        "source_quote": "write the report to report.json"
+                    }]],
                     "items": {
                         "type": "object",
                         "properties": {
@@ -1991,6 +1998,52 @@ mod plan_sync_contract_tests {
                 .count(),
             1,
             "{serialized}"
+        );
+    }
+
+    /// GLM omitted the operation discriminator on the first `declare_scope`
+    /// call in every real sample even though it was required. The schema now
+    /// carries a complete example, so the model sees the whole operation
+    /// object instead of inferring it from the property list. The required
+    /// fields and the one-of source rule are unchanged; the runtime keeps
+    /// enforcing them.
+    #[test]
+    fn declare_scope_shows_the_operation_shape_explicitly() {
+        let def = super::declare_scope_tool_definition();
+        let operations = &def.input_schema["properties"]["operations"];
+        let examples = operations["examples"]
+            .as_array()
+            .expect("operations carries a complete example");
+        assert!(!examples.is_empty(), "at least one example");
+        for example in examples {
+            for operation in example
+                .as_array()
+                .expect("an example is an operation array")
+            {
+                assert!(
+                    operation.get("op").is_some(),
+                    "the example must show the operation discriminator: {operation}"
+                );
+                assert!(
+                    operation.get("kind").is_some(),
+                    "the example must show the requirement kind: {operation}"
+                );
+                assert!(
+                    operation.get("source_quote").is_some(),
+                    "the example must show the source field: {operation}"
+                );
+            }
+        }
+        let required = operations["items"]["required"]
+            .as_array()
+            .expect("item required fields");
+        assert!(
+            required.iter().any(|value| value == "op"),
+            "the discriminator stays required: {required:?}"
+        );
+        assert!(
+            operations["items"].get("oneOf").is_some(),
+            "the source rule stays in the item schema"
         );
     }
 

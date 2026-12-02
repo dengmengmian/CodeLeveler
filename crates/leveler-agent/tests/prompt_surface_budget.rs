@@ -1101,6 +1101,13 @@ async fn progressive_initial_surface_inventory() {
     // example because real sessions used `command` for `cmd`. The additions
     // are capability and error prevention, not restated prose. The 52-token
     // headroom again keeps a field-sized addition visible as a decision.
+    //
+    // 9650 unchanged: `declare_scope` now carries one complete operation
+    // example (+39 measured tokens). Real GLM samples omitted the required
+    // `op` discriminator on the first call in every sample; the example shows
+    // the shape the model must copy. The remaining 13-token headroom is
+    // deliberately kept small, so the next field-sized addition is a budget
+    // decision rather than an unnoticed drift.
     let tools_report = report("progressive_initial", &initial);
     eprintln!("{tools_report}");
     assert!(
