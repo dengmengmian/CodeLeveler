@@ -9134,6 +9134,38 @@ impl AgentHarness for Drive<'_> {
                 self.emit_progress();
                 self.requirements_refusal_recovery_granted = false;
                 self.requirements_refusal_recovery_pending = false;
+            } else if self.requirements_refusal_recovery_granted {
+                // The first requirements refusal of this drive is feedback
+                // the model has not had a round to answer. It buys exactly
+                // one recovery opportunity: the round is not counted as no
+                // progress, and the model can run the named command or repair
+                // the accounting before the next settlement attempt. A first
+                // requirements refusal is a DIFFERENT gate verdict from the
+                // citation streak, so it starts a fresh recovery budget; the
+                // grant and the pending flag still bound a repeated refusal.
+                //
+                // This verdict owns the round even when the same model round
+                // also carried a citation refusal. Letting the citation streak
+                // classify the mixed round consumed the grant unseen and could
+                // stop the goal at the citation bound before the model ever
+                // received the new requirements verdict. The grant is issued
+                // once per drive, so deferring to it extends the turn by at
+                // most the one round the D5 contract allows.
+                self.goal_gate_recovery_rounds = 0;
+                self.requirements_refusal_recovery_granted = false;
+                self.goal_gate_recovery_rounds = self.goal_gate_recovery_rounds.saturating_add(1);
+                self.emit_progress();
+                if self.goal_gate_recovery_rounds >= MAX_VERIFICATION_RECOVERY_ROUNDS {
+                    let detail = format!(
+                        "the goal gate refused {} times in a row without a corrected \
+                         citation, a newly accounted requirement, or a new command",
+                        self.goal_gate_recovery_rounds
+                    );
+                    return Ok(Flow::Stop(
+                        self.stop_now(rt, messages, StopReason::Incomplete, &detail, &detail)
+                            .await?,
+                    ));
+                }
             } else if citation_refused || gate_verdict_advanced_this_round {
                 // This round is classified by another recoverable gate: its
                 // own bounded recovery owns the next round. The requirements
@@ -9153,30 +9185,6 @@ impl AgentHarness for Drive<'_> {
                 self.goal_gate_recovery_rounds = self.goal_gate_recovery_rounds.saturating_add(1);
                 // A nested goal drive (a host-built sub-goal) has the same
                 // bound; the counter and the stop stay on that drive.
-                if self.goal_gate_recovery_rounds >= MAX_VERIFICATION_RECOVERY_ROUNDS {
-                    let detail = format!(
-                        "the goal gate refused {} times in a row without a corrected \
-                         citation, a newly accounted requirement, or a new command",
-                        self.goal_gate_recovery_rounds
-                    );
-                    return Ok(Flow::Stop(
-                        self.stop_now(rt, messages, StopReason::Incomplete, &detail, &detail)
-                            .await?,
-                    ));
-                }
-            } else if self.requirements_refusal_recovery_granted {
-                // The first requirements refusal of this drive is feedback
-                // the model has not had a round to answer. It buys exactly
-                // one recovery opportunity: the round is not counted as no
-                // progress, and the model can run the named command or repair
-                // the accounting before the next settlement attempt. A first
-                // requirements refusal is a DIFFERENT gate verdict from the
-                // citation streak, so it starts a fresh recovery budget; the
-                // grant and the pending flag still bound a repeated refusal.
-                self.goal_gate_recovery_rounds = 0;
-                self.requirements_refusal_recovery_granted = false;
-                self.goal_gate_recovery_rounds = self.goal_gate_recovery_rounds.saturating_add(1);
-                self.emit_progress();
                 if self.goal_gate_recovery_rounds >= MAX_VERIFICATION_RECOVERY_ROUNDS {
                     let detail = format!(
                         "the goal gate refused {} times in a row without a corrected \

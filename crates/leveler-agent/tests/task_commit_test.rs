@@ -35,6 +35,10 @@ const USER_REQUEST: &str = "接入全部运营后台能力到 MCP，读写都要
 #[derive(Debug, Clone)]
 enum Scripted {
     Tool(&'static str, serde_json::Value),
+    /// Several tool calls in one assistant turn, as a parallel-capable model
+    /// can emit. The real GLM runs put a citation refusal and a requirements
+    /// refusal in the same round this way.
+    Calls(Vec<(&'static str, serde_json::Value)>),
     Text(&'static str),
     /// Wait on the background task id the runtime just returned to the model.
     /// The harness learns the id from the real tool result, never predicts it.
@@ -200,6 +204,24 @@ impl ModelRuntime for Runtime {
                             arguments,
                         },
                     }],
+                    None,
+                ),
+                FinishReason::ToolCalls,
+            ),
+            Scripted::Calls(calls) => (
+                Message::from_parts(
+                    Role::Assistant,
+                    calls
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (name, arguments))| ContentPart::ToolCall {
+                            call: ToolCall {
+                                id: leveler_core::ToolCallId::new(format!("call-{call}-{index}")),
+                                name: name.to_string(),
+                                arguments,
+                            },
+                        })
+                        .collect(),
                     None,
                 ),
                 FinishReason::ToolCalls,
@@ -7836,6 +7858,133 @@ async fn a_first_requirements_refusal_does_not_inherit_the_citation_recovery_bud
         report.stop_reason,
         leveler_agent::StopReason::Completed,
         "the new requirements verdict must not stop the goal before it is answered: {report:?}"
+    );
+    assert!(fx.dir.path().join("missing.txt").is_file());
+    std::fs::remove_dir_all(fx.dir.path()).ok();
+}
+
+/// The first requirements refusal keeps its own recovery round even when the
+/// same model round also carries a citation refusal. The citation streak is
+/// already at its bound here, so letting that streak classify the round would
+/// stop the goal before the model ever saw the new requirements verdict.
+#[tokio::test]
+async fn a_first_requirements_refusal_survives_a_mixed_citation_round() {
+    const REQUEST: &str = "创建 missing.txt，完成后确认。";
+    let citation_refusal = |detail: &str| {
+        Scripted::Tool(
+            "update_goal",
+            serde_json::json!({
+                "status": "complete",
+                "summary": "missing.txt 已创建",
+                "verification": {"status": "passed", "detail": detail}
+            }),
+        )
+    };
+    let complete = || {
+        Scripted::Tool(
+            "update_goal",
+            serde_json::json!({
+                "status": "complete",
+                "summary": "missing.txt 已创建",
+                "verification": {
+                    "status": "not_applicable",
+                    "detail": "the artifact is checked against the workspace"
+                },
+                "requirements": [
+                    {"id": "R1", "status": "done", "evidence": "created missing.txt"}
+                ]
+            }),
+        )
+    };
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["missing.txt 存在"],
+                    "requirements": [{
+                        "kind": "artifact",
+                        "text": "missing.txt 存在",
+                        "target": "missing.txt",
+                        "source_quote": "创建 missing.txt"
+                    }]
+                }),
+            ),
+            // Two citation refusals leave the citation streak at its bound.
+            citation_refusal("no such command"),
+            citation_refusal("call_id:call-1 extra"),
+            // The first requirements refusal arrives in the same round as a
+            // third citation refusal. The new verdict still needs its round.
+            Scripted::Calls(vec![
+                (
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "missing.txt 已创建",
+                        "verification": {
+                            "status": "not_applicable",
+                            "detail": "the artifact is checked against the workspace"
+                        },
+                        "requirements": [
+                            {"id": "R1", "status": "done", "evidence": "created missing.txt"}
+                        ]
+                    }),
+                ),
+                (
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "missing.txt 已创建",
+                        "verification": {
+                            "status": "passed",
+                            "detail": "call_id:call-3-1 extra"
+                        }
+                    }),
+                ),
+            ]),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "missing.txt", "content": "x\n"}),
+            ),
+            complete(),
+            Scripted::Text("missing.txt 已创建。"),
+        ],
+        false,
+    )
+    .await;
+
+    let mut refusals = Vec::new();
+    let report = fx
+        .coding
+        .chat(
+            &fx.session,
+            &spec_for(&fx, REQUEST),
+            vec![ContentPart::Text {
+                text: REQUEST.into(),
+            }],
+            &mut |event| {
+                if let leveler_engine::EngineEvent::GoalIntercepted { kind, detail } = event
+                    && (kind == "verification_refused" || kind == "requirements_refused")
+                {
+                    refusals.push((kind.clone(), detail.clone()));
+                }
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        refusals.len(),
+        4,
+        "three citation refusals and one requirement refusal: {refusals:?}"
+    );
+    assert_eq!(
+        report.stop_reason,
+        leveler_agent::StopReason::Completed,
+        "the first requirements verdict must get its own round even beside a \
+         citation refusal: {report:?}"
     );
     assert!(fx.dir.path().join("missing.txt").is_file());
     std::fs::remove_dir_all(fx.dir.path()).ok();
