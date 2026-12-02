@@ -255,7 +255,7 @@ try {
   const discovered = await dialog.locator('select[aria-label="模型列表"] option').evaluateAll(options => options.map(option => option.value).filter(Boolean));
   evidence.steps.model_catalogue = { state: 'PASS', count: discovered.length, includes_configured: discovered.includes(realProvider.model) };
   await dialog.getByLabel('模型 ID', { exact: true }).fill(realProvider.model);
-  await dialog.getByRole('button', { name: '保存并验证' }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.provider-editor'), null, { timeout: 60000 });
   await page.waitForFunction(() => document.querySelector('#provider-setup')?.hidden === true);
   await page.waitForFunction(model => (document.querySelector('#model-picker')?.innerText ?? '').includes(model), realProvider.model);
@@ -376,8 +376,9 @@ try {
   await addDialog.getByLabel('Base URL', { exact: true }).fill(mockBase);
   await addDialog.getByLabel('API Key', { exact: true }).fill(mockKey);
   await addDialog.getByLabel('模型 ID', { exact: true }).fill('alpha');
+  await addDialog.locator('details.provider-editor-advanced summary').click();
   await addDialog.getByLabel('上下文窗口', { exact: true }).fill('65536');
-  await addDialog.getByRole('button', { name: '保存并验证' }).click();
+  await addDialog.getByRole('button', { name: '保存', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.provider-editor'), null, { timeout: 60000 });
   await page.waitForFunction(() => [...document.querySelectorAll('.provider-card')].some(card => card.textContent.includes('localmock')));
   const localCard = providerCard('localmock');
@@ -400,7 +401,7 @@ try {
   await editCard.getByRole('button', { name: '编辑' }).click();
   const editDialog = providerEditor();
   await editDialog.getByLabel('API Key', { exact: true }).fill(mockKey2);
-  await editDialog.getByRole('button', { name: '保存并验证' }).click();
+  await editDialog.getByRole('button', { name: '保存', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.provider-editor'), null, { timeout: 60000 });
   const editedCard = providerCard('localmock');
   await editedCard.getByRole('button', { name: '测试连接' }).click();
@@ -423,7 +424,7 @@ try {
     await add.getByLabel('Base URL', { exact: true }).fill(base);
     await add.getByLabel('API Key', { exact: true }).fill(key);
     await add.getByLabel('模型 ID', { exact: true }).fill(model);
-    await add.getByRole('button', { name: '保存并验证' }).click();
+    await add.getByRole('button', { name: '保存', exact: true }).click();
     try {
       await page.waitForFunction(providerId => !document.querySelector('dialog.provider-editor')
         && [...document.querySelectorAll('.provider-card')].some(card => card.textContent.includes(providerId)), id, { timeout: 60000 });

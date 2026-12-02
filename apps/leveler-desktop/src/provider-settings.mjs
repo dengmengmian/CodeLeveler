@@ -138,9 +138,10 @@ export function providerModelOptions(data) {
 }
 
 /** One-line runtime consistency statement for the settings page. */
-export function runtimeConfigState(runtime) {
+export function runtimeConfigState(runtime, { waitingForSession = false } = {}) {
   if (!runtime || runtime.connected !== true) {
-    return {tone: 'muted', text: 'Runtime 未连接；配置会在下次连接时加载'};
+    const text = waitingForSession ? '打开会话后加载 Runtime 配置' : 'Runtime 未连接；配置会在下次连接时加载';
+    return {tone: 'muted', text};
   }
   if (runtime.config_current === true) return {tone: 'done', text: 'Runtime 正在使用当前配置'};
   if (runtime.config_current === false) {

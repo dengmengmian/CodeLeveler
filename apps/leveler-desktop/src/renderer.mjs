@@ -484,7 +484,9 @@ function controls() {
 
 // One visible state, sourced from the bridge's real transport lifecycle.
 function applyConnection(frame) {
+  if (connectionState.state !== frame.state) settingsRuntimeProbe = null;
   connectionState = { ...frame };
+  paintSettingsRuntime();
   // An MCP request that was in flight when the stream dropped has an unknown
   // outcome. Release its latch and say so; reconnecting reads the authority.
   if (frame.state !== 'connected') {
@@ -1939,6 +1941,7 @@ function installGoalStatus() {
 }
 
 function renderHeader() {
+  paintSettingsRuntime();
   const home = isHome();
   const pageOpen = !$('entry-page').hidden;
   renderGoalStatus();
@@ -10070,7 +10073,11 @@ function openSettings(section = 'general') {
   settingsSection = section;
   if (section === 'models') void refreshProviders({ quiet: true });
   if (section === 'search') { searchForm = null; searchSaveNote = null; void refreshSearchSettings(); }
-  if (section === 'presets') { void refreshThinkingSettings(); void refreshBrowserSettings(); }
+  if (section === 'presets') {
+    void refreshThinkingSettings();
+    void refreshBrowserSettings();
+    requestSkills({ quiet: true });
+  }
   if (section === 'mcp') openMcpPage();
   else stopMcpPolling();
   renderSettings();
@@ -10083,6 +10090,7 @@ function closeSettings() {
   stopMcpPolling();
   $('settings-dialog').close();
   $('settings-content').dataset.section = '';
+  settingsRuntimeProbe = null;
   scheduleBrowserSurface();
 }
 
@@ -10104,32 +10112,52 @@ function menuControl(value, options, onChange, { disabled = false, label = '' } 
   button.type = 'button';
   button.disabled = disabled;
   button.setAttribute('aria-label', label);
+  button.setAttribute('aria-haspopup', 'menu');
   const currentOption = options.find(option => option.value === value) ?? options[0];
-  button.append(el('span', undefined, currentOption?.label ?? ''), iconNode('chevronDown', { size: 14, className: 'select-chevron' }));
+  const displayValue = el('span', undefined, currentOption?.label ?? '');
+  button.append(displayValue, iconNode('chevronDown', { size: 14, className: 'select-chevron' }));
   button.addEventListener('click', () => openMenu({
     anchor: button, align: 'end', width: 260,
     items: options.map(option => ({
       label: option.label, checked: option.value === value, disabled: option.disabled,
-      badge: option.badge, onSelect: () => onChange(option.value),
+      badge: option.badge, onSelect: () => {
+        value = option.value;
+        displayValue.textContent = option.label;
+        onChange(value);
+        if (!button.isConnected) {
+          $('settings-content').querySelector(`.select-button[aria-label="${CSS.escape(label)}"]`)?.focus({ preventScroll: true });
+        }
+      },
     })),
   }));
   return button;
 }
 
-function switchControl(checked, onChange, { disabled = false } = {}) {
-  const label = el('label', 'switch');
+function switchControl(checked, onChange, { disabled = false, label = '' } = {}) {
+  const wrap = el('label', 'switch');
   const input = el('input');
   input.type = 'checkbox';
   input.checked = checked;
   input.disabled = disabled;
-  input.addEventListener('change', () => onChange(input.checked));
-  label.append(input, el('span', 'switch-track'));
-  return label;
+  if (label) input.setAttribute('aria-label', label);
+  input.addEventListener('change', () => {
+    onChange(input.checked);
+    if (!input.isConnected && label) {
+      $('settings-content').querySelector(`.switch input[aria-label="${CSS.escape(label)}"]`)?.focus({ preventScroll: true });
+    }
+  });
+  wrap.append(input, el('span', 'switch-track'));
+  return wrap;
 }
 
 function settingsNav() {
   const nav = $('settings-nav-list');
-  nav.replaceChildren();
+  if (nav.childElementCount) {
+    for (const button of nav.children) {
+      button.setAttribute('aria-current', button.dataset.section === settingsSection ? 'page' : 'false');
+    }
+    return;
+  }
   for (const [id, label, icon] of [
     ['general', '通用设置', 'settings'], ['models', '模型与 Provider', 'layers'],
     ['search', '搜索', 'search'],
@@ -10139,6 +10167,7 @@ function settingsNav() {
   ]) {
     const button = el('button');
     button.type = 'button';
+    button.dataset.section = id;
     button.setAttribute('aria-current', settingsSection === id ? 'page' : 'false');
     button.append(iconNode(icon, { size: 16 }), el('span', undefined, label));
     button.addEventListener('click', () => {
@@ -10147,7 +10176,11 @@ function settingsNav() {
       else stopMcpPolling();
       if (id === 'search') { searchForm = null; searchSaveNote = null; void refreshSearchSettings(); }
       if (id === 'budget') { budgetForm = null; budgetSettingsView = null; budgetNote = null; void refreshBudgetSettings(); }
-      if (id === 'presets') { agentOptionsForm = null; agentOptionsNote = null; void refreshAgentOptions(); }
+      if (id === 'presets') {
+        agentOptionsForm = null; agentOptionsNote = null;
+        void refreshAgentOptions();
+        requestSkills({ quiet: true });
+      }
       renderSettings();
     });
     nav.append(button);
@@ -10179,35 +10212,60 @@ function themeCards() {
     button.type = 'button';
     button.setAttribute('role', 'radio');
     button.setAttribute('aria-checked', String(settings.theme === value));
+    button.tabIndex = settings.theme === value ? 0 : -1;
     button.append(iconNode(icon, { size: 16 }), el('span', undefined, label));
     button.addEventListener('click', () => {
       settings.theme = value;
       saveSettings();
       applyTheme();
-      renderSettings();
+      for (const choice of group.children) {
+        choice.setAttribute('aria-checked', String(choice === button));
+        choice.tabIndex = choice === button ? 0 : -1;
+      }
     });
     group.append(button);
   }
+  group.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    const choices = [...group.children];
+    const index = choices.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const offset = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1;
+    const next = choices[(index + offset + choices.length) % choices.length];
+    next.focus();
+    next.click();
+  });
   return group;
 }
 
 function fontSizeControl(value, min, max, onChange, { expander = false } = {}) {
   const wrap = el('div', 'font-size-control');
   const stepper = el('div', 'font-stepper');
-  stepper.append(el('span', 'font-stepper-value', String(value)));
+  const displayValue = el('span', 'font-stepper-value', String(value));
+  stepper.append(displayValue);
   const arrows = el('div', 'font-stepper-arrows');
   const up = el('button', 'font-stepper-arrow');
   up.type = 'button';
   up.setAttribute('aria-label', '增大字号');
   up.disabled = value >= max;
   up.append(iconNode('chevronUp', { size: 9 }));
-  up.addEventListener('click', () => onChange(Math.min(max, value + 1)));
   const down = el('button', 'font-stepper-arrow');
   down.type = 'button';
   down.setAttribute('aria-label', '减小字号');
   down.disabled = value <= min;
   down.append(iconNode('chevronDown', { size: 9 }));
-  down.addEventListener('click', () => onChange(Math.max(min, value - 1)));
+  const adjust = (delta, source, other) => {
+    value = Math.min(max, Math.max(min, value + delta));
+    displayValue.textContent = String(value);
+    const hadFocus = source === document.activeElement;
+    up.disabled = value >= max;
+    down.disabled = value <= min;
+    if (hadFocus && source.disabled) other.focus({ preventScroll: true });
+    onChange(value);
+  };
+  up.addEventListener('click', () => adjust(1, up, down));
+  down.addEventListener('click', () => adjust(-1, down, up));
   arrows.append(up, down);
   stepper.append(arrows);
   wrap.append(stepper, el('span', 'font-size-unit', 'px'));
@@ -10215,7 +10273,11 @@ function fontSizeControl(value, min, max, onChange, { expander = false } = {}) {
     const toggle = iconButton('chevronDown', '更多字体设置', { size: 12, className: 'font-expander', tooltip: '更多字体设置' });
     toggle.setAttribute('aria-expanded', String(fontSettingsOpen));
     if (fontSettingsOpen) toggle.classList.add('open');
-    toggle.addEventListener('click', () => { fontSettingsOpen = !fontSettingsOpen; renderSettings(); });
+    toggle.addEventListener('click', () => {
+      fontSettingsOpen = !fontSettingsOpen;
+      renderSettings();
+      $('settings-content').querySelector('.font-expander')?.focus({ preventScroll: true });
+    });
     wrap.append(toggle);
   }
   return wrap;
@@ -10246,18 +10308,28 @@ let updateState = { phase: 'idle' };
 function checkForUpdate() {
   if (updateState.phase === 'checking') return;
   updateState = { phase: 'checking' };
-  if ($('settings-dialog').open) renderSettings();
+  paintUpdateControl();
   api.checkUpdate().then(result => {
     updateState = result.available ? { phase: 'available', ...result } : { phase: 'current', ...result };
-    if ($('settings-dialog').open) renderSettings();
+    paintUpdateControl();
   }).catch(() => {
     updateState = { phase: 'failed' };
-    if ($('settings-dialog').open) renderSettings();
+    paintUpdateControl();
   });
+}
+
+function paintUpdateControl() {
+  const row = $('settings-dialog').open && $('settings-content').querySelector('.desktop-update-indicator');
+  if (!row) return;
+  const hadFocus = row.contains(document.activeElement);
+  row.replaceChildren(...updateControl().children);
+  if (hadFocus) (row.querySelector('button') ?? row).focus({ preventScroll: true });
 }
 
 function updateControl() {
   const wrap = el('div', 'desktop-update-indicator');
+  wrap.tabIndex = -1;
+  wrap.setAttribute('aria-live', 'polite');
   if (updateState.phase === 'checking') {
     wrap.append(el('span', 'desktop-update-spinner'), el('span', 'desktop-update-label', '正在检查更新…'));
     return wrap;
@@ -10305,7 +10377,7 @@ function renderGeneralSettings(content) {
   themeRow.append(themeCopy);
   group.append(themeRow, themeCards());
   group.append(settingRow('字号大小', '仅影响会话内容的字号', fontSizeControl(settings.fontSize, 10, 22, value => {
-    settings.fontSize = value; saveSettings(); applyContentFont(); renderSettings();
+    settings.fontSize = value; saveSettings(); applyContentFont();
   }, { expander: true })));
   if (fontSettingsOpen) {
     group.append(settingRow('文本字体', '用逗号分隔多个字体；留空使用默认字体', fontFamilyControl(settings.textFontFamily, value => {
@@ -10315,13 +10387,13 @@ function renderGeneralSettings(content) {
       settings.codeFontFamily = value; saveSettings(); applyContentFont();
     }, '代码字体')));
     group.append(settingRow('代码字号', '仅影响代码块、行内代码和工具输出', fontSizeControl(settings.codeFontSize, 10, 16, value => {
-      settings.codeFontSize = value; saveSettings(); applyContentFont(); renderSettings();
+      settings.codeFontSize = value; saveSettings(); applyContentFont();
     })));
     group.append(settingRow('终端字体', '用于侧边栏终端', fontFamilyControl(settings.terminalFontFamily, value => {
       settings.terminalFontFamily = value; saveSettings(); applyContentFont();
     }, '终端字体')));
     group.append(settingRow('终端字号', '仅影响侧边栏终端', fontSizeControl(settings.terminalFontSize, 10, 20, value => {
-      settings.terminalFontSize = value; saveSettings(); applyContentFont(); renderSettings();
+      settings.terminalFontSize = value; saveSettings(); applyContentFont();
     })));
   }
   const shortcuts = el('button', 'settings-shortcut-button', '查看快捷键');
@@ -10337,22 +10409,69 @@ function renderGeneralSettings(content) {
   group.append(settingRow('性能与用量', '选择性能与用量信息展示的详细程度', menuControl(settings.performance, [
     { value: 'detailed', label: '详细' }, { value: 'compact', label: '简洁' },
   ], value => { settings.performance = value; saveSettings(); renderConversation(); renderContextMeter(); }, { label: '性能与用量' })));
-  const updateRow = settingRow('Runtime 更新', '仅检查命令行运行时；leveler update 不会更新桌面客户端', updateControl());
+  const updateRow = settingRow('Runtime 更新', '检查命令行 Runtime 的可用版本', updateControl());
   updateRow.classList.add('setting-row-compact');
   group.append(updateRow);
   content.append(group);
-  const footer = el('div', 'settings-footer', `版本 ${$('brand-version').textContent || '未知'}`);
-  const runtimeVersion = el('span', undefined, current ? ' · Runtime：读取中…' : ' · Runtime：未连接');
-  footer.append(runtimeVersion);
+  const footer = el('div', 'settings-footer');
+  const runtime = el('span', 'settings-runtime');
+  runtime.setAttribute('role', 'status');
+  footer.append(el('span', 'settings-product-version'), runtime);
   content.append(footer);
-  if (current) {
-    const sessionId = current.session.id;
-    api.runtimeInfo().then(info => {
-      if (footer.isConnected && current?.session.id === sessionId) runtimeVersion.textContent = ` · Runtime：${info.version || '版本未知'}`;
-    }).catch(() => {
-      if (footer.isConnected && current?.session.id === sessionId) runtimeVersion.textContent = ' · Runtime：读取失败';
-    });
+  paintSettingsRuntime();
+}
+
+let settingsRuntimeProbe = null;
+const RUNTIME_CONNECTION_LABELS = {
+  connecting: '正在连接…',
+  disconnected: '连接已断开',
+  reconnecting: '正在重连…',
+  restoring: '正在恢复会话…',
+  restore_failed: '会话恢复失败',
+  failed: '连接失败',
+  closed: '连接已关闭',
+};
+
+function paintSettingsRuntime() {
+  const content = $('settings-content');
+  if (content.dataset.section !== 'general') return;
+  const runtime = content.querySelector('.settings-runtime');
+  if (!runtime) return;
+  const productVersion = $('brand-version').textContent;
+  const version = content.querySelector('.settings-product-version');
+  const versionText = `版本 ${productVersion || '未知'}`;
+  if (version.textContent !== versionText) version.textContent = versionText;
+
+  const sessionId = current?.session.id;
+  let state = connectionState.state;
+  let label = RUNTIME_CONNECTION_LABELS[state] ?? '连接状态未知';
+  if (state === 'connected') {
+    if (openingTask) {
+      state = 'opening';
+      label = '正在打开会话…';
+    } else if (!sessionId) {
+      state = 'idle';
+      label = '打开会话后连接';
+    } else {
+      if (settingsRuntimeProbe?.sessionId !== sessionId) {
+        const probe = { sessionId, state: 'reading', label: '正在读取版本…' };
+        settingsRuntimeProbe = probe;
+        void api.runtimeInfo().then(info => {
+          probe.state = 'connected';
+          probe.label = info?.version ? `已连接 · ${productVersionLabel(info.version) || info.version}` : '已连接';
+        }, () => {
+          probe.state = 'unknown';
+          probe.label = '连接状态未确认';
+        }).then(() => {
+          if (settingsRuntimeProbe === probe) paintSettingsRuntime();
+        });
+      }
+      ({ state, label } = settingsRuntimeProbe);
+    }
   }
+  runtime.dataset.state = state;
+  const text = `Runtime：${label}`;
+  if (runtime.textContent !== text) runtime.textContent = text;
 }
 
 
@@ -10376,7 +10495,7 @@ async function refreshBudgetSettings() {
     budgetSettingsView = { error: error.message };
     budgetForm = null;
   }
-  if (settingsSection === 'budget') renderSettings();
+  if ($('settings-dialog').open && settingsSection === 'budget') renderSettings();
 }
 
 function budgetScopeText(view, key) {
@@ -10454,7 +10573,7 @@ async function saveBudgetSettings({ reset = false } = {}) {
   } catch (error) {
     budgetNote = { tone: 'error', text: error.message };
   }
-  renderSettings();
+  if ($('settings-dialog').open && settingsSection === 'budget') renderSettings();
 }
 
 function renderBudgetSettings(content) {
@@ -10680,7 +10799,7 @@ function renderModelSettings(content) {
   }
   const meta = el('div', 'provider-config-meta');
   meta.append(el('span', 'provider-config-path', `配置文件：${data.config_path}${data.config_exists ? '' : '（尚未创建）'}`));
-  const runtime = runtimeConfigState(data.runtime);
+  const runtime = runtimeConfigState(data.runtime, { waitingForSession: !current && connectionState.state === 'connected' });
   meta.append(el('span', `provider-runtime ${runtime.tone}`, runtime.text));
   if (runtime.canReload) {
     const reload = el('button', 'button ghost small', '立即重载');
@@ -10914,8 +11033,15 @@ function editorField(label, control, hint) {
   return row;
 }
 
+function providerModelEntry(modelInput, discoverButton) {
+  const row = el('div', 'provider-model-entry');
+  row.append(editorField('模型 ID', modelInput), discoverButton);
+  return row;
+}
+
 function providerEditorDialog({ title, body, saveLabel, onSave }) {
   const dialog = el('dialog', 'modal provider-editor');
+  dialog.setAttribute('aria-label', title);
   const card = el('form', 'modal-card provider-editor-card');
   card.addEventListener('submit', event => event.preventDefault());
   const head = el('div', 'modal-head');
@@ -10955,12 +11081,11 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
   const presets = providerState.data?.presets ?? [];
   const editing = mode === 'edit';
   const originalBaseUrl = editing ? provider.base_url : '';
-  const body = el('div', 'provider-editor-body');
-  let selectedPreset = null;
+  const body = el('div', 'provider-editor-body provider-editor-compact');
 
   const presetSelect = editing ? null : editorSelect(
-    [['custom', '自定义 Provider'], ...presets.map(preset => [preset.id, `${preset.label}（${preset.id}）`])],
-    'custom',
+    [['custom', '自定义 Provider'], ...presets.map(preset => [preset.id, preset.label])],
+    presets[0]?.id ?? 'custom',
   );
   const idInput = editorInput(editing ? provider.id : '', { placeholder: '例如 bigmodel', maxLength: 64, disabled: editing });
   const protocolSelect = editorSelect([
@@ -10987,7 +11112,8 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
   const envInput = editorInput(editing ? (provider.api_key_env ?? '') : '', { placeholder: '可选，例如 BIGMODEL_API_KEY', maxLength: 128 });
   envInput.setAttribute('aria-label', '环境变量名');
   const advanced = el('details', 'provider-editor-advanced');
-  advanced.append(el('summary', undefined, '高级'), editorField('环境变量名', envInput, '填写后 Provider 会从该环境变量读取密钥；已保存的密钥优先。留空表示不使用环境变量。'));
+  const advancedFields = el('div', 'provider-editor-fields');
+  advanced.append(el('summary', undefined, '高级'), advancedFields);
   const consoleLink = el('a', 'provider-editor-console');
   consoleLink.target = '_blank';
   consoleLink.rel = 'noreferrer';
@@ -10998,7 +11124,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
   modelSelect.hidden = true;
   modelSelect.setAttribute('aria-label', '模型列表');
   modelSelect.addEventListener('change', () => { if (modelSelect.value) modelInput.value = modelSelect.value; });
-  const modelInput = editorInput('', { placeholder: '模型 ID，例如 glm-5.3', maxLength: 128, list: 'provider-model-options' });
+  const modelInput = editorInput('', { placeholder: '例如 glm-5.3', maxLength: 128, list: 'provider-model-options' });
   modelInput.setAttribute('aria-label', '模型 ID');
   const modelOptions = el('datalist');
   modelOptions.id = 'provider-model-options';
@@ -11009,56 +11135,89 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
   const discoverButton = el('button', 'button secondary small', '获取模型');
   discoverButton.type = 'button';
   const discoverStatus = el('span', 'provider-discover-status');
-  const discoverRow = el('div', 'provider-model-tools');
-  discoverRow.append(discoverButton, discoverStatus);
-  const modelSection = el('div', 'provider-model-section');
+  discoverStatus.setAttribute('role', 'status');
+  const modelSection = el('div', 'provider-editor-fields');
   modelSection.append(
-    el('div', 'provider-editor-section-title', editing ? '已保存的模型不会被改写；这里只添加新模型' : '模型'),
-    editorField('模型 ID', modelInput),
+    providerModelEntry(modelInput, discoverButton),
     modelSelect,
-    discoverRow,
+    discoverStatus,
     modelOptions,
-    editorField('上下文窗口', contextInput, '已知模型使用内置事实；未知模型使用这里的保守值。留空使用加载器默认值。'),
   );
+  const connectionFields = el('div', 'provider-editor-fields provider-editor-connection');
+  connectionFields.append(
+    editorField('Provider ID', idInput),
+    editorField('接口协议', protocolSelect),
+    editorField('Base URL', baseInput),
+  );
+  const keyField = el('div', 'provider-editor-key');
+  keyField.append(editorField('API Key', keyInput), consoleLink);
+  if (!editing) {
+    body.append(editorField('Provider 预设', presetSelect));
+    advancedFields.append(editorField('上下文窗口', contextInput, '未知模型可填写，留空使用默认值。'));
+  }
+  advancedFields.append(editorField('环境变量名', envInput, '已保存的 API Key 优先。'));
+  body.append(connectionFields, keyField);
+  if (!editing) body.append(modelSection);
+  body.append(advanced);
+
+  let discovery = 0;
+  function clearDiscovery() {
+    discovery += 1;
+    modelOptions.replaceChildren();
+    modelSelect.replaceChildren();
+    modelSelect.hidden = true;
+    discoverButton.disabled = false;
+    discoverStatus.textContent = '';
+    delete discoverStatus.dataset.tone;
+  }
 
   if (!editing) {
-    body.append(editorField('Provider 预设', presetSelect, '预设只提供端点、协议和常用模型，不表示你的账号一定能访问某个模型。'));
-    presetSelect.addEventListener('change', () => {
-      selectedPreset = presets.find(preset => preset.id === presetSelect.value) ?? null;
-      if (!selectedPreset) return;
-      idInput.value = selectedPreset.id;
-      protocolSelect.value = selectedPreset.protocol;
-      baseInput.value = selectedPreset.base_url;
-      modelInput.value = selectedPreset.suggested_model;
-      contextInput.value = String(selectedPreset.suggested_context);
-      consoleLink.href = selectedPreset.console_url;
-      consoleLink.hidden = false;
-    });
-    presetSelect.dispatchEvent(new Event('change'));
+    const draftFields = [idInput, protocolSelect, baseInput, modelInput, contextInput, envInput];
+    const drafts = new Map();
+    let choice = null;
+    const choosePreset = () => {
+      const next = presetSelect.value;
+      if (choice === next) return;
+      if (choice !== null) {
+        drafts.set(choice, draftFields.map(field => field.value));
+        keyInput.value = '';
+        clearDiscovery();
+      }
+      choice = next;
+      const preset = presets.find(candidate => candidate.id === next);
+      const values = drafts.get(next) ?? [
+        preset?.id ?? '', preset?.protocol ?? 'openai_chat', preset?.base_url ?? '',
+        preset?.suggested_model ?? '', '', '',
+      ];
+      draftFields.forEach((field, index) => { field.value = values[index]; });
+      if (preset) advancedFields.prepend(connectionFields);
+      else body.insertBefore(connectionFields, keyField);
+      consoleLink.hidden = !preset?.console_url;
+      if (preset?.console_url) consoleLink.href = preset.console_url;
+      else consoleLink.removeAttribute('href');
+    };
+    presetSelect.addEventListener('change', choosePreset);
+    choosePreset();
+    for (const field of [idInput, protocolSelect, baseInput, keyInput, envInput]) {
+      field.addEventListener('input', clearDiscovery);
+    }
   }
-  body.append(
-    editorField('Provider ID', idInput, editing ? 'Provider ID 不能在编辑时改名；需要改名请新增并移除。' : null),
-    editorField('接口协议', protocolSelect),
-    editorField('Base URL', baseInput, editing ? '留空保持已保存的值；显示值已移除凭据与查询参数。' : null),
-    editorField('API Key', keyInput, '密钥只保存到全局配置文件（仅当前用户可读），保存后不再回显；不会进入聊天内容、日志或本地存储。'),
-    consoleLink,
-    advanced,
-  );
-  if (!editing) body.append(modelSection);
 
-  providerEditorDialog({
+  const { dialog, error: saveErrorNode } = providerEditorDialog({
     title: editing ? `编辑 Provider ${provider.id}` : '添加 Provider',
     body,
-    saveLabel: '保存并验证',
+    saveLabel: '保存',
     onSave: async ({ error: errorNode, save: saveButton, close }) => {
-      const draftModels = editing
-        ? []
-        : [{ id: modelInput.value.trim(), context_window: contextInput.value.trim() === '' ? null : Number(contextInput.value) }];
-      if (!editing && !modelInput.value.trim()) {
+      const modelId = modelInput.value.trim();
+      if (!editing && !modelId) {
         errorNode.textContent = '请选择或填写一个模型 ID';
         errorNode.hidden = false;
         return;
       }
+      const preset = presets.find(candidate => candidate.id === presetSelect?.value);
+      const defaultContext = preset && preset.suggested_model === modelId ? preset.suggested_context ?? null : null;
+      const contextWindow = contextInput.value ? Number(contextInput.value) : defaultContext;
+      const draftModels = editing ? [] : [{ id: modelId, context_window: contextWindow }];
       const surfaceError = providerFormError({
         mode,
         id: idInput.value,
@@ -11069,6 +11228,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
         models: draftModels,
       });
       if (surfaceError) {
+        if (!contextInput.validity.valid) advanced.open = true;
         errorNode.textContent = surfaceError;
         errorNode.hidden = false;
         return;
@@ -11083,7 +11243,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
         models: draftModels,
       };
       saveButton.disabled = true;
-      saveButton.textContent = '正在保存并验证…';
+      saveButton.textContent = '正在保存…';
       errorNode.hidden = true;
       try {
         const result = await api.saveProvider({ ...providerContextNow(), mode, provider: request });
@@ -11102,12 +11262,14 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
         errorNode.textContent = saveError?.message ?? '保存失败';
         errorNode.hidden = false;
         saveButton.disabled = false;
-        saveButton.textContent = '保存并验证';
+        saveButton.textContent = '保存';
       }
     },
   });
+  dialog.addEventListener('close', () => { keyInput.value = ''; clearDiscovery(); }, { once: true });
 
   discoverButton.addEventListener('click', async () => {
+    saveErrorNode.hidden = true;
     const surfaceError = providerFormError({
       mode: 'add',
       id: idInput.value || 'draft',
@@ -11125,6 +11287,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
     discoverButton.disabled = true;
     discoverStatus.textContent = '正在连接 Provider 并读取模型…';
     discoverStatus.dataset.tone = 'running';
+    const request = ++discovery;
     try {
       const result = await api.listProviderModels({
         ...providerContextNow(),
@@ -11137,6 +11300,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
           api_key: keyInput.value ? keyInput.value : null,
         },
       });
+      if (request !== discovery) return;
       const view = connectionPresentation(result);
       if (result.status === 'ok') {
         modelOptions.replaceChildren();
@@ -11154,31 +11318,25 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
         discoverStatus.textContent = `已读取 ${view.models.length} 个模型${result.truncated ? '（仅显示前 2000 个）' : ''}`;
         discoverStatus.dataset.tone = 'success';
       } else {
-        discoverStatus.textContent = `${view.label}：${view.message}`;
+        discoverStatus.textContent = view.message;
         discoverStatus.dataset.tone = view.tone;
       }
     } catch (discoverError) {
+      if (request !== discovery) return;
       discoverStatus.textContent = discoverError?.message ?? '读取模型失败';
       discoverStatus.dataset.tone = 'error';
     } finally {
-      discoverButton.disabled = false;
+      if (request === discovery) discoverButton.disabled = false;
     }
   });
-
-  if (!editing) {
-    // Fill the first preset so a first run starts from a working endpoint.
-    presetSelect.value = presets[0]?.id ?? 'custom';
-    presetSelect.dispatchEvent(new Event('change'));
-    modelInput.value = presets[0]?.suggested_model ?? modelInput.value;
-  }
 }
 
 function openAddModelDialog(provider) {
   if (!provider) return;
-  const body = el('div', 'provider-editor-body');
+  const body = el('div', 'provider-editor-body provider-editor-compact');
   const modelSelect = editorSelect([], null);
   modelSelect.hidden = true;
-  const modelInput = editorInput('', { placeholder: '模型 ID，例如 glm-5.3', maxLength: 128, list: 'add-model-options' });
+  const modelInput = editorInput('', { placeholder: '例如 glm-5.3', maxLength: 128, list: 'add-model-options' });
   modelInput.setAttribute('aria-label', '模型 ID');
   modelSelect.setAttribute('aria-label', '模型列表');
   const modelOptions = el('datalist');
@@ -11190,21 +11348,23 @@ function openAddModelDialog(provider) {
   const discoverButton = el('button', 'button secondary small', '获取模型');
   discoverButton.type = 'button';
   const discoverStatus = el('span', 'provider-discover-status');
-  const discoverRow = el('div', 'provider-model-tools');
-  discoverRow.append(discoverButton, discoverStatus);
+  discoverStatus.setAttribute('role', 'status');
+  const advanced = el('details', 'provider-editor-advanced');
+  const advancedFields = el('div', 'provider-editor-fields');
+  advancedFields.append(editorField('上下文窗口', contextInput, '未知模型可填写，留空使用默认值。'));
+  advanced.append(el('summary', undefined, '高级'), advancedFields);
   modelSelect.addEventListener('change', () => { if (modelSelect.value) modelInput.value = modelSelect.value; });
   body.append(
-    el('p', 'provider-editor-hint', `为 ${provider.id} 添加模型。已保存的模型不会被改写。`),
-    editorField('模型 ID', modelInput),
+    providerModelEntry(modelInput, discoverButton),
     modelSelect,
-    discoverRow,
+    discoverStatus,
     modelOptions,
-    editorField('上下文窗口', contextInput, '未知模型使用这里的保守值；留空使用加载器默认值。'),
+    advanced,
   );
-  providerEditorDialog({
+  const { dialog, error: saveErrorNode } = providerEditorDialog({
     title: `为 ${provider.id} 添加模型`,
     body,
-    saveLabel: '添加并验证',
+    saveLabel: '添加',
     onSave: async ({ error: errorNode, save: saveButton, close }) => {
       const id = modelInput.value.trim();
       const context = contextInput.value.trim() === '' ? null : Number(contextInput.value);
@@ -11218,12 +11378,14 @@ function openAddModelDialog(provider) {
         models: [{ id, context_window: context }],
       });
       if (formError) {
+        if (!contextInput.validity.valid) advanced.open = true;
         errorNode.textContent = formError;
         errorNode.hidden = false;
         return;
       }
       saveButton.disabled = true;
-      saveButton.textContent = '正在添加并验证…';
+      saveButton.textContent = '正在添加…';
+      errorNode.hidden = true;
       try {
         const result = await api.saveProvider({
           ...providerContextNow(),
@@ -11247,16 +11409,18 @@ function openAddModelDialog(provider) {
         errorNode.textContent = saveError?.message ?? '添加失败';
         errorNode.hidden = false;
         saveButton.disabled = false;
-        saveButton.textContent = '添加并验证';
+        saveButton.textContent = '添加';
       }
     },
   });
   discoverButton.addEventListener('click', async () => {
+    saveErrorNode.hidden = true;
     discoverButton.disabled = true;
     discoverStatus.textContent = '正在读取模型列表…';
     discoverStatus.dataset.tone = 'running';
     try {
       const result = await api.listProviderModels({ ...providerContextNow(), id: provider.id, provider: null });
+      if (!dialog.open) return;
       const view = connectionPresentation(result);
       if (result.status === 'ok') {
         modelOptions.replaceChildren();
@@ -11272,7 +11436,7 @@ function openAddModelDialog(provider) {
         discoverStatus.textContent = `已读取 ${view.models.length} 个模型`;
         discoverStatus.dataset.tone = 'success';
       } else {
-        discoverStatus.textContent = `${view.label}：${view.message}；可直接填写模型 ID`;
+        discoverStatus.textContent = view.message;
         discoverStatus.dataset.tone = view.tone;
       }
     } catch (discoverError) {
@@ -11522,7 +11686,7 @@ function renderSearchSettings(content) {
     switchControl(form.enabled, value => {
       form.enabled = value;
       renderSettings();
-    }),
+    }, { label: '启用网页搜索' }),
   ));
   const providerOptions = data.defaults.map(item => ({ value: item.id, label: item.label }));
   group.append(settingRow(
@@ -11867,7 +12031,7 @@ function renderAgentOptions(content) {
   const toggle = (key, label, desc) => group.append(settingRow(label, desc, switchControl(form[key], value => {
     form[key] = value;
     renderSettings();
-  })));
+  }, { label })));
   toggle('delegation', '允许委派子智能体', '关闭后模型不再获得 spawn_agent，已有子任务不受影响。');
   toggle('co_author', 'Git 提交署名', 'Agent 提交时追加 CodeLeveler 与模型署名；关闭后只保留提交者。');
   toggle('prompt_suggestions', '空闲输入建议', '空闲时用模型预测下一条输入；关闭后不再发起该调用。');
@@ -11900,11 +12064,15 @@ function renderPresetSettings(content) {
     return;
   }
   if (!agentsRead || agentsRead.owner !== current.session.id) {
-    agentsRead = { owner: current.session.id, status: 'pending', data: null, error: null, id: crypto.randomUUID() };
-    api.deliver(commandEnvelope(current.session.id, { type: 'list_agents', session_id: current.session.id, query_id: agentsRead.id }, current.session.last_sequence ?? 0))
+    const owner = current.session.id;
+    const id = crypto.randomUUID();
+    agentsRead = { owner, status: 'pending', data: null, error: null, id };
+    api.deliver(commandEnvelope(owner, { type: 'list_agents', session_id: owner, query_id: id }, current.session.last_sequence ?? 0))
       .then(result => { if (!result.ok) throw new Error(result.error.message); })
       .catch(error => {
-        if (agentsRead?.id) { agentsRead = { ...agentsRead, status: 'unknown', error: error.message }; renderSettings(); }
+        if (agentsRead?.id !== id || current?.session.id !== owner) return;
+        agentsRead = { ...agentsRead, status: 'unknown', error: error.message };
+        if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
       });
   }
   if (agentsRead.status === 'pending') content.append(el('div', 'settings-note', '正在读取 Agent 定义…'));
@@ -11945,7 +12113,6 @@ function renderSkillsSettings(content) {
     content.append(el('div', 'settings-note', '打开会话后可读取 Runtime 的 Skills。'));
     return;
   }
-  requestSkills({ quiet: true });
   if (skillRead?.owner !== current.session.id || skillRead.status === 'idle' || skillRead.status === 'pending') {
     content.append(el('div', 'settings-note', '正在从 Runtime 读取技能…'));
     return;
@@ -14715,7 +14882,6 @@ api.onEvent(frame => {
     'user_message_added', 'goal_recovery', 'plan_updated', 'approval_requested', 'approval_resolved',
     'clarification_requested', 'clarification_resolved', 'definition_trust_requested', 'definition_trust_resolved',
   ].includes(event.type)) renderGoalStatus();
-  if ($('settings-dialog').open && settingsSection === 'presets') renderSettings();
   if (event.type === 'turn_progress') scheduleRunTelemetry();
   if (terminalEvents.has(event.type) && !openingTask) {
     // Read-only settlement refresh must not lock navigation or consume clicks.
@@ -14866,6 +15032,7 @@ function boot() {
     if (!label) return;
     $('brand-version').textContent = label;
     $('brand-version').title = '与终端界面相同的产品版本';
+    paintSettingsRuntime();
   }).catch(() => {});
   api.connectionStatus?.().then(applyConnection).catch(() => {});
   void refreshProviders();

@@ -104,6 +104,7 @@ test('a session context wins over the composer selection', () => {
 });
 
 test('runtime consistency is stated only from structured facts', () => {
+  assert.equal(runtimeConfigState(null, { waitingForSession: true }).text, '打开会话后加载 Runtime 配置');
   assert.equal(runtimeConfigState(null).text, 'Runtime 未连接；配置会在下次连接时加载');
   assert.equal(runtimeConfigState({connected: true, config_current: true}).tone, 'done');
   const stale = runtimeConfigState({connected: true, config_current: false});

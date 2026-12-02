@@ -180,20 +180,18 @@
 
 <dialog id="settings-dialog" class="settings-modal" aria-labelledby="settings-title">
   <div class="settings-shell">
+    <header class="settings-head">
+      <h2 id="settings-title">设置</h2>
+      <div class="settings-head-actions">
+        <button id="settings-open-config" class="button ghost small" type="button">打开配置文件</button>
+        <button id="settings-close" class="icon-button" type="button" aria-label="关闭"></button>
+      </div>
+    </header>
     <div class="settings-body">
       <nav class="settings-nav" aria-label="设置分类">
-        <h2 id="settings-title">设置</h2>
         <div id="settings-nav-list" class="settings-nav-list"></div>
       </nav>
-      <div class="settings-main">
-        <header class="settings-head">
-          <div class="settings-head-actions">
-            <button id="settings-open-config" class="button ghost small" type="button">打开配置文件</button>
-            <button id="settings-close" class="icon-button" type="button" aria-label="关闭"></button>
-          </div>
-        </header>
-        <section id="settings-content" class="settings-content" aria-label="设置内容"></section>
-      </div>
+      <section id="settings-content" class="settings-content" aria-label="设置内容"></section>
     </div>
   </div>
 </dialog>
