@@ -62,6 +62,10 @@ pub enum RequirementKind {
     ArtifactAbsent,
     /// An executable path the user asked to run.
     Command,
+    /// A command the user asked to perform exactly once. Its completion
+    /// evidence is the execution fact itself, not a check of the current
+    /// workspace: a later unrelated edit must not require the action again.
+    Effect,
     /// An explicitly requested deliverable whose check, if any, is registered separately.
     Named,
     /// A literal the user asked to appear in a named file.
@@ -80,10 +84,11 @@ pub enum RequirementKind {
 
 impl RequirementKind {
     /// Every requirement kind, in the order the model-facing schemas list it.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Artifact,
         Self::ArtifactAbsent,
         Self::Command,
+        Self::Effect,
         Self::Named,
         Self::Content,
         Self::Tests,
@@ -107,6 +112,7 @@ impl RequirementKind {
             Self::Artifact => "artifact",
             Self::ArtifactAbsent => "absent-artifact",
             Self::Command => "command",
+            Self::Effect => "effect",
             Self::Named => "deliverable",
             Self::Content => "content",
             Self::Tests => "tests",
@@ -123,6 +129,7 @@ impl RequirementKind {
             Self::Artifact => "artifact",
             Self::ArtifactAbsent => "artifact_absent",
             Self::Command => "command",
+            Self::Effect => "effect",
             Self::Named => "named",
             Self::Content => "content",
             Self::Tests => "tests",
@@ -140,6 +147,7 @@ impl RequirementKind {
             "artifact" => Some(Self::Artifact),
             "artifact_absent" => Some(Self::ArtifactAbsent),
             "command" => Some(Self::Command),
+            "effect" => Some(Self::Effect),
             "named" => Some(Self::Named),
             "content" => Some(Self::Content),
             "tests" => Some(Self::Tests),
@@ -162,6 +170,9 @@ impl RequirementKind {
                 Some("the workspace-relative path or bare file name that must be gone")
             }
             Self::Command => Some("the exact command line"),
+            Self::Effect => {
+                Some("the exact command line of the one-time action the user asked to perform once")
+            }
             Self::Content => Some("the file that must contain the literal `text`"),
             Self::Tests => Some("the exact test command line"),
             Self::Named
@@ -187,9 +198,12 @@ impl RequirementKind {
     /// contract to assess.
     pub fn evidence_policy(self) -> Option<EvidencePolicy> {
         match self {
-            Self::Artifact | Self::ArtifactAbsent | Self::Command | Self::Content | Self::Tests => {
-                Some(EvidencePolicy::Mechanical)
-            }
+            Self::Artifact
+            | Self::ArtifactAbsent
+            | Self::Command
+            | Self::Effect
+            | Self::Content
+            | Self::Tests => Some(EvidencePolicy::Mechanical),
             Self::Named => Some(EvidencePolicy::ModelJudgment),
             Self::Forbidden | Self::Baseline | Self::Preparation | Self::Constraint => None,
         }
@@ -1757,7 +1771,14 @@ mod tests {
             .collect();
         assert_eq!(
             requiring,
-            ["artifact", "artifact_absent", "command", "content", "tests"]
+            [
+                "artifact",
+                "artifact_absent",
+                "command",
+                "effect",
+                "content",
+                "tests"
+            ]
         );
         for kind in RequirementKind::ALL {
             assert_eq!(
@@ -1767,6 +1788,58 @@ mod tests {
                 kind.as_str()
             );
         }
+    }
+
+    /// `effect` is the one-time execution kind: mechanical, deliverable, and
+    /// target-bearing. It is not a weaker `command`; changing a command into
+    /// an effect through `replace` with the words that declared the command is
+    /// a contract change the user did not authorize.
+    #[test]
+    fn effect_is_a_mechanical_one_time_action_and_cannot_be_swapped_in_place() {
+        for kind in RequirementKind::ALL {
+            assert_eq!(RequirementKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(
+            RequirementKind::Effect.evidence_policy(),
+            Some(EvidencePolicy::Mechanical)
+        );
+        assert!(RequirementKind::Effect.requires_target());
+        assert!(RequirementKind::Effect.is_deliverable());
+
+        let command = apply_scope_declaration(
+            &[],
+            &declaration(vec![ScopeOperation::Add {
+                kind: RequirementKind::Command,
+                text: "append the proof line once".to_string(),
+                target: Some("printf 'proof\\n' >> evidence.log".to_string()),
+                source_quote: "append the proof line once".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+        )
+        .expect("a command requirement is valid");
+        let error = apply_scope_declaration(
+            &command.items,
+            &declaration(vec![ScopeOperation::Replace {
+                requirement_id: "R1".to_string(),
+                kind: RequirementKind::Effect,
+                text: "append the proof line once".to_string(),
+                target: Some("printf 'proof\\n' >> evidence.log".to_string()),
+                source_quote: "append the proof line once".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+        )
+        .expect_err("the declaring words cannot authorize a different contract");
+        assert!(
+            matches!(
+                error,
+                ScopeError::WeakeningRequiresNewSource { ref id, .. } if id == "R1"
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

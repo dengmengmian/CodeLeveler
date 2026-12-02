@@ -380,21 +380,27 @@ pub(crate) fn version_refusal(run: &VerificationRun, mutation_ops: u64) -> Optio
             "`{}`{execution} started at workspace version {started} but finished at workspace \
              version {finished} (current: {mutation_ops}): the workspace changed while it was \
              running, so this execution cannot establish verification for the current workspace \
-             version. Run it again against the current workspace.",
+             version. If this is a current-state check, run it again against the current \
+             workspace; if it is a one-time or irreversible action, do not repeat it — account \
+             for it as `unverifiable` with the recorded execution instead.",
             run.label
         )),
         VersionApplicability::UnknownStart => Some(format!(
             "`{}`{execution} has no recorded execution start version, so the runtime cannot \
-             establish which workspace version it verified (current: {mutation_ops}). Run it \
-             again against the current workspace.",
+             establish which workspace version it verified (current: {mutation_ops}). If this \
+             is a current-state check, run it again against the current workspace; if it is a \
+             one-time or irreversible action, do not repeat it — account for it as \
+             `unverifiable` with the recorded execution instead.",
             run.label
         )),
         VersionApplicability::Stale => {
             let since = mutation_ops.saturating_sub(run.mutation_ops);
             Some(format!(
                 "`{}`{execution} verification expired: it passed at workspace version {}, and \
-                 the workspace is now at version {} ({} later change{}). Re-run it against the \
-                 current workspace before marking the goal complete.",
+                 the workspace is now at version {} ({} later change{}). If this is a \
+                 current-state check, re-run it against the current workspace. If the user \
+                 asked for a one-time or irreversible action, do not repeat it: account for \
+                 that requirement as `unverifiable` with the recorded execution instead.",
                 run.label,
                 run.mutation_ops,
                 mutation_ops,
@@ -1281,6 +1287,55 @@ pub(crate) fn member_proof(run: &VerificationRun, command: &str) -> Option<Membe
         index,
         total: members.len(),
     })
+}
+
+/// Whether a successful shell line proves this one-time action ran.
+///
+/// A one-time action is an execution fact, not a check of the current tree, so
+/// a redirect inside the action does not weaken the identity proof the way it
+/// does for a current-state check: if a line joined solely by `&&` exited
+/// zero, every member before each `&&` ran and exited zero, redirect included.
+/// The line must contain only `&&` between members; `;`, `||`, a pipeline,
+/// background, or a subshell means the exit status is not a statement about
+/// every member, so nothing is proven.
+pub(crate) fn effect_member_proof(run: &VerificationRun, command: &str) -> bool {
+    if run.shell != Some(true) || !run.ok || run.exit_code != Some(0) {
+        return false;
+    }
+    line_has_member(&run.label, command)
+}
+
+/// Whether a still-running start names this one-time action as a member of a
+/// line joined solely by `&&`. The result is unknown, but the action may be
+/// running again; a pending start must not be mistaken for the older success.
+pub(crate) fn effect_pending_member_proof(label: &str, command: &str) -> bool {
+    line_has_member(label, command)
+}
+
+fn line_has_member(line: &str, command: &str) -> bool {
+    let cited = command_tokens(strip_trailing_note(command));
+    if cited.is_empty() {
+        return false;
+    }
+    let mut members: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    for token in command_tokens(line) {
+        match token.as_str() {
+            "&&" => {
+                if current.is_empty() {
+                    return false;
+                }
+                members.push(std::mem::take(&mut current));
+            }
+            ";" | "||" | "|" | "&" | "(" | ")" | "{" | "}" => return false,
+            _ => current.push(token),
+        }
+    }
+    if current.is_empty() {
+        return false;
+    }
+    members.push(current);
+    members.iter().any(|member| member == &cited)
 }
 
 /// Whether the run's own workspace write may have happened AFTER this member.
@@ -2383,6 +2438,9 @@ mod tests {
         );
         assert!(message.contains("now at version 4"), "{message}");
         assert!(message.contains("3 later changes"), "{message}");
+        // A stale citation must not order a one-shot action to run again.
+        assert!(message.contains("do not repeat it"), "{message}");
+        assert!(message.contains("unverifiable"), "{message}");
         assert!(!message.contains(".rs"), "no invented path: {message}");
     }
 

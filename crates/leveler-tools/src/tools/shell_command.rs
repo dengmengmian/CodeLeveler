@@ -70,7 +70,10 @@ impl Tool for ShellCommandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run one shell command string (`cmd`) in the workspace. It runs as `sh -c` on \
+        "Run one shell command string. The call field is `cmd` — exactly that name; there is \
+         no `command` field, and a call that uses one is refused without executing anything. \
+         Example: {\"cmd\": \"git status --short\"} or {\"cmd\": \"grep -rn foo src | head\"}. \
+         It runs as `sh -c` on \
          macOS/Linux and `cmd /C` on Windows — the platform shell, not bash or zsh. \
          Bash-only syntax such as process substitution (`<(...)`) may fail; use \
          `run_command` with `program` set to `bash` when a line needs it. `run_command` \

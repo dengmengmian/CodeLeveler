@@ -1094,10 +1094,17 @@ async fn progressive_initial_surface_inventory() {
     // the write without reading the value. This is a new security capability,
     // not restated prose; 162 tokens of headroom keeps a field-sized addition
     // visible as a decision.
+    // 9650 (was 9400): the one-time `effect` requirement kind and the
+    // observed `command`/`cmd` confusion add measured surface. `effect`
+    // records a user-requested one-shot action so a stale execution is not
+    // repeated; the shell/run definitions state the field name and one
+    // example because real sessions used `command` for `cmd`. The additions
+    // are capability and error prevention, not restated prose. The 52-token
+    // headroom again keeps a field-sized addition visible as a decision.
     let tools_report = report("progressive_initial", &initial);
     eprintln!("{tools_report}");
     assert!(
-        schema_tokens <= 9400,
+        schema_tokens <= 9650,
         "initial schema grew beyond its fixed budget: {schema_tokens}\n{tools_report}"
     );
     assert!(initial.tools.len() < full.tools.len());

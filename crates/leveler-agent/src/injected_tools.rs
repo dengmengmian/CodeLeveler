@@ -275,10 +275,13 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             deliverable by id; a missing or `not_done` item refuses completion, and the account \
             is the terminal's evidence. A requirement with a path, literal or declared command \
             is checked against the workspace or recorded executions (a `tests` command must have \
-            a passing run). A resident service is proven by a finite probe, never by the service \
-            process. A `named` requirement is model judgement; a registered check must pass and \
-            is cited in `check_call_id`. `unverifiable` is an explicit boundary, not an \
-            exemption from an observed fact.",
+            a passing run). An `effect` is a one-time action: its recorded successful execution \
+            is the evidence even after later edits, so never rerun it just to refresh a \
+            citation; a stale execution you cannot re-establish is an `unverifiable` boundary, \
+            not a reason to repeat an irreversible action. A resident service is proven by a \
+            finite probe, never by the service process. A `named` requirement is model \
+            judgement; a registered check must pass and is cited in `check_call_id`. \
+            `unverifiable` is an explicit boundary, not an exemption from an observed fact.",
     );
     ToolDefinition {
         name: UPDATE_GOAL_TOOL.to_string(),
@@ -503,7 +506,10 @@ fn requirement_target_contract() -> String {
         "{} need `target` (path, file or exact command). A `command`/`tests` target must be \
          a FINITE command that exits 0; a resident service never exits, so prove it with a \
          finite probe (`curl -sf .../health`, an e2e suite) or a `named` registered check. \
-         `wait_task(until: match)` readiness is an observation, not a terminal result.",
+         `wait_task(until: match)` readiness is an observation, not a terminal result. \
+         `effect` is a one-time action (append, migration, external submit): its successful \
+         execution is the evidence and is not re-run after later changes; also declare \
+         `artifact`/`content` when the resulting state matters.",
         kinds.join(", ")
     )
 }
@@ -837,7 +843,9 @@ pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
                                 "enum": kind_enum,
                                 "description": format!(
                                     "artifact = must exist; artifact_absent = must be gone; \
-                                     command = exact command; named = outcome with an optional registered verification; \
+                                     command = exact command that checks the current state; \
+                                     effect = one-time action the user asked to perform; \
+                                     named = outcome with an optional registered verification; \
                                      content = literal in target; tests = suite run by `target`; \
                                      others not owed. {target_contract}"
                                 )
@@ -2179,10 +2187,11 @@ mod tests {
     fn requirement_schemas_state_the_runtime_target_contract() {
         use leveler_lifecycle::RequirementKind;
 
-        const ALL_KINDS: [&str; 10] = [
+        const ALL_KINDS: [&str; 11] = [
             "artifact",
             "artifact_absent",
             "command",
+            "effect",
             "named",
             "content",
             "tests",

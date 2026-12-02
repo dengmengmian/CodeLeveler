@@ -2082,6 +2082,65 @@ mod tests {
         assert_goal_intent_contract(&db, &token).await;
     }
 
+    /// A one-time effect is a durable requirement kind, not a transient
+    /// command label. Both stores must round-trip the kind and its target so a
+    /// resumed window can still decide completion from the execution record.
+    async fn assert_effect_requirement_round_trip(store: &dyn GoalStore, token: &OwnershipToken) {
+        use leveler_lifecycle::{RequirementKind, RequirementSeed};
+
+        let goal = store
+            .open_scoped(
+                token,
+                "append the proof line once",
+                &[],
+                &[RequirementSeed {
+                    kind: RequirementKind::Effect,
+                    text: "append the proof line once".into(),
+                    target: Some("printf 'proof\\n' >> evidence.log".into()),
+                    source_quote: "append the proof line once".into(),
+                    check: None,
+                    verification: None,
+                }],
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        let items = store.requirements(&goal).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, RequirementKind::Effect);
+        assert_eq!(
+            items[0].target.as_deref(),
+            Some("printf 'proof\\n' >> evidence.log")
+        );
+        assert!(items[0].is_owed());
+    }
+
+    #[tokio::test]
+    async fn memory_store_persists_an_effect_requirement() {
+        let state = std::sync::Arc::new(MemoryOwnershipState::new());
+        let task = TaskId::new("t1");
+        state.register_task(&task);
+        let ownership = MemoryOwnershipStore::new(state.clone());
+        let token = ownership
+            .acquire(
+                &task,
+                &RuntimeId::new("rt"),
+                &leveler_core::BootId::new("test-boot"),
+                OwnerEpoch::UNOWNED,
+            )
+            .await
+            .unwrap();
+        let store = MemoryGoalStore::new().with_ownership(state);
+        assert_effect_requirement_round_trip(&store, &token).await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_persists_an_effect_requirement() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let (_, token) = seeded_task(&db).await;
+        assert_effect_requirement_round_trip(&db, &token).await;
+    }
+
     #[tokio::test]
     async fn memory_store_persists_goal_scope() {
         let state = std::sync::Arc::new(MemoryOwnershipState::new());

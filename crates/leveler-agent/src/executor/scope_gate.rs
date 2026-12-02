@@ -258,6 +258,40 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                         "requirement `{}` needs its registered check to pass before completion",
                         item.id
                     ));
+                } else if let Some(run) = unverifiable_execution(facts, item) {
+                    // The model is not claiming the current state. A recorded
+                    // execution is a real historical fact, and marking it
+                    // unverified is the honest boundary — refusing it as a
+                    // contradiction is what forced a real one-shot resume to
+                    // repeat an irreversible action or end Incomplete.
+                    let execution = run
+                        .call_id
+                        .as_deref()
+                        .map(|id| format!(" (execution `{id}`)"))
+                        .unwrap_or_default();
+                    let detail = format!(
+                        "explicitly unverifiable ({}); the newest recorded execution `{}`{}\
+                         {} at workspace version {} cannot establish the current workspace \
+                         state",
+                        clip(&account.evidence, 200),
+                        run.label,
+                        execution,
+                        exit_description(run),
+                        run.mutation_ops
+                    );
+                    warnings.push(format!(
+                        "requirement `{}` [{}] `{}` is {detail}",
+                        item.id,
+                        item.kind.label(),
+                        clip(&item.text, 120)
+                    ));
+                    records.push(record(
+                        item,
+                        VerificationRecordState::Unverified,
+                        detail,
+                        Some(run),
+                        facts.mutation_ops,
+                    ));
                 } else if let Some(refusal) = contradicted(facts, item, account) {
                     refusals.push(refusal);
                 } else {
@@ -281,7 +315,7 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                     ));
                 }
             }
-            AccountStatus::Done => match check_mechanical(facts, item, account) {
+            AccountStatus::Done => match check_mechanical(facts, item, account, "done") {
                 Mechanical::Failed(refusal) => refusals.push(refusal),
                 Mechanical::Unverified(warning, run) => {
                     warnings.push(warning.clone());
@@ -435,7 +469,7 @@ fn contradicted(
     item: &RequirementItem,
     account: &RequirementAccount,
 ) -> Option<String> {
-    match check_mechanical(facts, item, account) {
+    match check_mechanical(facts, item, account, "unverifiable") {
         Mechanical::Failed(refusal) => Some(refusal),
         _ => None,
     }
@@ -461,6 +495,7 @@ fn check_mechanical<'a>(
     facts: &ScopeFacts<'a>,
     item: &RequirementItem,
     account: &RequirementAccount,
+    claim: &str,
 ) -> Mechanical<'a> {
     if let Some(check) = &item.verification {
         let result = account
@@ -489,14 +524,14 @@ fn check_mechanical<'a>(
             match (facts.artifact)(target, ArtifactCheck::Present) {
                 ArtifactState::Present => Mechanical::Satisfied(None),
                 ArtifactState::Absent => Mechanical::Failed(format!(
-                    "`{}` [artifact] `{}` is accounted done, but `{target}` does not exist in \
+                    "`{}` [artifact] `{}` is accounted {claim}, but `{target}` does not exist in \
                      the workspace and no recorded change created it",
                     item.id,
                     clip(&item.text, 120)
                 )),
                 ArtifactState::Unknown => Mechanical::Unverified(
                     format!(
-                        "requirement `{}` [artifact] `{}` is accounted done, but the runtime could \
+                        "requirement `{}` [artifact] `{}` is accounted {claim}, but the runtime could \
                          not inspect `{target}`; it is unverified",
                         item.id,
                         clip(&item.text, 120)
@@ -536,7 +571,7 @@ fn check_mechanical<'a>(
             match (facts.literal)(target, &item.text) {
                 LiteralState::Present => Mechanical::Satisfied(None),
                 LiteralState::Absent => Mechanical::Failed(format!(
-                    "`{}` [content] `{}` is accounted done, but it does not appear as a line \
+                    "`{}` [content] `{}` is accounted {claim}, but it does not appear as a line \
                      of `{target}`. `content` compares the requirement's `text` to a file \
                      line; if the record holds a description instead of the literal, amend \
                      `text` with declare_scope.",
@@ -545,7 +580,7 @@ fn check_mechanical<'a>(
                 )),
                 LiteralState::Unknown => Mechanical::Unverified(
                     format!(
-                        "requirement `{}` [content] `{}` is accounted done, but the runtime could \
+                        "requirement `{}` [content] `{}` is accounted {claim}, but the runtime could \
                          not read `{target}`; it is unverified",
                         item.id,
                         clip(&item.text, 120)
@@ -569,12 +604,15 @@ fn check_mechanical<'a>(
                 }
                 RunCheck::Stale(run) => Mechanical::Failed(format!(
                     "`{}` [command] `{target}` last passed at workspace version {}; the \
-                     workspace is now at version {} (step {}). Run it against the current \
-                     workspace",
+                     workspace is now at version {} (step {}). If this is a current-state \
+                     check, run it against the current workspace. If the user asked for a \
+                     one-time or irreversible action, do not rerun it: account that \
+                     requirement as `unverifiable` with the recorded execution, or declare \
+                     it as `effect` when the declaration is first made.",
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
                 )),
                 RunCheck::Failed(run) => Mechanical::Failed(format!(
-                    "`{}` [command] `{target}` was accounted done, but its last recorded run \
+                    "`{}` [command] `{target}` was accounted {claim}, but its last recorded run \
                      failed (step {})",
                     item.id, run.model_step
                 )),
@@ -597,11 +635,50 @@ fn check_mechanical<'a>(
                     Mechanical::Failed(unproven_order_message(item, target, run))
                 }
                 RunCheck::Missing => Mechanical::Failed(format!(
-                    "`{}` [command] `{target}` is accounted done, but no successful run after \
+                    "`{}` [command] `{target}` is accounted {claim}, but no successful run after \
                      the last change matches it. Run the declared command exactly as written, or \
                      as a member of a successful top-level `&&` chain, against the current \
                      workspace; a different command or a weaker shell operator (`;`, `||`, a \
                      pipeline) is not its execution record.",
+                    item.id
+                )),
+            }
+        }
+        RequirementKind::Effect => {
+            let Some(target) = item.target.as_deref() else {
+                return Mechanical::Failed(format!(
+                    "requirement `{}` [effect] names no command; the declaration is missing \
+                     `target`",
+                    item.id
+                ));
+            };
+            match effect_execution(facts, target) {
+                RunCheck::Found(run) => Mechanical::Satisfied(Some(run)),
+                RunCheck::Pending(_) => Mechanical::Failed(format!(
+                    "`{}` [effect] `{target}` has only STARTED and reported no result yet. \
+                     Wait for it to finish before accounting for this one-time action.",
+                    item.id
+                )),
+                RunCheck::Stale(run)
+                | RunCheck::Inconsistent(run)
+                | RunCheck::WrongDirectory(run)
+                | RunCheck::UnknownVersion(run)
+                | RunCheck::UnprovenOrder(run) => {
+                    // Effect evidence is the execution fact, not the current
+                    // workspace version or directory. effect_execution does not
+                    // produce these variants; accepting the recorded run keeps
+                    // the match honest if that changes.
+                    Mechanical::Satisfied(Some(run))
+                }
+                RunCheck::Failed(run) => Mechanical::Failed(format!(
+                    "`{}` [effect] `{target}` was accounted {claim}, but its newest recorded run \
+                     failed (step {}). The one-time action is not proven.",
+                    item.id, run.model_step
+                )),
+                RunCheck::Missing => Mechanical::Failed(format!(
+                    "`{}` [effect] `{target}` is accounted {claim}, but no execution of it was \
+                     recorded. Run the one-time action exactly as written (once), or report \
+                     blocked if it cannot run in this environment.",
                     item.id
                 )),
             }
@@ -638,7 +715,7 @@ fn check_mechanical<'a>(
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
                 )),
                 RunCheck::Failed(run) => Mechanical::Failed(format!(
-                    "`{}` [tests] `{target}` was accounted done, but its last recorded run \
+                    "`{}` [tests] `{target}` was accounted {claim}, but its last recorded run \
                      failed (step {})",
                     item.id, run.model_step
                 )),
@@ -661,7 +738,7 @@ fn check_mechanical<'a>(
                     Mechanical::Failed(unproven_order_message(item, target, run))
                 }
                 RunCheck::Missing => Mechanical::Failed(format!(
-                    "`{}` [tests] is accounted done, but no passing run of the declared test \
+                    "`{}` [tests] is accounted {claim}, but no passing run of the declared test \
                      command `{target}` was recorded after the last change. Run the declared \
                      command exactly as written, or as a member of a successful top-level `&&` \
                      chain, against the current workspace; a different command or a weaker shell \
@@ -866,6 +943,91 @@ fn classify_run(
         VersionApplicability::Stale => RunCheck::Stale(run),
         VersionApplicability::ChangedDuringRun { .. } => RunCheck::Inconsistent(run),
         VersionApplicability::UnknownStart => RunCheck::UnknownVersion(run),
+    }
+}
+
+/// The current state of a one-time action named by an `effect` requirement.
+///
+/// An effect is an execution fact, not a check of the current tree. The newest
+/// exact execution (or a structurally proven `&&` member) decides whether the
+/// action is proven done; workspace version, directory and the action's own
+/// writes do not make a successful execution stale. A still-running start is
+/// not a result in either direction.
+fn effect_execution<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
+    // A newer start means another attempt may still be in flight. Do not claim
+    // the action done while its outcome is unknown; a pending start is not
+    // evidence.
+    if let Some(started) = facts.pending.iter().rev().find(|started| {
+        crate::executor::goal_verification::run_matches_command(
+            &started.label,
+            started.argv.as_deref(),
+            command,
+        ) || crate::executor::goal_verification::effect_pending_member_proof(
+            &started.label,
+            command,
+        )
+    }) {
+        return RunCheck::Pending(started);
+    }
+    for run in facts.runs.iter().rev() {
+        let exact = crate::executor::goal_verification::run_matches_command(
+            &run.label,
+            run.argv.as_deref(),
+            command,
+        );
+        let member = crate::executor::goal_verification::member_proof(run, command).is_some()
+            || crate::executor::goal_verification::effect_member_proof(run, command);
+        if !exact && !member {
+            continue;
+        }
+        return if run.ok {
+            RunCheck::Found(run)
+        } else {
+            RunCheck::Failed(run)
+        };
+    }
+    RunCheck::Missing
+}
+
+/// The newest recorded execution of a command requirement, whatever its exit
+/// status or workspace version. Used only to preserve a real historical fact
+/// when the model explicitly accounts the requirement as `unverifiable`.
+fn observed_execution<'a>(facts: &ScopeFacts<'a>, command: &str) -> Option<&'a VerificationRun> {
+    facts.runs.iter().rev().find(|run| {
+        crate::executor::goal_verification::run_matches_command(
+            &run.label,
+            run.argv.as_deref(),
+            command,
+        ) || crate::executor::goal_verification::member_proof(run, command).is_some()
+    })
+}
+
+/// The newest recorded execution of an `effect` requirement, whatever its
+/// exit status. A one-time action can also be a `&&` member whose redirect
+/// would disqualify it as a current-state proof.
+fn observed_effect_execution<'a>(
+    facts: &ScopeFacts<'a>,
+    command: &str,
+) -> Option<&'a VerificationRun> {
+    facts.runs.iter().rev().find(|run| {
+        crate::executor::goal_verification::run_matches_command(
+            &run.label,
+            run.argv.as_deref(),
+            command,
+        ) || crate::executor::goal_verification::member_proof(run, command).is_some()
+            || crate::executor::goal_verification::effect_member_proof(run, command)
+    })
+}
+
+fn unverifiable_execution<'a>(
+    facts: &ScopeFacts<'a>,
+    item: &RequirementItem,
+) -> Option<&'a VerificationRun> {
+    let target = item.target.as_deref()?;
+    match item.kind {
+        RequirementKind::Command | RequirementKind::Tests => observed_execution(facts, target),
+        RequirementKind::Effect => observed_effect_execution(facts, target),
+        _ => None,
     }
 }
 
@@ -1154,6 +1316,401 @@ mod tests {
         );
         assert!(
             matches!(decision, ScopeDecision::Refuse(message) if message.contains("last passed at workspace version"))
+        );
+    }
+
+    /// A one-time action is an execution fact, not a current-state check.
+    /// Its successful run stays the evidence after unrelated later edits; the
+    /// goal must not force the same irreversible command to run again.
+    #[test]
+    fn an_effect_requirement_keeps_its_execution_after_later_changes() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let executed = [run(
+            "printf 'proof\\n' >> evidence.log",
+            true,
+            2,
+            "call-append",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &executed,
+            5,
+            &absent,
+            &unknown_literal,
+        );
+        let records = accept_verified(decision);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-append"));
+        assert_eq!(records[0].workspace_version, 2);
+    }
+
+    /// The effect itself changes the workspace, so its execution window
+    /// legitimately starts and ends at different versions.
+    #[test]
+    fn an_effect_accepts_a_run_that_changed_the_tree() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let mut executed = run("printf 'proof\\n' >> evidence.log", true, 2, "call-append");
+        executed.finished_mutation_ops = Some(3);
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &[executed],
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        accept_verified(decision);
+    }
+
+    /// The newest exact execution is the action's current state. A later
+    /// failed attempt means the action is not proven done.
+    #[test]
+    fn an_effect_refuses_a_failed_newest_run() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let failed = [run(
+            "printf 'proof\\n' >> evidence.log",
+            false,
+            3,
+            "call-append",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &failed,
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        assert!(matches!(decision, ScopeDecision::Refuse(message) if message.contains("failed")));
+    }
+
+    /// A started process has no result in either direction. It cannot satisfy
+    /// a one-time action.
+    #[test]
+    fn an_effect_refuses_a_pending_start() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let pending = [PendingCommand {
+            label: "printf 'proof\\n' >> evidence.log".to_string(),
+            argv: None,
+            shell: Some(true),
+            cwd: None,
+            task_id: None,
+            call_id: Some("call-append".to_string()),
+            started_mutation_ops: Some(2),
+            check_start: None,
+        }];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&accounts),
+            runs: &[],
+            pending: &pending,
+            mutation_ops: 2,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        assert!(matches!(decision, ScopeDecision::Refuse(message) if message.contains("STARTED")));
+    }
+
+    /// A pending compound line that contains the effect as a proven member is
+    /// still an in-flight attempt: the action may be running a second time.
+    /// Do not accept the older success while it is unresolved.
+    #[test]
+    fn an_effect_refuses_a_pending_compound_member() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let older = [run(
+            "printf 'proof\\n' >> evidence.log",
+            true,
+            2,
+            "call-older",
+        )];
+        let pending = [PendingCommand {
+            label: "printf 'proof\\n' >> evidence.log && tail -1 evidence.log".to_string(),
+            argv: None,
+            shell: Some(true),
+            cwd: None,
+            task_id: None,
+            call_id: Some("call-pending".to_string()),
+            started_mutation_ops: Some(3),
+            check_start: None,
+        }];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&accounts),
+            runs: &older,
+            pending: &pending,
+            mutation_ops: 3,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(ref message) if message.contains("STARTED")),
+            "{decision:?}"
+        );
+    }
+
+    /// An explicit `unverifiable` account on a command that really ran is an
+    /// honest boundary, not a contradiction: the historical execution is a
+    /// fact, and the current workspace state is simply unknown. Refusing it
+    /// left a real one-shot resume with no legal completion.
+    #[test]
+    fn an_unverifiable_stale_command_is_an_explicit_boundary() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Command,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account(
+            "R2",
+            AccountStatus::Unverifiable,
+            "executed once; the current state cannot be re-established without a second append",
+        )];
+        let stale = [run(
+            "printf 'proof\\n' >> evidence.log",
+            true,
+            2,
+            "call-append",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &stale,
+            5,
+            &absent,
+            &unknown_literal,
+        );
+        let records = accept_unverified(decision);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-append"));
+        assert!(
+            records[0].detail.contains("unverifiable"),
+            "{}",
+            records[0].detail
+        );
+    }
+
+    /// Without any observed execution there is no historical fact to preserve;
+    /// `unverifiable` must not become an exemption from ever running the
+    /// declared command.
+    #[test]
+    fn an_unverifiable_command_with_no_run_is_still_refused() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Command,
+            "run the verifier",
+            Some("sh verify.sh"),
+        )];
+        let accounts = [account("R2", AccountStatus::Unverifiable, "not run")];
+        let decision = accept_with(&requirements, &accounts, &[], 5, &absent, &unknown_literal);
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("an unrun command cannot be excused");
+        };
+        assert!(message.contains("no successful run"), "{message}");
+        assert!(
+            message.contains("accounted unverifiable"),
+            "the refusal must name the status the model actually claimed: {message}"
+        );
+        assert!(
+            !message.contains("accounted done"),
+            "a misleading status is a correctness bug: {message}"
+        );
+    }
+
+    /// A stale `done` claim is still refused, but the refusal must not order a
+    /// one-shot or irreversible action to run again. It names the safe path.
+    #[test]
+    fn a_stale_done_command_names_the_safe_alternative() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Command,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let stale = [run(
+            "printf 'proof\\n' >> evidence.log",
+            true,
+            2,
+            "call-append",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &stale,
+            5,
+            &absent,
+            &unknown_literal,
+        );
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a stale done claim must be refused");
+        };
+        assert!(message.contains("unverifiable"), "{message}");
+        assert!(message.contains("effect"), "{message}");
+        assert!(message.contains("do not rerun"), "{message}");
+    }
+
+    /// A one-time action is often verified in the same successful line that
+    /// performs it. The member proof is the execution fact; the line's own
+    /// workspace write does not make it stale.
+    #[test]
+    fn an_effect_accepts_a_proven_member_of_its_successful_line() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let chain = [shell_run(
+            "printf 'proof\\n' >> evidence.log && tail -1 evidence.log",
+            true,
+            3,
+            "call-append",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &chain,
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        let records = accept_verified(decision);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-append"));
+    }
+
+    /// A later failed attempt is the effect's newest state. An older success
+    /// cannot hide it.
+    #[test]
+    fn an_effect_reads_the_newest_execution_not_the_oldest_success() {
+        let requirements = [item(
+            "R2",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("printf 'proof\\n' >> evidence.log"),
+        )];
+        let accounts = [account("R2", AccountStatus::Done, "appended once")];
+        let mut older = run("printf 'proof\\n' >> evidence.log", true, 2, "call-older");
+        older.model_step = 1;
+        let mut newer = run("printf 'proof\\n' >> evidence.log", false, 3, "call-newer");
+        newer.model_step = 2;
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &[older, newer],
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(message) if message.contains("newest recorded run failed"))
+        );
+    }
+
+    /// A one-time append plus the current state it was supposed to produce.
+    /// Later unrelated edits do not disturb either fact.
+    #[test]
+    fn an_effect_and_its_state_survive_unrelated_later_changes() {
+        let requirements = [
+            item(
+                "R2",
+                RequirementKind::Effect,
+                "append the proof line once",
+                Some("printf 'proof\\n' >> evidence.log"),
+            ),
+            item(
+                "R3",
+                RequirementKind::Content,
+                "proof",
+                Some("evidence.log"),
+            ),
+        ];
+        let accounts = [
+            account("R2", AccountStatus::Done, "appended once"),
+            account("R3", AccountStatus::Done, "the line is present"),
+        ];
+        let executed = [run(
+            "printf 'proof\\n' >> evidence.log",
+            true,
+            2,
+            "call-append",
+        )];
+        let present = |_: &str, _: &str| LiteralState::Present;
+        let decision = accept_with(&requirements, &accounts, &executed, 9, &absent, &present);
+        accept_verified(decision);
+    }
+
+    /// The execution happened, but the state it was supposed to leave is gone.
+    /// The effect fact cannot mask the missing current state: the state
+    /// requirement still refuses completion.
+    #[test]
+    fn a_deleted_effect_outcome_still_fails_its_state_requirement() {
+        let requirements = [
+            item(
+                "R2",
+                RequirementKind::Effect,
+                "append the proof line once",
+                Some("printf 'proof\\n' >> evidence.log"),
+            ),
+            item(
+                "R3",
+                RequirementKind::Content,
+                "proof",
+                Some("evidence.log"),
+            ),
+        ];
+        let accounts = [
+            account("R2", AccountStatus::Done, "appended once"),
+            account("R3", AccountStatus::Done, "the line is present"),
+        ];
+        let executed = [run(
+            "printf 'proof\\n' >> evidence.log",
+            true,
+            2,
+            "call-append",
+        )];
+        let absent_literal = |_: &str, _: &str| LiteralState::Absent;
+        let decision = accept_with(
+            &requirements,
+            &accounts,
+            &executed,
+            4,
+            &absent,
+            &absent_literal,
+        );
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(message) if message.contains("does not appear"))
         );
     }
 

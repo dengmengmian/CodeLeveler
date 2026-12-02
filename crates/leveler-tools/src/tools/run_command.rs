@@ -116,8 +116,9 @@ impl Tool for RunCommandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run a program with an argument array and no shell. For `ls .`, pass \
-         {\"program\": \"ls\", \"args\": [\".\"]}. Each argument is an operand or flag \
+        "Run a program with an argument array and no shell. The executable field is \
+         `program` and the argument field is `args`; there is no `command` field. For `ls .`, \
+         pass {\"program\": \"ls\", \"args\": [\".\"]}. Each argument is an operand or flag \
          for the program. To list workspace entries directly, use list_files with {\"path\": \".\"}. \
          There is no `cmd` field. Use `shell_command` for shell syntax such as pipes. \
          `program` is the executable itself, not a shell: `{\"program\": \"sh\", \"args\": \
