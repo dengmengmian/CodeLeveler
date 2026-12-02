@@ -27,6 +27,22 @@ export function toolLabel(tool){
 }
 /** @param {ToolProjection} tool @returns {string} */
 export function toolTarget(tool){try{const args=typeof tool.arguments==='string'?JSON.parse(tool.arguments):tool.arguments;if(!args||typeof args!=='object')return '';for(const key of ['path','command','cmd','pattern','query','url'])if(typeof args[key]==='string')return args[key];if(typeof args.program==='string')return [args.program,...(Array.isArray(args.args)?args.args.filter(/** @param {unknown} a */ a=>typeof a==='string'):[])].join(' ');return '';}catch{return '';}}
+/** A failed tool's first reason line, for the collapsed row.
+ *
+ * The row already names the tool and target; a bare 失败 makes the reader
+ * expand every card to learn why. Command exit codes have their own badge and
+ * their first preview line is just `exit: N`, so command rows return nothing.
+ * The full runtime output stays in the expanded card.
+ * @param {ToolProjection} tool @returns {string} */
+export function toolFailureReason(tool){
+  if(contractToolStatus(tool?.status??'')!=='failed') return '';
+  if(['run_command','shell_command','bash','shell'].includes(tool?.name??'')) return '';
+  const preview=typeof tool.preview==='string'?tool.preview:'';
+  const line=preview.split(/\r?\n/).map(value=>value.trim()).find(Boolean);
+  if(!line) return '';
+  const chars=Array.from(line.replace(/\s+/g,' '));
+  return chars.length>120?`${chars.slice(0,120).join('')}…`:chars.join('');
+}
 /** @param {ToolProjection} tool */
 export function browserActivity(tool){return tool.name?.startsWith('browser_')?{id:tool.id,label:toolLabel(tool),target:toolTarget(tool),preview:tool.preview??'',status:tool.status??'unknown'}:null;}
 /** @param {{message:string}[]} errors */

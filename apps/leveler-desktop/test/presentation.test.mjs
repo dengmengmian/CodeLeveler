@@ -11,7 +11,7 @@ test('workspace chrome shows the name and keeps No Workspace explicit',()=>{
  assert.equal(workspaceLabel('C:\\Users\\name\\Project'),'Project');
  assert.equal(workspaceLabel(null),'No Workspace');
 });
-import {toolLabel,toolTarget,browserActivity} from '../src/presentation.mjs';
+import {toolLabel,toolTarget,toolFailureReason,browserActivity} from '../src/presentation.mjs';
 test('real tool names and command arguments have useful product labels',()=>{
  assert.equal(toolLabel({name:'shell_command'}),'运行命令');
  assert.equal(toolLabel({name:'list_files'}),'查看目录');
@@ -20,8 +20,17 @@ test('real tool names and command arguments have useful product labels',()=>{
  assert.equal(toolLabel({name:'web_fetch'}),'网页获取');
  assert.equal(toolTarget({arguments:JSON.stringify({program:'cargo',args:['test','-p','leveler-app']})}),'cargo test -p leveler-app');
 });
-test('Agent browser activity is an observed tool report, never a manual browser binding',()=>{
- assert.equal(browserActivity({id:'r1',name:'read_file',arguments:'{}'}),null);
+test('a failed tool row names the first real reason without repeating the full output',()=>{
+ const failed={name:'apply_patch',status:'failed',preview:'failed to apply hunk to src/math.mjs: could not find expected lines (searched from line 4):\nexport function add(left, right) {\n  return left - right;\n}\nNothing was written'};
+ assert.equal(toolFailureReason(failed),'failed to apply hunk to src/math.mjs: could not find expected lines (searched from line 4):');
+ assert.equal(toolFailureReason({name:'read_file',status:'failed',preview:'file not found: `missing-file.txt`.'}),'file not found: `missing-file.txt`.');
+ // A command's exit code is already its own badge; the first line `exit: 7` adds nothing.
+ assert.equal(toolFailureReason({name:'run_command',status:'failed',exit_code:7,preview:'exit: 7\n--- stderr ---\nboom'}),'');
+ // A successful or still-running tool has no failure reason.
+ assert.equal(toolFailureReason({name:'read_file',status:'success',preview:'ok'}),'');
+ assert.equal(toolFailureReason({name:'read_file',status:'running'}),'');
+});
+test('Agent browser activity is an observed tool report, never a manual browser binding',()=>{ assert.equal(browserActivity({id:'r1',name:'read_file',arguments:'{}'}),null);
  assert.deepEqual(browserActivity({id:'b1',name:'browser_navigate',arguments:'{"url":"https://example.com"}',preview:'Page title: Example',status:'success'}),{id:'b1',label:'浏览网页',target:'https://example.com',preview:'Page title: Example',status:'success'});
  assert.equal(toolTarget({arguments:'bad-json'}),'');
 });

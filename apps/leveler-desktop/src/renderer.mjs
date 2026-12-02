@@ -2,7 +2,7 @@ import { DesktopTerminals } from './terminal.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
 import {
-  modelLabel, workspaceLabel, toolLabel, toolTarget, browserActivity, sourceErrorSummary,
+  modelLabel, workspaceLabel, toolLabel, toolTarget, toolFailureReason, browserActivity, sourceErrorSummary,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
   splitPinnedTasks, togglePinnedIds,
   historyQuestions, planStepLabel, browserChrome, browserSurfaceBounds, workspaceTaskGroups,
@@ -2996,9 +2996,13 @@ function toolNode(existing, tool) {
   const target = String(toolTarget(tool) ?? '')
     || (toolLabel(tool) === '工具调用' ? String(tool.name ?? '') : '');
   row.querySelector('.tool-target').textContent = waiting ? '等待你的批准' : target;
-  row.querySelector('.tool-state').textContent = waiting ? ''
-    : status === 'failed' ? '失败' : status === 'cancelled' ? '已停止'
+  const failureReason = status === 'failed' ? toolFailureReason(tool) : '';
+  const state = row.querySelector('.tool-state');
+  state.textContent = waiting ? ''
+    : status === 'failed' ? (failureReason ? `失败 · ${failureReason}` : '失败') : status === 'cancelled' ? '已停止'
       : status === 'unknown' ? '结果未知' : '';
+  if (failureReason) state.title = failureReason;
+  else state.removeAttribute('title');
   const summary = row.querySelector('.tool-summary');
   let extras = summary.querySelector('.tool-extras');
   if (!extras) {
@@ -14882,7 +14886,8 @@ api.onEvent(frame => {
     renderConversation();
   }
   controls();
-  scheduleConversation();
+  if (event.type === 'assistant_text_delta') scheduleStreamingPaint();
+  else scheduleConversation();
   if ((event.type === 'plan_updated' && visiblePlanDetail()) || ['diff_updated', 'diff_failed'].includes(event.type)
     || (['tool_call_started', 'tool_call_completed'].includes(event.type)
       && current.tools.some(tool => tool.id === event.id && browserActivity(tool)))) {
@@ -14985,10 +14990,53 @@ function applyBackgroundEvent(state, event) {
   return { ...state, backgroundTasks: jobs };
 }
 
+let fullPaintPending = false;
+// A streaming delta only appends to one assistant message. Painting the whole
+// transcript for every token batch makes long sessions cost O(history) per
+// frame (measured 60ms/frame at 300 turns). A delta-only frame therefore
+// updates just that message; any other event in the same frame upgrades the
+// paint to the full transcript diff.
 function scheduleConversation() {
+  fullPaintPending = true;
+  schedulePaint();
+}
+function scheduleStreamingPaint() {
+  schedulePaint();
+}
+function schedulePaint() {
   if (paintPending) return;
   paintPending = true;
-  requestAnimationFrame(() => { paintPending = false; renderConversation(); });
+  requestAnimationFrame(() => {
+    const full = fullPaintPending;
+    paintPending = false;
+    fullPaintPending = false;
+    if (full) renderConversation();
+    else renderStreamingMessage();
+  });
+}
+
+function renderStreamingMessage() {
+  const list = $('conversation');
+  const scroller = $('conversation-scroll');
+  if (!current || !current.streamingMessageId || openingTask || !list || !scroller) {
+    renderConversation();
+    return;
+  }
+  const items = conversationItems({ ...current, approvals: current.approvals ?? [] });
+  const item = items.find(entry => entry.kind !== 'thought' && entry.kind !== 'live_thought' && entry.message?.id === current.streamingMessageId);
+  const key = `message:${current.streamingMessageId}`;
+  const row = list.querySelector(`[data-key="${key}"]`);
+  if (!item || !row) {
+    renderConversation();
+    return;
+  }
+  const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+  assistantTextNode(new Map([[key, row]]), item);
+  const running = list.querySelector('.running-row .running-text');
+  if (running) running.textContent = runningLabel();
+  if (nearBottom) scroller.scrollTop = scroller.scrollHeight;
+  if (!$('find-bar').hidden) updateFind();
+  updateScrollBottom();
 }
 
 /* ------------------------------------------------------------------- boot */
