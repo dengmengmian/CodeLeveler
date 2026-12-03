@@ -300,9 +300,36 @@ impl Drop for EphemeralHome {
         // Best-effort: automation that starts a daemon must stop it before this
         // drops, or a socket may keep a file alive. Never panics.
         #[cfg(unix)]
-        let _ = std::fs::remove_dir_all(short_socket_root(&self.root));
+        remove_private_short_socket_root(&self.root);
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+/// Remove the run's deterministic short socket root only when it is a real,
+/// owner-only directory belonging to the same user as the ephemeral home.
+///
+/// The root lives in the shared temp directory. A same-named entry could have
+/// been created by another local user (it is derived from the home path), and
+/// recursively deleting a directory this run does not own would be path
+/// escape by cleanup.
+#[cfg(unix)]
+fn remove_private_short_socket_root(home: &Path) {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = short_socket_root(home);
+    let (Ok(home_meta), Ok(root_meta)) =
+        (std::fs::metadata(home), std::fs::symlink_metadata(&root))
+    else {
+        return;
+    };
+    if root_meta.file_type().is_symlink()
+        || !root_meta.is_dir()
+        || root_meta.uid() != home_meta.uid()
+        || root_meta.mode() & 0o077 != 0
+    {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Advisory write-lock path for a workspace file: `<home>/run/locks/<hash>.lock`.
@@ -607,6 +634,91 @@ mod tests {
             socket,
             again.socket_path(),
             "fallback must be deterministic"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_path_measures_unicode_homes_in_bytes() {
+        // The limit is sun_path's byte array, not characters. This home is
+        // short in chars but over the limit in UTF-8 bytes.
+        let home = format!("/tmp/{}", "记忆".repeat(30));
+        let repo = "/Users/someone/Develop/app/codeleveler";
+        let layout = Layout::resolve_with_environment(PathBuf::from(repo), None, &env_home(&home));
+        let socket = layout.socket_path();
+        assert!(
+            socket.as_os_str().len() < 104,
+            "the fallback must trigger on byte length: {} ({} bytes)",
+            socket.display(),
+            socket.as_os_str().len()
+        );
+        assert!(socket.to_string_lossy().starts_with("/tmp/leveler-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinct_homes_get_distinct_short_roots() {
+        let repo = "/Users/someone/Develop/app/codeleveler";
+        let long =
+            "/var/folders/dq/pdzs3dyx6wq8snm7lg573kcm0000gn/T/leveler-a/home/workspace/state";
+        let other =
+            "/var/folders/dq/pdzs3dyx6wq8snm7lg573kcm0000gn/T/leveler-b/home/workspace/state";
+        let first = Layout::resolve_with_environment(PathBuf::from(repo), None, &env_home(long));
+        let second = Layout::resolve_with_environment(PathBuf::from(repo), None, &env_home(other));
+        assert!(
+            first
+                .socket_path()
+                .to_string_lossy()
+                .starts_with("/tmp/leveler-"),
+            "{:?}",
+            first.socket_path()
+        );
+        assert!(
+            second
+                .socket_path()
+                .to_string_lossy()
+                .starts_with("/tmp/leveler-"),
+            "{:?}",
+            second.socket_path()
+        );
+        assert_ne!(
+            first.socket_path().parent(),
+            second.socket_path().parent(),
+            "homes must not share a socket directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_ephemeral_home_keeps_an_unsafe_short_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = EphemeralHome::create("short-root-unsafe").unwrap();
+        let root = short_socket_root(home.root());
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::write(root.join("sentinel"), b"not this run's data").unwrap();
+        drop(home);
+        assert!(
+            root.join("sentinel").exists(),
+            "cleanup must not recursively delete an unsafe shared root"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_ephemeral_home_removes_its_private_short_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = EphemeralHome::create("short-root-private").unwrap();
+        let root = short_socket_root(home.root());
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        drop(home);
+        assert!(
+            fs::symlink_metadata(&root).is_err(),
+            "a private root created for this home is cleaned up"
         );
     }
 

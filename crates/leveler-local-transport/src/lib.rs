@@ -759,6 +759,102 @@ mod transport {
         socket.with_extension("token")
     }
 
+    /// Whether `parent` is the deterministic short-socket root
+    /// `/tmp/leveler-<16 hex home hash>/` defined by `leveler-project` when a
+    /// home root is too deep for `sun_path`.
+    ///
+    /// Every other socket directory lives under the caller's own home. This one
+    /// is created inside a shared world-writable temp directory, and its name
+    /// is derived from the home path, so another local user could pre-create
+    /// it. The name alone is therefore never trust: the binder and every client
+    /// verify the directory itself.
+    #[cfg(unix)]
+    fn is_shared_socket_root(parent: &Path) -> bool {
+        let Some(name) = parent.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        let Some(hash) = name.strip_prefix("leveler-") else {
+            return false;
+        };
+        if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+        matches!(parent.parent(), Some(root)
+            if root == Path::new("/tmp") || root == Path::new("/private/tmp"))
+    }
+
+    /// A shared short root is a trust boundary: it must be a real directory
+    /// owned by this user and writable only by this user. A pre-existing
+    /// directory is never adopted on the strength of its name.
+    #[cfg(unix)]
+    fn verify_shared_socket_root(parent: &Path) -> Result<(), TransportError> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::symlink_metadata(parent)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(TransportError::Unavailable(format!(
+                "refusing shared socket root {}: not a real directory",
+                parent.display()
+            )));
+        }
+        if metadata.uid() != nix::unistd::geteuid().as_raw() {
+            return Err(TransportError::Unavailable(format!(
+                "refusing shared socket root {}: not owned by this user",
+                parent.display()
+            )));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            return Err(TransportError::Unavailable(format!(
+                "refusing shared socket root {}: not owner-only (mode {:o})",
+                parent.display(),
+                metadata.mode() & 0o777
+            )));
+        }
+        Ok(())
+    }
+
+    /// Verify the trust boundary before reading a credential. This is the
+    /// read-only side; the binder creates the directory in
+    /// [`ensure_shared_socket_root`].
+    #[cfg(unix)]
+    fn verify_credential_location(socket: &Path) -> Result<(), TransportError> {
+        let Some(parent) = socket.parent() else {
+            return Ok(());
+        };
+        if is_shared_socket_root(parent) {
+            verify_shared_socket_root(parent)?;
+        }
+        Ok(())
+    }
+
+    /// Create the short root if it is absent, otherwise verify it. Creation
+    /// uses an explicit 0700 mode and `create` (not `create_all`) so an
+    /// attacker cannot race an existing entry into acceptance.
+    #[cfg(unix)]
+    fn ensure_shared_socket_root(parent: &Path) -> Result<(), TransportError> {
+        use std::os::unix::fs::DirBuilderExt;
+
+        if !is_shared_socket_root(parent) {
+            return Ok(());
+        }
+        match std::fs::symlink_metadata(parent) {
+            Ok(_) => verify_shared_socket_root(parent),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                match builder.create(parent) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return verify_shared_socket_root(parent);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                verify_shared_socket_root(parent)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Generate and install a fresh per-runtime access token.
     ///
     /// The token is written `0600` beside the socket; a socket directory this
@@ -808,6 +904,7 @@ mod transport {
     /// socket fall back to the confused-deputy behaviour this gate removes.
     #[cfg(unix)]
     fn read_access_token(socket: &Path) -> Result<String, TransportError> {
+        verify_credential_location(socket)?;
         let path = access_token_path(socket);
         // A missing token keeps its io::NotFound identity: a caller probing an
         // endpoint with no runtime behind it must read "absent", not "broken".
@@ -883,6 +980,7 @@ mod transport {
         timeout: Duration,
         expected_peer_pid: u32,
     ) -> Result<(), TransportError> {
+        verify_credential_location(path)?;
         let exchange = async {
             let mut stream = UnixStream::connect(path).await?;
             // The kernel answers for the process that actually accepted this
@@ -930,6 +1028,11 @@ mod transport {
         timeout: Duration,
         request: WireRequest,
     ) -> Option<WireResponse> {
+        // A legacy endpoint in an untrusted short root is indistinguishable
+        // from an impersonated runtime; observation must fail closed.
+        if verify_credential_location(path).is_err() {
+            return None;
+        }
         let observe = async {
             let mut stream = UnixStream::connect(path).await.ok()?;
             write_frame(&mut stream, &ProtocolEnvelope::wrap(request))
@@ -1592,11 +1695,20 @@ mod transport {
                 // (a test temp root or an operator-chosen path), and silently
                 // chmod-ing that would change unrelated files' access. The
                 // socket and token files are 0600 either way.
-                let existed = parent.exists();
-                tokio::fs::create_dir_all(parent).await?;
-                if !existed {
-                    tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                        .await?;
+                //
+                // The short-path fallback root is the exception: it lives in
+                // the shared temp directory and is derived from the home path,
+                // so a pre-existing directory there is verified rather than
+                // trusted.
+                if is_shared_socket_root(parent) {
+                    ensure_shared_socket_root(parent)?;
+                } else {
+                    let existed = parent.exists();
+                    tokio::fs::create_dir_all(parent).await?;
+                    if !existed {
+                        tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                            .await?;
+                    }
                 }
             }
             // Take the daemon ownership lock BEFORE inspecting the socket
@@ -3861,6 +3973,41 @@ mod tests {
         token
     }
 
+    /// A fresh `/tmp/leveler-<16 hex>` root: the real short-path convention,
+    /// with a unique name so parallel tests never share a credential.
+    #[cfg(unix)]
+    struct ShortRoot(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl ShortRoot {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+            let unique = nanos ^ (std::process::id() as u64) ^ SEQ.fetch_add(1, Ordering::Relaxed);
+            Self(std::path::PathBuf::from("/tmp").join(format!("leveler-{unique:016x}")))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn socket(&self) -> PathBuf {
+            self.0.join("repo.sock")
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ShortRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     #[cfg(unix)]
     async fn read_json_frame(stream: &mut tokio::net::UnixStream) -> serde_json::Value {
         use tokio::io::AsyncReadExt as _;
@@ -4064,6 +4211,170 @@ mod tests {
         assert!(
             std::fs::symlink_metadata(&path).is_err(),
             "the endpoint became connectable before its credential was installed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_short_socket_root_that_is_not_private_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = ShortRoot::new();
+        std::fs::create_dir(root.path()).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = root.socket();
+        let runtime: Arc<dyn LocalRuntimeService> = Arc::new(TestRuntime::new());
+
+        let error = LocalSocketServer::bind(&path, runtime)
+            .await
+            .err()
+            .expect("a shared /tmp root is only trusted when it is owner-only");
+        assert!(
+            matches!(error, TransportError::Unavailable(_)),
+            "the refusal is a security error, not a busy endpoint: {error}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&path).is_err(),
+            "no endpoint may be published inside an untrusted root"
+        );
+        assert!(
+            std::fs::symlink_metadata(path.with_extension("token")).is_err(),
+            "no credential may be written inside an untrusted root"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlinked_short_socket_root_cannot_redirect_the_endpoint() {
+        let root = ShortRoot::new();
+        let target = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(target.path(), root.path()).unwrap();
+        let path = root.socket();
+        let runtime: Arc<dyn LocalRuntimeService> = Arc::new(TestRuntime::new());
+
+        let error = LocalSocketServer::bind(&path, runtime)
+            .await
+            .err()
+            .expect("a symlinked short root must not be followed");
+        assert!(matches!(error, TransportError::Unavailable(_)), "{error}");
+        assert!(
+            std::fs::symlink_metadata(target.path().join("repo.token")).is_err(),
+            "the access token must not escape through the link"
+        );
+        assert!(
+            std::fs::symlink_metadata(target.path().join("repo.sock")).is_err(),
+            "the endpoint must not be published outside the short root"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_short_socket_root_is_private() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = ShortRoot::new();
+        let path = root.socket();
+        let runtime: Arc<dyn LocalRuntimeService> = Arc::new(TestRuntime::new());
+        let _server = LocalSocketServer::bind(&path, runtime).await.unwrap();
+
+        assert_eq!(
+            std::fs::metadata(root.path()).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "the fallback root holds the token and must be owner-only"
+        );
+        assert_eq!(
+            std::fs::metadata(root.path()).unwrap().uid(),
+            nix::unistd::geteuid().as_raw(),
+            "the fallback root belongs to the running user"
+        );
+        assert_eq!(
+            std::fs::metadata(path.with_extension("token"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            path.exists(),
+            "the endpoint is published in the private root"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_existing_private_short_socket_root_is_reused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = ShortRoot::new();
+        std::fs::create_dir(root.path()).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.socket();
+        let runtime: Arc<dyn LocalRuntimeService> = Arc::new(TestRuntime::new());
+
+        let _server = LocalSocketServer::bind(&path, runtime)
+            .await
+            .expect("a previous runtime's private root is reusable");
+        assert_eq!(
+            std::fs::metadata(path.with_extension("token"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    /// A caller-supplied `--socket` directory is not the shared fallback root;
+    /// the transport must not chmod it even when it is broader than 0700.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_caller_supplied_socket_directory_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = shared.join("repo.sock");
+        let runtime: Arc<dyn LocalRuntimeService> = Arc::new(TestRuntime::new());
+
+        let _server = LocalSocketServer::bind(&path, runtime).await.unwrap();
+        assert_eq!(
+            std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "an operator-chosen directory is not silently tightened"
+        );
+    }
+
+    /// The token is the identity gate, but its directory is part of the trust
+    /// boundary: a credential published in a group/other-accessible short root
+    /// could have been planted by another local user.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_client_refuses_a_credential_published_in_an_untrusted_short_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = ShortRoot::new();
+        std::fs::create_dir(root.path()).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = root.socket();
+        std::fs::write(path.with_extension("token"), "c".repeat(64)).unwrap();
+        std::fs::set_permissions(
+            path.with_extension("token"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+
+        let error = super::access_token_is_published(&path)
+            .expect_err("a credential in an untrusted root is not an identity");
+        assert!(
+            matches!(error, TransportError::Unavailable(_)),
+            "the client names the trust failure instead of reading the token: {error}"
         );
     }
 

@@ -246,6 +246,16 @@ The token is not a promise against an unconfined same-user process: such a
 process has the user's own file authority. It is a boundary against the
 sandboxed agent and against a confusing socket path.
 
+When `<home>/run/sockets` cannot fit `sun_path`, the endpoint moves to the
+deterministic short root `/tmp/leveler-<home-hash>/`. That path is predictable
+and lives in a shared world-writable temp directory, so the name is never
+trust. The binder and every client verify that the root is a real directory
+(not a symlink), owned by the current user, with no group or other permission
+bits; a pre-existing root that fails the check is refused rather than adopted
+or re-permissioned, and no token or socket is written through it. Ephemeral
+home cleanup removes the short root only when it is a private directory owned
+by the same user.
+
 ### Skill packages are content-bound
 
 A skill's approval binds `SKILL.md` and every file under its `references/`
