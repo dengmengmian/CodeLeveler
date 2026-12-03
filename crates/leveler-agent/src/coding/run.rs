@@ -282,6 +282,15 @@ fn goal_profile(spec: &TaskSpec) -> TurnProfile {
 /// Marker of the deterministic facts block. A block is rebuilt from durable
 /// state on every request, so it is never accumulated across folds.
 const COMPACTION_FACTS_MARKER: &str = "## Retained execution facts";
+
+/// Whether this row is the deterministic facts block rather than text that
+/// merely quotes its marker. A user message or tool result may mention the
+/// marker; only the harness's own System row is the projection to replace.
+fn is_retained_facts_row(message: &leveler_model::Message) -> bool {
+    message.role == leveler_model::Role::System
+        && message.text_content().starts_with(COMPACTION_FACTS_MARKER)
+}
+
 /// Hard bound on the block. The block is a projection, not history; when the
 /// active facts exceed it, the least critical tail is truncated explicitly.
 const MAX_COMPACTION_FACTS_CHARS: usize = 3_500;
@@ -1499,7 +1508,7 @@ impl CodingRuntime {
                 let _ = writeln!(file, "{}", facts.text_content());
             }
         }
-        messages.retain(|message| !message.text_content().contains(COMPACTION_FACTS_MARKER));
+        messages.retain(|message| !is_retained_facts_row(message));
         let at = messages
             .iter()
             .position(|message| {
@@ -6039,7 +6048,26 @@ mod compaction_facts_tests {
 
 #[cfg(test)]
 mod effective_acceptance_facts_tests {
-    use super::{COMPACTION_FACTS_MARKER, CompactionFactsInput, render_compaction_facts};
+    use super::{
+        COMPACTION_FACTS_MARKER, CompactionFactsInput, is_retained_facts_row,
+        render_compaction_facts,
+    };
+
+    #[test]
+    fn a_user_message_that_quotes_the_facts_marker_is_not_dropped() {
+        let user = leveler_model::Message::user_input(
+            "Please explain the `## Retained execution facts` block.",
+        );
+        assert!(
+            !is_retained_facts_row(&user),
+            "a user message that mentions the marker is not the harness's facts row"
+        );
+        let facts = leveler_model::Message::text(
+            leveler_model::Role::System,
+            format!("{COMPACTION_FACTS_MARKER} (deterministic, not the model summary)\n"),
+        );
+        assert!(is_retained_facts_row(&facts));
+    }
 
     fn req(id: usize, text: &str) -> leveler_lifecycle::RequirementItem {
         leveler_lifecycle::RequirementItem {

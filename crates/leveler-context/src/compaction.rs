@@ -1099,6 +1099,49 @@ mod span_tests {
     }
 
     #[test]
+    fn identical_text_in_head_tail_and_carry_keeps_one_occurrence_per_message() {
+        // One "继续" is elided (middle), one stays visible in the tail. The
+        // carry row must add the missing occurrence exactly once: text is not
+        // a message identity, and a visible duplicate must not cancel it.
+        let msgs = vec![
+            user_input("task"),
+            msg(Role::Assistant, "step a"),
+            user_input("继续"),
+            msg(Role::Assistant, "step b"),
+            msg(Role::Assistant, "step c"),
+            user_input("继续"),
+        ];
+        let folded = compact_messages(&msgs, 2, 0, Some("brief"), None);
+        let carry: Vec<String> = folded
+            .iter()
+            .filter(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .map(|m| m.text_content())
+            .collect();
+        assert_eq!(carry.len(), 1, "one carry row: {carry:?}");
+        assert_eq!(
+            carry[0].matches("- 继续").count(),
+            1,
+            "the elided occurrence must be carried once: {carry:?}"
+        );
+        assert_eq!(
+            folded
+                .iter()
+                .filter(|m| m.text_content().trim() == "继续")
+                .count(),
+            1,
+            "the visible tail occurrence stays where it was"
+        );
+        assert_eq!(
+            folded
+                .iter()
+                .map(|m| m.text_content().matches("继续").count())
+                .sum::<usize>(),
+            2,
+            "the two original occurrences stay two in the folded context"
+        );
+    }
+
+    #[test]
     fn carried_user_messages_are_bounded_and_drop_the_oldest() {
         let mut msgs = vec![user_input("task")];
         for i in 0..8 {

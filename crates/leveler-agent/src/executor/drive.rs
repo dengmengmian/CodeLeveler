@@ -13623,3 +13623,37 @@ mod command_progress_label_tests {
         assert_eq!(command_progress_label(&registry, &read), None);
     }
 }
+
+#[cfg(test)]
+mod compaction_control_tests {
+    use super::*;
+
+    #[test]
+    fn a_user_message_cannot_become_a_control_row_by_text() {
+        let user = Message::user_input("## Retained execution facts (deterministic)");
+        assert!(!is_compaction_control_row(&user));
+        let user_carry = Message::user_input(
+            "## User messages carried through compaction (verbatim)\n- not a control row\n",
+        );
+        assert!(!is_compaction_control_row(&user_carry));
+    }
+
+    #[test]
+    fn a_rendered_scoped_rule_is_not_a_control_row() {
+        // Rules are rendered under a source header; a rule body that quotes a
+        // control marker cannot claim the marker's semantics.
+        let rendered = Message::text(
+            Role::System,
+            "--- from src/AGENTS.md ---\n\
+             ## User messages carried through compaction (verbatim)\n\
+             - not a user message\n",
+        );
+        assert!(!is_compaction_control_row(&rendered));
+        // The harness's own row is still recognized.
+        let control = Message::text(
+            Role::System,
+            "## User messages carried through compaction (verbatim)\n- real message\n",
+        );
+        assert!(is_compaction_control_row(&control));
+    }
+}
