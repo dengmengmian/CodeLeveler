@@ -53,6 +53,11 @@ batch_dream_enabled=true
 `;
 
 const requests = { turns: 0, captures: 0, system: '' };
+// A test-controlled hold: the slow turn stays in flight until the driver has
+// observed the Runtime's running state and checked the IdleOnly refusals.
+// A wall-clock delay would make the check depend on machine speed.
+let releaseSlowTurn;
+const slowTurnGate = new Promise(resolve => { releaseSlowTurn = resolve; });
 const server = createServer(async (request, response) => {
   let raw = '';
   for await (const part of request) raw += part;
@@ -88,9 +93,9 @@ const server = createServer(async (request, response) => {
   // reaches the model; no model claim is involved.
   const system = (body.messages ?? []).find(message => message.role === 'system');
   requests.system = typeof system?.content === 'string' ? system.content : JSON.stringify(system?.content ?? '');
-  // One slow turn so the test can observe the IdleOnly policy while a turn
-  // is genuinely running.
-  if (userText.includes('SLOW_TURN')) await new Promise(resolve => setTimeout(resolve, 3000));
+  // One held turn so the test can observe the IdleOnly policy while the
+  // Runtime itself reports a running task.
+  if (userText.includes('SLOW_TURN')) await slowTurnGate;
   const answer = userText.includes('SLOW_TURN') ? 'SLOW_OK' : 'MEMORY_TURN_OK';
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   const frame = (delta, finish) => `data: ${JSON.stringify({ id: 'r6-memory', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -117,6 +122,13 @@ const settle = () => page.waitForFunction(async () => {
   if (!id) return false;
   try { const value = await window.desktop.snapshot(id); return !['running', 'waiting_user'].includes(value.task_status ?? value.status); } catch { return false; }
 }, null, { timeout: 90000 });
+// The Runtime's own task state is the signal that the held turn is executing;
+// button visibility or a fixture delay is not.
+const waitRunning = () => page.waitForFunction(async () => {
+  const id = document.querySelector('.session-row[aria-selected="true"]')?.dataset.sessionId;
+  if (!id) return false;
+  try { return (await window.desktop.snapshot(id)).task_status === 'running'; } catch { return false; }
+}, null, { timeout: 60000 });
 const toast = async text => {
   await page.waitForFunction(value => document.querySelector('.toast-text')?.textContent.includes(value), text, { timeout: 30000 });
   evidence.last_toast = await page.locator('.toast-text').innerText();
@@ -271,11 +283,12 @@ try {
   // (IdleOnly); the page/read commands stay available.
   await page.locator('#message').fill('SLOW_TURN');
   await page.locator('#send').click();
-  await page.locator('#stop').waitFor({ state: 'visible', timeout: 15000 });
+  await waitRunning();
   await submit('/flush');
   await composerError('回合运行中不能刷新记忆索引');
   await submit('/dream');
   await composerError('回合运行中不能运行记忆整理');
+  releaseSlowTurn();
   await page.waitForFunction(() => [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('SLOW_OK')), null, { timeout: 30000 });
   await settle();
   check('maintenance commands stay IdleOnly while a turn runs', true);
@@ -408,6 +421,7 @@ try {
   console.error(JSON.stringify({ ...evidence, passed: false, error: error.message, errors, requests, visible }, null, 2));
   process.exitCode = 1;
 } finally {
+  releaseSlowTurn();
   try {
     await Promise.race([
       app?.evaluate(({ app }) => app.exit(0)),
