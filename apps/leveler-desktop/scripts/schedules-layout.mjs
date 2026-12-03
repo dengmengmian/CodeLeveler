@@ -69,12 +69,22 @@ const cliJson = async args => JSON.parse((await cli(args)).stdout);
 const scheduleShow = id => cliJson(['schedule', 'show', id, '--repo', canonicalWorkspace, '--json']);
 const addSchedule = (name, command) => cliJson([
   'schedule', 'add', '--repo', canonicalWorkspace,
-  '--name', name, '--every', '3600', '--command', command, '--json',
+  '--name', name, '--every', '3600',
+  // The default anchor is "now", which the scheduler may execute as the
+  // first slot (within the misfire grace) while the seed is still running.
+  // A future anchor keeps seeded rows in the state the assertions describe;
+  // the explicit run-now calls below are what create the succeeded/failed runs.
+  '--anchor', new Date(Date.now() + 3_600_000).toISOString(),
+  '--command', command, '--json',
 ]);
 const grantSchedule = id => cli([
   'schedule', 'grant', id, '--allow-external-side-effects', '--repo', canonicalWorkspace, '--json',
 ]);
-const runNow = id => cli(['schedule', 'run-now', id, '--repo', canonicalWorkspace, '--json']);
+const runNow = async id => JSON.parse((await cli(['schedule', 'run-now', id, '--repo', canonicalWorkspace, '--json'])).stdout);
+// A freshly added schedule can race its own anchor occurrence: skip-if-running
+// may persist a skipped sibling before the explicitly requested run. Resolve
+// the requested run by occurrence id instead of assuming recent_runs[0].
+const runFor = (show, occurrence) => show.recent_runs?.find(run => run.occurrence_id === occurrence);
 
 const NAMES = {
   succeeded: '布局验证-成功',
@@ -92,16 +102,18 @@ const NAMES = {
 const seed = async () => {
   const succeeded = await addSchedule(NAMES.succeeded, 'printf layout-ok');
   await grantSchedule(succeeded.id);
-  await runNow(succeeded.id);
+  const succeededRun = await runNow(succeeded.id);
   const succeededShow = await scheduleShow(succeeded.id);
-  assert.equal(succeededShow.recent_runs?.[0]?.state, 'succeeded', 'the succeeded seed must be a real successful run');
+  const succeededRow = runFor(succeededShow, succeededRun.occurrence);
+  assert.equal(succeededRow?.state, 'succeeded', 'the succeeded seed must be a real successful run');
 
   const failed = await addSchedule(NAMES.failed, 'printf layout-fail; exit 7');
   await grantSchedule(failed.id);
-  await runNow(failed.id);
+  const failedRun = await runNow(failed.id);
   const failedShow = await scheduleShow(failed.id);
-  assert.equal(failedShow.recent_runs?.[0]?.state, 'failed', 'the failed seed must be a real failed run');
-  assert.equal(failedShow.recent_runs?.[0]?.exit_code, 7);
+  const failedRow = runFor(failedShow, failedRun.occurrence);
+  assert.equal(failedRow?.state, 'failed', 'the failed seed must be a real failed run');
+  assert.equal(failedRow?.exit_code, 7);
 
   const never = await addSchedule(NAMES.never, 'printf layout-never');
   await grantSchedule(never.id);
@@ -112,14 +124,16 @@ const seed = async () => {
 
   const failedPaused = await addSchedule(NAMES.failedPaused, 'printf layout-failed-paused; exit 9');
   await grantSchedule(failedPaused.id);
-  await runNow(failedPaused.id);
-  assert.equal((await scheduleShow(failedPaused.id)).recent_runs?.[0]?.state, 'failed');
+  const failedPausedRun = await runNow(failedPaused.id);
+  const failedPausedShow = await scheduleShow(failedPaused.id);
+  assert.equal(runFor(failedPausedShow, failedPausedRun.occurrence)?.state, 'failed');
   await cli(['schedule', 'pause', failedPaused.id, '--repo', canonicalWorkspace]);
 
   const succeededPaused = await addSchedule(NAMES.succeededPaused, 'printf layout-succeeded-paused');
   await grantSchedule(succeededPaused.id);
-  await runNow(succeededPaused.id);
-  assert.equal((await scheduleShow(succeededPaused.id)).recent_runs?.[0]?.state, 'succeeded');
+  const succeededPausedRun = await runNow(succeededPaused.id);
+  const succeededPausedShow = await scheduleShow(succeededPaused.id);
+  assert.equal(runFor(succeededPausedShow, succeededPausedRun.occurrence)?.state, 'succeeded');
   await cli(['schedule', 'pause', succeededPaused.id, '--repo', canonicalWorkspace]);
 
   const running = await addSchedule(
@@ -149,9 +163,9 @@ const seed = async () => {
     failedPaused: failedPaused.id, succeededPaused: succeededPaused.id, running: running.id,
     longChinese: longChinese.id, longEnglish: longEnglish.id, needsGrant: needsGrant.id,
   };
-  evidence.seed_succeeded = succeededShow.recent_runs[0].state;
-  evidence.seed_failed = failedShow.recent_runs[0].state;
-  evidence.seed_failed_exit = failedShow.recent_runs[0].exit_code;
+  evidence.seed_succeeded = succeededRow.state;
+  evidence.seed_failed = failedRow.state;
+  evidence.seed_failed_exit = failedRow.exit_code;
 };
 
 const launch = async () => {
@@ -371,7 +385,15 @@ try {
   assert.equal(actionBefore.radius, '8px');
   assert.ok(Math.abs(actionBefore.iconCenterX) < 0.6 && Math.abs(actionBefore.iconCenterY) < 0.6, 'the row action icon must be centered');
   await moreButton.hover();
-  const hoverBackground = await moreButton.evaluate(node => getComputedStyle(node).backgroundColor);
+  // The shared icon-button transitions its background over --duration-fast;
+  // read the settled value instead of racing the transition.
+  let hoverBackground = actionBefore.background;
+  const hoverDeadline = Date.now() + 2000;
+  while (Date.now() < hoverDeadline) {
+    hoverBackground = await moreButton.evaluate(node => getComputedStyle(node).backgroundColor);
+    if (hoverBackground !== actionBefore.background) break;
+    await page.waitForTimeout(16);
+  }
   assert.notEqual(hoverBackground, actionBefore.background, 'the row action must have a hover state');
   await rowByTitle(NAMES.failed).locator('.schedule-row').focus();
   await page.keyboard.press('Tab');
