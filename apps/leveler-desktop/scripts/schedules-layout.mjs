@@ -193,7 +193,7 @@ const resize = async (width, height) => {
     BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height);
   }, { width, height });
   await page.waitForFunction(size => {
-    const targetWidth = Math.min(size.width, screen.availWidth);
+    const targetWidth = Math.min(size.width, window.screen.availWidth);
     return innerWidth === targetWidth && innerHeight > 0;
   }, { width, height });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -478,7 +478,10 @@ try {
   // to capture the whole row; the default screenshot then covers the layout.
   await resize(1600, 1000);
   await setZoom(1.25);
-  await page.waitForFunction(() => innerWidth === 1280 && innerHeight === 800);
+  // A hosted runner clamps the physical window to its work area, so the zoomed
+  // CSS viewport is whatever that window provides divided by the zoom; measure
+  // it instead of requiring a desktop-sized 1280x800.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(() => { document.querySelector('.schedule-split').scrollTop = 0; });
   const zoomed = await measure();
   await captureWindow(path.join(output, 'schedules-layout-zoom.png'));
