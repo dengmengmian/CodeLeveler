@@ -170,12 +170,20 @@ impl Layout {
     /// repository path — deep repos overflow it. The socket instead lives in
     /// the short `run/sockets/` dir, keyed by the same 16-hex repo-path hash,
     /// so any process resolving the same repository derives the same endpoint.
+    /// A long home root (for example a deep macOS temp `LEVELER_HOME`) can
+    /// still overflow `sun_path`; those layouts use a deterministic short
+    /// root under `/tmp`.
     pub fn socket_path(&self) -> PathBuf {
         let hash = match &self.repo_root {
             Some(root) => path_hash(&root.to_string_lossy()),
             None => path_hash("no-workspace"),
         };
-        self.home.sockets_dir().join(format!("{hash}.sock"))
+        let path = self.home.sockets_dir().join(format!("{hash}.sock"));
+        #[cfg(unix)]
+        if path.as_os_str().len() >= unix_socket_path_max() {
+            return short_socket_path(&self.home, &hash);
+        }
+        path
     }
 
     /// The global home backing this layout's runtime paths.
@@ -291,6 +299,8 @@ impl Drop for EphemeralHome {
     fn drop(&mut self) {
         // Best-effort: automation that starts a daemon must stop it before this
         // drops, or a socket may keep a file alive. Never panics.
+        #[cfg(unix)]
+        let _ = std::fs::remove_dir_all(short_socket_root(&self.root));
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
@@ -331,6 +341,30 @@ fn path_hash(path: &str) -> String {
         hex.push_str(&format!("{byte:02x}"));
     }
     hex
+}
+
+/// `sockaddr_un.sun_path` byte length, including the terminating NUL.
+/// socket2 rejects a path that is not strictly shorter than this array.
+#[cfg(unix)]
+const fn unix_socket_path_max() -> usize {
+    if cfg!(target_os = "macos") { 104 } else { 108 }
+}
+
+/// Deterministic overflow endpoint for long homes. `/tmp` is short on every
+/// supported Unix and shared by all processes of the user; hashing the home
+/// keeps endpoints for different homes apart. The binder creates the directory
+/// `0700`, like `<home>/run/sockets/`.
+#[cfg(unix)]
+fn short_socket_path(home: &LevelerHome, repo_hash: &str) -> PathBuf {
+    short_socket_root(home.root()).join(format!("{repo_hash}.sock"))
+}
+
+/// The per-home short root used when `<home>/run/sockets/` cannot fit
+/// `sun_path`. Hashing the home keeps different homes apart.
+#[cfg(unix)]
+fn short_socket_root(home: &Path) -> PathBuf {
+    let home_hash = path_hash(&home.to_string_lossy());
+    PathBuf::from("/tmp").join(format!("leveler-{home_hash}"))
 }
 
 fn write_owner_marker_if_directory_exists(state_dir: &Path, repo_root: &Path) {
@@ -547,6 +581,35 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn socket_path_falls_back_to_a_short_root_for_a_deep_home() {
+        // A long LEVELER_HOME (macOS per-user temp dirs are ~76 bytes on their
+        // own) overflows sun_path even with run/sockets. The fallback must stay
+        // deterministic so the daemon and every client derive the same file.
+        let home = "/var/folders/dq/pdzs3dyx6wq8snm7lg573kcm0000gn/T/leveler-r3a-mcp-JSkTL9/home";
+        let repo = "/Users/someone/Develop/app/codeleveler";
+        let layout = Layout::resolve_with_environment(PathBuf::from(repo), None, &env_home(home));
+        let socket = layout.socket_path();
+        assert!(
+            socket.as_os_str().len() < 104,
+            "socket path must fit macos sun_path: {} ({} bytes)",
+            socket.display(),
+            socket.as_os_str().len()
+        );
+        assert!(
+            socket.to_string_lossy().starts_with("/tmp/leveler-"),
+            "long homes need the short-root fallback: {}",
+            socket.display()
+        );
+        let again = Layout::resolve_with_environment(PathBuf::from(repo), None, &env_home(home));
+        assert_eq!(
+            socket,
+            again.socket_path(),
+            "fallback must be deterministic"
+        );
+    }
+
     #[test]
     fn encodes_repo_path_as_slug_plus_stable_hash() {
         let encoded = encode_repo_path(Path::new("/Users/me/app"));
@@ -598,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn ephemeral_layout_scopes_state_sockets_and_browser_to_the_run_home() {
+    fn ephemeral_layout_scopes_state_to_the_run_home_and_keeps_sockets_short() {
         let base = std::env::temp_dir().join(format!(
             "leveler-ephemeral-layout-{}-{}",
             std::process::id(),
@@ -622,10 +685,16 @@ mod tests {
             "{:?}",
             layout.state_dir
         );
+        let socket = layout.socket_path();
         assert!(
-            layout.socket_path().starts_with(&home_root),
-            "{:?}",
-            layout.socket_path()
+            socket.as_os_str().len() < 104,
+            "ephemeral sockets must fit sun_path: {:?}",
+            socket
+        );
+        assert!(
+            socket.starts_with(&home_root) || socket.to_string_lossy().starts_with("/tmp/leveler-"),
+            "ephemeral sockets must stay scoped to this home: {:?}",
+            socket
         );
         assert!(
             layout.browser_profile_dir().starts_with(&home_root),
