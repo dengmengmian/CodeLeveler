@@ -798,13 +798,23 @@ mod tests {
             layout.state_dir
         );
         let socket = layout.socket_path();
+        #[cfg(unix)]
+        {
+            assert!(
+                socket.as_os_str().len() < 104,
+                "ephemeral sockets must fit sun_path: {:?}",
+                socket
+            );
+            assert!(
+                socket.starts_with(&home_root)
+                    || socket.to_string_lossy().starts_with("/tmp/leveler-"),
+                "ephemeral sockets must stay scoped to this home: {:?}",
+                socket
+            );
+        }
+        #[cfg(not(unix))]
         assert!(
-            socket.as_os_str().len() < 104,
-            "ephemeral sockets must fit sun_path: {:?}",
-            socket
-        );
-        assert!(
-            socket.starts_with(&home_root) || socket.to_string_lossy().starts_with("/tmp/leveler-"),
+            socket.starts_with(&home_root),
             "ephemeral sockets must stay scoped to this home: {:?}",
             socket
         );

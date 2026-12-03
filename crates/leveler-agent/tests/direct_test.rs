@@ -5213,14 +5213,13 @@ async fn unrelated_work_does_not_refill_the_recovery_grant() {
 
 /// Production regression (session 127d4780): the model wrote its final answer,
 /// the runtime asked it to resolve the Goal, and its first `update_goal`
-/// carried a command requirement that had only run inside a compound shell
-/// line. The refusal is correctable feedback — the model must get one round
-/// to run the declared command. The quiet answer already ticked the
-/// no-progress streak once; the refusal must not be the second tick that
-/// ends the turn before the model can act.
+/// claimed a command requirement before that command had run. The refusal is
+/// correctable feedback — the model must get one round to run the declared
+/// command. The quiet answer already ticked the no-progress streak once; the
+/// refusal must not be the second tick that ends the turn before the model can
+/// act.
 #[tokio::test]
 async fn a_first_requirements_refusal_after_a_quiet_answer_keeps_the_goal_recoverable() {
-    let compound = format!("echo marker && {VERIFY_COMMAND}");
     let h = harness_with(
         vec![
             declare_requirements(
@@ -5245,7 +5244,7 @@ async fn a_first_requirements_refusal_after_a_quiet_answer_keeps_the_goal_recove
                     ]
                 }),
             ),
-            tool_call("v1", "shell_command", serde_json::json!({"cmd": compound})),
+            tool_call("v1", "run_command", verification_tool_call()),
             tool_call(
                 "g2",
                 "update_goal",

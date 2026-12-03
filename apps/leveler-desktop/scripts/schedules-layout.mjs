@@ -185,8 +185,11 @@ const launch = async () => {
 };
 
 const resize = async (width, height) => {
+  // The assertions below compare the CONTENT viewport (innerWidth/innerHeight),
+  // so resize the content area explicitly. setSize includes the window frame
+  // and leaves a platform title-bar difference that the exact wait cannot pass.
   await app.evaluate(({ BrowserWindow }, size) => {
-    BrowserWindow.getAllWindows()[0].setSize(size.width, size.height);
+    BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height);
   }, { width, height });
   await page.waitForFunction(size => innerWidth === size.width && innerHeight === size.height, { width, height });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
