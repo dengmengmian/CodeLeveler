@@ -392,19 +392,22 @@ jobs:
           echo "shard $SHARD targets (of $total): ${selected[*]}"
           if [ "$SHARD" = "0" ]; then
             # Shard 0 hung for the whole job timeout once, with no log. Bound
-            # every target so the step that dies names itself.
+            # every target so the failing step names itself, and keep going
+            # after a failure so one broken target cannot hide the others.
+            failed=0
             if ! timeout --kill-after=15s 8m cargo test -p leveler-cli --all-features --locked --no-fail-fast --bins; then
               echo "::error::leveler-cli bins failed or timed out"
-              exit 1
+              failed=1
             fi
             for target in "${selected[@]}"; do
               echo "::group::$target"
               if ! timeout --kill-after=15s 8m cargo test -p leveler-cli --all-features --locked --no-fail-fast --test "$target"; then
                 echo "::error::$target failed or timed out"
-                exit 1
+                failed=1
               fi
               echo "::endgroup::"
             done
+            exit "$failed"
           else
             args=()
             for target in "${selected[@]}"; do

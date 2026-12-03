@@ -257,8 +257,12 @@ mod tests {
             use std::io::Write;
             println!("READY_FOR_REPLY");
             std::io::stdout().flush().unwrap();
+            // A hosted runner can be heavily loaded; the reply belongs to this
+            // approval as long as it arrives before the child gives up. The
+            // parent writes it immediately after READY, so this bounds a lost
+            // line, not normal user latency.
             assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(2), next)
+                tokio::time::timeout(std::time::Duration::from_secs(10), next)
                     .await
                     .expect("one reply must reach the current approval"),
                 ApprovalDecision::ApproveOnce
