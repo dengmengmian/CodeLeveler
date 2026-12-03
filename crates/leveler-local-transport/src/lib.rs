@@ -2089,8 +2089,10 @@ mod transport {
         }
 
         /// Test-only: use short bounds so a terminal state is observable
-        /// without waiting on production pacing.
-        #[cfg(test)]
+        /// without waiting on production pacing. Only the Unix reconnect tests
+        /// use it; compiling it on Windows leaves an unused test helper that
+        /// `-D warnings` rejects.
+        #[cfg(all(test, unix))]
         pub(crate) async fn connect_with_reconnect_policy(
             path: impl AsRef<Path>,
             policy: ReconnectPolicy,
