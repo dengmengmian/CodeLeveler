@@ -284,6 +284,7 @@ export function applyEvent(state,event) {
   if(typeof event?.type==='string'&&event.type.startsWith('review_'))return event.type==='review_history_loaded'?reconcileReviewHistory(state,event):(applyReviewEvent(state,event)??state);
   if(['diff_updated','diff_failed'].includes(event.type)&&event.query_id&&(state.diffQuery?.id!==event.query_id||!['pending','unknown'].includes(state.diffQuery.status)))return state;
   let next=applyToolEvent(state,event);
+  if(event.type==='turn_usage') next.pendingTurnUsage=event.usage;
   next.messages=state.messages.map(m=>({...m}));
   // Arrival order is the fact the Execution Presentation Contract groups by, so
   // every message and tool carries the same monotonic stamp.
@@ -424,6 +425,7 @@ export function applyEvent(state,event) {
     next.turnTerminals=[...(next.turnTerminals??[]),{
       seq:terminalSeq,
       status,
+      usage:next.pendingTurnUsage??null,
       at:Date.now(),
       endedHm:new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}),
       elapsedMs:Number.isFinite(next.turnStartedAt)?Math.max(0,Date.now()-next.turnStartedAt):null,
@@ -435,6 +437,7 @@ export function applyEvent(state,event) {
         ? event.requirements.slice(0, 50) : [],
     }];
     next.turnStartedAt=null;
+    next.pendingTurnUsage=null;
     // A segment the runtime never completed is INTERRUPTED: kept and folded,
     // never presented as finished. Terminalization must not discard it.
     const unfinished=(next.reasoning||'').trim();

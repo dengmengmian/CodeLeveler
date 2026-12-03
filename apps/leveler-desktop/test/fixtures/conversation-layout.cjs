@@ -14,6 +14,14 @@ const recoveredPlan = { state: 'completed', steps: [
   { index: 1, description: '确认历史版本', status: 'done' },
 ] };
 snapshots.replay = replay;
+const footerHistory = [
+  {event:{type:'user_message_added',message:{id:'footer-user',role:'user',text:'Synthetic footer acceptance'}}},
+  {event:{type:'assistant_message_started',message_id:'footer-answer'}},
+  {event:{type:'assistant_text_delta',message_id:'footer-answer',delta:'布局验收回答：用量与操作栏同排，计划只有一个入口。'}},
+  {event:{type:'turn_usage',usage:{requests:2,unmeasured_requests:0,input_tokens:9000,output_tokens:1000,cached_input_tokens:8100}}},
+  {turn_elapsed_ms:24000,event:{type:'turn_answered'}},
+];
+snapshots.footer={...base('footer'),plan:recoveredPlan,history:{entries:footerHistory}};
 let selected=null;
 function send(value){process.stdout.write(JSON.stringify(value)+'\n');}
 readline.createInterface({input:process.stdin}).on('line',line=>{const request=JSON.parse(line),params=request.params??{};const reply=result=>send({id:request.id,ok:true,result});
@@ -22,7 +30,7 @@ else if(request.method==='open'){selected=params.session_id;reply({session:snaps
 else if(request.method==='snapshot')reply(snapshots[params.session_id]);
 else if(request.method==='providers')reply({providers:[],models:[],resolved_default_model:null});
 else if(request.method==='secret_scan')reply({findings:[],use_targets:[],use_fields:[]});
-else if(request.method==='deliver'){reply({ok:true});const c=params.envelope.command;const session=params.envelope.session_id;if(c.type==='query_session_history')send({event:'runtime',session_id:session,data:{type:'session_history_loaded',query_id:c.query_id,entries:[]}});if(c.type==='query_session_history' && session==='replay'){
+else if(request.method==='deliver'){reply({ok:true});const c=params.envelope.command;const session=params.envelope.session_id;if(c.type==='query_session_history')send({event:'runtime',session_id:session,data:{type:'session_history_loaded',query_id:c.query_id,entries:session==='footer'?footerHistory:[]}});if(c.type==='query_session_history' && session==='replay'){
   const runtime = data => send({event:'runtime',session_id:session,data});
   const update = {type:'plan_updated',seq:13,plan:recoveredPlan};
   runtime(update);

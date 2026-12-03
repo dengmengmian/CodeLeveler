@@ -5,13 +5,13 @@ import { DesktopTerminals } from './terminal.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
 import {
-  modelLabel, workspaceLabel, toolLabel, toolTarget, toolFailureReason, browserActivity, sourceErrorSummary,
+  modelLabel, workspaceLabel, toolLabel, toolTarget, toolFailureReason, browserActivity, sourceErrorSummary, conversationMarkdown, backgroundJobBadge,
   relativeActivity, permissionLabel, recentWorkspaces, renameCommand, messageKind,
   splitPinnedTasks, togglePinnedIds,
   historyQuestions, planStepLabel, browserChrome, browserSurfaceBounds, workspaceTaskGroups,
   attachmentErrorPresentation, slashIntent, commandCandidates, slashMenuCandidates, orderCommandGroups, composerCommandSpan, composerEditMenu, productVersionLabel,
   contractToolStatus, displayPreview,
-  confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles,
+  confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles, elapsedLabel,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
   conversationPlan,
 } from './presentation.mjs';
@@ -135,6 +135,7 @@ function workspaceKey(path) {
 const clarificationReplies = new Map();
 let entryPage = null;
 let settingsSection = 'general';
+let presetPane = 'agent';
 let fontSettingsOpen = false;
 // Provider configuration is host truth read through the desktop bridge. The
 // renderer never keeps a key: it sends one once and stores only this projection.
@@ -555,7 +556,7 @@ function applyConnection(frame) {
         }
       }
       if (problem.retry) {
-        const retry = el('button', 'button secondary', '重试');
+        const retry = el('button', 'button secondary small', '重试');
         retry.type = 'button';
         retry.addEventListener('click', () => action(() => api.reconnect()));
         banner.append(retry);
@@ -1414,6 +1415,26 @@ function openAccountMenu(anchor) {
   });
 }
 
+function openConversationMenu(anchor) {
+  openMenu({
+    anchor, width: 232, align: 'end',
+    items: [
+      { label: '复制会话为 Markdown', icon: 'copy', disabled: !current, onSelect: copyConversationMarkdown },
+      { label: '反馈', icon: 'feedback', onSelect: () => openFeedbackDialog() },
+    ],
+  });
+}
+
+async function copyConversationMarkdown() {
+  if (!current) return;
+  const markdown = conversationMarkdown(current.session, current.messages);
+  if (!markdown) {
+    toast('当前会话还没有可复制的对话', { tone: 'warning', holdMs: 2200 });
+    return;
+  }
+  await copyText(api, markdown);
+}
+
 function openViewOptions(anchor) {
   const archived = settings.archivedFilter ?? 'default';
   const group = settings.groupMode ?? 'workspace';
@@ -1514,7 +1535,7 @@ function openSubagentPopover(anchor) {
         row.addEventListener('click', () => { closePopover(); openRightbarTab('subagent'); });
         node.append(row);
       }
-      node.append(el('div', 'header-popover-note', '打开子会话尚未接入当前 Runtime；此处展示真实运行状态。'));
+      node.append(el('div', 'header-popover-note', '这里只显示运行状态。打开子会话尚未接入。'));
     },
   });
 }
@@ -1676,6 +1697,7 @@ function renderJobsInto(node) {
     clear.dataset.jobFocus = 'settled-clear';
     clear.addEventListener('click', () => {
       for (const job of settled) clearedJobs.add(job.task_id);
+      renderHeader();
       renderJobsInto(node);
     });
     header.append(toggle, clear);
@@ -1754,6 +1776,11 @@ function ensureHeaderActions() {
   sessionActions.append(headerSubagentButton, headerJobsButton);
   headerSubagentButton.addEventListener('click', () => openSubagentPopover(headerSubagentButton));
   headerJobsButton.addEventListener('click', () => openJobsPopover(headerJobsButton));
+  const sessionMenu = $('header-session-menu');
+  if (sessionMenu && sessionMenu.dataset.bound !== 'true') {
+    sessionMenu.dataset.bound = 'true';
+    sessionMenu.addEventListener('click', () => openConversationMenu(sessionMenu));
+  }
   installViewTabs();
   installGoalStatus();
   installConversationPlan();
@@ -2011,11 +2038,13 @@ function renderHeader() {
     headerSubagentButton.setAttribute('aria-label', `${children.length} 个子智能体${running ? '，正在运行' : ''}`);
   }
   if (headerJobsButton) {
-    const totalJobs = jobs.length + settledJobs.length;
-    headerJobsButton.hidden = !totalJobs;
-    headerJobsButton.querySelector('.header-count-label').textContent = jobs.length ? `${jobs.length} 个后台任务运行中` : `${settledJobs.length} 个后台任务`;
-    headerJobsButton.querySelector('.header-state-dot').dataset.state = jobs.length ? 'running' : 'done';
-    headerJobsButton.setAttribute('aria-label', jobs.length ? `${jobs.length} 个后台任务运行中` : `${settledJobs.length} 个后台任务`);
+    const badge = backgroundJobBadge(jobs, settledJobs, clearedJobs);
+    headerJobsButton.hidden = !badge;
+    if (badge) {
+      headerJobsButton.querySelector('.header-count-label').textContent = badge.label;
+      headerJobsButton.querySelector('.header-state-dot').dataset.state = badge.state;
+      headerJobsButton.setAttribute('aria-label', badge.label);
+    }
   }
   renderOpenInAppControls();
 }
@@ -2334,7 +2363,7 @@ function renderContextMeter() {
     host.prepend(...(activity ? [activity, usagePill()] : [usagePill()]));
   }
   let trigger = $('context-occupancy');
-  if (!accounting) trigger?.remove();
+  if (!current || openingTask) trigger?.remove();
   else {
     if (!trigger) {
       trigger = el('button', 'context-pill context-occupancy');
@@ -2346,6 +2375,7 @@ function renderContextMeter() {
       ring.setAttribute('aria-hidden', 'true');
       trigger.append(ring, el('span', 'context-compact'));
       trigger.addEventListener('click', () => {
+        if (!current?.contextUsage) { openTokenStats('context'); return; }
         if ($('context-overview')) { closePopover(); return; }
         openPopover({ anchor: trigger, width: 282, align: 'end', className: 'context-overview', render: node => {
           node.id = 'context-overview';
@@ -2367,12 +2397,12 @@ function renderContextMeter() {
       host.append(trigger);
     }
     const percent = contextUtilizationPercent(accounting);
-    trigger.dataset.pressure = accounting.pressure ?? '';
+    trigger.dataset.pressure = accounting?.pressure ?? '';
     trigger.querySelector('.context-occupancy-ring').style.setProperty('--occupied', `${percent ?? 0}%`);
-    trigger.querySelector('.context-compact').textContent = percent === null ? '上下文' : `${percent}%`;
-    trigger.setAttribute('aria-label', percent === null ? '查看上下文占用明细' : `上下文占用 ${percent}%，查看明细`);
+    trigger.querySelector('.context-compact').textContent = percent === null ? '上下文 —' : `${percent}%`;
+    trigger.setAttribute('aria-label', percent === null ? '上下文尚未统计，查看说明' : `上下文占用 ${percent}%，查看明细`);
     const body = $('context-overview')?.querySelector('.context-overview-body');
-    if (body) {
+    if (body && accounting) {
       paintContextSummary(body, accounting);
       positionContextOverview();
     }
@@ -2695,7 +2725,7 @@ function assistantTextNode(existing, item) {
     for (const reference of body.querySelectorAll('.markdown-file-link')) reference.prepend(fileIcon(reference.title.split('#')[0]));
     addCodeActions(body);
   }
-  decorateMessageActions(row, message);
+  decorateMessageActions(row, message, item.terminal);
   return row;
 }
 
@@ -2837,11 +2867,11 @@ function renderUserExtras(row, message) {
   }
 }
 
-function decorateMessageActions(row, message) {
+function decorateMessageActions(row, message, terminal = null) {
   let actions = row.querySelector('.message-actions');
   if (!actions) { actions = el('div', 'message-actions'); row.append(actions); }
   const time = messageTime(message);
-  const signature = JSON.stringify([message.id, message.text, time]);
+  const signature = JSON.stringify([message.id, message.text, time, terminal?.usage, terminal?.elapsedMs]);
   if (actions.dataset.for === signature) return;
   actions.dataset.for = signature;
   const copy = el('button', 'message-copy');
@@ -2880,12 +2910,51 @@ function decorateMessageActions(row, message) {
     bad.addEventListener('click', () => openFeedbackDialog({ category: '任务结果', detail: '有问题的回答：' }));
     actions.replaceChildren(copy, good, bad, branch);
   }
+  if (terminal?.usage) {
+    const usage = terminal.usage;
+    const total = usage.input_tokens + usage.output_tokens;
+    const count = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(total);
+    const button = el('button', 'message-usage');
+    button.type = 'button';
+    button.append(iconNode('layers', { size: 13 }), el('span', undefined, `用量 ${count} tok`));
+    button.setAttribute('aria-label', '查看本轮 Token 用量');
+    button.addEventListener('click', () => openTurnUsage(usage));
+    actions.append(button);
+  }
+  const elapsed = elapsedLabel(terminal?.elapsedMs);
+  if (elapsed) actions.append(el('span', 'message-elapsed', `用时 ${elapsed}`));
   if (time) {
     const stamp = el('time', 'message-time', new Date(time).toLocaleString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
     stamp.dateTime = time;
     if (messageKind(message) === 'user') actions.prepend(stamp);
     else actions.append(stamp);
   }
+}
+
+function openTurnUsage(usage) {
+  const anchor = document.activeElement;
+  const dialog = el('dialog', 'modal turn-usage-dialog');
+  const card = el('div', 'modal-card');
+  const head = el('header', 'modal-head');
+  const title = el('h2', undefined, '本轮 Token 用量');
+  title.id = 'turn-usage-title';
+  dialog.setAttribute('aria-labelledby', title.id);
+  const close = iconButton('close', '关闭本轮用量', { size: 16 });
+  close.addEventListener('click', () => dialog.close());
+  head.append(title, close);
+  const format = value => value == null ? '未报告' : formatTokenCount(value);
+  const rows = [['输入', format(usage.input_tokens)], ['输出', format(usage.output_tokens)], ['缓存读', format(usage.cached_input_tokens)]];
+  if (usage.unmeasured_requests) rows.push(['未报告用量的请求', String(usage.unmeasured_requests)]);
+  card.append(head, tokenStatsRows(rows));
+  dialog.append(card);
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    if (anchor?.isConnected) anchor.focus();
+    window.dispatchEvent(new Event('ui-overlay-change'));
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  window.dispatchEvent(new Event('ui-overlay-change'));
 }
 
 function addCodeActions(body) {
@@ -3566,6 +3635,7 @@ function turnReceiptNode(existing, item) {
   }
   row.dataset.status = terminal.status;
   row.dataset.tone = terminal.tone;
+  row.hidden = ['answered', 'completed'].includes(terminal.status) && !terminal.detail;
   row.querySelector('.turn-receipt-mark').textContent = terminal.glyph;
   row.querySelector('.turn-receipt-label').textContent = terminal.label;
   const detail = row.querySelector('.turn-receipt-detail');
@@ -6614,7 +6684,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
     sendMemoryAction({ type: 'flush_memory' }, '记忆捕获刷新');
     return;
   }
-  if (id === 'trust') { openSettings('presets'); return; }
+  if (id === 'trust') { presetPane = 'skills'; openSettings('presets'); return; }
   if (id === 'jump') {
     const requested = String(argument ?? '').trim();
     const turn = /^\d+$/.test(requested) ? Number(requested) : 0;
@@ -6652,7 +6722,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   }
   if (id === 'thinking') { openThinkingMenu($('model-picker')); return; }
   if (id === 'plan') { openCollaborationMenu($('mode-picker')); return; }
-  if (id === 'skills' || id === 'agents') { openSettings('presets'); return; }
+  if (id === 'skills' || id === 'agents') { presetPane = id === 'skills' ? 'skills' : 'agent'; openSettings('presets'); return; }
   if (id === 'settings' || id === 'theme') { openSettings('general'); return; }
   if (id === 'update') {
     checkForUpdate();
@@ -8493,7 +8563,7 @@ function renderRightbar() {
       persistRightbar();
       renderRightbar();
     });
-    strip.append(items, el('div', 'tab-strip-fill'));
+    strip.append(items);
     if (!hasGuide) {
       const add = el('button', 'add-tab');
       add.type = 'button';
@@ -8511,6 +8581,7 @@ function renderRightbar() {
       });
       strip.append(add);
     }
+    strip.append(el('div', 'tab-strip-fill'));
     const chrome = el('div', 'pane-chrome');
     if (pane === rightbarPanes.at(-1)) {
     if (rightbarPanes.length === 1) {
@@ -8534,8 +8605,7 @@ function renderRightbar() {
     close.type = 'button';
     close.setAttribute('aria-label', '收起右侧边栏');
     close.dataset.tooltip = '收起侧边栏';
-    close.append(iconNode('panel', { size: 16 }));
-    close.style.transform = 'scaleX(-1)';
+    close.append(iconNode('panelRight', { size: 16 }));
     close.addEventListener('click', closeRightbar);
     chrome.append(full, close);
     }
@@ -9012,8 +9082,10 @@ async function browserCommand(type, extra = {}, tab = activeBrowserTab()) {
 
 /** The native surface can show only the selected browser tab. */
 async function selectBrowserTab(tab) {
-  if (tab?.kind !== 'browser' || !tab.browserId || tab.browserId === browserData.selectedId) return;
+  if (tab?.kind !== 'browser') return;
   try {
+    const native = await ensureBrowserTab(tab);
+    if (!native || tab.browserId === browserData.selectedId) return;
     browserData = await api.browserCommand({ type: 'select', id: tab.browserId });
     scheduleBrowserSurface();
   } catch (error) {
@@ -9031,12 +9103,12 @@ function closeNativeBrowserTab(tab) {
 }
 
 function browserView(tab, pane = null) {
-  if (!tab.browserId && !tab.creating) void ensureBrowserTab(tab).then(() => {
+  if (!browserTabData(tab) && !tab.creating) void ensureBrowserTab(tab).then(() => {
     // Creation re-renders the toolbar once. Do not replace an address field
     // the person is already typing into.
     if (rightbarOpen && !document.activeElement?.closest?.('.browser-address-wrap')) renderRightbar();
   });
-  if (pane && rightbarActivePane === pane.id && tab.browserId && tab.browserId !== browserData.selectedId) {
+  if (pane && rightbarActivePane === pane.id && browserTabData(tab) && tab.browserId !== browserData.selectedId) {
     queueMicrotask(() => selectBrowserTab(tab));
   }
   const data = browserTabData(tab);
@@ -9092,25 +9164,17 @@ function browserView(tab, pane = null) {
     const live = browserTabData(tab);
     address.value = live?.url && live.url !== 'about:blank' ? live.url : '';
   });
-  const go = el('button', 'browser-go');
-  go.type = 'button';
-  go.setAttribute('aria-label', '前往');
-  go.dataset.tooltip = '前往';
-  go.append(iconNode('arrowRight', { size: 14 }));
-  go.addEventListener('click', navigateAddress);
-  addressWrap.append(address, go);
+  addressWrap.append(address);
   const external = iconButton('external', '在系统浏览器中打开', { size: 15, tooltip: '在系统浏览器中打开' });
   external.disabled = !chrome.external;
   external.addEventListener('click', () => browserCommand('external', {}, tab));
-  const sandbox = el('label', 'browser-sandbox-toggle');
-  sandbox.title = '浏览器始终在沙箱中运行；当前载体不提供关闭沙箱';
-  const sandboxInput = el('input');
-  sandboxInput.type = 'checkbox';
-  sandboxInput.checked = true;
-  sandboxInput.disabled = true;
-  sandboxInput.setAttribute('aria-label', '沙箱');
-  sandbox.append(sandboxInput, el('span', 'switch-track'));
-  toolbar.append(back, forward, reload, addressWrap, external, sandbox);
+  const go = iconButton('arrowRight', '前往', { size: 15, tooltip: '前往' });
+  go.classList.add('browser-go');
+  go.addEventListener('click', () => {
+    if (!address.value.trim()) { address.focus(); return; }
+    navigateAddress();
+  });
+  toolbar.append(back, forward, reload, addressWrap, external, go);
   const surface = el('div', 'browser-surface');
   surface.dataset.browserTab = tab.id;
   const empty = el('div', 'browser-empty');
@@ -10188,7 +10252,9 @@ function settingsNav() {
   const nav = $('settings-nav-list');
   if (nav.childElementCount) {
     for (const button of nav.children) {
-      button.setAttribute('aria-current', button.dataset.section === settingsSection ? 'page' : 'false');
+      const current = button.dataset.section === settingsSection;
+      button.setAttribute('aria-current', current ? 'page' : 'false');
+      if (current) button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
     return;
   }
@@ -10219,6 +10285,7 @@ function settingsNav() {
     });
     nav.append(button);
   }
+  nav.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function renderSettings() {
@@ -10353,6 +10420,12 @@ function checkForUpdate() {
 }
 
 function paintUpdateControl() {
+  const badge = $('sidebar-update');
+  badge.hidden = updateState.phase !== 'available';
+  if (!badge.hidden) {
+    badge.replaceChildren(iconNode('download', { size: 13 }), el('span', undefined, '新版本'));
+    badge.dataset.tooltip = `发现 v${updateState.latest}，查看更新`;
+  }
   const row = $('settings-dialog').open && $('settings-content').querySelector('.desktop-update-indicator');
   if (!row) return;
   const hadFocus = row.contains(document.activeElement);
@@ -10400,53 +10473,59 @@ function updateControl() {
   return wrap;
 }
 
+function settingsBlock(title) {
+  const block = el('section', 'settings-block');
+  block.append(el('h3', 'settings-block-title', title));
+  return block;
+}
+
 function renderGeneralSettings(content) {
-  const group = el('div', 'settings-group');
-  group.append(settingRow('权限', '选择新会话的默认权限模式', menuControl(settings.defaultPermission, PERMISSION_MODES.map(([value, label]) => ({ value, label })), value => {
-    settings.defaultPermission = value; saveSettings(); toast('默认权限已更新', { tone: 'success', holdMs: 1600 });
-  }, { label: '权限' })));
-  const themeRow = el('div', 'setting-row appearance-row');
-  const themeCopy = el('div', 'setting-copy');
-  themeCopy.append(el('div', 'setting-label', '外观'));
-  themeRow.append(themeCopy);
-  group.append(themeRow, themeCards());
-  group.append(settingRow('字号大小', '仅影响会话内容的字号', fontSizeControl(settings.fontSize, 10, 22, value => {
+  const appearance = settingsBlock('外观');
+  appearance.append(themeCards());
+  appearance.append(settingRow('字号大小', '仅影响会话内容的字号', fontSizeControl(settings.fontSize, 10, 22, value => {
     settings.fontSize = value; saveSettings(); applyContentFont();
   }, { expander: true })));
   if (fontSettingsOpen) {
-    group.append(settingRow('文本字体', '用逗号分隔多个字体；留空使用默认字体', fontFamilyControl(settings.textFontFamily, value => {
+    appearance.append(settingRow('文本字体', '用逗号分隔多个字体；留空使用默认字体', fontFamilyControl(settings.textFontFamily, value => {
       settings.textFontFamily = value; saveSettings(); applyContentFont();
     }, '文本字体')));
-    group.append(settingRow('代码字体', '用于代码块、行内代码和工具输出', fontFamilyControl(settings.codeFontFamily, value => {
+    appearance.append(settingRow('代码字体', '用于代码块、行内代码和工具输出', fontFamilyControl(settings.codeFontFamily, value => {
       settings.codeFontFamily = value; saveSettings(); applyContentFont();
     }, '代码字体')));
-    group.append(settingRow('代码字号', '仅影响代码块、行内代码和工具输出', fontSizeControl(settings.codeFontSize, 10, 16, value => {
+    appearance.append(settingRow('代码字号', '仅影响代码块、行内代码和工具输出', fontSizeControl(settings.codeFontSize, 10, 16, value => {
       settings.codeFontSize = value; saveSettings(); applyContentFont();
     })));
-    group.append(settingRow('终端字体', '用于侧边栏终端', fontFamilyControl(settings.terminalFontFamily, value => {
+    appearance.append(settingRow('终端字体', '用于侧边栏终端', fontFamilyControl(settings.terminalFontFamily, value => {
       settings.terminalFontFamily = value; saveSettings(); applyContentFont();
     }, '终端字体')));
-    group.append(settingRow('终端字号', '仅影响侧边栏终端', fontSizeControl(settings.terminalFontSize, 10, 20, value => {
+    appearance.append(settingRow('终端字号', '仅影响侧边栏终端', fontSizeControl(settings.terminalFontSize, 10, 20, value => {
       settings.terminalFontSize = value; saveSettings(); applyContentFont();
     })));
   }
+
+  const session = settingsBlock('会话');
+  session.append(settingRow('权限', '新会话的默认权限模式', menuControl(settings.defaultPermission, PERMISSION_MODES.map(([value, label]) => ({ value, label })), value => {
+    settings.defaultPermission = value; saveSettings(); toast('默认权限已更新', { tone: 'success', holdMs: 1600 });
+  }, { label: '权限' })));
+  session.append(settingRow('网页链接默认打开方式', '对话里的链接在哪里打开', menuControl(settings.linkOpen, [
+    { value: 'side', label: '应用内侧边栏' }, { value: 'system', label: '默认浏览器' },
+  ], value => { settings.linkOpen = value; saveSettings(); }, { label: '网页链接默认打开方式' })));
+  session.append(settingRow('繁忙时的发送行为', '运行中 Enter 的行为。⌘↩ 用另一种。', menuControl(settings.busySend, [
+    { value: 'queue', label: '排队发送' }, { value: 'steer', label: '插话发送' },
+  ], value => { settings.busySend = value; saveSettings(); renderComposerMeta(); controls(); }, { label: '繁忙时的发送行为' })));
+  session.append(settingRow('性能与用量', '用量信息的详细程度', menuControl(settings.performance, [
+    { value: 'detailed', label: '详细' }, { value: 'compact', label: '简洁' },
+  ], value => { settings.performance = value; saveSettings(); renderConversation(); renderContextMeter(); }, { label: '性能与用量' })));
+
+  const system = settingsBlock('系统');
   const shortcuts = el('button', 'settings-shortcut-button', '查看快捷键');
   shortcuts.type = 'button';
   shortcuts.addEventListener('click', () => showShortcuts());
-  group.append(settingRow('快捷键', '查看当前可用的快捷键和输入操作', shortcuts));
-  group.append(settingRow('网页链接默认打开方式', '对话中网页链接的打开位置', menuControl(settings.linkOpen, [
-    { value: 'side', label: '应用内侧边栏' }, { value: 'system', label: '默认浏览器' },
-  ], value => { settings.linkOpen = value; saveSettings(); }, { label: '网页链接默认打开方式' })));
-  group.append(settingRow('繁忙时的发送行为', '智能体运行时 Enter 键和发送按钮的行为；Cmd/Ctrl+Enter 使用另一行为', menuControl(settings.busySend, [
-    { value: 'queue', label: '排队发送' }, { value: 'steer', label: '插话发送' },
-  ], value => { settings.busySend = value; saveSettings(); renderComposerMeta(); controls(); }, { label: '繁忙时的发送行为' })));
-  group.append(settingRow('性能与用量', '选择性能与用量信息展示的详细程度', menuControl(settings.performance, [
-    { value: 'detailed', label: '详细' }, { value: 'compact', label: '简洁' },
-  ], value => { settings.performance = value; saveSettings(); renderConversation(); renderContextMeter(); }, { label: '性能与用量' })));
+  system.append(settingRow('快捷键', '当前可用的快捷键和输入操作', shortcuts));
   const updateRow = settingRow('Runtime 更新', '检查命令行 Runtime 的可用版本', updateControl());
   updateRow.classList.add('setting-row-compact');
-  group.append(updateRow);
-  content.append(group);
+  system.append(updateRow);
+  content.append(appearance, session, system);
   const footer = el('div', 'settings-footer');
   const runtime = el('span', 'settings-runtime');
   runtime.setAttribute('role', 'status');
@@ -10618,8 +10697,8 @@ async function saveBudgetSettings({ reset = false } = {}) {
     budgetNote = {
       tone: 'success',
       text: result.runtime_reload
-        ? '已保存。预算在下一回合读取；Runtime 已按你的请求重新加载配置。'
-        : '已保存。预算在下一回合读取；运行时将在下次启动时读取新配置。',
+        ? '已保存，下一回合生效。'
+        : '已保存。Runtime 下次启动时读取。',
     };
     toast('预算设置已保存', { tone: 'success', holdMs: 1800 });
     refreshBudget();
@@ -10630,8 +10709,9 @@ async function saveBudgetSettings({ reset = false } = {}) {
 }
 
 function renderBudgetSettings(content) {
-  const intro = el('p', 'settings-note', '目标与长任务资源预算。达到硬限制时 Runtime 在模型调用准入处停止该次运行（Goal 不会结算，可提高上限后继续）；软阈值只提醒，不会停止 Agent。保存后从下一回合开始生效，不会修改正在运行的一回合。');
-  content.append(intro);
+  const head = el('div', 'settings-page-head');
+  head.append(el('h2', undefined, '资源预算'));
+  content.append(head, el('p', 'settings-lead', '留空为不限制。达到硬限制会停止这次运行，软阈值只提醒。下一回合生效。'));
   if (!budgetForm) {
     if (budgetSettingsView?.error) content.append(el('p', 'settings-note settings-error', `读取预算设置失败：${budgetSettingsView.error}`));
     else content.append(el('p', 'settings-note', '读取中…'));
@@ -10639,11 +10719,11 @@ function renderBudgetSettings(content) {
   }
   const view = budgetSettingsView ?? {};
   const group = el('div', 'settings-group');
-  group.append(el('h3', 'settings-group-title', '全局默认上限（任何项目未覆盖时生效）'));
-  group.append(settingRow('Token 上限', '输入 + 输出 token 总数；留空表示不限制', budgetNumberField('max_model_tokens', 'Token 上限', 'tokens', '不限制')));
-  group.append(settingRow('费用上限', '需要模型配置价格；留空表示不限制', budgetNumberField('max_cost_usd', '费用上限', 'USD', '不限制', '0.000001')));
-  group.append(settingRow('时长上限', '单次运行的累计执行时长；留空表示不限制', budgetNumberField('max_duration_minutes', '时长上限', '分钟', '不限制')));
-  group.append(settingRow('软提醒阈值', '达到上限的该百分比时提醒，不停止运行；留空使用默认 80%', budgetNumberField('soft_limit_percent', '软提醒阈值', '%', '默认 80')));
+  group.append(el('h3', 'settings-group-title', '全局默认'));
+  group.append(settingRow('Token 上限', '输入与输出合计', budgetNumberField('max_model_tokens', 'Token 上限', 'tokens', '不限制')));
+  group.append(settingRow('费用上限', '按模型价格计算', budgetNumberField('max_cost_usd', '费用上限', 'USD', '不限制', '0.000001')));
+  group.append(settingRow('时长上限', '单次运行', budgetNumberField('max_duration_minutes', '时长上限', '分钟', '不限制')));
+  group.append(settingRow('软提醒阈值', '只提醒，不停止', budgetNumberField('soft_limit_percent', '软提醒阈值', '%', '默认 80')));
   content.append(group);
 
   const effective = el('div', 'settings-group');
@@ -10658,9 +10738,9 @@ function renderBudgetSettings(content) {
   } else if (view.project_present) {
     const overridden = ['max_model_tokens', 'max_cost_usd_micros', 'max_duration_seconds', 'soft_limit_percent']
       .filter(key => view.project?.[key] != null).length;
-    effective.append(el('p', 'settings-note', `当前工作区 ${overridden ? `有 ${overridden} 项项目覆盖（优先于全局）` : '没有项目覆盖'}：${view.project_config_path ?? '.leveler/config.yaml'}。项目覆盖只读展示，直接在项目配置文件中修改。`));
+    effective.append(el('p', 'settings-note', `当前工作区${overridden ? `有 ${overridden} 项覆盖` : '没有项目覆盖'}，写在 ${view.project_config_path ?? '.leveler/config.yaml'}。这里只读。`));
   } else {
-    effective.append(el('p', 'settings-note', '当前工作区没有 .leveler/config.yaml 的预算覆盖。'));
+    effective.append(el('p', 'settings-note', '当前工作区没有预算覆盖。'));
   }
   if (view.global_error) effective.append(el('p', 'settings-note settings-error', `全局配置无法解析：${view.global_error}`));
   if (budgetNote) effective.append(el('p', `settings-note ${budgetNote.tone === 'error' ? 'settings-error' : 'settings-success'}`, budgetNote.text));
@@ -10670,7 +10750,7 @@ function renderBudgetSettings(content) {
   const save = el('button', 'button primary', '保存');
   save.type = 'button';
   save.addEventListener('click', () => { void saveBudgetSettings(); });
-  const reset = el('button', 'button secondary', '恢复默认（清除全局上限）');
+  const reset = el('button', 'button secondary', '清除全局上限');
   reset.type = 'button';
   reset.addEventListener('click', () => { void saveBudgetSettings({ reset: true }); });
   actions.append(save, reset);
@@ -10832,8 +10912,9 @@ function providerErrorCard(message) {
 }
 
 function renderModelSettings(content) {
-  content.append(el('h2', undefined, '模型与 Provider'));
-  const head = el('div', 'provider-page-head');
+  const head = el('div', 'settings-page-head');
+  head.append(el('h2', undefined, '模型与 Provider'));
+  const tools = el('div', 'settings-toolbar');
   const add = el('button', 'button primary small', '添加 Provider');
   add.type = 'button';
   add.disabled = providerState.status === 'loading';
@@ -10841,8 +10922,9 @@ function renderModelSettings(content) {
   const refresh = el('button', 'button ghost small', '刷新');
   refresh.type = 'button';
   refresh.addEventListener('click', () => void refreshProviders());
-  head.append(add, refresh);
-  content.append(head);
+  tools.append(add, refresh);
+  head.append(tools);
+  content.append(head, el('p', 'settings-lead', '新会话使用默认模型。正在进行的会话在输入区切换。'));
 
   if (providerState.status === 'error') content.append(providerErrorCard(providerState.error));
   const data = providerState.data;
@@ -10866,7 +10948,7 @@ function renderModelSettings(content) {
   }
   content.append(meta);
   if (!data.default_model && data.models?.length) {
-    content.append(el('div', 'settings-note', '尚未设置默认模型；新会话将使用 Runtime 的后备模型。可在下方模型的“设为默认”中确认。'));
+    content.append(el('p', 'settings-lead', '还没有默认模型。新会话会使用 Runtime 的后备模型，可在模型行设为默认。'));
   }
   if (data.issues?.length) content.append(el('div', 'settings-note provider-issues', data.issues.join('；')));
   if (!data.providers.length) {
@@ -10876,6 +10958,9 @@ function renderModelSettings(content) {
     return;
   }
   for (const provider of data.providers) content.append(providerCard(provider, data));
+  if ((data.models ?? []).length) {
+    content.append(el('p', 'settings-lead', '视觉、推理、上下文和价格只读，来自 Runtime 正在使用的模型配置。精确覆盖写在 config.toml 的 [models.<id>]。'));
+  }
   if (current) {
     const count = (current.session.available_models ?? []).length;
     content.append(el('div', 'settings-note', `当前会话可使用 ${count} 个模型（由 Runtime 提供）。切换当前会话的模型请使用输入区的模型选择器。`));
@@ -10894,7 +10979,9 @@ function providerCard(provider, data) {
   card.append(head);
   const credential = el('span', `provider-credential ${provider.api_key_configured ? 'ready' : 'missing'}`, providerCredentialText(provider));
   const facts = el('div', 'provider-facts');
-  facts.append(el('span', 'provider-fact', `Base URL：${provider.base_url || '未设置'}`));
+  const base = el('span', 'provider-fact provider-endpoint', `Base URL：${provider.base_url || '未设置'}`);
+  base.title = provider.base_url || '';
+  facts.append(base);
   facts.append(credential);
   facts.append(el('span', 'provider-fact', `模型：${provider.model_count} 个`));
   card.append(facts);
@@ -10904,24 +10991,27 @@ function providerCard(provider, data) {
     const list = el('div', 'provider-model-list');
     for (const model of models) {
       const row = el('div', 'provider-row provider-model-row');
+      const main = el('div', 'provider-model-main');
       const name = el('span', 'provider-name', model.model);
-      row.append(name);
-      if (model.thinking) row.append(el('span', 'provider-badge', `思考：${model.thinking}`));
-      // Capability/limit/price facts belong to the profile the runtime uses.
-      // They are shown, never edited as ordinary settings: a false vision or
-      // price claim would change what the runtime advertises or admits.
-      if (model.vision) row.append(el('span', 'provider-badge', '视觉'));
-      if (model.reasoning) row.append(el('span', 'provider-badge', '推理'));
+      name.title = model.model;
+      main.append(name);
+      if (model.thinking) main.append(el('span', 'provider-badge', `思考：${model.thinking}`));
+      // Capability, limit and price belong to the profile the runtime uses.
+      // They are shown, never edited here: a false vision or price claim would
+      // change what the runtime advertises or admits.
+      if (model.vision) main.append(el('span', 'provider-badge', '视觉'));
+      if (model.reasoning) main.append(el('span', 'provider-badge', '推理'));
       if (Number.isFinite(model.context_window)) {
         const size = model.context_window >= 1024 * 1024
           ? `${(model.context_window / (1024 * 1024)).toFixed(model.context_window % (1024 * 1024) ? 1 : 0)}M`
           : `${Math.round(model.context_window / 1024)}K`;
-        row.append(el('span', 'provider-fact', `上下文 ${size}`));
+        main.append(el('span', 'provider-fact', `上下文 ${size}`));
       }
       if (model.pricing) {
         const cached = model.pricing.cached_input_usd_per_mtok;
-        row.append(el('span', 'provider-fact', `价格 $${model.pricing.input_usd_per_mtok}/$${model.pricing.output_usd_per_mtok} 每百万${cached != null ? ` · 缓存 $${cached}` : ''}`));
+        name.title = `${model.model}\n价格 $${model.pricing.input_usd_per_mtok}/$${model.pricing.output_usd_per_mtok} 每百万${cached != null ? ` · 缓存 $${cached}` : ''}`;
       }
+      row.append(main);
       if (model.default) row.append(el('span', 'provider-tag accent', '默认'));
       else {
         const busy = providerBusy === `default:${model.provider}/${model.model}`;
@@ -10934,7 +11024,6 @@ function providerCard(provider, data) {
       list.append(row);
     }
     card.append(list);
-    card.append(el('div', 'settings-note', '视觉、推理、上下文与价格来自 Runtime 实际使用的模型配置，这里只读展示；需要精确覆盖时请在 config.toml 的 [models.<id>] 中修改。'));
   }
 
   const actions = el('div', 'settings-actions provider-actions');
@@ -11086,6 +11175,17 @@ function editorField(label, control, hint) {
   return row;
 }
 
+function editorCaption(text) {
+  return el('div', 'provider-editor-caption', text);
+}
+
+function discoveredModelField(modelSelect) {
+  const row = editorField('模型列表', modelSelect);
+  row.classList.add('provider-model-list-field');
+  row.hidden = true;
+  return row;
+}
+
 function providerModelEntry(modelInput, discoverButton) {
   const row = el('div', 'provider-model-entry');
   row.append(editorField('模型 ID', modelInput), discoverButton);
@@ -11176,6 +11276,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
   const modelSelect = editorSelect([], null);
   modelSelect.hidden = true;
   modelSelect.setAttribute('aria-label', '模型列表');
+  const modelListRow = discoveredModelField(modelSelect);
   modelSelect.addEventListener('change', () => { if (modelSelect.value) modelInput.value = modelSelect.value; });
   const modelInput = editorInput('', { placeholder: '例如 glm-5.3', maxLength: 128, list: 'provider-model-options' });
   modelInput.setAttribute('aria-label', '模型 ID');
@@ -11191,17 +11292,20 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
   discoverStatus.setAttribute('role', 'status');
   const modelSection = el('div', 'provider-editor-fields');
   modelSection.append(
+    editorCaption('模型'),
     providerModelEntry(modelInput, discoverButton),
-    modelSelect,
+    modelListRow,
     discoverStatus,
     modelOptions,
   );
   const connectionFields = el('div', 'provider-editor-fields provider-editor-connection');
   connectionFields.append(
+    editorCaption('连接'),
     editorField('Provider ID', idInput),
     editorField('接口协议', protocolSelect),
     editorField('Base URL', baseInput),
   );
+  const credentialCaption = editorCaption('凭据');
   const keyField = el('div', 'provider-editor-key');
   keyField.append(editorField('API Key', keyInput), consoleLink);
   if (!editing) {
@@ -11209,7 +11313,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
     advancedFields.append(editorField('上下文窗口', contextInput, '未知模型可填写，留空使用默认值。'));
   }
   advancedFields.append(editorField('环境变量名', envInput, '已保存的 API Key 优先。'));
-  body.append(connectionFields, keyField);
+  body.append(connectionFields, credentialCaption, keyField);
   if (!editing) body.append(modelSection);
   body.append(advanced);
 
@@ -11219,6 +11323,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
     modelOptions.replaceChildren();
     modelSelect.replaceChildren();
     modelSelect.hidden = true;
+    modelListRow.hidden = true;
     discoverButton.disabled = false;
     discoverStatus.textContent = '';
     delete discoverStatus.dataset.tone;
@@ -11244,7 +11349,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
       ];
       draftFields.forEach((field, index) => { field.value = values[index]; });
       if (preset) advancedFields.prepend(connectionFields);
-      else body.insertBefore(connectionFields, keyField);
+      else body.insertBefore(connectionFields, credentialCaption);
       consoleLink.hidden = !preset?.console_url;
       if (preset?.console_url) consoleLink.href = preset.console_url;
       else consoleLink.removeAttribute('href');
@@ -11366,6 +11471,7 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
           modelSelect.append(option.cloneNode(true));
         }
         modelSelect.hidden = view.models.length === 0;
+        modelListRow.hidden = modelSelect.hidden;
         modelSelect.value = '';
         if (view.models.length && !modelInput.value.trim()) modelInput.value = view.models[0];
         discoverStatus.textContent = `已读取 ${view.models.length} 个模型${result.truncated ? '（仅显示前 2000 个）' : ''}`;
@@ -11392,6 +11498,7 @@ function openAddModelDialog(provider) {
   const modelInput = editorInput('', { placeholder: '例如 glm-5.3', maxLength: 128, list: 'add-model-options' });
   modelInput.setAttribute('aria-label', '模型 ID');
   modelSelect.setAttribute('aria-label', '模型列表');
+  const modelListRow = discoveredModelField(modelSelect);
   const modelOptions = el('datalist');
   modelOptions.id = 'add-model-options';
   const contextInput = editorInput('', { type: 'number', placeholder: '例如 131072', maxLength: 12 });
@@ -11408,8 +11515,9 @@ function openAddModelDialog(provider) {
   advanced.append(el('summary', undefined, '高级'), advancedFields);
   modelSelect.addEventListener('change', () => { if (modelSelect.value) modelInput.value = modelSelect.value; });
   body.append(
+    editorCaption('模型'),
     providerModelEntry(modelInput, discoverButton),
-    modelSelect,
+    modelListRow,
     discoverStatus,
     modelOptions,
     advanced,
@@ -11486,6 +11594,7 @@ function openAddModelDialog(provider) {
           modelSelect.append(option.cloneNode(true));
         }
         modelSelect.hidden = view.models.length === 0;
+        modelListRow.hidden = modelSelect.hidden;
         discoverStatus.textContent = `已读取 ${view.models.length} 个模型`;
         discoverStatus.dataset.tone = 'success';
       } else {
@@ -11713,11 +11822,13 @@ function searchNumberInput(value, min, max, label, onChange) {
 }
 
 function renderSearchSettings(content) {
-  content.append(el('h2', 'settings-title-large', '搜索'));
+  const head = el('div', 'settings-page-head');
+  head.append(el('h2', undefined, '搜索'));
+  content.append(head);
   content.append(el(
     'p',
-    'settings-note',
-    '网页搜索独立于对话模型：未启用时 Agent 没有 web_search 工具；启用后，搜索请求会直接发送到你选择的服务。配置写在全局 config.toml，保存时会校验并通知正在运行的 Runtime 重新加载。',
+    'settings-lead',
+    '未启用时 Agent 没有 web_search。启用后请求发往所选服务，保存时写入全局 config.toml 并通知 Runtime 重新加载。',
   ));
   if (searchState.status !== 'ready') {
     if (searchState.status === 'error') {
@@ -11738,7 +11849,7 @@ function renderSearchSettings(content) {
   const group = el('div', 'settings-group');
   group.append(settingRow(
     '启用网页搜索',
-    '关闭会从配置中移除 [web.search]，Agent 将不再获得 web_search 工具。',
+    '关闭后 Agent 不再获得 web_search。',
     switchControl(form.enabled, value => {
       form.enabled = value;
       renderSettings();
@@ -11747,7 +11858,7 @@ function renderSearchSettings(content) {
   const providerOptions = data.defaults.map(item => ({ value: item.id, label: item.label }));
   group.append(settingRow(
     '搜索服务',
-    '搜索端点与对话模型无关；切换到另一个服务需要填写对应的 Key。',
+    '与对话模型无关。换服务需要对应的 Key。',
     menuControl(form.provider, providerOptions, value => {
       form.provider = value;
       renderSettings();
@@ -11936,11 +12047,11 @@ async function saveThinkingSettings() {
 }
 
 function renderThinkingSettings(content) {
-  content.append(el('h3', undefined, '全局 Thinking 默认'));
+  content.append(el('h3', 'settings-block-title', '全局 Thinking 默认'));
   content.append(el(
     'p',
-    'settings-note',
-    '新会话没有单独指定时使用的思考强度。单个模型的 [models.<id>].thinking 与当前会话的 /thinking 都优先于它；模型无法表达该强度时会退回自动。保存写入全局 config.toml。',
+    'settings-lead',
+    '新会话未单独指定时的思考强度。模型配置和 /thinking 优先，写不了该强度时退回自动。',
   ));
   if (thinkingSettingsState.status !== 'ready') {
     if (thinkingSettingsState.status === 'error') {
@@ -12012,11 +12123,11 @@ async function saveBrowserSettings() {
 }
 
 function renderBrowserSettings(content) {
-  content.append(el('h3', undefined, 'Agent 浏览器'));
+  content.append(el('h3', 'settings-block-title', 'Agent 浏览器'));
   content.append(el(
     'p',
-    'settings-note',
-    'Agent 的 browser 工具驱动的浏览器，不是右侧手动浏览器面板。未指定时使用这里的默认；自动会按 Chrome → Edge → Chromium 选择已安装的可驱动浏览器，Safari 只在显式选择时使用。修改在 Runtime 重启后生效。',
+    'settings-lead',
+    'browser 工具用的浏览器，不是右侧手动面板。自动按 Chrome、Edge、Chromium 选择。重启 Runtime 后生效。',
   ));
   if (browserSettingsState.status !== 'ready') {
     if (browserSettingsState.status === 'error') {
@@ -12062,11 +12173,11 @@ function renderBrowserSettings(content) {
 }
 
 function renderAgentOptions(content) {
-  content.append(el('h3', undefined, '执行与协作'));
+  content.append(el('h3', 'settings-block-title', '执行与协作'));
   content.append(el(
     'p',
-    'settings-note',
-    '这些选项作用于 Runtime 的后续回合：是否允许委派子智能体、Git 提交是否追加署名，以及两次空闲时的模型辅助调用。修改会写入全局 config.toml。',
+    'settings-lead',
+    '作用于之后的回合，写入全局 config.toml。',
   ));
   if (agentOptionsState.status !== 'ready') {
     if (agentOptionsState.status === 'error') {
@@ -12103,20 +12214,42 @@ function renderAgentOptions(content) {
   content.append(group);
 }
 
+function presetTabs() {
+  const bar = el('div', 'settings-tabs');
+  bar.setAttribute('role', 'tablist');
+  bar.setAttribute('aria-label', 'Agent 与技能');
+  for (const [id, label] of [['agent', 'Agent'], ['skills', '技能']]) {
+    const button = el('button', 'settings-tab');
+    button.type = 'button';
+    button.dataset.pane = id;
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', presetPane === id ? 'true' : 'false');
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      if (presetPane === id) return;
+      presetPane = id;
+      renderSettings();
+      $('settings-content').querySelector(`.settings-tab[data-pane="${id}"]`)?.focus({ preventScroll: true });
+    });
+    bar.append(button);
+  }
+  return bar;
+}
+
 function renderPresetSettings(content) {
-  content.append(el('h2', 'settings-title-large', 'Agent 与技能'));
-  content.append(el('p', 'settings-note', '执行模式在顶栏或输入区切换，只影响之后的回合。每个 Agent 定义自带技能列表，可在“查看配置”中确认。'));
-  const standard = el('div', 'preset-card');
-  const head = el('div', 'preset-head');
-  head.append(el('span', 'preset-name', '默认模式'), el('span', 'preset-tag', '当前'));
-  standard.append(head, el('div', 'preset-desc', '使用 Runtime 默认的工具与执行方式；模型会按任务需要选择检索、编辑和终端能力。'));
-  content.append(standard);
+  const head = el('div', 'settings-page-head');
+  head.append(el('h2', undefined, 'Agent 与技能'));
+  content.append(head, presetTabs());
+  if (presetPane === 'skills') {
+    renderSkillsSettings(content);
+    return;
+  }
+  content.append(el('p', 'settings-lead', '执行模式在顶栏或输入区切换，只影响之后的回合。Agent 定义和技能在这里查看，不在这里授权。'));
   renderAgentOptions(content);
   renderThinkingSettings(content);
   renderBrowserSettings(content);
   if (!current) {
     content.append(el('div', 'settings-note', '打开会话后可读取 Runtime 的 Agent 定义。'));
-    renderSkillsSettings(content);
     return;
   }
   if (!agentsRead || agentsRead.owner !== current.session.id) {
@@ -12142,16 +12275,12 @@ function renderPresetSettings(content) {
     tags.append(el('span', 'preset-tag', agent.status ?? 'unknown'));
     const view = el('button', 'button ghost small', '查看配置');
     view.type = 'button';
-    view.addEventListener('click', () => openPresetDialog(agent, 'config'));
-    const usage = el('button', 'button ghost small', '如何使用');
-    usage.type = 'button';
-    usage.addEventListener('click', () => openPresetDialog(agent, 'usage'));
-    tags.append(view, usage);
+    view.addEventListener('click', () => openPresetDialog(agent));
+    tags.append(view);
     card.append(tags);
     content.append(card);
   }
   for (const problem of agentsRead.data?.problems ?? []) content.append(el('div', 'settings-note', `${problem.source}: ${problem.error}`));
-  renderSkillsSettings(content);
 }
 
 /** The Skills half of "Agent 与技能". The Runtime registry is the only row
@@ -12159,11 +12288,10 @@ function renderPresetSettings(content) {
  *  inspector. It never approves a definition: authorization happens only when
  *  an Agent's turn actually needs an untrusted package. */
 function renderSkillsSettings(content) {
-  content.append(el('h3', undefined, '技能'));
   content.append(el(
     'p',
-    'settings-note',
-    '技能来自 Runtime 的同一份注册表：项目、用户与内置来源按优先级解析，名称冲突会被遮蔽。未信任的技能会出现在这里，但只有 Agent 实际使用它时才会请求授权；未使用时不会打断你。',
+    'settings-lead',
+    '未信任的技能列在这里。只有 Agent 实际使用时才请求授权。',
   ));
   if (!current) {
     content.append(el('div', 'settings-note', '打开会话后可读取 Runtime 的 Skills。'));
@@ -12197,8 +12325,8 @@ function renderSkillsSettings(content) {
   if (!rows.length && !problems.length) {
     const empty = el('div', 'settings-card');
     empty.append(
-      el('h3', undefined, '还没有发现的技能'),
-      el('p', undefined, 'Runtime 没有在项目或用户技能目录中发现 Skill。技能文件由你自行管理；这里不会自动安装或下载。'),
+      el('h3', undefined, '还没有技能'),
+      el('p', undefined, '项目和用户目录里都没有。这里不会安装或下载。'),
     );
     content.append(empty);
   }
@@ -12241,8 +12369,12 @@ function skillCard(skill) {
   head.append(el('span', `skill-state-label ${view.tone}`, view.label));
   card.append(head);
   if (skill.description) card.append(el('div', 'skill-description', skill.description));
-  card.append(el('div', 'skill-status-detail', skillStatusDetail(skill)));
-  if (skill.location) card.append(el('div', 'skill-location', `位置：${skill.location}`));
+  if (skill.status !== 'available') card.append(el('div', 'skill-status-detail', skillStatusDetail(skill)));
+  if (skill.location) {
+    const location = el('div', 'skill-location', skill.location);
+    location.title = skill.location;
+    card.append(location);
+  }
   for (const flag of skillFlags(skill)) card.append(el('span', 'provider-tag skill-flag', flag));
   if (skill.shadowed?.length) {
     const shadowed = el('div', 'settings-note');
@@ -12315,25 +12447,20 @@ function skillDetailPanel() {
 }
 
 
-function openPresetDialog(agent, mode) {
+function openPresetDialog(agent) {
   const dialog = el('dialog', 'modal preset-dialog');
   const card = el('div', 'modal-card');
   const head = el('div', 'modal-head');
-  head.append(el('h2', undefined, `${agent.name} · ${mode === 'config' ? '配置' : '如何使用'}`));
+  head.append(el('h2', undefined, `${agent.name} · 配置`));
   const close = iconButton('close', '关闭', { size: 16, tooltip: '关闭' });
   head.append(close);
   const body = el('div', 'preset-dialog-body');
-  if (mode === 'config') {
-    const safe = {
-      name: agent.name, source: agent.source, capability: agent.capability,
-      model: agent.model ?? null, reasoning_effort: agent.reasoning_effort ?? null,
-      skills: agent.skills ?? [], fingerprint: agent.fingerprint,
-    };
-    body.append(el('pre', 'preset-config', JSON.stringify(safe, null, 2)));
-  } else {
-    body.append(el('p', undefined, agent.description || '没有描述'));
-    body.append(el('p', undefined, '该模式由 Runtime 提供；当前桌面只读展示其定义，切换能力尚未接入。'));
-  }
+  const safe = {
+    name: agent.name, source: agent.source, capability: agent.capability,
+    model: agent.model ?? null, reasoning_effort: agent.reasoning_effort ?? null,
+    skills: agent.skills ?? [], fingerprint: agent.fingerprint,
+  };
+  body.append(el('pre', 'preset-config', JSON.stringify(safe, null, 2)));
   card.append(head, body);
   dialog.append(card);
   document.body.append(dialog);
@@ -14166,8 +14293,9 @@ function mcpMetaLine() {
 
 function renderMcpSettings(content) {
   const changed = syncMcpSession();
-  content.append(el('h2', undefined, 'MCP 服务'));
-  const head = el('div', 'provider-page-head');
+  const head = el('div', 'settings-page-head');
+  head.append(el('h2', undefined, 'MCP 服务'));
+  const tools = el('div', 'settings-toolbar');
   const add = el('button', 'button primary small', '添加服务');
   add.type = 'button';
   add.disabled = !mcpSession();
@@ -14184,14 +14312,15 @@ function renderMcpSettings(content) {
       .then(() => toast('已请求 Runtime 重新加载 MCP 配置', { tone: 'success', holdMs: 2400 }))
       .catch(error => toast(`重新加载失败：${error.message}`, { tone: 'error', holdMs: 5200 }));
   });
-  head.append(add, refresh, reload);
-  content.append(head);
+  tools.append(add, refresh, reload);
+  head.append(tools);
+  content.append(head, el('p', 'settings-lead', '服务由当前会话的 Runtime 连接。这里只改全局配置，不会另建会话，也不会安装程序。'));
 
   if (!mcpSession()) {
     const empty = el('div', 'settings-card');
     empty.append(
       el('h3', undefined, '先打开一个会话'),
-      el('p', undefined, 'MCP 管理通过该会话所属的 Runtime 执行：配置、连接状态和工具目录只有它一个权威来源。请在主页选择工作区并开始一个会话；这里不会为你创建隐藏会话。'),
+      el('p', undefined, '连接状态和工具目录只来自这个会话的 Runtime。'),
     );
     const actions = el('div', 'settings-actions');
     const back = el('button', 'button primary small', '返回主页');
@@ -14243,7 +14372,7 @@ function renderMcpSettings(content) {
     return;
   }
   for (const server of mcpBoard.servers) content.append(mcpServerCard(server));
-  content.append(el('div', 'settings-note', '工具是否出现在 Agent 会话中还取决于该会话的 external_tools 能力；启用状态与连接状态都由 Runtime 决定。'));
+  content.append(el('p', 'settings-lead', '启用和连接由 Runtime 决定。工具是否进入会话还取决于该会话的 external_tools。'));
 }
 
 function mcpFact(label, value, code = false) {
@@ -14272,13 +14401,9 @@ function mcpServerCard(server) {
   card.append(head);
   const detail = el('div', 'mcp-state-detail', mcpStateDetail(server));
   card.append(detail);
-  const facts = el('div', 'provider-facts');
-  facts.append(el('span', 'provider-fact', `端点：${server.endpoint || '未设置'}`));
-  if (server.source) facts.append(el('span', 'provider-fact', `来源：${server.source}`));
-  if (server.protocol) facts.append(el('span', 'provider-fact', `协议：${server.protocol}`));
-  if (server.last_attempt_at) facts.append(el('span', 'provider-fact', `最近尝试：${formatDateTime(server.last_attempt_at)}`));
-  if (server.connected_at) facts.append(el('span', 'provider-fact', `连接于：${formatDateTime(server.connected_at)}`));
-  card.append(facts);
+  const endpoint = el('div', 'provider-fact mcp-endpoint', server.endpoint || '未设置端点');
+  endpoint.title = server.endpoint || '';
+  card.append(endpoint);
   if (server.last_error) {
     const category = mcpFailureCategory(server.last_error);
     const error = el('div', 'schedule-banner error mcp-error');
@@ -15110,8 +15235,11 @@ function boot() {
   $('view-options').append(iconNode('sliders', { size: 14 }));
   $('add-workspace').append(iconNode('folderPlus', { size: 14 }));
   $('account-menu').querySelector('.account-icon').append(iconNode('settings', { size: 16 }));
-  $('floating-right-toggle').append(iconNode('panel', { size: 16 }));
-  $('header-right-toggle').append(iconNode('panel', { size: 16 }));
+  $('sidebar-update').addEventListener('click', () => openSettings('general'));
+  checkForUpdate();
+  $('floating-right-toggle').append(iconNode('panelRight', { size: 16 }));
+  $('header-session-menu').append(iconNode('more', { size: 16 }));
+  $('header-right-toggle').append(iconNode('panelRight', { size: 16 }));
   $('find-bar').querySelector('.find-icon').append(iconNode('search', { size: 14 }));
   $('find-prev').append(iconNode('chevronUp', { size: 14 }));
   $('find-next').append(iconNode('chevronDown', { size: 14 }));

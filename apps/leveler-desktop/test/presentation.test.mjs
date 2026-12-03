@@ -621,6 +621,48 @@ test('the side question renders its answer as markdown and the home slash menu l
   assert.match(main, /'skills','list','--json'/);
 });
 
+test('a cleared background job leaves the header count', async () => {
+  const { backgroundJobBadge } = await import('../src/presentation.mjs');
+  const settled = [{ task_id: 'a' }, { task_id: 'b' }];
+  assert.deepEqual(backgroundJobBadge([], settled, new Set()), { label: '2 个后台任务', state: 'done' });
+  assert.equal(backgroundJobBadge([], settled, new Set(['a', 'b'])), null);
+  assert.deepEqual(backgroundJobBadge([{ task_id: 'live' }], settled, new Set(['a', 'b'])), { label: '1 个后台任务运行中', state: 'running' });
+  assert.deepEqual(backgroundJobBadge([], settled, new Set(['a'])), { label: '1 个后台任务', state: 'done' });
+});
+
+test('a centered popover uses the declared anchor edges', async () => {
+  const {popoverPlacement} = await import('../src/ui.mjs');
+  assert.equal(popoverPlacement({anchor:{left:400,right:500,top:10,bottom:40},panel:{width:200,height:100},viewport:{width:1000,height:800},align:'center'}).left,350);
+});
+
+test('an end-aligned popover stays in the conversation pane and on its trigger', async () => {
+  const { popoverPlacement } = await import('../src/ui.mjs');
+  // The jobs chip sits just right of the sidebar. A 500px panel end-aligned to
+  // the window edge would cover the sidebar; it has to shrink and keep its
+  // right edge on the chip.
+  const besideSidebar = popoverPlacement({
+    anchor: { left: 430, right: 520, top: 36, bottom: 64, width: 90 },
+    panel: { width: 500, height: 88 },
+    viewport: { width: 1280, height: 820 },
+    align: 'end',
+    minLeft: 256,
+  });
+  assert.equal(besideSidebar.left, 256);
+  assert.equal(besideSidebar.left + besideSidebar.width, 520);
+  assert.ok(besideSidebar.width < 500);
+  // Room to the left of the chip: keep the preferred width and the right edge.
+  const roomy = popoverPlacement({
+    anchor: { left: 900, right: 1000, top: 36, bottom: 64, width: 100 },
+    panel: { width: 500, height: 120 },
+    viewport: { width: 1280, height: 820 },
+    align: 'end',
+    minLeft: 248,
+  });
+  assert.equal(roomy.width, 500);
+  assert.equal(roomy.left + roomy.width, 1000);
+  assert.ok(roomy.left >= 248);
+});
+
 test('the execution-mode control advertises a menu only when it can open one', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const renderer = readFileSync(new URL('../src/renderer.mjs', import.meta.url), 'utf8');
@@ -628,4 +670,61 @@ test('the execution-mode control advertises a menu only when it can open one', (
   assert.match(css, /#mode-picker:disabled \.trigger-chevron\s*\{[^}]*display:\s*none/);
   assert.match(renderer, /if \(frozen\) modePicker\.removeAttribute\('aria-haspopup'\)/);
   assert.match(renderer, /else modePicker\.setAttribute\('aria-haspopup', 'menu'\)/);
+});
+
+test('conversation markdown copies the on-screen dialogue and leaves tool evidence out', async () => {
+  const { conversationMarkdown } = await import('../src/presentation.mjs');
+  const markdown = conversationMarkdown(
+    { id: 'sess-1', repository: '/work/app' },
+    [
+      { role: 'user', text: '修一下对齐' },
+      { role: 'assistant', text: '已经对齐。' },
+      { role: 'user', kind: 'runtime_notice', text: '目标回顾' },
+      { role: 'assistant', text: '   ' },
+      { role: 'user', text: '再看一眼' },
+      { role: 'assistant', text: '看过了。' },
+    ],
+  );
+  assert.equal(markdown, [
+    '# CodeLeveler 对话导出',
+    '',
+    '- 会话: sess-1',
+    '- 项目: /work/app',
+    '',
+    '## 你',
+    '',
+    '修一下对齐',
+    '',
+    '## 助手',
+    '',
+    '已经对齐。',
+    '',
+    '---',
+    '',
+    '## 你',
+    '',
+    '再看一眼',
+    '',
+    '## 助手',
+    '',
+    '看过了。',
+    '',
+  ].join('\n'));
+  assert.equal(markdown.includes('## 工具'), false);
+  assert.equal(markdown.includes('目标回顾'), false);
+});
+
+test('conversation markdown keeps a compaction summary and refuses an empty transcript', async () => {
+  const { conversationMarkdown } = await import('../src/presentation.mjs');
+  const summary = conversationMarkdown({ id: 's' }, [
+    { role: 'user', kind: 'compaction_summary', text: '对话摘要（已压缩历史）：之前在改预算' },
+    { role: 'assistant', text: '继续。' },
+  ]);
+  assert.match(summary, /## 上下文摘要\n\n之前在改预算/);
+  assert.doesNotMatch(summary, /## 你/);
+  assert.equal(conversationMarkdown({ id: 's' }, [
+    { role: 'user', kind: 'runtime_notice', text: '技能已交付' },
+    { role: 'assistant', text: '' },
+  ]), null);
+  assert.equal(conversationMarkdown(null, []), null);
 });

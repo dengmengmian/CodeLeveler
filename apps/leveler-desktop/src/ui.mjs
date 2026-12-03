@@ -210,26 +210,23 @@ export function openPopover({ anchor, width = 336, align = 'start', className = 
   activePopover = { node, anchor, controller };
   anchor.setAttribute('aria-expanded', 'true');
   const rect = anchor.getBoundingClientRect();
-  let box = node.getBoundingClientRect();
-  // An end-aligned panel wider than the space left of its anchor would be
-  // pushed right by the viewport clamp, detaching its right edge from the
-  // trigger and covering the pane beside it. Shrink to the available width and
-  // keep the edge aligned instead.
-  if (align === 'end' && box.width > 0 && rect.right - box.width < 16) {
-    const available = Math.max(240, Math.floor(rect.right - 16));
-    if (available < box.width) {
-      node.style.minWidth = '0px';
-      node.style.maxWidth = `${available}px`;
-      node.style.width = `${available}px`;
-      box = node.getBoundingClientRect();
-    }
+  const box = node.getBoundingClientRect();
+  const placed = popoverPlacement({
+    anchor: rect,
+    panel: { width: box.width, height: box.height },
+    viewport: { width: innerWidth, height: innerHeight },
+    align,
+    minLeft: conversationPaneLeft(),
+  });
+  // Shrink only when the preferred width would leave the conversation pane.
+  // The right edge stays on the trigger either way.
+  if (box.width > 0 && placed.width + 0.5 < box.width) {
+    node.style.minWidth = '0px';
+    node.style.maxWidth = `${placed.width}px`;
+    node.style.width = `${placed.width}px`;
   }
-  let left = align === 'end' ? rect.right - box.width : align === 'center' ? rect.left + rect.width / 2 - box.width / 2 : rect.left;
-  let top = rect.bottom + 5;
-  left = Math.max(16, Math.min(innerWidth - box.width - 16, left));
-  if (top + box.height > innerHeight - 12) top = Math.max(12, rect.top - box.height - 5);
-  node.style.left = `${Math.round(left)}px`;
-  node.style.top = `${Math.round(top)}px`;
+  node.style.left = `${placed.left}px`;
+  node.style.top = `${placed.top}px`;
   const focusable = node.querySelector('button:not([disabled]), [href], [tabindex="0"]');
   focusable?.focus({ preventScroll: true });
   node.addEventListener('keydown', event => {
@@ -261,6 +258,40 @@ export function closeMenu() {
   const { restoreFocus, anchor } = activeMenu;
   activeMenu = null;
   if ((restoreFocus || hadFocus) && anchor?.isConnected) anchor.focus();
+}
+
+/**
+ * Place a header popover. End alignment keeps the panel's right edge on the
+ * trigger. When that would cross `minLeft` (the conversation pane, not the
+ * window edge), the panel shrinks instead of sliding over the sidebar.
+ * @param {{anchor:{left:number,right:number,top:number,bottom:number},
+ *   panel:{width:number,height:number}, viewport:{width:number,height:number},
+ *   align?:'start'|'end'|'center', minLeft?:number, margin?:number, gap?:number}} options
+ */
+export function popoverPlacement({ anchor, panel, viewport, align = 'start', minLeft = 16, margin = 16, gap = 5 }) {
+  let width = panel.width;
+  let left = align === 'end'
+    ? anchor.right - width
+    : align === 'center'
+      ? (anchor.left + anchor.right - width) / 2
+      : anchor.left;
+  if (align === 'end' && width > 0 && left < minLeft) {
+    const room = Math.floor(anchor.right - minLeft);
+    width = Math.min(width, Math.max(0, room));
+    left = anchor.right - width;
+  }
+  const maxLeft = viewport.width - width - margin;
+  left = Math.min(Math.max(minLeft, left), Math.max(minLeft, maxLeft));
+  let top = anchor.bottom + gap;
+  if (top + panel.height > viewport.height - 12) top = Math.max(12, anchor.top - panel.height - gap);
+  return { left: Math.round(left), top: Math.round(top), width: Math.round(width) };
+}
+
+/** The conversation column's left edge. A popover may not cover the sidebar. */
+function conversationPaneLeft() {
+  const main = document.getElementById('main');
+  if (!main) return 16;
+  return Math.max(16, Math.round(main.getBoundingClientRect().left) + 8);
 }
 
 /** Place a context menu at the pointer, flipping when the edge has no room. */

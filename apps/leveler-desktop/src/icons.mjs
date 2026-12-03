@@ -7,6 +7,7 @@ const NS = 'http://www.w3.org/2000/svg';
 /** @type {Record<string, string[]>} */
 const paths = {
   panel: ['M4 5.5h16v13H4z', 'M9.5 5.5v13'],
+  panelRight: ['M4 5.5h16v13H4z', 'M17 5.5v13'],
   plus: ['M12 5v14', 'M5 12h14'],
   minus: ['M5 12h14'],
   more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
@@ -53,7 +54,7 @@ const paths = {
   fileImage: ['M6 3.5h7.5L18 8v12.5H6z', 'M13.5 3.5V8H18', 'M9 17l2.5-3 2 2 1.5-1.8 2 2.8', 'M10 11.5h.01'],
   terminal: ['M4 5.5h16v13H4z', 'M7.5 9.5l3 2.5-3 2.5', 'M12.5 15h4'],
   globe: ['M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17', 'M3.5 12h17', 'M12 3.5c2.8 3 2.8 14 0 17', 'M12 3.5c-2.8 3-2.8 14 0 17'],
-  columns: ['M4 5.5h16v13H4z', 'M12 5.5v13'],
+  columns: ['M3.5 5.5h7v13h-7z', 'M13.5 5.5h7v13h-7z'],
   expand: ['M9 4H4v5', 'M15 4h5v5', 'M20 15v5h-5', 'M4 15v5h5'],
   restore: ['M4 9h5V4', 'M20 9h-5V4', 'M20 15h-5v5', 'M4 15h5v5'],
   minimize: ['M6 4.5v13', 'M18 4.5v13', 'M10 12h4'],

@@ -155,6 +155,7 @@ const openSettings = async () => {
   await page.keyboard.press(shortcut(','));
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open);
   await page.getByRole('button', { name: 'Agent 与技能' }).click();
+  await page.getByRole('tab', { name: '技能', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#settings-content')?.textContent.includes('技能'));
 };
 const closeSettings = async () => {

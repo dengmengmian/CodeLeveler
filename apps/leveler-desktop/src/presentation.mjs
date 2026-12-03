@@ -140,6 +140,58 @@ export function messageKind(message){if(message.kind==='runtime_notice')return '
 /** @param {{role:string,kind?:string}} message */
 export function messageRoleLabel(message){if(message.kind==='runtime_notice')return '运行提示';if(message.kind==='compaction_summary')return '上下文摘要';return message.role==='user'?'你':message.role==='assistant'?'CodeLeveler':message.role;}
 
+/**
+ * Clipboard markdown of the dialogue already projected on screen.
+ * Headings match the terminal `/export` body. Tool evidence stays there:
+ * arguments can carry secrets, and this copy has no stdout or artifact paths.
+ * Runtime notices are chrome, not dialogue. A compaction summary is included
+ * as the body the transcript already shows.
+ * @param {{id?: string, repository?: string}|null|undefined} session
+ * @param {Array<{role?: string, kind?: string, text?: string}>|null|undefined} messages
+ * @returns {string|null}
+ */
+export function conversationMarkdown(session, messages) {
+  const blocks = [];
+  for (const message of messages ?? []) {
+    const kind = messageKind({ ...message, role: message.role ?? '' });
+    if (kind !== 'user' && kind !== 'assistant' && kind !== 'summary') continue;
+    const raw = String(message.text ?? '');
+    const text = (kind === 'summary' ? compactionBody(raw) : raw).trim();
+    if (!text) continue;
+    const heading = kind === 'assistant' ? '## 助手' : kind === 'summary' ? '## 上下文摘要' : '## 你';
+    blocks.push({ kind, heading, text });
+  }
+  if (!blocks.length) return null;
+  const lines = ['# CodeLeveler 对话导出', ''];
+  const id = typeof session?.id === 'string' ? session.id.trim() : '';
+  if (id) lines.push(`- 会话: ${id}`);
+  const repository = typeof session?.repository === 'string' ? session.repository.trim() : '';
+  if (repository) lines.push(`- 项目: ${repository}`);
+  if (lines.length > 2) lines.push('');
+  let body = '';
+  for (const [index, block] of blocks.entries()) {
+    if (index > 0 && (block.kind === 'user' || block.kind === 'summary')) body += '---\n\n';
+    body += `${block.heading}\n\n${block.text}\n\n`;
+  }
+  return `${lines.join('\n')}\n${body}`.replace(/\n+$/, '\n');
+}
+
+/**
+ * Header badge for background jobs. Cleared settled rows are gone: the count
+ * uses the same set the list does, so a clear cannot leave a stale number.
+ * @param {Array<{task_id?: string}>|null|undefined} live
+ * @param {Array<{task_id?: string}>|null|undefined} settled
+ * @param {Set<string>|null|undefined} cleared
+ * @returns {{label: string, state: 'running'|'done'}|null}
+ */
+export function backgroundJobBadge(live, settled, cleared) {
+  const running = (live ?? []).length;
+  const finished = (settled ?? []).filter(job => job.task_id === undefined || !cleared?.has(job.task_id)).length;
+  if (!running && !finished) return null;
+  if (running) return { label: `${running} 个后台任务运行中`, state: 'running' };
+  return { label: `${finished} 个后台任务`, state: 'done' };
+}
+
 /** The runtime stop words a Goal recap's machine reason maps to.
  * @type {Record<string, string>} */
 const RECAP_STOP_OUTCOMES = {
@@ -1152,6 +1204,8 @@ export function conversationItems(state) {
       const hasFinal = items.some(item => item.kind === 'final'
         && item.seq >= segment.start && item.seq < segment.end);
       if (['answered', 'completed'].includes(status) && !hasFinal) status = 'no_final_answer';
+      const answer = items.filter(item => item.kind === 'final' && item.seq >= segment.start && item.seq < segment.end).at(-1);
+      if (answer) answer.terminal = terminalRecord;
       if (status === 'no_final_answer') {
         for (const item of items) {
           if (item.kind === 'final' && item.seq >= segment.start && item.seq < segment.end) item.kind = 'narration';
