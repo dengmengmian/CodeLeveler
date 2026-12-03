@@ -1,4 +1,4 @@
-# CodeLeveler 1.0.29
+# CodeLeveler 1.0.30
 
 [English](RELEASE.md) · [文档索引](README.zh-CN.md) · [历史版本](../CHANGELOG.zh-CN.md)
 
