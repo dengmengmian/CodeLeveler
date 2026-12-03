@@ -241,8 +241,11 @@ async fn schedule_pause_and_resume_toggle_the_definition_and_refuse_a_missing_id
     );
     let rendered = text(&added);
     assert!(added.status.success(), "{rendered}");
+    // `--json` owns stdout. A warning about the OS wakeup belongs on stderr;
+    // concatenating the streams would turn that warning into trailing bytes.
     let definition: serde_json::Value =
-        serde_json::from_str(rendered.trim()).expect("schedule add --json is one document");
+        serde_json::from_str(String::from_utf8_lossy(&added.stdout).trim())
+            .expect("schedule add --json is one document");
     let id = definition["id"]
         .as_str()
         .expect("the definition carries its id");
@@ -251,7 +254,8 @@ async fn schedule_pause_and_resume_toggle_the_definition_and_refuse_a_missing_id
         let listed = leveler(home, &["schedule", "list", "--json"]);
         let rendered = text(&listed);
         assert!(listed.status.success(), "{rendered}");
-        let rows: serde_json::Value = serde_json::from_str(rendered.trim()).unwrap();
+        let rows: serde_json::Value =
+            serde_json::from_str(String::from_utf8_lossy(&listed.stdout).trim()).unwrap();
         rows.as_array()
             .unwrap()
             .iter()

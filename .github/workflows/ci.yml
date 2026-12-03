@@ -24,7 +24,9 @@ env:
 jobs:
   check:
     name: fmt · clippy · test (${{ matrix.os }})
-    timeout-minutes: 90
+    # Windows spent ~40 minutes in the workspace suite alone; the job also runs
+    # clippy, browser acceptance and the Task Scheduler canary.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -167,7 +169,9 @@ jobs:
         # --no-fail-fast: run every test binary and report ALL failures in one
         # run instead of stopping at the first failing crate (so a Windows-only
         # failure in a late crate is not hidden behind an earlier one).
-        timeout-minutes: 40
+        # Windows needed ~40 minutes at HEAD daf2ebe0 and was cut off on its
+        # last target; macOS finishes faster but shares the step.
+        timeout-minutes: 60
         env:
           RUST_TEST_THREADS: "2"
         run: cargo test --workspace --all-features --locked --no-fail-fast

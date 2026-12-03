@@ -188,14 +188,17 @@ const resize = async (width, height) => {
   // The assertions below compare the CONTENT viewport (innerWidth/innerHeight),
   // so resize the content area explicitly. A hosted runner clamps the window
   // to its screen work area: wait for the width the runner can provide and
-  // record the achieved height instead of requiring the requested one.
+  // record the achieved height instead of requiring the requested one. The
+  // main process owns the display; the renderer's `window.screen` can report a
+  // zero work area on a headless runner.
+  const workArea = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workAreaSize);
+  const targetWidth = Math.max(1, Math.min(width, workArea?.width || width));
   await app.evaluate(({ BrowserWindow }, size) => {
     BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height);
   }, { width, height });
-  await page.waitForFunction(size => {
-    const targetWidth = Math.min(size.width, window.screen.availWidth);
-    return innerWidth === targetWidth && innerHeight > 0;
-  }, { width, height });
+  // The window manager may clamp further; a wider viewport than requested still
+  // satisfies the layout checks, which measure the viewport they actually get.
+  await page.waitForFunction(target => innerWidth >= target && innerHeight > 0, targetWidth, { timeout: 30000 });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   return page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
 };

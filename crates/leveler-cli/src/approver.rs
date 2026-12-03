@@ -289,7 +289,10 @@ mod tests {
         let mut ready = false;
         let mut output = std::io::BufReader::new(output);
         for line in (&mut output).lines() {
-            if line.unwrap() == "READY_FOR_REPLY" {
+            // With one test thread libtest prints the test name without a
+            // newline first, so the marker shares its line. Match the suffix
+            // instead of requiring the whole line.
+            if line.unwrap().trim_end().ends_with("READY_FOR_REPLY") {
                 ready = true;
                 break;
             }

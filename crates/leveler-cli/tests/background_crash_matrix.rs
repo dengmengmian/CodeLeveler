@@ -272,10 +272,14 @@ struct WorkloadGuard(u32);
 
 impl Drop for WorkloadGuard {
     fn drop(&mut self) {
+        // Only the pid this test observed, never its process group. This pid
+        // comes from the runtime projection, not from a child we spawned, so
+        // it is not proof of a group this test owns: a wrong group id is the
+        // CI runner's whole process tree.
+        if self.0 <= 1 {
+            return;
+        }
         let pid = self.0.to_string();
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .status();
         let _ = Command::new("kill").args(["-KILL", &pid]).status();
     }
 }
