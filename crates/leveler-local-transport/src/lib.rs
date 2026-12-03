@@ -4241,11 +4241,13 @@ mod tests {
             omitted_turns: 3,
             entries: vec![
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_start: true,
                     turn_elapsed_ms: 1000,
                     event: timing,
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_start: false,
                     turn_elapsed_ms: 2000,
                     event: RuntimeEvent::TurnCompleted,

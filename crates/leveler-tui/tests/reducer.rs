@@ -12895,6 +12895,7 @@ fn history_replay_does_not_overwrite_the_plan_the_snapshot_restored() {
             session_id: SessionId::new("s1"),
             omitted_turns: 0,
             entries: vec![UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 0,
                 turn_start: true,
                 event: RuntimeEvent::PlanUpdated {
@@ -17050,6 +17051,7 @@ fn a_refused_history_replay_still_applies_its_review_results() {
             session_id: SessionId::new("s1"),
             entries: vec![
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 10,
                     turn_start: true,
                     event: RuntimeEvent::UserMessageAdded {
@@ -17065,6 +17067,7 @@ fn a_refused_history_replay_still_applies_its_review_results() {
                     },
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 500,
                     turn_start: false,
                     event: RuntimeEvent::ReviewFinished {
@@ -17100,6 +17103,7 @@ fn a_busy_reconnect_replays_a_settled_review_at_its_durable_position() {
     snap.history = Some(UiSessionHistory {
         entries: vec![
             UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 10,
                 turn_start: true,
                 event: RuntimeEvent::UserMessageAdded {
@@ -17115,6 +17119,7 @@ fn a_busy_reconnect_replays_a_settled_review_at_its_durable_position() {
                 },
             },
             UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 100,
                 turn_start: false,
                 event: RuntimeEvent::ReviewStarted {
@@ -17125,6 +17130,7 @@ fn a_busy_reconnect_replays_a_settled_review_at_its_durable_position() {
                 },
             },
             UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 900,
                 turn_start: false,
                 event: RuntimeEvent::ReviewFinished {
@@ -17133,6 +17139,7 @@ fn a_busy_reconnect_replays_a_settled_review_at_its_durable_position() {
                 },
             },
             UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 1000,
                 turn_start: true,
                 event: RuntimeEvent::UserMessageAdded {
@@ -17196,6 +17203,7 @@ fn a_busy_reconnect_keeps_a_running_review_running() {
     snap.status = "running".to_string();
     snap.history = Some(UiSessionHistory {
         entries: vec![UiHistoryEntry {
+            at: None,
             turn_elapsed_ms: 10,
             turn_start: true,
             event: RuntimeEvent::ReviewStarted {
@@ -17314,6 +17322,7 @@ fn a_busy_reconnect_restores_the_running_investigators() {
     snap.status = "running".to_string();
     snap.history = Some(UiSessionHistory {
         entries: vec![UiHistoryEntry {
+            at: None,
             turn_elapsed_ms: 10,
             turn_start: true,
             event: RuntimeEvent::ReviewStarted { review: running },

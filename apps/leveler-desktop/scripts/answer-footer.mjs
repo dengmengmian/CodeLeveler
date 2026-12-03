@@ -17,6 +17,8 @@ let app;
 try {
   app = await electron.launch({args:[root, `--user-data-dir=${path.join(temp,'profile')}`], env:{...process.env, ELECTRON_RUN_AS_NODE:undefined, LEVELER_BINARY:wrapper, LEVELER_HOME:temp}});
   const page = await app.firstWindow();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTimezoneOverride', {timezoneId:'Asia/Singapore'});
   page.setDefaultTimeout(20000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -25,8 +27,11 @@ try {
   await page.locator('.session-row[data-session-id="footer"]').click();
   const usage = page.getByRole('button', {name:'查看本轮 Token 用量', exact:true});
   await usage.waitFor();
-  assert.equal(await page.locator('.message.assistant.final .message-elapsed').count(), 1);
-  assert.match(await page.locator('.message-elapsed').innerText(), /用时 24 秒/);
+  const answerTime = page.locator('.message.assistant.final time');
+  assert.equal(await answerTime.getAttribute('datetime'),'2026-10-23T05:43:00.000Z');
+  assert.match(await answerTime.innerText(), /10月23日\s*13:43/);
+  assert.equal(await answerTime.evaluate(node => !!node.closest('.message-actions')),true);
+  assert.equal(await page.locator('.message.assistant.final .message-elapsed').count(), 0, 'the footer shows the recorded date beside usage');
   await page.locator('#context-occupancy').waitFor();
   assert.match(await page.locator('#context-occupancy').innerText(), /上下文.*—/);
   await page.locator('#context-occupancy').click();
@@ -49,6 +54,7 @@ try {
   await page.screenshot({path:path.join(output,'usage-dialog.png')});
   await page.getByRole('button', {name:'关闭本轮用量', exact:true}).click();
   await page.screenshot({path:path.join(output,'answer-footer.png')});
+  await page.locator('.message.assistant.final .message-actions').screenshot({path:path.join(output,'answer-footer-detail.png')});
   await page.evaluate(() => {
     const key = 'codeleveler.rightbar.v1';
     const stored = JSON.parse(localStorage.getItem(key) || '{}');

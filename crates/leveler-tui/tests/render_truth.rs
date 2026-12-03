@@ -1332,6 +1332,7 @@ fn reply_copy_replays_goal_delivery_and_prior_replies_independently() {
             .into_iter()
             .enumerate()
             .map(|(index, event)| UiHistoryEntry {
+                at: None,
                 turn_start: index == 0 || index == goal_start,
                 turn_elapsed_ms: 0,
                 event,

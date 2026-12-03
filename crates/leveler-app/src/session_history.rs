@@ -537,6 +537,7 @@ fn replay_turn(turn: Vec<(Option<Timestamp>, Fact)>, entries: &mut Vec<UiHistory
                 };
             }
             entries.push(UiHistoryEntry {
+                at: at.map(|time| time.to_rfc3339()),
                 turn_elapsed_ms: elapsed_ms,
                 turn_start: std::mem::take(&mut first),
                 event,
@@ -2358,6 +2359,30 @@ mod tests {
         }
         assert_eq!(entries[3].turn_elapsed_ms, 4000);
         assert_eq!(entries.last().unwrap().turn_elapsed_ms, 6000);
+    }
+
+    #[tokio::test]
+    async fn history_serializes_recorded_wall_clock() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        turn(&db, &sid, t0, "question", "answer").await;
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        let user = entries
+            .iter()
+            .find(|entry| matches!(entry.event, RuntimeEvent::UserMessageAdded { .. }))
+            .unwrap();
+        let answer = entries
+            .iter()
+            .find(|entry| matches!(entry.event, RuntimeEvent::AssistantMessageCompleted { .. }))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(user).unwrap()["at"],
+            (t0 + ms(10)).to_rfc3339()
+        );
+        assert_eq!(
+            serde_json::to_value(answer).unwrap()["at"],
+            (t0 + ms(1000)).to_rfc3339()
+        );
     }
 
     /// Each turn starts its own entries, so every turn gets its terminal.

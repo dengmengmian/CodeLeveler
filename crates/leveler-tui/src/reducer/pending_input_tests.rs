@@ -1241,6 +1241,7 @@ fn a_snapshot_keeps_its_pending_input_across_history_replacement() {
     // message-built transcript with the replayed one.
     snapshot.history = Some(leveler_client_protocol::UiSessionHistory {
         entries: vec![leveler_client_protocol::UiHistoryEntry {
+            at: None,
             turn_elapsed_ms: 0,
             turn_start: true,
             event: RuntimeEvent::UserMessageAdded {
@@ -1301,6 +1302,7 @@ fn a_history_answer_does_not_erase_a_newer_pending_input() {
             query_id: Some(query_id),
             session_id: SessionId::new("s1"),
             entries: vec![leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 0,
                 turn_start: true,
                 event: RuntimeEvent::UserMessageAdded {

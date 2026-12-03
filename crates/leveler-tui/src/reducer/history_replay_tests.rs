@@ -121,6 +121,7 @@ fn a_snapshot_only_image_prompt_uses_the_same_label_as_live() {
 
 fn entry(ms: u64, start: bool, event: RuntimeEvent) -> UiHistoryEntry {
     UiHistoryEntry {
+        at: None,
         turn_elapsed_ms: ms,
         turn_start: start,
         event,
@@ -283,6 +284,7 @@ fn replayed_background_lifecycle_is_history_and_cannot_replace_live_activity() {
             omitted_turns: 0,
             entries: vec![
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 0,
                     turn_start: true,
                     event: RuntimeEvent::BackgroundTaskStarted {
@@ -293,6 +295,7 @@ fn replayed_background_lifecycle_is_history_and_cannot_replace_live_activity() {
                     },
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 10,
                     turn_start: false,
                     event: RuntimeEvent::BackgroundTaskExited {

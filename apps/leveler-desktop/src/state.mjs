@@ -12,6 +12,7 @@ import {
   committedFinalAnswer,
   toolStatusFromOutcome,
   turnTerminalFromEvent,
+  messageTime,
 } from './presentation.mjs';
 
 /** A present history is an authoritative response, including an empty one. */
@@ -34,6 +35,13 @@ export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ??
       const event={...raw,seq:index};
       if(raw.type==='reasoning_started'||raw.type==='reasoning_delta'||raw.type==='reasoning_completed')state=applyEvent(state,event);
       else state=applyEvent(state,{...event,anchor});
+      // The durable record supplies wall time; replay itself has no clock.
+      if (['user_message_added','assistant_message_started','assistant_message_completed'].includes(raw.type)) {
+        const id = raw.type === 'user_message_added' ? raw.message.id : raw.message_id;
+        const message = state.messages.find(item => item.id === id);
+        const time = messageTime({time:entry.at});
+        if (message && time) message.time = time;
+      }
     }
   } else {
     // No durable turn: the snapshot is all there is (a brand-new session).

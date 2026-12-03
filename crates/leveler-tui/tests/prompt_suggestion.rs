@@ -186,6 +186,7 @@ fn history_response(s: &AppState, empty: bool) -> RuntimeEvent {
             // rewritten to NoFinalAnswer by the client's own rule.
             vec![
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 100,
                     turn_start: false,
                     event: RuntimeEvent::AssistantMessageStarted {
@@ -193,6 +194,7 @@ fn history_response(s: &AppState, empty: bool) -> RuntimeEvent {
                     },
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 200,
                     turn_start: false,
                     event: RuntimeEvent::AssistantTextDelta {
@@ -201,6 +203,7 @@ fn history_response(s: &AppState, empty: bool) -> RuntimeEvent {
                     },
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 300,
                     turn_start: false,
                     event: RuntimeEvent::AssistantMessageCompleted {
@@ -208,6 +211,7 @@ fn history_response(s: &AppState, empty: bool) -> RuntimeEvent {
                     },
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 400,
                     turn_start: false,
                     event: RuntimeEvent::TurnAnswered,
@@ -258,6 +262,7 @@ fn a_replayed_review_is_projected_once_and_not_requested_again() {
         omitted_turns: 0,
         entries: vec![
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 0,
                 turn_start: true,
                 event: RuntimeEvent::UserMessageAdded {
@@ -273,6 +278,7 @@ fn a_replayed_review_is_projected_once_and_not_requested_again() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 100,
                 turn_start: false,
                 event: RuntimeEvent::AssistantMessageStarted {
@@ -280,6 +286,7 @@ fn a_replayed_review_is_projected_once_and_not_requested_again() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 200,
                 turn_start: false,
                 event: RuntimeEvent::AssistantTextDelta {
@@ -288,16 +295,19 @@ fn a_replayed_review_is_projected_once_and_not_requested_again() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 300,
                 turn_start: false,
                 event: RuntimeEvent::AssistantMessageCompleted { message_id: answer },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 400,
                 turn_start: false,
                 event: RuntimeEvent::TurnAnswered,
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 500,
                 turn_start: false,
                 event: RuntimeEvent::AwaySummary {
@@ -2231,6 +2241,7 @@ fn a_turn_that_already_has_a_recap_is_not_regenerated_after_trailing_rows() {
         omitted_turns: 0,
         entries: vec![
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 0,
                 turn_start: true,
                 event: RuntimeEvent::UserMessageAdded {
@@ -2246,6 +2257,7 @@ fn a_turn_that_already_has_a_recap_is_not_regenerated_after_trailing_rows() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 100,
                 turn_start: false,
                 event: RuntimeEvent::AssistantMessageStarted {
@@ -2253,6 +2265,7 @@ fn a_turn_that_already_has_a_recap_is_not_regenerated_after_trailing_rows() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 200,
                 turn_start: false,
                 event: RuntimeEvent::AssistantTextDelta {
@@ -2261,16 +2274,19 @@ fn a_turn_that_already_has_a_recap_is_not_regenerated_after_trailing_rows() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 300,
                 turn_start: false,
                 event: RuntimeEvent::AssistantMessageCompleted { message_id: answer },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 400,
                 turn_start: false,
                 event: RuntimeEvent::TurnAnswered,
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 500,
                 turn_start: false,
                 event: RuntimeEvent::AwaySummary {
@@ -2279,6 +2295,7 @@ fn a_turn_that_already_has_a_recap_is_not_regenerated_after_trailing_rows() {
             },
             // A row of the same turn that is not a turn boundary.
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 600,
                 turn_start: false,
                 event: RuntimeEvent::ContextCompacted { from: 100, to: 40 },
@@ -2329,6 +2346,7 @@ fn reopening_a_non_successful_last_turn_does_not_generate_a_recap() {
             omitted_turns: 0,
             entries: vec![
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 0,
                     turn_start: true,
                     event: RuntimeEvent::UserMessageAdded {
@@ -2344,6 +2362,7 @@ fn reopening_a_non_successful_last_turn_does_not_generate_a_recap() {
                     },
                 },
                 leveler_client_protocol::UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 100,
                     turn_start: false,
                     event: terminal,
@@ -2415,6 +2434,7 @@ fn replaying_a_goal_terminal_rebuilds_the_same_recap_once() {
         let tool = ToolCallId::new("replay-goal");
         let entries = vec![
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 0,
                 turn_start: true,
                 event: RuntimeEvent::UserMessageAdded {
@@ -2430,6 +2450,7 @@ fn replaying_a_goal_terminal_rebuilds_the_same_recap_once() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 100,
                 turn_start: false,
                 event: RuntimeEvent::AssistantMessageStarted {
@@ -2437,6 +2458,7 @@ fn replaying_a_goal_terminal_rebuilds_the_same_recap_once() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 200,
                 turn_start: false,
                 event: RuntimeEvent::AssistantTextDelta {
@@ -2445,11 +2467,13 @@ fn replaying_a_goal_terminal_rebuilds_the_same_recap_once() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 300,
                 turn_start: false,
                 event: RuntimeEvent::AssistantMessageCompleted { message_id: answer },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 400,
                 turn_start: false,
                 event: RuntimeEvent::ToolCallStarted {
@@ -2467,6 +2491,7 @@ fn replaying_a_goal_terminal_rebuilds_the_same_recap_once() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 500,
                 turn_start: false,
                 event: RuntimeEvent::ToolCallCompleted {
@@ -2480,6 +2505,7 @@ fn replaying_a_goal_terminal_rebuilds_the_same_recap_once() {
                 },
             },
             leveler_client_protocol::UiHistoryEntry {
+                at: None,
                 turn_elapsed_ms: 600,
                 turn_start: false,
                 event: terminal,

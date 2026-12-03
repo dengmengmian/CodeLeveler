@@ -15,9 +15,9 @@ const recoveredPlan = { state: 'completed', steps: [
 ] };
 snapshots.replay = replay;
 const footerHistory = [
-  {event:{type:'user_message_added',message:{id:'footer-user',role:'user',text:'Synthetic footer acceptance'}}},
-  {event:{type:'assistant_message_started',message_id:'footer-answer'}},
-  {event:{type:'assistant_text_delta',message_id:'footer-answer',delta:'布局验收回答：用量与操作栏同排，计划只有一个入口。'}},
+  {at:'2026-10-23T05:42:00Z',event:{type:'user_message_added',message:{id:'footer-user',role:'user',text:'Synthetic footer acceptance'}}},
+  {at:'2026-10-23T05:43:00Z',event:{type:'assistant_message_started',message_id:'footer-answer'}},
+  {at:'2026-10-23T05:43:00Z',event:{type:'assistant_text_delta',message_id:'footer-answer',delta:'布局验收回答：用量与操作栏同排，计划只有一个入口。'}},
   {event:{type:'turn_usage',usage:{requests:2,unmeasured_requests:0,input_tokens:9000,output_tokens:1000,cached_input_tokens:8100}}},
   {turn_elapsed_ms:24000,event:{type:'turn_answered'}},
 ];

@@ -189,6 +189,11 @@ pub struct UiChildAgent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UiHistoryEntry {
+    /// RFC 3339 wall time of the durable event record. Missing on legacy
+    /// runtimes or records without a known timestamp; replay time is never a
+    /// substitute for this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     /// Milliseconds from the start of the turn this entry belongs to, taken
     /// from the durable record times — a replay has no live clock.
     pub turn_elapsed_ms: u64,
@@ -1380,6 +1385,22 @@ pub fn parse_runtime_event(json: &str) -> Result<Option<RuntimeEvent>, serde_jso
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_wall_clock_is_optional_and_roundtrips_when_present() {
+        let value = serde_json::json!({
+            "turn_elapsed_ms": 1000,
+            "turn_start": false,
+            "at": "2026-10-23T05:43:00Z",
+            "event": {"type":"turn_answered"}
+        });
+        let entry: super::UiHistoryEntry = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(entry).unwrap()["at"], value["at"]);
+        let mut legacy = value;
+        legacy.as_object_mut().unwrap().remove("at");
+        let entry: super::UiHistoryEntry = serde_json::from_value(legacy).unwrap();
+        assert!(serde_json::to_value(entry).unwrap().get("at").is_none());
+    }
+
     use super::*;
     use crate::progress::{PlanStepStatus, UiDiff, UiDiffFile, UiPlan, UiPlanStep};
     use crate::snapshot::{

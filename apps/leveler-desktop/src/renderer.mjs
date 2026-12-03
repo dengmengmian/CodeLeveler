@@ -2922,9 +2922,10 @@ function decorateMessageActions(row, message, terminal = null) {
     actions.append(button);
   }
   const elapsed = elapsedLabel(terminal?.elapsedMs);
-  if (elapsed) actions.append(el('span', 'message-elapsed', `用时 ${elapsed}`));
+  if (elapsed && !time) actions.append(el('span', 'message-elapsed', `用时 ${elapsed}`));
   if (time) {
-    const stamp = el('time', 'message-time', new Date(time).toLocaleString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    const stamp = el('time', 'message-time', new Date(time).toLocaleString('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }));
+    stamp.title = new Date(time).toLocaleString('zh-CN', { year:'numeric', month:'long', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false });
     stamp.dateTime = time;
     if (messageKind(message) === 'user') actions.prepend(stamp);
     else actions.append(stamp);

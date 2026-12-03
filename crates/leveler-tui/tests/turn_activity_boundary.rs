@@ -281,6 +281,7 @@ fn replay_archives_a_terminal_plan_without_making_it_live() {
             omitted_turns: 0,
             entries: vec![
                 UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 0,
                     turn_start: true,
                     event: RuntimeEvent::PlanUpdated {
@@ -290,6 +291,7 @@ fn replay_archives_a_terminal_plan_without_making_it_live() {
                     },
                 },
                 UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 10,
                     turn_start: false,
                     event: RuntimeEvent::TurnIncomplete {
@@ -754,11 +756,13 @@ fn reopening_and_replaying_never_make_a_settled_child_current_activity() {
             omitted_turns: 0,
             entries: vec![
                 UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 0,
                     turn_start: true,
                     event: child_update("c1", "Euclid", false, false, "task", None),
                 },
                 UiHistoryEntry {
+                    at: None,
                     turn_elapsed_ms: 1500,
                     turn_start: false,
                     event: child_update("c1", "Euclid", true, true, "done", None),
