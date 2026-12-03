@@ -253,9 +253,16 @@ try {
   // the documented double-Escape stop is the user gesture in this state.
   await send('TRUST_CANCEL');
   await card().waitFor();
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(150);
-  await page.keyboard.press('Escape');
+  // Deliver both keydowns in the page. Two CDP round-trips can exceed the
+  // 450 ms double-Escape window on a loaded runner; that is transport
+  // latency, not the user's gesture.
+  await page.evaluate(() => new Promise(resolve => {
+    const press = () => document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    press();
+    setTimeout(() => { press(); resolve(); }, 120);
+  }));
   await page.waitForFunction(() => !document.querySelector('.definition-trust-card'));
   await page.waitForFunction(() => document.querySelector('#conversation')?.innerText.includes('已取消'), null, { timeout: 30000 });
   assert.equal(toolContents.some(content => content.includes('TRUST_CANCEL_BODY_MARKER')), false);

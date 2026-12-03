@@ -19,6 +19,11 @@ use leveler_tools::ToolContext;
 use leveler_tools::default_registry;
 use tokio_util::sync::CancellationToken;
 
+/// These tests inspect the shared temp tree for `leveler-git-*` directories to
+/// prove cleanup. A concurrent sibling's live private directory looks exactly
+/// like this call's leftover, so the tests that create one run one at a time.
+static ISOLATION_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn serve(root: std::path::PathBuf) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -154,6 +159,7 @@ fn test_environment() -> Arc<leveler_core::EnvSnapshot> {
 /// only the approved repository.
 #[tokio::test]
 async fn approved_git_grant_executes_against_the_frozen_target() {
+    let _serial = ISOLATION_TEST_LOCK.lock().await;
     let served = tempfile::tempdir().unwrap();
     let (base, log) = serve(served.path().to_path_buf());
     let consumer = fixture(served.path(), &base);
@@ -194,6 +200,7 @@ async fn approved_git_grant_executes_against_the_frozen_target() {
 /// and the changed destination is never contacted.
 #[tokio::test]
 async fn mutated_remote_is_refused_before_any_request() {
+    let _serial = ISOLATION_TEST_LOCK.lock().await;
     let served = tempfile::tempdir().unwrap();
     let (base, log) = serve(served.path().to_path_buf());
     let consumer = fixture(served.path(), &base);
@@ -302,6 +309,7 @@ fn credential_environment_with(home: &Path, password: &str) -> Arc<leveler_core:
 /// cleanup.
 #[tokio::test]
 async fn background_git_cannot_use_an_approved_credential() {
+    let _serial = ISOLATION_TEST_LOCK.lock().await;
     use leveler_core::Capability;
     let served = tempfile::tempdir().unwrap();
     let (base, _log) = serve(served.path().to_path_buf());
@@ -461,6 +469,7 @@ fn handle_auth(
 /// private execution directory is reaped when the call returns.
 #[tokio::test]
 async fn authenticated_fetch_never_exposes_the_secret_to_any_observed_surface() {
+    let _serial = ISOLATION_TEST_LOCK.lock().await;
     use leveler_core::Capability;
     let served = tempfile::tempdir().unwrap();
     let (base, log) = serve_auth(served.path().to_path_buf());
