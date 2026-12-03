@@ -150,12 +150,10 @@ jobs:
           RUST_TEST_THREADS: "2"
         run: cargo test -p leveler-tui --all-features --locked --no-fail-fast
 
-      - name: Test (linux · cli)
-        if: runner.os == 'Linux'
-        timeout-minutes: 25
-        env:
-          RUST_TEST_THREADS: "2"
-        run: cargo test -p leveler-cli --all-features --locked --no-fail-fast
+      # leveler-cli runs as its own sharded job (`cli-linux`): the single step
+      # repeatedly lost the hosted runner while it was in progress, with no
+      # log. Sharding bounds each runner's work and names the targets that
+      # take one down.
 
       - name: Test (linux · workspace)
         if: runner.os == 'Linux'
@@ -335,6 +333,67 @@ jobs:
         if: matrix.shard == 3
         timeout-minutes: 6
         run: cargo test -p leveler-app --all-features --locked --no-fail-fast --test zombie_turns
+
+  # `leveler-cli` had 36 integration targets in one step. When the hosted
+  # runner lost communication the step was still in progress and no log
+  # survived. Four runners bound the work and name the target slice that dies.
+  cli-linux:
+    name: cli tests (linux · shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      RUST_TEST_THREADS: "1"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.90.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install Linux sandbox runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          fi
+          bwrap --ro-bind / / true
+
+      - name: CLI test shard
+        timeout-minutes: 30
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mapfile -t targets < <(ls crates/leveler-cli/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')
+          total=${#targets[@]}
+          per=$(( (total + 3) / 4 ))
+          start=$(( SHARD * per ))
+          args=()
+          for ((i = start; i < start + per && i < total; i++)); do
+            args+=(--test "${targets[$i]}")
+          done
+          if [ "$SHARD" = "0" ]; then
+            args+=(--lib)
+          fi
+          echo "shard $SHARD targets (of $total): ${args[*]}"
+          cargo test -p leveler-cli --all-features --locked --no-fail-fast "${args[@]}"
 
   desktop:
     name: desktop · build · types · lint · test
