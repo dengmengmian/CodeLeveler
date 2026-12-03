@@ -327,7 +327,9 @@ try {
     assert.deepEqual(names.sort(), ['mcp__r3a-stdio__add', 'mcp__r3a-stdio__big', 'mcp__r3a-stdio__echo', 'mcp__r3a-stdio__env_probe', 'mcp__r3a-stdio__fail']);
     const body = await card('r3a-stdio').innerText();
     assert.match(body, /必填 text/, body);
-    assert.match(body, /协议：2024-11-05/, body);
+    // The card shows the handshake result; the protocol value is the fact,
+    // not one historical colon-separated label line.
+    assert.match(body, /协议\s*2024-11-05/, body);
     assert.ok(!body.includes(SECRET), 'the page never carries the token value');
     await capture('r3a-01-connected-tools.png');
     return { tools: names, protocol: '2024-11-05' };
