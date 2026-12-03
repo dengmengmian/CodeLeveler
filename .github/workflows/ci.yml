@@ -385,16 +385,33 @@ jobs:
           total=${#targets[@]}
           per=$(( (total + 3) / 4 ))
           start=$(( SHARD * per ))
-          args=()
+          selected=()
           for ((i = start; i < start + per && i < total; i++)); do
-            args+=(--test "${targets[$i]}")
+            selected+=("${targets[$i]}")
           done
+          echo "shard $SHARD targets (of $total): ${selected[*]}"
           if [ "$SHARD" = "0" ]; then
-            # leveler-cli is a binary crate: run its in-crate unit tests too.
-            args+=(--bins)
+            # Shard 0 hung for the whole job timeout once, with no log. Bound
+            # every target so the step that dies names itself.
+            if ! timeout --kill-after=15s 8m cargo test -p leveler-cli --all-features --locked --no-fail-fast --bins; then
+              echo "::error::leveler-cli bins failed or timed out"
+              exit 1
+            fi
+            for target in "${selected[@]}"; do
+              echo "::group::$target"
+              if ! timeout --kill-after=15s 8m cargo test -p leveler-cli --all-features --locked --no-fail-fast --test "$target"; then
+                echo "::error::$target failed or timed out"
+                exit 1
+              fi
+              echo "::endgroup::"
+            done
+          else
+            args=()
+            for target in "${selected[@]}"; do
+              args+=(--test "$target")
+            done
+            cargo test -p leveler-cli --all-features --locked --no-fail-fast "${args[@]}"
           fi
-          echo "shard $SHARD targets (of $total): ${args[*]}"
-          cargo test -p leveler-cli --all-features --locked --no-fail-fast "${args[@]}"
 
   desktop:
     name: desktop · build · types · lint · test
