@@ -390,7 +390,8 @@ jobs:
             args+=(--test "${targets[$i]}")
           done
           if [ "$SHARD" = "0" ]; then
-            args+=(--lib)
+            # leveler-cli is a binary crate: run its in-crate unit tests too.
+            args+=(--bins)
           fi
           echo "shard $SHARD targets (of $total): ${args[*]}"
           cargo test -p leveler-cli --all-features --locked --no-fail-fast "${args[@]}"
