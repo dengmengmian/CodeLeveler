@@ -47,6 +47,32 @@ Compaction acceptance is judged by the requests the model actually received and 
 - When a summary conflicts with deterministic runtime facts, the runtime facts win. A summary cannot lift a user constraint.
 - Deterministic regressions and real-model pressure evidence are reported separately; a sample that never exercised the target path does not pass that path.
 
+## Completion claims and business completion
+
+These are separate facts and must be reported separately:
+
+| Fact | What it proves |
+| --- | --- |
+| Model completion claim | What the model says it did. Not evidence. |
+| Goal settled | The runtime's structured goal contract was satisfied for the requirements the model declared. It does not prove the original user requirements were understood or covered. |
+| Session completed | The session reached and persisted a terminal state. |
+| Declared requirement verification | The checks the model declared actually passed. |
+| Independent business acceptance | The original task's observable requirements were satisfied, measured outside the model's own claims and tests. |
+
+Efficiency and completion timing are reported with an explicit evidence basis:
+
+- **Business Completion Time (BCT)**: from the unified task start to the last trustworthy evidence that every business requirement is satisfied. A final passing test may estimate it, but is not automatically the exact BCT. Mark it `UNKNOWN` when it cannot be traced.
+- **Session Completion Time (SCT)**: from the same start to the persisted structured terminal state. Report independent business acceptance next to it; `Session completed + business FAIL` is a valid pair.
+- **Closeout Overhead**: `SCT - BCT`, only when both are trustworthy and cover the same task.
+
+Acceptance-infrastructure rules:
+
+- The task delivered to the model must be the exact original task. A summary that drops acceptance details invalidates the comparison, even when the summary looks equivalent.
+- Assertions must accept any legal implementation and must not bind to a helper name, temp-file name or client-CLI invocation the user did not require.
+- Check the provider request for the schema the model actually saw. Rust types or the tool registry alone do not prove the wire schema.
+- A model's own tests are self-verification, not independent acceptance.
+- Remaining failures attributed to model capability are recorded honestly. They are not repaired with natural-language completion checkers, leaked acceptance criteria, or weaker validation.
+
 ## Unified acceptance gates
 
 | Gate | Scope |
