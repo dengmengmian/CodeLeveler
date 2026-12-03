@@ -12148,6 +12148,13 @@
         "turn_elapsed_ms"
       ],
       "properties": {
+        "at": {
+          "description": "RFC 3339 wall time of the durable event record. Missing on legacy runtimes or records without a known timestamp; replay time is never a substitute for this value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "event": {
           "$ref": "#/definitions/RuntimeEvent"
         },
