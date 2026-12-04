@@ -588,6 +588,17 @@ function showError(message) {
   const banner = $('error-banner');
   banner.textContent = message;
   banner.hidden = !message;
+  if (!message) delete banner.dataset.turn;
+}
+function showTurnError(message) {
+  const banner = $('error-banner');
+  banner.textContent = message;
+  banner.hidden = false;
+  banner.dataset.turn = '1';
+}
+function clearTurnError() {
+  const banner = $('error-banner');
+  if (banner.dataset.turn) showError('');
 }
 function composerError(message) {
   const node = $('composer-error');
@@ -1993,6 +2004,14 @@ function installGoalStatus() {
   });
 }
 
+function reconcileTurnError() {
+  const banner = $('error-banner');
+  if (!banner.dataset.turn || !current) return;
+  // The event stream can replay the failed turn after a reconnect, sometimes
+  // after the recovered turn's success. The durable session status is the
+  // authority: an answered/completed current turn supersedes that error.
+  if (['answered', 'completed', 'idle'].includes(current.status)) showError('');
+}
 function renderHeader() {
   paintSettingsRuntime();
   const home = isHome();
@@ -2026,6 +2045,7 @@ function renderHeader() {
   $('conversation-status').dataset.tone = current.status === 'failed' ? 'error'
     : current.status === 'running' ? 'active' : current.approvals.length || current.clarifications.length ? 'waiting' : '';
   $('conversation-status').hidden = true;
+  reconcileTurnError();
   const children = current.children ?? [];
   const jobs = current.backgroundTasks ?? [];
   const settledJobs = current.settledBackgroundTasks ?? [];
@@ -15078,7 +15098,15 @@ api.onEvent(frame => {
     })().catch(error => showError(error.message));
   }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();
-  if (event.type === 'turn_failed') showError(event.failure?.message || event.error || 'Runtime 执行失败');
+  if (event.type === 'turn_failed') {
+    showTurnError(event.failure?.message || event.error || 'Runtime 执行失败');
+  }
+  // A later successful turn supersedes the previous turn's error. Connection
+  // and source errors are not turn errors and stay until their own owner
+  // clears them.
+  if (['turn_completed', 'turn_completed_with_warnings', 'turn_completed_partially_unverified'].includes(event.type)) {
+    clearTurnError();
+  }
 });
 
 function applySubagentEvent(state, event) {

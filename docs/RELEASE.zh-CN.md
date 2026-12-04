@@ -6,7 +6,7 @@
 
 ## 桌面客户端
 
-- 桌面客户端成为完整的本地操作面（源码构建）。聊天、实时计划、Goal 事实与预算、上下文占用、Provider 引导与设置、模型选择、图片、跨会话记忆、技能与信任决定、MCP 设置、手动 Review 与定时任务，全部读取 Runtime 自己的记录；会话可以固定、重命名和删除，工作区可以重命名或从桌面视图隐藏，且不删除文件。Renderer 不保存第二份运行时状态。源码树内已有 macOS 与 Windows RC 打包和安装器，但本发布包仍是命令行程序：桌面客户端不随本版分发，未签名、未公证，也没有自动更新或回滚。
+- 桌面客户端成为完整的本地操作面（源码构建）。聊天、实时计划、Goal 事实与预算、上下文占用、Provider 引导与设置、模型选择、图片、跨会话记忆、技能与信任决定、MCP 设置、手动 Review 与定时任务，全部读取 Runtime 自己的记录；会话可以固定、重命名和删除，工作区可以重命名或从桌面视图隐藏，且不删除文件。Renderer 不保存第二份运行时状态。桌面客户端可以接管协议兼容的其他修订版本 Runtime，但不会让它退出或替换它；终端仍保持严格交接，执行原子退役。源码树内已有 macOS 与 Windows RC 打包和安装器，但本发布包仍是命令行程序：桌面客户端不随本版分发，未签名、未公证，也没有自动更新或回滚。
 
 ## 定时自动化
 
@@ -26,7 +26,7 @@
 
 ## Runtime 与媒体
 
-- 图片存储改为内容寻址，写入原子且私有（Unix 上目录 `0700`、文件 `0600`），拒绝符号链接，带配额与引用感知的清扫，可达对象不会被删除。`LEVELER_HOME` 过长时，只有在 `sun_path` 会溢出时才回退到确定性的 `/tmp/leveler-<hash>` socket 根；该根必须是当前用户拥有、且组与其他用户无权限的真实目录。被打断的回合报告为 interrupted 而不是 cancelled；启动恢复不再占用客户端首帧；Windows 生命周期、daemon 就绪与安装版运行时校验得到加固。
+- 图片存储改为内容寻址，写入原子且私有（Unix 上目录 `0700`、文件 `0600`），拒绝符号链接，带配额与引用感知的清扫，可达对象不会被删除。`LEVELER_HOME` 过长时，只有在 `sun_path` 会溢出时才回退到确定性的 `/tmp/leveler-<hash>` socket 根；该根必须是当前用户拥有、且组与其他用户无权限的真实目录。被打断的回合报告为 interrupted 而不是 cancelled；启动恢复不再占用客户端首帧；Windows 生命周期、daemon 就绪与安装版运行时校验得到加固。空闲的 pre-token Runtime 只有在核验进程身份后才会收到协作退出请求：它自行正常退出，不取消任务；忙碌或仍有界面连接的 Runtime 只被延迟。升级期间启动的 TUI 会重试短暂的分代观察，而不是直接要求用户重启。
 
 ## 工具与终端界面
 
@@ -38,6 +38,6 @@
 
 ## 已知限制
 
-- macOS 已端到端验证桌面客户端、PTY/TUI、真实 Provider、定时邮件与原生提醒。真实 Windows 11 主机验证了桌面安装器以及聊天、Goal、Runtime、安全与调度的核心流程；Windows IME、剪贴板图片粘贴、OS 级拖放、Windows 原生 toast 与 Windows 邮件发送路径为 **NOT_VERIFIED**。Linux 桌面与非 macOS 输入法为 **NOT_VERIFIED**。桌面客户端未签名、未公证，没有自动更新或回滚，也没有 Windows ARM64 构建。FullAccess 仍是用户权限边界，而不是 OS 保证。命令行安装包未经过 Apple 公证或 Microsoft 签名。
+- macOS 已端到端验证桌面客户端、PTY/TUI、真实 Provider、定时邮件与原生提醒。真实 Windows 11 主机验证了桌面安装器以及聊天、Goal、Runtime、安全与调度的核心流程；Windows IME、剪贴板图片粘贴、OS 级拖放、Windows 原生 toast 与 Windows 邮件发送路径为 **NOT_VERIFIED**。Linux 桌面与非 macOS 输入法为 **NOT_VERIFIED**。桌面客户端未签名、未公证，没有自动更新或回滚，也没有 Windows ARM64 构建。FullAccess 仍是用户权限边界，而不是 OS 保证。桌面客户端的兼容接管策略可能连接到更旧的协议兼容构建，该构建之后新增的能力在 Runtime 更新前不可用。中文界面中，由 Runtime 上浮的缺失工作区错误可能保留英文原文。命令行安装包未经过 Apple 公证或 Microsoft 签名。
 
 本版命令行安装包支持 macOS（Apple Silicon、Intel）、Linux x86_64 和 Windows x86_64。没有 Linux ARM 包。桌面客户端需从源码构建，不包含在发布包中。安装和更新见[首页](../README.zh-CN.md)，完整版本历史见[更新日志](../CHANGELOG.zh-CN.md)。

@@ -197,7 +197,9 @@ try {
   gates[2].resolve();
   await waitForAnswer(answer);
   assert.equal(await page.locator('#conversation .plan-card-row, .todo-dock').count(), 0);
-  await page.locator('.turn-receipt-label').filter({hasText:'任务已完成'}).last().waitFor();
+  // The receipt label is assistive-only (hidden visually); its presence is
+  // the completed-turn fact. Visibility is not the contract.
+  await page.locator('.turn-receipt-label').filter({hasText:'任务已完成'}).last().waitFor({ state: 'attached' });
   await waitForLayout();
   const completeBox = await visiblePlan().boundingBox();
   assert.ok(completeBox.height >= 36 && completeBox.height <= 42 && completeBox.height < runningBox.height);

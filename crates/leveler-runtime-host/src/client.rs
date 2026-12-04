@@ -1248,7 +1248,37 @@ pub async fn reconcile_runtime_generation(
                 .into());
             }
             #[cfg(unix)]
-            Ok(EndpointProbe::NotReady) => return Err(EnsureError::UnknownGeneration.into()),
+            Ok(EndpointProbe::NotReady) => {
+                // A concurrent client is starting a runtime: its bind sequence
+                // installs the credential before the listener can be
+                // authenticated. Give that start one bounded readiness window.
+                // If it is still starting, fall through to the normal startup
+                // election instead of misreading a healthy concurrent start as
+                // an unknown generation ("previous version detected").
+                let deadline = tokio::time::Instant::now() + READY_CONNECT_TIMEOUT;
+                loop {
+                    tokio::time::sleep(HANDOVER_STATUS_INTERVAL).await;
+                    match probe_endpoint(socket_path, READY_CONNECT_TIMEOUT).await {
+                        Ok(EndpointProbe::Ready(client)) => break client,
+                        Ok(EndpointProbe::Absent) => return Ok(None),
+                        Ok(EndpointProbe::NotReady) if tokio::time::Instant::now() < deadline => {
+                            continue;
+                        }
+                        Ok(EndpointProbe::NotReady) => return Ok(None),
+                        Ok(EndpointProbe::NoAnswer { timeout }) => {
+                            return Err(TransportError::NoAnswer {
+                                operation: "the startup handshake",
+                                timeout_ms: timeout.as_millis() as u64,
+                            }
+                            .into());
+                        }
+                        // A starting runtime cannot turn into a pre-token
+                        // owner; let the startup election settle it.
+                        Err(TransportError::PredatesAccessToken(_)) => return Ok(None),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
             Err(TransportError::PredatesAccessToken(observed)) => {
                 // A pre-token runtime cannot prove a generation or answer the
                 // atomic retirement question, but every generation that answers

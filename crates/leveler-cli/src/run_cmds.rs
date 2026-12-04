@@ -1079,19 +1079,36 @@ async fn ensure_tui_runtime(layout: &Layout) -> anyhow::Result<LocalSocketRuntim
     // reconciles the host after publishing readiness; the session snapshot
     // carries the structured running/failed state. Probing here (or listing
     // hosted tasks before the screen opens) made a busy host a startup blocker.
-    leveler_runtime_host::ensure_default_runtime(
-        layout,
-        &daemon_launch()?,
-        Arc::new(TuiHandoffUi {
-            startup: true,
-            workspace: layout.primary_workspace().and_then(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            }),
+    let launch = daemon_launch()?;
+    let ui = Arc::new(TuiHandoffUi {
+        startup: true,
+        workspace: layout.primary_workspace().and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
         }),
-    )
-    .await
-    .map_err(map_ensure_error)
+    });
+    // A concurrent terminal can be retiring or starting the same runtime.
+    // `UnknownGeneration` is the typed "nothing usable owns the endpoint
+    // right now" observation; retry it briefly so a second TUI joins the
+    // healthy replacement instead of telling the user to restart. The attempt
+    // is read-only: no task, process or durable state is changed.
+    let mut attempts = 0u32;
+    loop {
+        match leveler_runtime_host::ensure_default_runtime(layout, &launch, ui.clone()).await {
+            Ok(client) => return Ok(client),
+            Err(error)
+                if attempts < 10
+                    && matches!(
+                        error.downcast_ref::<leveler_runtime_host::EnsureError>(),
+                        Some(leveler_runtime_host::EnsureError::UnknownGeneration)
+                    ) =>
+            {
+                attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(map_ensure_error(error)),
+        }
+    }
 }
 
 #[cfg(test)]

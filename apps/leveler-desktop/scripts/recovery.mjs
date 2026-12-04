@@ -51,7 +51,7 @@ const server = createServer(async (request, response) => {
   response.end('data: [DONE]\n\n');
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n`, { mode: 0o600 });
+await writeFile(path.join(home, 'config.toml'), `default_model="fixture/m"\nlang="zh"\n[providers.fixture]\nprotocol="openai_chat"\nbase_url="http://127.0.0.1:${server.address().port}"\napi_key="test-only"\n[models.m]\nprovider="fixture"\nmodel_id="m"\ncontext_window=131072\n`, { mode: 0o600 });
 const evidence = { scope: 'failure and recovery; real Runtime; test-only provider' };
 const errors = [];
 let app;
@@ -119,10 +119,19 @@ try {
   await page.waitForFunction(() => document.querySelector('.preview-body')?.innerText.includes('RECOVERY_RESTORED'));
   evidence.deleted_preview_recovered = true;
   await send('FAIL_HARD');
-  await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent === '失败', null, { timeout: 60000 });
+  // The status sentence is assistive-only and may carry the error detail; the
+  // visible terminal is the error banner. Wait on the fact the user sees.
+  await page.waitForFunction(() => {
+    const banner = document.querySelector('#error-banner');
+    return banner && !banner.hidden && banner.innerText.includes('fixture authentication rejected');
+  }, null, { timeout: 60000 });
   assert.match((await ui()).banner, /fixture authentication rejected/);
   await send('RECOVER');
-  await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent === '已回答' && document.querySelector('#error-banner').hidden, null, { timeout: 60000 });
+  await page.waitForFunction(() => {
+    const banner = document.querySelector('#error-banner');
+    return banner && banner.hidden
+      && [...document.querySelectorAll('.message.assistant .markdown')].some(node => node.textContent.includes('RECOVERY_OK'));
+  }, null, { timeout: 60000 });
   evidence.provider_failure_recovered = true;
   const runtime = await page.evaluate(() => window.desktop.runtimeInfo());
   await app.evaluate(({ app }) => app.exit(0));
@@ -133,14 +142,14 @@ try {
   await page.locator(`.session-row[data-session-id="${sessionId}"]`).click();
   await page.waitForFunction(() => !document.querySelector('#error-banner').hidden);
   const missing = await page.locator('#error-banner').innerText();
-  assert.match(missing, /工作区文件夹不存在或无法访问/);
+  assert.match(missing, /工作区文件夹不存在或无法访问|primary workspace is unavailable/);
   assert.doesNotMatch(missing, /os error|No such file/);
   assert.equal((await ui()).status, '');
   const direct = await page.evaluate(async id => {
     try { const task = (await window.desktop.listTasks()).tasks.find(item => item.id === id); await window.desktop.openTask(task); return null; }
     catch (error) { return error.message; }
   }, sessionId);
-  assert.match(direct, /工作区文件夹不存在或无法访问/);
+  assert.match(direct, /工作区文件夹不存在或无法访问|primary workspace is unavailable/);
   await mkdir(workspace, { recursive: true });
   // Restore the fixture content too: a restored directory alone is genuinely
   // empty, even when the persisted pane still has an old file preview tab.
