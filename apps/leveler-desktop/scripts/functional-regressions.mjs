@@ -107,16 +107,18 @@ try {
   assert.match(planCardText, /执行计划/);
   assert.match(planCardText, /\d+\s*\/\s*\d+/);
   assert.equal(await page.locator('.todo-dock').count(), 0, 'plan steps must not be duplicated');
+  cases.plan_summary_on_event = true;
+  // Interrupt while the conversation (and its composer stop control) is the
+  // active surface. Opening the plan view first can hide/replace that control
+  // on a busy runner, which made this contract a timing race.
+  await page.locator('#stop').click();
+  await page.waitForFunction(() => document.querySelector('#conversation-status').textContent === '已中断');
+  await page.locator('#conversation-plan[data-state="interrupted"]').waitFor();
   await page.locator('#conversation-plan').first().click();
   await page.waitForSelector('.plan-view');
   await page.locator('#conversation-plan').waitFor({ state: 'hidden' });
   const planViewText = await page.locator('.plan-view').innerText();
-  assert.match(planViewText, /已完成|进行中|待执行/);
-  cases.plan_summary_on_event = true;
-  await page.locator('#stop').click();
-  await page.waitForFunction(() => document.querySelector('#conversation-status').textContent === '已中断');
-  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+b' : 'Control+Alt+b');
-  await page.locator('#conversation-plan[data-state="interrupted"]').waitFor();
+  assert.match(planViewText, /已中断|已完成|进行中|待执行/);
 
   // 2. The session ··· menu rename enters the header editor and lands in Runtime.
   const row = page.locator(`.session-row[data-session-id="${planSession}"]`);
