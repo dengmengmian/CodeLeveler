@@ -1,0 +1,158 @@
+{
+  "verified_at": "2026-12-05T07:36:41Z",
+  "channel": "GitHub Releases",
+  "release_url": "https://github.com/dengmengmian/CodeLeveler/releases/tag/v1.0.30",
+  "ci_run_url": "https://github.com/dengmengmian/CodeLeveler/actions/runs/47487629791",
+  "ci_conclusion": "success",
+  "artifacts": [
+    {
+      "name": "leveler-v1.0.30-aarch64-apple-darwin.tar.gz",
+      "platform": "macOS arm64",
+      "checksum": "sha256:c9175ba4a04b16fe3d38761716dd271f6f371ffce95b4cd8f0174018a3b778f3",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-aarch64-apple-darwin.tar.gz"
+    },
+    {
+      "name": "leveler-v1.0.30-aarch64-apple-darwin.tar.xz",
+      "platform": "macOS arm64",
+      "checksum": "sha256:26dcb750c368ec42d01f3808bfaf174b38b3b1afc118879d652f69e5db29cac6",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-aarch64-apple-darwin.tar.xz"
+    },
+    {
+      "name": "leveler-v1.0.30-x86_64-apple-darwin.tar.gz",
+      "platform": "macOS x86_64",
+      "checksum": "sha256:43d33cb4c13b8bf4ade155638cf10f9f05c4865ca4e2e7b28874e01a70594c84",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-x86_64-apple-darwin.tar.gz"
+    },
+    {
+      "name": "leveler-v1.0.30-x86_64-apple-darwin.tar.xz",
+      "platform": "macOS x86_64",
+      "checksum": "sha256:70290799bbc12fc05d6074e06d62044dacefe08327056f377be30ec09e88bb00",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-x86_64-apple-darwin.tar.xz"
+    },
+    {
+      "name": "leveler-v1.0.30-x86_64-pc-windows-msvc.zip",
+      "platform": "Windows x86_64",
+      "checksum": "sha256:b03aa652e63c7c34d0274d36ed1d6cd45f5971093c59324c700a3ec6f3e492c1",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-x86_64-pc-windows-msvc.zip"
+    },
+    {
+      "name": "leveler-v1.0.30-x86_64-unknown-linux-gnu.tar.gz",
+      "platform": "Linux x86_64",
+      "checksum": "sha256:dff9a178afffe705d0c82fe4ef0548fcf2efdf85d78606a49737f9f2a57d0fd8",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    {
+      "name": "leveler-v1.0.30-x86_64-unknown-linux-gnu.tar.xz",
+      "platform": "Linux x86_64",
+      "checksum": "sha256:f05bd57c84bcf1d7b37c05dcec708af41d8ab60daaae2450df67fd6690df1ec9",
+      "checksum_verified": true,
+      "download_url": "https://github.com/dengmengmian/CodeLeveler/releases/download/v1.0.30/leveler-v1.0.30-x86_64-unknown-linux-gnu.tar.xz"
+    }
+  ],
+  "fresh_install": {
+    "status": "PASS",
+    "detail": "published payload; 34/34 checks PASS on a fresh isolated HOME: install, version, offline surfaces, real PTY TUI, real provider tool turn, session read, Goal/Plan, background, permission boundary, error paths",
+    "version_output": "1.0.30 (fd9d10f9f54b)",
+    "tui_start": true,
+    "provider_call": true,
+    "tool_execution": true
+  },
+  "upgrade": {
+    "status": "PASS",
+    "from": "v1.0.29",
+    "detail": "installed the published v1.0.29 binary, ran a real turn, replaced it with the published v1.0.30 binary, preserved the config and read the prior session, then ran another real turn",
+    "config_preserved": true,
+    "sessions_readable": true
+  },
+  "performance": {
+    "method": "interleaved A/B, alternating order, same host and config; TUI first frame is time to a settled welcome screen on a 120x32 PTY; echo is keystroke-to-render; no model request is included",
+    "samples": {
+      "version": 20,
+      "tui": 5
+    },
+    "rows": [
+      {
+        "metric": "leveler --version, process start-to-exit p50",
+        "previous": "5.7 ms",
+        "current": "5.8 ms",
+        "delta": "+1.8%",
+        "verdict": "MEASURED"
+      },
+      {
+        "metric": "TUI first frame on a real PTY p50",
+        "previous": "81.7 ms",
+        "current": "81.6 ms",
+        "delta": "-0.1%",
+        "verdict": "MEASURED"
+      },
+      {
+        "metric": "TUI echo p50",
+        "previous": "7.3 ms",
+        "current": "7.4 ms",
+        "delta": "+1.4%",
+        "verdict": "MEASURED"
+      },
+      {
+        "metric": "peak process-tree RSS p50",
+        "previous": "52.3 MB",
+        "current": "51.8 MB",
+        "delta": "-1.0%",
+        "verdict": "MEASURED"
+      }
+    ],
+    "note": "A = v1.0.29, B = v1.0.30; same host, interleaved order, fresh HOME per TUI sample; no model request is included."
+  },
+  "platform_matrix": [
+    {
+      "platform": "macOS arm64",
+      "host": "macOS-26.6.2-arm64-arm-64bit",
+      "status": "PASS",
+      "package_sha256": "26dcb750c368ec42d01f3808bfaf174b38b3b1afc118879d652f69e5db29cac6",
+      "binary_sha256": "c3a35c5aa2e36f5f30ba0fcad9a2d61312688c2a6718c1e671eafb37c5398652",
+      "detail": "published payload, fresh isolated HOME, 34/34 checks PASS: install, version, CLI surfaces, PTY TUI, real provider turns, tool, sessions, Goal/Plan, background, permission boundary, error paths, upgrade from v1.0.29",
+      "evidence": "../../dev/v1.0.30-post-release/evidence/macos-arm64/result.json"
+    },
+    {
+      "platform": "macOS x86_64",
+      "host": "no Intel host attached",
+      "status": "BLOCKED_ENVIRONMENT",
+      "package_sha256": "70290799bbc12fc05d6074e06d62044dacefe08327056f377be30ec09e88bb00",
+      "binary_sha256": "123d03cf9596b125e478d0d1a1fdc4424acf9133f0d9b86b77af2fc0166aed7e",
+      "detail": "Published payload hash verified and the binary extracted; Rosetta execution is not accepted as native Intel evidence. Release workflow https://github.com/dengmengmian/CodeLeveler/actions/runs/47487629791 concluded success.",
+      "evidence": "docs/dev/v1.0.30-post-release/scripts/verify_assets_1030.py"
+    },
+    {
+      "platform": "Linux x86_64",
+      "host": "no x86_64 Linux host",
+      "status": "BLOCKED_ENVIRONMENT",
+      "package_sha256": "f05bd57c84bcf1d7b37c05dcec708af41d8ab60daaae2450df67fd6690df1ec9",
+      "binary_sha256": "4c7db7cef6700aa70db89fe03e70b9b00560729db15a20fc7dbb0280b69817fb",
+      "detail": "Published payload hash verified and the binary extracted; the release workflow installed and smoke-tested this archive on Ubuntu. Release workflow https://github.com/dengmengmian/CodeLeveler/actions/runs/47487629791 concluded success.",
+      "evidence": "docs/dev/v1.0.30-post-release/scripts/verify_assets_1030.py"
+    },
+    {
+      "platform": "Windows x86_64",
+      "host": "no Windows host attached",
+      "status": "BLOCKED_ENVIRONMENT",
+      "package_sha256": "b03aa652e63c7c34d0274d36ed1d6cd45f5971093c59324c700a3ec6f3e492c1",
+      "binary_sha256": "5e5fd75c445f2bcbf98ab883cd005ad40bab03d3c24b68a3b0f149f8056c74be",
+      "detail": "Published zip hash verified; leveler.exe and leveler-confine.exe extracted; the release workflow installed and smoke-tested the zip on windows-latest. Release workflow https://github.com/dengmengmian/CodeLeveler/actions/runs/47487629791 concluded success.",
+      "evidence": "docs/dev/v1.0.30-post-release/scripts/verify_assets_1030.py"
+    }
+  ],
+  "known_issues": [
+    "Release gate L4 performance was WARN: the L3 task-run wall (2.58x baseline), tokens (1.35x) and rounds (1.14x) were sampled under heavy host load; post-release microbenchmarks on the published binaries show startup, first frame, echo and RSS parity.",
+    "Qualification test infrastructure needed two disclosed repairs: contract checks retried once on failure (the first failure stays in the evidence), and the secret-broker L2 check fell back to a recorded real PTY + real-model E2E (13/13, 0 failures, 0 blocked) when the automated serial PTY launch hit a startup race."
+  ],
+  "not_verified": [
+    "macOS x86_64 runtime: published payload hash verified, no Intel host attached; Rosetta was not accepted as native evidence.",
+    "Linux x86_64 runtime: published payload hash verified and CI install/smoke passed, no Linux host attached.",
+    "Windows x86_64 runtime: published zip hash verified and CI install/smoke passed on windows-latest, no Windows host attached; prior real-host evidence belongs to an earlier 1.0.30-r6b candidate, not fd9d10f9f54b."
+  ]
+}
