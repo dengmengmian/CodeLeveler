@@ -28,8 +28,8 @@ CodeLeveler 构建可靠、连续、自主、高效的 Agent Harness：
 
 | 目标 | 最低度量 | 证据要求 |
 | --- | --- | --- |
-| Reliability | 业务任务完成率、输入丢失次数、重复投递次数、Runtime 状态错误、崩溃恢复结果、虚假完成次数、安全 / 权限错误、交付证据完整性 | 真实 Session、Runtime Events、持久化行、进程级故障注入、回归测试结果 |
-| Continuity | 普通追加同 Turn 成功率、Esc 自动晋升成功率与耗时、意图连续性、Memory / Compaction / Resume 连续性、跨能力衔接、不必要的重启次数、UI 重复消息与状态错误 | 真实 TUI / Desktop 屏幕或事件、同一 Session 的请求与 transcript、恢复后状态 |
+| Reliability | 业务任务完成率、输入丢失次数（含图片）、重复投递次数、Runtime 状态错误、崩溃恢复结果、虚假完成次数、安全 / 权限错误、交付证据完整性 | 真实 Session、Runtime Events、持久化行、Provider 实际请求、进程级故障注入、回归测试结果 |
+| Continuity | 普通追加同 Turn 成功率、图文追加成功率、Esc 自动晋升成功率与耗时、意图连续性、Memory / Compaction / Resume 连续性（含附件关联）、跨能力衔接、不必要的重启次数、UI 重复消息与状态错误 | 真实 TUI / Desktop 屏幕或事件、同一 Session 的请求与 transcript、恢复后状态 |
 | Autonomy | 真实业务完成质量、自主 Skill / Memory / 能力选择、自主异常恢复、用户介入次数、Harness 错误拒绝次数、形式化契约往返、执行绕行 | 真实模型请求、工具调用记录、Goal / Plan 记录、人工干预记录 |
 | Efficiency | Wall Time、Input / Output / Cached Tokens、Cache Hit、模型请求、工具调用与错误、重复调用、Superseded 请求、能力激活、峰值上下文、模型与外部工具费用、无效等待 | Provider Usage、模型请求账本、工具调用账本；标明基线、口径、样本数和已知限制 |
 
@@ -46,6 +46,17 @@ Compaction 的验收以模型实际收到的请求和真实持久化事实为准
 - 容量上限必须显式、可复现；只在真实超限时淘汰，并优先保留最新内容。
 - 摘要与 Runtime 确定性事实冲突时，以 Runtime 事实为准；摘要不能解除用户约束。
 - 确定性回归与真实模型压力证据分别报告，未触发目标路径的样本不计为对应路径 PASS。
+
+## 多模态用户输入
+
+图片是用户消息的组成部分，不是一种独立的特殊操作：
+
+- 在空闲、执行中、等待回答、Goal / Plan、待发送和 Resume 等合理输入阶段，图文表达能力保持一致；Runtime 是唯一交付权威，客户端的图片预览不等于模型收到图片。
+- 图文消息以完整消息身份准入、持久化、恢复与去重：文本、附件引用和输入来源属于同一条消息，不出现"文本已提交而图片仍在草稿"或部分投递。
+- 运行中追加的图片进入当前 Turn 的下一次模型请求，不取消在途请求或工具，不重建 Task / Goal / Plan；Agent 提问的图片回答以同一个 clarification 身份结算，并在 Runtime 重启后重放。
+- Esc 晋升、Tab 队列、编辑与撤回保持消息与图片的关联；投递失败时完整保留草稿，结果未知时不得通过重发猜测。
+- 支持视觉的模型按各自 Provider 协议装配图片；不支持视觉时明确拒绝并保留草稿，禁止静默丢弃、自动切换模型或用 OCR / 摘要冒充原始图片。
+- Compaction 与 Resume 保留可追溯的附件关联：折叠可以移除图片字节，但不能无声抹去"该消息带图片"的关系；已折叠内容不得冒充当前视觉证据，也不因 Resume 无条件重放全部历史图片。
 
 ## 完成声明与业务完成
 
@@ -78,8 +89,8 @@ Compaction 的验收以模型实际收到的请求和真实持久化事实为准
 | Gate | 范围 |
 | --- | --- |
 | Gate 0 | 历史改动归集与统一代码集成 |
-| Gate A | Runtime 输入生命周期 |
-| Gate B | TUI / Desktop 输入投影 |
+| Gate A | Runtime 输入生命周期（含图文输入与持久化附件） |
+| Gate B | TUI / Desktop 输入投影（含图片预览、投递状态与双端一致性） |
 | Gate C | 多消息用户意图 |
 | Gate D | Skill Discovery 与安全 |
 | Gate E | Goal / Tool Contract |

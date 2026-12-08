@@ -399,6 +399,8 @@ compatibility:
                         request_id,
                         answer,
                         session_id: Some(session.clone()),
+
+                        attachments: Vec::new(),
                     },
                 )
                 .await

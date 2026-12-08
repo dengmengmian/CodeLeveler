@@ -332,6 +332,7 @@ async fn three_appends_reach_the_next_model_request_in_order_once_each() {
             .send(ClientCommand::SteerCurrentTurn {
                 session_id: session.clone(),
                 content: text.into(),
+                attachments: Vec::new(),
                 message_id: Some(id),
             })
             .await
@@ -391,6 +392,7 @@ async fn a_retried_input_id_is_delivered_once() {
             .send(ClientCommand::SteerCurrentTurn {
                 session_id: session.clone(),
                 content: "RETRY-ONCE".into(),
+                attachments: Vec::new(),
                 message_id: Some(id.clone()),
             })
             .await
@@ -494,6 +496,7 @@ async fn identical_text_with_distinct_ids_is_delivered_twice() {
             .send(ClientCommand::SteerCurrentTurn {
                 session_id: session.clone(),
                 content: "SAME-TEXT".into(),
+                attachments: Vec::new(),
                 message_id: Some(MessageId::new(leveler_core::new_uuid_string())),
             })
             .await

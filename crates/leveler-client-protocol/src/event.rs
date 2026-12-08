@@ -1354,6 +1354,11 @@ pub enum RuntimeEvent {
 pub struct UiPendingSteer {
     pub message_id: MessageId,
     pub text: String,
+    /// Images this accepted input carries. A client renders the same chips it
+    /// showed when the person sent it; the journal keeps them until the
+    /// transcript row consumes the input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
     pub revision: i64,
     pub edit_expires_ms: Option<i64>,
     pub priority: bool,

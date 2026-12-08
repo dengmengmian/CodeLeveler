@@ -515,3 +515,38 @@ fn a_running_resync_snapshot_keeps_live_command_activity() {
     assert!(s.activity.is_some());
     assert_eq!(s.activity_elapsed_secs, Some(21));
 }
+
+/// A rejected image-only steer goes back to the composer as a picture, with
+/// the token that keeps the composer and the staged list in agreement.
+#[test]
+fn an_image_only_steer_rejection_restores_its_picture() {
+    use leveler_client_protocol::{
+        AttachmentId, AttachmentKind, AttachmentRef, ClientCommand, MessageId,
+    };
+    let mut s = state();
+    let attachment = AttachmentRef {
+        id: AttachmentId::new("rejected-image"),
+        kind: AttachmentKind::Image,
+        name: "rejected.png".into(),
+        mime_type: "image/png".into(),
+        size_bytes: 1,
+        sha256: "hash".into(),
+        width: Some(1),
+        height: Some(1),
+        source_path: None,
+        preview_path: None,
+    };
+    let session = s.session_id.clone();
+    super::submit::restore_turn_input(
+        &mut s,
+        ClientCommand::SteerCurrentTurn {
+            session_id: session,
+            content: String::new(),
+            attachments: vec![attachment.clone()],
+            message_id: Some(MessageId::new("rejected-input")),
+        },
+    );
+    assert_eq!(s.pending_attachments, vec![attachment]);
+    assert_eq!(s.composer.image_token_count(), 1);
+    assert_eq!(s.composer.canonical_text().trim(), "[图片 #1]");
+}

@@ -4098,6 +4098,18 @@ impl CodingRuntime {
         let turn_id = TurnId::new(turn.id.clone());
         let mut started: Vec<Started> = Vec::new();
         let mut finished: Vec<Finished> = Vec::new();
+        // A clarification answer's pictures are part of the same transcript
+        // row as its tool result. The answered event stores their media-store
+        // identity; recovery loads the bytes so the resumed request shows the
+        // same pictures the person supplied.
+        let mut clarification_call_ids: std::collections::HashMap<
+            leveler_core::ClarificationId,
+            String,
+        > = std::collections::HashMap::new();
+        let mut answer_images: std::collections::HashMap<
+            String,
+            Vec<leveler_execution::ClarificationImageRef>,
+        > = std::collections::HashMap::new();
         for row in rows.iter().filter(|row| {
             row.turn_id.as_deref() == Some(turn.id.as_str()) && !cuts.discards(row.sequence)
         }) {
@@ -4131,6 +4143,14 @@ impl CodingRuntime {
                     is_error,
                     preview,
                 }),
+                Ok(EngineEvent::ClarificationRequested { id, call_id, .. }) => {
+                    clarification_call_ids.insert(id, call_id);
+                }
+                Ok(EngineEvent::ClarificationAnswered { id, images, .. }) if !images.is_empty() => {
+                    if let Some(call_id) = clarification_call_ids.get(&id) {
+                        answer_images.insert(call_id.clone(), images);
+                    }
+                }
                 _ => {}
             }
         }
@@ -4214,46 +4234,47 @@ impl CodingRuntime {
                 origin: None,
                 route: None,
             };
+            let mut tool_content = Vec::with_capacity(group.len());
+            for (index, call) in &group {
+                let has_output = !call.preview.trim().is_empty();
+                let is_question = crate::injected_tools::is_user_input_tool(&started[*index].name);
+                // A question's result IS the user's decision, and that
+                // decision is already durable in the answered event.
+                // Wrapping it as a lost side effect would tell the
+                // model the answer may not have taken effect — the one
+                // thing a durable answer proves.
+                let content = if is_question && has_output {
+                    call.preview.clone()
+                } else if has_output {
+                    format!(
+                        "[recovery] this tool finished but its transcript result was lost \
+                         in an unclean exit. The effect may already have happened; do not \
+                         run it again only to recover the output. Recorded output \
+                         (possibly truncated):\n{}",
+                        call.preview
+                    )
+                } else {
+                    "[recovery] this tool finished but its transcript result was lost in \
+                     an unclean exit and no output was recorded. The effect may already \
+                     have happened; its real outcome is unknown. Check the workspace \
+                     before repeating a side-effecting call."
+                        .to_string()
+                };
+                tool_content.push(ContentPart::ToolResult {
+                    result: ToolResultContent {
+                        call_id: ToolCallId::new(started[*index].call_id.clone()),
+                        content,
+                        // An empty recording is an unknown result, never a success.
+                        is_error: call.is_error || !has_output,
+                    },
+                });
+                if let Some(images) = answer_images.remove(&started[*index].call_id) {
+                    tool_content.extend(self.load_answer_images(&images)?);
+                }
+            }
             let tool = Message {
                 role: Role::Tool,
-                content: group
-                    .iter()
-                    .map(|(index, call)| {
-                        let has_output = !call.preview.trim().is_empty();
-                        let is_question =
-                            crate::injected_tools::is_user_input_tool(&started[*index].name);
-                        // A question's result IS the user's decision, and that
-                        // decision is already durable in the answered event.
-                        // Wrapping it as a lost side effect would tell the
-                        // model the answer may not have taken effect — the one
-                        // thing a durable answer proves.
-                        let content = if is_question && has_output {
-                            call.preview.clone()
-                        } else if has_output {
-                            format!(
-                                "[recovery] this tool finished but its transcript result was lost \
-                                 in an unclean exit. The effect may already have happened; do not \
-                                 run it again only to recover the output. Recorded output \
-                                 (possibly truncated):\n{}",
-                                call.preview
-                            )
-                        } else {
-                            "[recovery] this tool finished but its transcript result was lost in \
-                             an unclean exit and no output was recorded. The effect may already \
-                             have happened; its real outcome is unknown. Check the workspace \
-                             before repeating a side-effecting call."
-                                .to_string()
-                        };
-                        ContentPart::ToolResult {
-                            result: ToolResultContent {
-                                call_id: ToolCallId::new(started[*index].call_id.clone()),
-                                content,
-                                // An empty recording is an unknown result, never a success.
-                                is_error: call.is_error || !has_output,
-                            },
-                        }
-                    })
-                    .collect(),
+                content: tool_content,
                 origin: None,
                 route: None,
             };
@@ -4308,6 +4329,41 @@ impl CodingRuntime {
             log.append(Some(&turn_id), event, observer).await?;
         }
         Ok(())
+    }
+
+    /// Load the bytes of a durable clarification answer's pictures.
+    ///
+    /// The media store is the only copy; an answer whose picture cannot be
+    /// loaded is refused loudly rather than replayed as if the person had
+    /// answered with words alone.
+    fn load_answer_images(
+        &self,
+        images: &[leveler_execution::ClarificationImageRef],
+    ) -> Result<Vec<ContentPart>, EngineError> {
+        let Some(store) = self.factory.tool_context.media_store() else {
+            return Err(EngineError::Corrupt(
+                "clarification answer images cannot be replayed: this runtime has no media store"
+                    .into(),
+            ));
+        };
+        let mut parts = Vec::with_capacity(images.len());
+        for image in images {
+            if image.sha256.is_empty() {
+                return Err(EngineError::Corrupt(
+                    "clarification answer image has no content identity".into(),
+                ));
+            }
+            let (media_type, data) = store.load_base64(&image.sha256).map_err(|error| {
+                EngineError::Corrupt(format!(
+                    "clarification answer image {} could not be loaded: {error}",
+                    image.name.as_deref().unwrap_or(&image.sha256)
+                ))
+            })?;
+            parts.push(ContentPart::Image {
+                source: leveler_model::ImageSource::Base64 { media_type, data },
+            });
+        }
+        Ok(parts)
     }
 
     /// Continue the direct strategy from a prior transcript — the EXPLICIT

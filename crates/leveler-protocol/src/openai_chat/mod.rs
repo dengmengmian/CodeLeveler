@@ -383,17 +383,48 @@ fn convert_messages(projection: &RequestProjection) -> Vec<ChatMessage> {
     }
     for msg in projection.messages() {
         // Tool-result messages map to one `role: tool` message per result.
+        // Chat Completions tool messages cannot carry images, so a tool result
+        // that includes user pictures (a clarification answer) is followed by
+        // one user message with the images; the tool text keeps the answer.
         if msg.role == Role::Tool {
+            let mut answer_images: Vec<wire::ChatImageUrl> = Vec::new();
             for part in &msg.content {
-                if let ContentPart::ToolResult { result } = part {
-                    out.push(ChatMessage {
-                        role: "tool".to_string(),
-                        content: Some(wire::ChatContent::Text(result.content.clone())),
-                        reasoning_content: None,
-                        tool_calls: Vec::new(),
-                        tool_call_id: Some(result.call_id.to_string()),
-                    });
+                match part {
+                    ContentPart::ToolResult { result } => {
+                        out.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: Some(wire::ChatContent::Text(result.content.clone())),
+                            reasoning_content: None,
+                            tool_calls: Vec::new(),
+                            tool_call_id: Some(result.call_id.to_string()),
+                        });
+                    }
+                    ContentPart::Image { source } => {
+                        answer_images.push(wire::ChatImageUrl {
+                            url: image_url(source),
+                        });
+                    }
+                    _ => {}
                 }
+            }
+            if !answer_images.is_empty() {
+                out.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: Some(wire::ChatContent::Parts(
+                        std::iter::once(wire::ChatContentPart::Text {
+                            text: "[Pictures the user attached to the answer above.]".to_string(),
+                        })
+                        .chain(
+                            answer_images
+                                .into_iter()
+                                .map(|image_url| wire::ChatContentPart::ImageUrl { image_url }),
+                        )
+                        .collect(),
+                    )),
+                    reasoning_content: None,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
             }
             continue;
         }
@@ -2473,6 +2504,55 @@ mod tests {
             leveler_model::ReasoningRetention::All,
         ));
         let json = serde_json::to_value(&converted[0]).unwrap();
+        assert_eq!(json["content"][0]["type"], "text");
+        assert_eq!(json["content"][1]["type"], "image_url");
+        assert_eq!(
+            json["content"][1]["image_url"]["url"],
+            "data:image/png;base64,abc"
+        );
+    }
+
+    #[test]
+    fn a_tool_result_with_answer_images_keeps_the_pictures() {
+        use leveler_model::ImageSource;
+        let msgs = vec![Message {
+            origin: None,
+            role: Role::Tool,
+            content: vec![
+                ContentPart::ToolResult {
+                    result: leveler_model::ToolResultContent {
+                        call_id: leveler_core::ToolCallId::new("c1"),
+                        content: "use the red layout".into(),
+                        is_error: false,
+                    },
+                },
+                ContentPart::Image {
+                    source: ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "abc".into(),
+                    },
+                },
+            ],
+            route: None,
+        }];
+        let converted = convert_messages(&leveler_model::RequestProjection::project(
+            &msgs,
+            &[],
+            leveler_model::ReasoningReplayContract::NONE,
+            leveler_model::ReasoningRetention::All,
+        ));
+        assert_eq!(
+            converted.len(),
+            2,
+            "tool text and answer pictures are separate wire rows"
+        );
+        assert_eq!(converted[0].role, "tool");
+        assert!(matches!(
+            &converted[0].content,
+            Some(wire::ChatContent::Text(t)) if t == "use the red layout"
+        ));
+        assert_eq!(converted[1].role, "user");
+        let json = serde_json::to_value(&converted[1]).unwrap();
         assert_eq!(json["content"][0]["type"], "text");
         assert_eq!(json["content"][1]["type"], "image_url");
         assert_eq!(

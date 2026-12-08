@@ -28,8 +28,8 @@ CodeLeveler builds a reliable, continuous, autonomous and efficient agent harnes
 
 | Goal | Minimum measurements | Evidence required |
 | --- | --- | --- |
-| Reliability | Business task completion, lost inputs, duplicate delivery, runtime state errors, crash-recovery result, false completions, security / permission errors, delivery evidence completeness | Real sessions, runtime events, durable rows, process-level fault injection, regression results |
-| Continuity | Same-turn append success, Esc auto-promotion success and latency, intent continuity, memory / compaction / resume continuity, cross-capability transitions, unnecessary restarts, duplicate UI messages and state errors | Real TUI / Desktop screens or events, requests and transcript from the same session, post-recovery state |
+| Reliability | Business task completion, lost inputs (pictures included), duplicate delivery, runtime state errors, crash-recovery result, false completions, security / permission errors, delivery evidence completeness | Real sessions, runtime events, durable rows, actual provider requests, process-level fault injection, regression results |
+| Continuity | Same-turn append success, text-plus-image append success, Esc auto-promotion success and latency, intent continuity, memory / compaction / resume continuity (attachment relation included), cross-capability transitions, unnecessary restarts, duplicate UI messages and state errors | Real TUI / Desktop screens or events, requests and transcript from the same session, post-recovery state |
 | Autonomy | Real business quality, autonomous skill / memory / capability selection, autonomous recovery, user interventions, harness refusals, formal contract round-trips, execution detours | Real model requests, tool-call records, Goal / Plan records, intervention log |
 | Efficiency | Wall time, input / output / cached tokens, cache hit ratio, model requests, tool calls and errors, duplicate calls, superseded requests, capability activations, peak context, model and external tool cost, idle waiting | Provider usage, model-request ledger, tool-call ledger; state the baseline, measurement method, sample size and limitations |
 
@@ -46,6 +46,17 @@ Compaction acceptance is judged by the requests the model actually received and 
 - Capacity bounds are explicit and reproducible; eviction happens only under real overflow and keeps the newest content.
 - When a summary conflicts with deterministic runtime facts, the runtime facts win. A summary cannot lift a user constraint.
 - Deterministic regressions and real-model pressure evidence are reported separately; a sample that never exercised the target path does not pass that path.
+
+## Multimodal user input
+
+Pictures are part of a user message, not a separate special operation:
+
+- Every reasonable input stage — idle, running, waiting for an answer, Goal / Plan, the after-turn queue and resume — offers the same text-plus-image expression. The runtime is the sole delivery authority; a client-side preview does not mean the model received the picture.
+- A multimodal message is admitted, persisted, recovered and deduplicated under one message identity: text, attachment references and input origin belong to the same message. There is no state where the text was submitted while its pictures stayed in the draft.
+- An image appended while a turn runs reaches that turn's next model request without cancelling the in-flight request or tools and without rebuilding the task, goal or plan. A picture answer to an agent question settles under the same clarification identity and replays after a runtime restart.
+- Esc promotion, the after-turn queue, editing and withdrawal keep each message's pictures attached. A failed delivery keeps the full draft; an unknown outcome is never resolved by resending.
+- Vision-capable models receive pictures per their provider protocol. A model without vision produces an explicit refusal with the draft intact; pictures are never silently dropped, the model is never switched automatically, and OCR or prose summaries never stand in for the original image.
+- Compaction and resume keep a traceable attachment relation: a fold may drop image bytes but must not silently erase the fact that a message carried pictures. Folded content is not presented as current visual evidence, and resume does not replay every historical picture unconditionally.
 
 ## Completion claims and business completion
 
@@ -78,8 +89,8 @@ Acceptance-infrastructure rules:
 | Gate | Scope |
 | --- | --- |
 | Gate 0 | Historical change inventory and unified code integration |
-| Gate A | Runtime input lifecycle |
-| Gate B | TUI / Desktop input projection |
+| Gate A | Runtime input lifecycle (multimodal input and durable attachments included) |
+| Gate B | TUI / Desktop input projection (picture preview, delivery state and cross-client consistency included) |
 | Gate C | Multi-message user intent |
 | Gate D | Skill discovery and safety |
 | Gate E | Goal / tool contract |

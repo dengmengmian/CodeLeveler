@@ -13051,6 +13051,13 @@
         "text"
       ],
       "properties": {
+        "attachments": {
+          "description": "Images this accepted input carries. A client renders the same chips it showed when the person sent it; the journal keeps them until the transcript row consumes the input.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          }
+        },
         "edit_expires_ms": {
           "type": [
             "integer",

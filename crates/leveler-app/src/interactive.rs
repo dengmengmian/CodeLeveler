@@ -1016,6 +1016,9 @@ struct GoalSteer {
 struct SessionSteering {
     app: Arc<Application>,
     session_id: SessionId,
+    /// The process media store root; a journaled row's pictures are loaded
+    /// from here at the round that delivers it.
+    media_root: PathBuf,
     active: Arc<crate::active_turns::ActiveSteering>,
     /// Session-scoped stream that receives the delivered settlement. The
     /// executor appends the transcript row; this is how the client learns the
@@ -1186,22 +1189,34 @@ impl leveler_agent::SteeringSource for SessionSteering {
                 .input_signal
                 .store(false, std::sync::atomic::Ordering::Release);
             let now = leveler_core::now();
-            Ok(rows
-                .into_iter()
-                .take_while(|row| !row.editing_at(now))
-                .map(|row| {
-                    let model_text = self.app.plaintext_disclosures().input_text(
-                        self.session_id.as_str(),
-                        &row.id,
-                        row.revision,
-                    );
-                    leveler_agent::PendingUserInput {
-                        id: Some(row.id),
-                        text: row.content,
-                        model_text,
-                    }
-                })
-                .collect())
+            let mut inputs = Vec::new();
+            for row in rows.into_iter().take_while(|row| !row.editing_at(now)) {
+                let model_text = self.app.plaintext_disclosures().input_text(
+                    self.session_id.as_str(),
+                    &row.id,
+                    row.revision,
+                );
+                let attachments = parse_attachment_refs(&row.attachments).map_err(|error| {
+                    leveler_engine::ports::PortError::Persistence(format!(
+                        "input {} has unreadable attachments: {error}",
+                        row.id
+                    ))
+                })?;
+                let images =
+                    load_steer_images(&self.media_root, &attachments).map_err(|error| {
+                        leveler_engine::ports::PortError::Persistence(format!(
+                            "input {} pictures could not be loaded: {error}",
+                            row.id
+                        ))
+                    })?;
+                inputs.push(leveler_agent::PendingUserInput {
+                    id: Some(row.id),
+                    text: row.content,
+                    images,
+                    model_text,
+                });
+            }
+            Ok(inputs)
         })
     }
 
@@ -1794,11 +1809,14 @@ fn dream_action_name(batch: bool) -> &'static str {
 fn clarification_answer_matches(
     terminal: &leveler_engine::SettledClarification,
     answer: &str,
+    images: &[leveler_execution::ClarificationImageRef],
 ) -> bool {
-    if answer.trim().is_empty() {
+    if answer.trim().is_empty() && images.is_empty() {
         terminal.outcome == "skipped"
     } else {
-        terminal.outcome == "answered" && terminal.result_text == answer
+        terminal.outcome == "answered"
+            && terminal.result_text == leveler_execution::answered_result_text(answer, images.len())
+            && terminal.images == images
     }
 }
 
@@ -4346,19 +4364,38 @@ impl InProcessRuntimeClient {
         &self,
         request_id: ClarificationId,
         answer: String,
+        attachments: Vec<AttachmentRef>,
         session_id: Option<SessionId>,
     ) -> Result<(), ClientError> {
         // The answer reaches the model as the clarifier's result. The
         // clarification surface has no credential review, so a detected value
         // is projected here; the redacted answer is also what a retry is
         // compared against, keeping the decision deterministic.
-        let answer_session = session_id.clone().or_else(|| {
-            self.pending_clarify
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&request_id)
-                .map(|pending| pending.binding.session_id.clone())
-        });
+        // The live waiter's binding is the authority on which session the
+        // question belongs to; a client-supplied session is only a fallback
+        // for the durable path (no waiter survived a restart). A different
+        // session cannot be used to answer someone else's live question or to
+        // bypass that turn's model capability.
+        let answer_session = self
+            .pending_clarify
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&request_id)
+            .map(|pending| pending.binding.session_id.clone())
+            .or_else(|| session_id.clone());
+        // Pictures are only meaningful to a model that can read them. Check
+        // before the answer settles: a refusal must leave the question live.
+        Self::refuse_unsupported_attachments(&attachments)?;
+        if !attachments.is_empty() {
+            let Some(session) = answer_session.as_ref() else {
+                return Err(ClientError::Runtime(
+                    "an answer with pictures must name the session that owns the question".into(),
+                ));
+            };
+            let config = self.runtime_config(session).await?;
+            let model = require_model(&config, session)?;
+            self.refuse_unreadable_images(&model, &attachments).await?;
+        }
         let answer = match answer_session {
             Some(session) => {
                 let (text, found) = leveler_core::sanitize_model_visible(&answer);
@@ -4369,7 +4406,12 @@ impl InProcessRuntimeClient {
             }
             None => answer,
         };
-        if resolve_clarification(&self.pending_clarify, &request_id, answer.clone()).is_ok() {
+        let (images, image_refs) = self.load_clarification_images(&attachments)?;
+        let reply = leveler_execution::ClarificationReply {
+            text: answer.clone(),
+            images,
+        };
+        if resolve_clarification(&self.pending_clarify, &request_id, reply).is_ok() {
             return Ok(());
         }
         let Some(session_id) = session_id else {
@@ -4403,14 +4445,14 @@ impl InProcessRuntimeClient {
             else {
                 return Err(missing());
             };
-            return if clarification_answer_matches(&terminal, &answer) {
+            return if clarification_answer_matches(&terminal, &answer, &image_refs) {
                 Ok(())
             } else {
                 Err(stale_clarification_answer(&terminal))
             };
         }
         match log
-            .settle_clarification(&request_id, &answer)
+            .settle_clarification(&request_id, &answer, &image_refs)
             .await
             .map_err(|error| ClientError::Runtime(error.to_string()))?
         {
@@ -4422,7 +4464,7 @@ impl InProcessRuntimeClient {
             // any other answer changed nothing and must not read as success,
             // and no answer may start a second continuation.
             leveler_engine::ClarificationSettlement::AlreadySettled(terminal) => {
-                if !clarification_answer_matches(&terminal, &answer) {
+                if !clarification_answer_matches(&terminal, &answer, &image_refs) {
                     return Err(stale_clarification_answer(&terminal));
                 }
                 if clarification_continuation_is_owed(&db, &stores, &session_id).await? {
@@ -4698,6 +4740,7 @@ impl InProcessRuntimeClient {
         session_id: &SessionId,
         id: &str,
         content: &str,
+        attachments: &[AttachmentRef],
         window: Option<&TurnId>,
     ) -> Result<leveler_storage::SessionInputRecord, ClientError> {
         let db = self
@@ -4705,13 +4748,21 @@ impl InProcessRuntimeClient {
             .open_database()
             .await
             .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        let refs = attachment_refs_json(attachments)?;
         SessionInputRepository::new(&db)
-            .admit(id, session_id, window, content, leveler_core::now())
+            .admit_with_attachments(id, session_id, window, content, &refs, leveler_core::now())
             .await
             .map_err(|error| ClientError::Runtime(error.to_string()))
     }
 
-    fn emit_input_admitted(&self, session_id: &SessionId, id: &str, text: &str) {
+    fn emit_input_admitted(
+        &self,
+        session_id: &SessionId,
+        id: &str,
+        text: &str,
+        attachments: &[AttachmentRef],
+    ) {
+        let image_refs = attachment_image_refs(attachments);
         let _ = self
             .events_for(session_id)
             .send(RuntimeEvent::InputAdmitted {
@@ -4721,8 +4772,8 @@ impl InProcessRuntimeClient {
                     text: text.to_string(),
                     ordinal: None,
                     kind: Some(UiMessageKind::PendingInput),
-                    images: 0,
-                    image_refs: Vec::new(),
+                    images: image_refs.len(),
+                    image_refs,
                 },
             });
     }
@@ -5012,11 +5063,15 @@ impl InProcessRuntimeClient {
             return Ok(());
         };
         leveler_core::test_crash::point("before_promoted_turn_start");
+        // The opening message is the row the user accepted, pictures
+        // included. Dropping them here would answer with a message the person
+        // never sent.
+        let attachments = attachment_refs_from_json(&seed.attachments)?;
         match self
             .handle_submit_message(
                 session_id.clone(),
                 seed.content,
-                Vec::new(),
+                attachments,
                 None,
                 Some(seed.id),
                 Vec::new(),
@@ -5059,6 +5114,7 @@ impl InProcessRuntimeClient {
             let result = Box::pin(self.send(ClientCommand::RunGoal {
                 session_id: session_id.clone(),
                 content: task.clone(),
+                attachments: Vec::new(),
                 require_new_turn: false,
             }))
             .await;
@@ -5130,6 +5186,7 @@ impl InProcessRuntimeClient {
         Arc::new(SessionSteering {
             session_id: session_id.clone(),
             app: self.app.clone(),
+            media_root: self.media_root.clone(),
             active,
             events: self.events_for(session_id),
             seed: self.active.seed_input_id(session_id),
@@ -5141,12 +5198,25 @@ impl InProcessRuntimeClient {
     }
 
     fn emit_pending_steer(&self, session_id: &SessionId, row: leveler_storage::SessionInputRecord) {
+        let attachments = parse_attachment_refs(&row.attachments).unwrap_or_else(|error| {
+            // The delivery path reads the same row and fails loudly; this
+            // projection cannot block the client, but it must not pretend the
+            // input had no pictures.
+            tracing::error!(
+                session = session_id.as_str(),
+                input = row.id.as_str(),
+                error = %error,
+                "accepted input attachments could not be projected"
+            );
+            Vec::new()
+        });
         let _ = self
             .events_for(session_id)
             .send(RuntimeEvent::SteerUpdated {
                 steer: leveler_client_protocol::UiPendingSteer {
                     message_id: MessageId::new(row.id),
                     text: row.content,
+                    attachments,
                     revision: row.revision,
                     edit_expires_ms: row.edit_expires_ms,
                     priority: row.priority,
@@ -5540,12 +5610,12 @@ impl InProcessRuntimeClient {
         attachments: &[AttachmentRef],
     ) -> Result<Vec<ContentPart>, String> {
         let store = MediaStore::new(&self.media_root);
-        let mut parts = Vec::new();
-        if !text.trim().is_empty() {
-            parts.push(ContentPart::Text {
-                text: text.to_string(),
-            });
-        }
+        // The text part is always first, even when empty: the input journal's
+        // consume transaction identifies a message by `content[0].text`, and
+        // an attachment-only message must match its admitted empty text.
+        let mut parts = vec![ContentPart::Text {
+            text: text.to_string(),
+        }];
         for att in attachments {
             if att.kind != AttachmentKind::Image {
                 continue;
@@ -5586,6 +5656,60 @@ impl InProcessRuntimeClient {
         Err(ClientError::Runtime(format!(
             "模型 {model} 不支持图片输入；请换一个支持视觉的模型，或移除图片后重发"
         )))
+    }
+
+    /// Refuse an attachment kind the model path cannot deliver. Today only
+    /// pictures reach the model; accepting a text file here would silently
+    /// drop it from the sentence the model reads.
+    fn refuse_unsupported_attachments(attachments: &[AttachmentRef]) -> Result<(), ClientError> {
+        match attachments
+            .iter()
+            .find(|attachment| attachment.kind != AttachmentKind::Image)
+        {
+            Some(attachment) => Err(ClientError::Runtime(format!(
+                "附件 {} 目前不支持发送给模型；请移除后重试",
+                attachment.name
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Load an answer's pictures from the media store, with the durable refs
+    /// that settlement records. The store's real media type wins over the
+    /// client's declaration.
+    fn load_clarification_images(
+        &self,
+        attachments: &[AttachmentRef],
+    ) -> Result<
+        (
+            Vec<leveler_execution::ClarificationImage>,
+            Vec<leveler_execution::ClarificationImageRef>,
+        ),
+        ClientError,
+    > {
+        let store = MediaStore::new(&self.media_root);
+        let mut images = Vec::new();
+        let mut refs = Vec::new();
+        for attachment in attachments
+            .iter()
+            .filter(|attachment| attachment.kind == AttachmentKind::Image)
+        {
+            let (media_type, data) = store.load_base64(&attachment.sha256).map_err(|error| {
+                ClientError::Runtime(format!("附件读取失败 {}: {error}", attachment.name))
+            })?;
+            images.push(leveler_execution::ClarificationImage {
+                media_type: media_type.clone(),
+                data,
+                sha256: Some(attachment.sha256.clone()),
+                name: Some(attachment.name.clone()),
+            });
+            refs.push(leveler_execution::ClarificationImageRef {
+                sha256: attachment.sha256.clone(),
+                media_type,
+                name: Some(attachment.name.clone()),
+            });
+        }
+        Ok((images, refs))
     }
 
     fn cancel_active(&self, session_id: &SessionId) -> bool {
@@ -6252,6 +6376,7 @@ impl InProcessRuntimeClient {
         &self,
         session_id: SessionId,
         content: String,
+        attachments: Vec<AttachmentRef>,
         require_new_turn: bool,
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
@@ -6262,6 +6387,7 @@ impl InProcessRuntimeClient {
             &secret_captures,
             plaintext_secret_ack,
         )?;
+        Self::refuse_unsupported_attachments(&attachments)?;
         // A client that sends the explicit command while a turn already runs
         // must get the same upgrade as a text steer. Refusing with "session is
         // busy" would make Goal entry depend on which command shape a client
@@ -6270,6 +6396,12 @@ impl InProcessRuntimeClient {
         // delivery. Joining another client's work would make the schedule
         // settle (and charge) work it did not start.
         if self.active.is_running(&session_id) {
+            if !attachments.is_empty() {
+                return Err(ClientError::Runtime(
+                    "运行中切换 Goal 暂不支持图片；请移除图片后重试，或等待当前任务结束后再以图片开始 Goal"
+                        .into(),
+                ));
+            }
             if require_new_turn {
                 return Err(ClientError::Runtime(
                     "the session already has an active turn; this delivery requires a new \
@@ -6285,7 +6417,8 @@ impl InProcessRuntimeClient {
         // A Goal turn is an agent turn. Refuse before the declaration is
         // persisted: a deterministic session must not be given a goal it can
         // never execute.
-        require_model(&config, &session_id)?;
+        let model = require_model(&config, &session_id)?;
+        self.refuse_unreadable_images(&model, &attachments).await?;
         let axis_changed =
             config.collaboration != leveler_lifecycle::CollaborationMode::Goal.as_str();
         // The axis and the declaration are one durable fact. Writing the axis
@@ -6301,12 +6434,26 @@ impl InProcessRuntimeClient {
         let config = self.runtime_config(&session_id).await?;
         let model = require_model(&config, &session_id)?;
         let cancel = self
-            .stage_turn(&session_id, &content, true, Vec::new(), None, None)
+            .stage_turn(
+                &session_id,
+                &content,
+                true,
+                attachment_image_refs(&attachments),
+                None,
+                None,
+            )
             .await?;
         if plaintext_secret_ack {
             self.grant_seed_plaintext(&session_id, &content);
         }
-        let accepted = self.spawn_goal_turn(session_id, content, cancel, config, model);
+        // The axis is already `goal`; the content entry runs the SAME
+        // session-owned goal profile with every attachment preserved. The
+        // text-only goal entry cannot carry pictures.
+        let accepted = if attachments.is_empty() {
+            self.spawn_goal_turn(session_id, content, cancel, config, model)
+        } else {
+            self.spawn_turn(session_id, content, attachments, cancel, config, model)
+        };
         await_turn_acceptance(accepted).await
     }
 
@@ -6421,13 +6568,21 @@ impl InProcessRuntimeClient {
         // does not parse slash commands (Desktop, an older build, a steering
         // message) still reaches the same durable axis and the same executor
         // profile through this one parse.
-        if !promoted
-            && attachments.is_empty()
-            && let Some(command) = leveler_client_protocol::parse_goal_command(&content)
-        {
+        if !promoted && let Some(command) = leveler_client_protocol::parse_goal_command(&content) {
             use leveler_client_protocol::GoalCommand;
+            if !attachments.is_empty() && !matches!(&command, GoalCommand::Run(_)) {
+                return Err(ClientError::Runtime(
+                    "该 /goal 命令不接受图片附件；请移除图片后重试".into(),
+                ));
+            }
             return match command {
                 GoalCommand::Run(task) if self.active.is_running(&session_id) => {
+                    if !attachments.is_empty() {
+                        return Err(ClientError::Runtime(
+                            "运行中切换 Goal 暂不支持图片；请移除图片后重试，或等待当前任务结束后再以图片开始 Goal"
+                                .into(),
+                        ));
+                    }
                     self.steer_into_goal(session_id, task, secret_captures, plaintext_secret_ack)
                         .await
                 }
@@ -6435,6 +6590,7 @@ impl InProcessRuntimeClient {
                     self.run_goal_turn(
                         session_id,
                         task,
+                        attachments,
                         false,
                         secret_captures,
                         plaintext_secret_ack,
@@ -6454,6 +6610,7 @@ impl InProcessRuntimeClient {
             &secret_captures,
             plaintext_secret_ack,
         )?;
+        Self::refuse_unsupported_attachments(&attachments)?;
         let config = self.runtime_config(&session_id).await?;
         // Every route below runs a model. A session that exists only for
         // deterministic host commands says so here, before it stages a turn.
@@ -8124,6 +8281,7 @@ impl InProcessRuntimeClient {
         &self,
         session_id: SessionId,
         content: String,
+        attachments: Vec<AttachmentRef>,
         message_id: Option<MessageId>,
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
@@ -8134,11 +8292,27 @@ impl InProcessRuntimeClient {
             &secret_captures,
             plaintext_secret_ack,
         )?;
+        Self::refuse_unsupported_attachments(&attachments)?;
         // `/goal` is control input with its own durable declaration;
         // it is not a plain append and never enters the input journal.
         if let Some(command) = leveler_client_protocol::parse_goal_command(&content) {
             use leveler_client_protocol::GoalCommand;
+            if !attachments.is_empty() && !matches!(&command, GoalCommand::Run(_)) {
+                return Err(ClientError::Runtime(
+                    "该 /goal 命令不接受图片附件；请移除图片后重试".into(),
+                ));
+            }
             if self.active.is_running(&session_id) {
+                if !attachments.is_empty() {
+                    // A goal declaration is delivered through its own text
+                    // channel. The pictures have no journal row to belong to
+                    // here, so the honest answer is a refusal, not a silent
+                    // detach.
+                    return Err(ClientError::Runtime(
+                        "运行中切换 Goal 暂不支持图片；请移除图片后重试，或等待当前任务结束后再以图片开始 Goal"
+                            .into(),
+                    ));
+                }
                 return match command {
                     GoalCommand::Run(task) => {
                         self.steer_into_goal(session_id, task, Vec::new(), plaintext_secret_ack)
@@ -8154,7 +8328,7 @@ impl InProcessRuntimeClient {
             return Box::pin(self.handle_submit_message(
                 session_id,
                 content,
-                Vec::new(),
+                attachments,
                 None,
                 None,
                 Vec::new(),
@@ -8163,10 +8337,23 @@ impl InProcessRuntimeClient {
             .await;
         }
         let content = content.trim().to_string();
-        if content.is_empty() || content.len() > 256 * 1024 {
+        if (content.is_empty() && attachments.is_empty()) || content.len() > 256 * 1024 {
             return Err(ClientError::Runtime(
-                "steer input must contain between 1 byte and 256 KiB".into(),
+                "steer input must contain between 1 byte and 256 KiB, or at least one image".into(),
             ));
+        }
+        // The pictures join the RUNNING turn's next round, so the capability
+        // that matters is that turn's model, not the session's next one. With
+        // no live turn this input starts one; the session model is then the
+        // same gate an ordinary submission uses.
+        if !attachments.is_empty() {
+            if let Some(model) = self.active.run_model(&session_id) {
+                self.refuse_unreadable_images(&model, &attachments).await?;
+            } else {
+                let config = self.runtime_config(&session_id).await?;
+                self.refuse_unreadable_images(&require_model(&config, &session_id)?, &attachments)
+                    .await?;
+            }
         }
         let id = message_id
             .map(|id| id.as_str().to_string())
@@ -8262,9 +8449,13 @@ impl InProcessRuntimeClient {
             return Err(ClientError::Runtime(reason));
         }
         let row = self
-            .admit_input(&session_id, &id, &content, window.as_ref())
+            .admit_input(&session_id, &id, &content, &attachments, window.as_ref())
             .await?;
         let text = row.content.clone();
+        // The journal row is the authority on what this input carries: a
+        // retry with the same id must project the FIRST admission's pictures,
+        // not whatever the retry sent.
+        let admitted_attachments = attachment_refs_from_json(&row.attachments)?;
         // Only a still-pending row can be delivered, and only that delivery
         // may see the person's explicit plaintext choice. A retry that finds
         // the row already consumed grants nothing.
@@ -8273,12 +8464,12 @@ impl InProcessRuntimeClient {
         }
         match row.state {
             SessionInputState::Consumed => {
-                self.emit_input_admitted(&session_id, &id, &text);
+                self.emit_input_admitted(&session_id, &id, &text, &admitted_attachments);
                 self.emit_input_settled(&session_id, &id, UiInputState::Delivered, "", row.ordinal);
                 return Ok(());
             }
             SessionInputState::Cancelled => {
-                self.emit_input_admitted(&session_id, &id, &text);
+                self.emit_input_admitted(&session_id, &id, &text, &admitted_attachments);
                 self.emit_input_settled(
                     &session_id,
                     &id,
@@ -8293,7 +8484,7 @@ impl InProcessRuntimeClient {
         // Announce the durable row before making it available to an
         // executor. Another subscribed client has no optimistic row;
         // it must see admission before a fast round settles the input.
-        self.emit_input_admitted(&session_id, &id, &text);
+        self.emit_input_admitted(&session_id, &id, &text, &admitted_attachments);
         if let (Some(active), Some(_guard)) = (&admission, admission_guard) {
             // Keep the reservation until the durable admission is visible to the drive.
             // A retry of the submission that STARTED this turn is
@@ -8315,7 +8506,7 @@ impl InProcessRuntimeClient {
         match Box::pin(self.handle_submit_message(
             session_id.clone(),
             text.clone(),
-            Vec::new(),
+            attachments,
             None,
             Some(id.clone()),
             Vec::new(),
@@ -8752,10 +8943,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             ClientCommand::RunGoal {
                 session_id,
                 content,
+                attachments,
                 require_new_turn,
             } => {
-                self.run_goal_turn(session_id, content, require_new_turn, Vec::new(), false)
-                    .await
+                self.run_goal_turn(
+                    session_id,
+                    content,
+                    attachments,
+                    require_new_turn,
+                    Vec::new(),
+                    false,
+                )
+                .await
             }
             ClientCommand::AddAttachment {
                 session_id,
@@ -8863,9 +9062,10 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             ClientCommand::AnswerClarification {
                 request_id,
                 answer,
+                attachments,
                 session_id,
             } => {
-                self.handle_answer_clarification(request_id, answer, session_id)
+                self.handle_answer_clarification(request_id, answer, attachments, session_id)
                     .await
             }
             ClientCommand::SelectModel { .. }
@@ -8901,15 +9101,24 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             ClientCommand::SteerCurrentTurn {
                 session_id,
                 content,
+                attachments,
                 message_id,
             } => {
-                self.handle_steer(session_id, content, message_id, Vec::new(), false)
-                    .await
+                self.handle_steer(
+                    session_id,
+                    content,
+                    attachments,
+                    message_id,
+                    Vec::new(),
+                    false,
+                )
+                .await
             }
 
             ClientCommand::SteerUserInput {
                 session_id,
                 content,
+                attachments,
                 secret_captures,
                 plaintext_secret_ack,
                 message_id,
@@ -8917,6 +9126,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 self.handle_steer(
                     session_id,
                     content,
+                    attachments,
                     message_id,
                     secret_captures,
                     plaintext_secret_ack,
@@ -12510,6 +12720,44 @@ fn attachment_image_refs(attachments: &[AttachmentRef]) -> Vec<leveler_model::St
         .collect()
 }
 
+/// Serialize the refs that travel with an accepted input journal row.
+fn attachment_refs_json(attachments: &[AttachmentRef]) -> Result<String, ClientError> {
+    serde_json::to_string(attachments)
+        .map_err(|error| ClientError::Runtime(format!("could not record attachments: {error}")))
+}
+
+/// Read the refs the journal stored. Corrupt JSON is refused, never treated
+/// as "no attachments": that would silently drop the user's pictures.
+fn parse_attachment_refs(json: &str) -> Result<Vec<AttachmentRef>, String> {
+    serde_json::from_str(json).map_err(|error| format!("unreadable attachment refs: {error}"))
+}
+
+fn attachment_refs_from_json(json: &str) -> Result<Vec<AttachmentRef>, ClientError> {
+    parse_attachment_refs(json).map_err(ClientError::Runtime)
+}
+
+/// Materialize an accepted input's pictures for the model request. A missing
+/// or unreadable object fails the delivery instead of being skipped.
+fn load_steer_images(
+    media_root: &std::path::Path,
+    attachments: &[AttachmentRef],
+) -> Result<Vec<ContentPart>, String> {
+    let store = MediaStore::new(media_root);
+    let mut images = Vec::new();
+    for attachment in attachments
+        .iter()
+        .filter(|attachment| attachment.kind == AttachmentKind::Image)
+    {
+        let (media_type, data) = store
+            .load_base64(&attachment.sha256)
+            .map_err(|error| format!("{}: {error}", attachment.name))?;
+        images.push(ContentPart::Image {
+            source: ImageSource::Base64 { media_type, data },
+        });
+    }
+    Ok(images)
+}
+
 /// The durable source identity of an imported session, for a client snapshot.
 ///
 /// The origin table is the only authority. A read failure is reported as
@@ -12798,6 +13046,7 @@ mod child_cancel_tests {
             ),
             active: Default::default(),
             session_id: session.clone(),
+            media_root: temp.path().join("media"),
             events: tokio::sync::broadcast::channel(32).0.into(),
             seed: None,
             goal: Arc::new(Mutex::new(GoalSteer::default())),

@@ -1421,10 +1421,14 @@ impl SubAgentExecutionPolicies {
 /// the user saw acknowledged and the same value the transcript row is keyed
 /// by. `None` is a legacy host whose queue has no durable identity — those
 /// still append, but cannot be settled atomically.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingUserInput {
     pub id: Option<String>,
     pub text: String,
+    /// Pictures that belong to this input, loaded by the host from its media
+    /// store. They are delivered in the SAME user message as `model_text`, so
+    /// the person's sentence and the pictures it refers to never separate.
+    pub images: Vec<leveler_model::ContentPart>,
     /// The host's exact model-visible text for this one input, when the person
     /// explicitly chose to disclose it as plaintext. `None` means the ordinary
     /// session projection: the text is scrubbed of registered credentials
@@ -1456,6 +1460,7 @@ pub trait SteeringSource: Send + Sync {
             .map(|text| PendingUserInput {
                 id: None,
                 text,
+                images: Vec::new(),
                 model_text: None,
             })
             .collect()

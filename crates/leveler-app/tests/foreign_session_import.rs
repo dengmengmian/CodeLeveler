@@ -44,7 +44,10 @@ struct Fixture {
     _root: tempfile::TempDir,
     workspace: PathBuf,
     claude_root: PathBuf,
-    codex_root: PathBuf,
+    /// The one Codex rollout this fixture writes. Discovery ignores sessions
+    /// older than 30 days, so the date is relative to now — a frozen date
+    /// turns this regression into a time bomb.
+    codex_source: PathBuf,
 }
 
 fn fixture() -> &'static Fixture {
@@ -123,10 +126,19 @@ fn fixture() -> &'static Fixture {
         .unwrap();
 
         let codex_root = root.path().join("codex");
-        let day = codex_root.join("sessions/2026/11/05");
+        let codex_day = chrono::Local::now() - chrono::Duration::days(1);
+        let day = codex_root
+            .join("sessions")
+            .join(codex_day.format("%Y").to_string())
+            .join(codex_day.format("%m").to_string())
+            .join(codex_day.format("%d").to_string());
         fs::create_dir_all(&day).unwrap();
+        let codex_source = day.join(format!(
+            "rollout-{}-{CODEX_ID}.jsonl",
+            codex_day.format("%Y-%m-%dT10-00-00")
+        ));
         fs::write(
-            day.join(format!("rollout-2026-11-05T10-00-00-{CODEX_ID}.jsonl")),
+            &codex_source,
             [
                 serde_json::json!({
                     "type": "session_meta",
@@ -176,7 +188,7 @@ fn fixture() -> &'static Fixture {
             _root: root,
             workspace,
             claude_root,
-            codex_root,
+            codex_source,
         }
     })
 }
@@ -724,10 +736,7 @@ fn codex_import_continues_and_can_be_reopened() {
 async fn codex_import_body() {
     let f = fixture();
     let h = Harness::start().await;
-    let source = f
-        .codex_root
-        .join("sessions/2026/11/05")
-        .join(format!("rollout-2026-11-05T10-00-00-{CODEX_ID}.jsonl"));
+    let source = f.codex_source.clone();
     let before = fs::read(&source).unwrap();
 
     let outcome = h.import(UiForeignTool::Codex, CODEX_ID).await;

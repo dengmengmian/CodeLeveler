@@ -6173,7 +6173,7 @@ impl leveler_agent::Clarifier for RecordingClarifier {
         request: &leveler_agent::ClarificationRequest,
     ) -> leveler_agent::ClarifyOutcome {
         self.asked.lock().unwrap().push(request.tool.clone());
-        leveler_agent::ClarifyOutcome::Answered("拒绝".to_string())
+        leveler_agent::ClarifyOutcome::Answered(leveler_agent::ClarificationReply::text("拒绝"))
     }
 }
 

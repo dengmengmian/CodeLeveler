@@ -837,6 +837,7 @@ async fn user_decisions(
                 id,
                 answer,
                 outcome,
+                ..
             } => {
                 let Some(request) = requested.get(id.as_str()) else {
                     continue;

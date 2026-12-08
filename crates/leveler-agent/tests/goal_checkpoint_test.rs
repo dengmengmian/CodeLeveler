@@ -1114,6 +1114,7 @@ async fn decisions_are_idempotent_and_first_terminal_wins() {
         EngineEvent::ClarificationAnswered {
             id: ClarificationId::new("req-once"),
             answer: "第二次答案".into(),
+            images: Vec::new(),
             outcome: "answered".into(),
         },
     )
@@ -1182,6 +1183,7 @@ async fn decisions_from_another_lineage_are_not_carried() {
         EngineEvent::ClarificationAnswered {
             id: ClarificationId::new("req-foreign"),
             answer: "别的目标答案".into(),
+            images: Vec::new(),
             outcome: "answered".into(),
         },
     ] {
@@ -1307,6 +1309,7 @@ async fn append_clarification(
         EngineEvent::ClarificationAnswered {
             id: ClarificationId::new(id),
             answer: answer.to_string(),
+            images: Vec::new(),
             outcome: outcome.to_string(),
         },
     )

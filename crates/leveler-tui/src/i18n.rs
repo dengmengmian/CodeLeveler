@@ -1436,6 +1436,8 @@ pub struct UiText {
     pub clarify_direct_chat: &'static str,
     pub clarify_direct_chat_hint: &'static str,
     pub clarify_multi_badge: &'static str,
+    /// Badge on an open question that has pictures staged for its answer.
+    pub clarify_images_badge: &'static str,
     pub clarify_min_choices: &'static str,
     pub clarify_max_choices: &'static str,
     /// The refusal wording, said when Enter or Space is actually blocked —
@@ -1632,7 +1634,12 @@ pub struct UiText {
     pub steering_sent: &'static str,
     /// Ordinary Enter cannot steer a message with images: a steer carries text
     /// only. The draft stays exactly where the user left it.
-    pub steer_attachments_unsupported: &'static str,
+    /// An attachment kind the model path cannot deliver.
+    pub attachment_unsupported: &'static str,
+    /// A `/goal` declaration cannot carry pictures into a running turn.
+    pub goal_image_mid_turn: &'static str,
+    /// A queued message with pictures cannot start on a non-vision model.
+    pub pending_input_image_unsupported: &'static str,
     /// Turn-input delivery. Each names what the runtime has (or has not)
     /// answered; none claims more than that.
     pub submission_unconfirmed: &'static str,
@@ -3354,6 +3361,7 @@ static ZH: UiText = UiText {
     clarify_direct_chat: "改为直接对话",
     clarify_direct_chat_hint: "Enter 结束当前任务并切回对话 · Esc 返回",
     clarify_multi_badge: "可多选",
+    clarify_images_badge: "图片 ×{}",
     clarify_min_choices: "至少 {} 项",
     clarify_max_choices: "最多 {} 项",
     clarify_min_choices_blocked: "至少选择 {} 项才能确认",
@@ -3927,7 +3935,9 @@ static ZH: UiText = UiText {
     goal_cleared: "已结束目标模式",
     goal_cleared_and_cancel: "已结束目标模式，并取消当前任务",
     steering_sent: "已发给正在运行的任务",
-    steer_attachments_unsupported: "当前任务运行中，图片消息需在任务结束后发送；草稿已保留。",
+    attachment_unsupported: "附件 {} 目前不支持发送给模型；请移除后重试。",
+    goal_image_mid_turn: "运行中切换 Goal 暂不支持图片；草稿已保留，请移除图片后重试。",
+    pending_input_image_unsupported: "当前模型不支持图片；消息与图片仍保留，请换用支持视觉的模型后重试。",
     submission_unconfirmed: "正在确认刚才的消息是否发送成功…",
     submission_confirmed: "消息已送达。",
     submission_rejected: "消息未被接受，内容已恢复到输入框。",
@@ -5345,6 +5355,7 @@ static EN: UiText = UiText {
     clarify_direct_chat: "Switch to direct chat",
     clarify_direct_chat_hint: "Enter end task and switch to chat · Esc back",
     clarify_multi_badge: "pick any",
+    clarify_images_badge: "{} image(s)",
     clarify_min_choices: "at least {}",
     clarify_max_choices: "at most {}",
     clarify_min_choices_blocked: "pick at least {} to confirm",
@@ -5918,7 +5929,9 @@ static EN: UiText = UiText {
     goal_cleared: "goal mode cleared",
     goal_cleared_and_cancel: "goal mode cleared; cancelled the current turn",
     steering_sent: "sent to the running task",
-    steer_attachments_unsupported: "An image cannot join the running task; the draft is kept for after it ends.",
+    attachment_unsupported: "Attachment {} cannot be sent to the model yet; remove it and retry.",
+    goal_image_mid_turn: "Switching to Goal mid-turn does not support images yet; the draft is kept — remove the pictures and retry.",
+    pending_input_image_unsupported: "The current model cannot read images; the message and its pictures are kept — switch to a vision-capable model and retry.",
     submission_unconfirmed: "Confirming whether your last message was sent…",
     submission_confirmed: "Message delivered.",
     submission_rejected: "The message wasn't accepted; it is back in the composer.",

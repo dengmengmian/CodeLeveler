@@ -50,8 +50,8 @@ pub use leveler_engine::{
     TranscriptSink,
 };
 pub use leveler_execution::{
-    AutoClarify, ClarificationQuestion, ClarificationQuestionKind, ClarificationRequest, Clarifier,
-    ClarifyOutcome,
+    AutoClarify, ClarificationImage, ClarificationImageRef, ClarificationQuestion,
+    ClarificationQuestionKind, ClarificationReply, ClarificationRequest, Clarifier, ClarifyOutcome,
 };
 pub use leveler_lifecycle::{
     ChildLimit, ChildStop, CollaborationMode, EvidenceLedger, ObjectiveAnchor, ObjectiveSource,

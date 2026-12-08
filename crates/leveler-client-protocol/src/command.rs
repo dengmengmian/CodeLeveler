@@ -157,6 +157,11 @@ pub enum ClientCommand {
     SteerUserInput {
         session_id: SessionId,
         content: String,
+        /// Images that belong to this append. A running turn delivers them in
+        /// the same next-round user message as `content`; the input journal
+        /// keeps the refs until the transcript row consumes them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
         #[serde(default)]
         secret_captures: Vec<SecretCapture>,
         /// See [`ClientCommand::SubmitUserInput`].
@@ -199,6 +204,11 @@ pub enum ClientCommand {
     SteerCurrentTurn {
         session_id: SessionId,
         content: String,
+        /// Images that belong to this append. The runtime persists the refs
+        /// with the input before acknowledging it and delivers the pictures in
+        /// the same next-round user message as `content`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<MessageId>,
     },
@@ -212,6 +222,11 @@ pub enum ClientCommand {
     RunGoal {
         session_id: SessionId,
         content: String,
+        /// Images that belong to the goal's opening request. They stay with
+        /// the goal's first user message; a goal continued in a later window
+        /// keeps the transcript row that carried them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
         /// Refuse to join a turn another client is already running instead of
         /// steering into it. An unattended delivery must own the turn it
         /// starts, so its terminal can be attributed to that delivery alone.
@@ -369,6 +384,12 @@ pub enum ClientCommand {
     AnswerClarification {
         request_id: ClarificationId,
         answer: String,
+        /// Pictures the person attached to this answer. They are part of the
+        /// same decision as `answer`: a request settles as answered when either
+        /// the text or the pictures carry the reply. An empty answer with no
+        /// attachments is still an explicit skip.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<AttachmentRef>,
         /// The session that owns the request. A live waiter is found by
         /// request id alone; the session is what lets a runtime with no
         /// in-memory waiter — a restarted daemon — settle the durable request
@@ -1161,7 +1182,17 @@ mod tests {
             ClientCommand::RunGoal {
                 session_id: SessionId::new("s1"),
                 content: "修复测试".to_string(),
+                attachments: Vec::new(),
                 require_new_turn: false,
+            },
+            "run_goal",
+        );
+        roundtrip(
+            ClientCommand::RunGoal {
+                session_id: SessionId::new("s1"),
+                content: "按这张图修复布局".to_string(),
+                attachments: vec![image_attachment()],
+                require_new_turn: true,
             },
             "run_goal",
         );
@@ -1373,15 +1404,104 @@ mod tests {
         }
     }
 
+    fn image_attachment() -> AttachmentRef {
+        AttachmentRef {
+            id: crate::AttachmentId::new("att-1"),
+            kind: crate::AttachmentKind::Image,
+            name: "error.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 1024,
+            sha256: "deadbeef".to_string(),
+            width: Some(640),
+            height: Some(480),
+            source_path: None,
+            preview_path: None,
+        }
+    }
+
     #[test]
     fn answer_clarification_roundtrips() {
         roundtrip(
             ClientCommand::AnswerClarification {
                 request_id: ClarificationId::new("c1"),
                 answer: "yes".to_string(),
+                attachments: Vec::new(),
                 session_id: None,
             },
             "answer_clarification",
+        );
+        roundtrip(
+            ClientCommand::AnswerClarification {
+                request_id: ClarificationId::new("c1"),
+                answer: String::new(),
+                attachments: vec![image_attachment()],
+                session_id: Some(SessionId::new("s1")),
+            },
+            "answer_clarification",
+        );
+    }
+
+    /// A client from before multimodal answers omits `attachments`. That is an
+    /// empty list, not a different decision.
+    #[test]
+    fn legacy_answer_clarification_without_attachments_decodes() {
+        let command: ClientCommand = serde_json::from_str(
+            r#"{"type":"answer_clarification","request_id":"c1","answer":"yes"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            command,
+            ClientCommand::AnswerClarification {
+                request_id: ClarificationId::new("c1"),
+                answer: "yes".to_string(),
+                attachments: Vec::new(),
+                session_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn steer_current_turn_carries_attachments() {
+        roundtrip(
+            ClientCommand::SteerCurrentTurn {
+                session_id: SessionId::new("s1"),
+                content: "这里应该是红色".to_string(),
+                attachments: vec![image_attachment()],
+                message_id: Some(MessageId::new("input-1")),
+            },
+            "steer_current_turn",
+        );
+    }
+
+    #[test]
+    fn steer_user_input_carries_attachments() {
+        roundtrip(
+            ClientCommand::SteerUserInput {
+                session_id: SessionId::new("s1"),
+                content: "使用这个 key".to_string(),
+                attachments: vec![image_attachment()],
+                secret_captures: Vec::new(),
+                plaintext_secret_ack: false,
+                message_id: Some(MessageId::new("input-2")),
+            },
+            "steer_user_input",
+        );
+    }
+
+    #[test]
+    fn legacy_steer_without_attachments_decodes() {
+        let command: ClientCommand = serde_json::from_str(
+            r#"{"type":"steer_current_turn","session_id":"s1","content":"继续"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            command,
+            ClientCommand::SteerCurrentTurn {
+                session_id: SessionId::new("s1"),
+                content: "继续".to_string(),
+                attachments: Vec::new(),
+                message_id: None,
+            }
         );
     }
 

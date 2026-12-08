@@ -366,6 +366,53 @@ let composerSubmitting = false;
 // the running row rather than creating a transcript item.
 let modelRetry = null;
 const attachmentDrafts = new Map();
+/** Pictures staged for a clarification ANSWER, keyed by request id. They are
+ *  not the composer draft: an answer that settles must carry its own. */
+const clarificationAttachments = new Map();
+/** Typed answers survive a re-render (an upload, a runtime event). */
+const clarificationDrafts = new Map();
+
+function clarificationItems(requestId) {
+  return clarificationAttachments.get(requestId) ?? [];
+}
+
+function setClarificationItems(requestId, items) {
+  if (items.length) clarificationAttachments.set(requestId, items);
+  else clarificationAttachments.delete(requestId);
+}
+
+async function addClarificationImage(requestId, pasted = null) {
+  if (!current || !requestId) return;
+  const sessionId = current.session.id;
+  const key = crypto.randomUUID();
+  const item = { key, status: 'uploading' };
+  setClarificationItems(requestId, [...clarificationItems(requestId), item]);
+  renderInteractions();
+  try {
+    const result = pasted
+      ? await api.pasteAttachment({ sessionId, name: pasted.name, data_base64: pasted.data_base64 })
+      : await api.chooseAttachment(sessionId);
+    const items = clarificationItems(requestId).filter(entry => entry.key !== key);
+    if (result.status === 'cancelled') {
+      setClarificationItems(requestId, items);
+    } else if (result.attachment?.kind === 'image') {
+      // The IPC main process validated and registered this ref; the renderer
+      // only confirms the kind it is about to show.
+      setClarificationItems(requestId, [...items, { key, status: 'ready', attachment: result.attachment }]);
+    } else {
+      setClarificationItems(requestId, [...items, { key, status: 'failed', error: { message: result.error?.message || '图片上传失败' } }]);
+    }
+  } catch (error) {
+    const items = clarificationItems(requestId).filter(entry => entry.key !== key);
+    setClarificationItems(requestId, [...items, { key, status: 'failed', error: { message: error.message } }]);
+  }
+  renderInteractions();
+}
+
+function removeClarificationImage(requestId, key) {
+  setClarificationItems(requestId, clarificationItems(requestId).filter(entry => entry.key !== key));
+  renderInteractions();
+}
 const renderedSources = new WeakMap();
 const openExecution = new Set();
 const openTools = new Set();
@@ -5751,6 +5798,14 @@ function renderInteractions() {
     card.append(actions);
     cards.push(card);
   }
+  // A question that resolved elsewhere no longer owns staged pictures.
+  const liveClarifications = new Set((current?.clarifications ?? []).map(request => request.id));
+  for (const requestId of [...clarificationAttachments.keys()]) {
+    if (!liveClarifications.has(requestId)) clarificationAttachments.delete(requestId);
+  }
+  for (const requestId of [...clarificationDrafts.keys()]) {
+    if (!liveClarifications.has(requestId)) clarificationDrafts.delete(requestId);
+  }
   for (const request of current?.clarifications ?? []) {
     const card = el('div', 'interaction-card');
     card.append(el('h3', undefined, '需要你的回答'));
@@ -5761,6 +5816,8 @@ function renderInteractions() {
       card.append(el('p', undefined, request.question));
     }
     const fields = [];
+    const draft = clarificationDrafts.get(request.id) ?? { texts: {}, picks: {} };
+    clarificationDrafts.set(request.id, draft);
     for (const [index, question] of questions.entries()) {
       const group = el('fieldset', 'interaction-question');
       group.append(el('legend', undefined, question.question));
@@ -5771,6 +5828,10 @@ function renderInteractions() {
         input.type = question.kind === 'multi' ? 'checkbox' : 'radio';
         input.name = `clarification-${request.id}-${index}`;
         input.value = option;
+        input.checked = (draft.picks[index] ?? []).includes(option);
+        input.addEventListener('change', () => {
+          draft.picks[index] = picks.filter(item => item.checked).map(item => item.value);
+        });
         label.append(input, document.createTextNode(option));
         group.append(label);
         picks.push(input);
@@ -5781,17 +5842,64 @@ function renderInteractions() {
         input.type = 'text';
         input.setAttribute('aria-label', question.question);
         input.placeholder = question.kind === 'text' ? '输入回答' : '其他回答';
+        input.value = draft.texts[index] ?? '';
+        input.addEventListener('input', () => { draft.texts[index] = input.value; });
         group.append(input);
       }
       card.append(group);
       fields.push({ question, input, picks });
     }
+    // Pictures are part of this answer. They are staged per request, shown
+    // beside the question, and travel with the answer command; they never
+    // fall back to the composer behind the card.
+    const staged = clarificationItems(request.id);
+    const attachRow = el('div', 'clarification-attachments');
+    const pickImage = el('button', 'button secondary', '添加图片');
+    pickImage.type = 'button';
+    pickImage.disabled = loading;
+    pickImage.addEventListener('click', () => void addClarificationImage(request.id));
+    attachRow.append(pickImage);
+    for (const item of staged) {
+      const chip = el('span', 'clarification-attachment');
+      chip.append(el('span', undefined, item.attachment?.name ?? (item.status === 'uploading' ? '上传中…' : '图片')));
+      if (item.status === 'failed') chip.append(el('span', 'clarification-attachment-error', item.error?.message ?? '上传失败'));
+      const remove = el('button', 'attachment-remove', '×');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', '移除图片');
+      remove.addEventListener('click', () => removeClarificationImage(request.id, item.key));
+      chip.append(remove);
+      attachRow.append(chip);
+    }
+    card.append(attachRow);
+    card.addEventListener('paste', event => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      if (files.length) {
+        event.preventDefault();
+        for (const [index, file] of files.slice(0, 16).entries()) {
+          void fileBase64(file).then(data => addClarificationImage(request.id, {
+            name: file.name || `粘贴图片-${index + 1}.png`, data_base64: data,
+          })).catch(error => composerError(error.message));
+        }
+        return;
+      }
+      if (![...(event.clipboardData?.types ?? [])].length) {
+        event.preventDefault();
+        void api.clipboardImage().then(image => image ? addClarificationImage(request.id, image) : null)
+          .catch(error => composerError(`粘贴图片失败：${error.message}`));
+      }
+    });
     const actions = el('div', 'interaction-actions');
     const submit = el('button', 'button primary', '提交回答');
-    submit.disabled = loading;
+    submit.disabled = loading || staged.some(item => item.status === 'uploading');
     submit.addEventListener('click', () => action(async () => {
+      const items = clarificationItems(request.id);
+      if (items.some(item => ['uploading', 'queued', 'unknown'].includes(item.status))) {
+        composerError('请先等待图片上传完成'); return;
+      }
+      const refs = items.filter(item => item.status === 'ready').map(item => item.attachment);
+      const allowEmpty = refs.length > 0 && questions.length === 1;
       const answers = fields.map(({ question, input, picks }) => clarificationAnswer(question, {
-        picks: picks.filter(item => item.checked).map(item => item.value), text: input?.value ?? '',
+        picks: picks.filter(item => item.checked).map(item => item.value), text: input?.value ?? '', allowEmpty,
       }));
       const answer = request.questions?.length
         ? fields.map(({ question }, index) => `${question.header || question.question}: ${answers[index]}`).join('\n')
@@ -5800,7 +5908,8 @@ function renderInteractions() {
         const question = request.questions?.[index]?.question ?? request.question ?? '';
         clarificationReplies.set(String(value ?? ''), question);
       }
-      await deliver({ type: 'answer_clarification', request_id: request.id, answer });
+      await deliver({ type: 'answer_clarification', request_id: request.id, answer, attachments: refs });
+      clarificationAttachments.delete(request.id);
       await refreshMetadata();
     }));
     actions.append(submit);
@@ -5885,7 +5994,6 @@ function openSecretReview({ original, refs = [], scan, complement = false }) {
       // A client-side queued message would later be delivered through a path
       // that cannot carry captures; blocking is the honest outcome.
       if (running && !steer) throw new Error('回合仍在运行：排队发送不支持凭据接管；请选择插话发送或等待回合结束');
-      if (steer && refs.length) throw new Error('运行中插话不支持附件；请移除附件或等待回合结束');
       let content = original;
       let secret_captures = [];
       if (!plaintextAck) {
@@ -5894,7 +6002,7 @@ function openSecretReview({ original, refs = [], scan, complement = false }) {
         secret_captures = captured.captures;
       }
       const command = steer
-        ? { type: 'steer_user_input', session_id: sessionId, content, secret_captures, plaintext_secret_ack: plaintextAck }
+        ? { type: 'steer_user_input', session_id: sessionId, content, attachments: refs, secret_captures, plaintext_secret_ack: plaintextAck }
         : { type: 'submit_user_input', session_id: sessionId, content, attachments: refs, secret_captures, plaintext_secret_ack: plaintextAck };
       await submitSecretCommand(command, { original, refs, steer });
       dialog.close();
@@ -6616,7 +6724,16 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
       return;
     }
     action(async () => {
-      await deliver({ type: 'run_goal', session_id: current.session.id, content: objective, require_new_turn: false });
+      // A goal may open with pictures; they belong to its opening message.
+      if (uploadPending()) { composerError('请先等待图片上传完成'); return; }
+      const refs = attachments().filter(item => item.status === 'ready').map(item => item.attachment);
+      await deliver({
+        type: 'run_goal', session_id: current.session.id, content: objective,
+        attachments: refs, require_new_turn: false,
+      });
+      const sent = new Set(refs.map(ref => ref.id));
+      attachmentDrafts.set(draftKey(), attachments().filter(item => !sent.has(item.attachment?.id)));
+      renderAttachments();
       pendingSubmit = true;
       $('message').value = '';
       clearDraft();
@@ -15638,7 +15755,6 @@ async function submitComposer(complement = false) {
       const running = ['running', 'waiting_user'].includes(current?.status);
       const steer = running && !!content && (complement ? settings.busySend !== 'steer' : settings.busySend === 'steer');
       if (running && !steer) { composerError('回合仍在运行：排队发送不支持凭据接管；请选择插话发送或等待回合结束'); return; }
-      if (steer && refs.length) { composerError('运行中插话不支持附件；请移除附件或等待回合结束'); return; }
       openSecretReview({ original: content, refs, scan: secretScan, complement });
       return;
     }
@@ -15656,17 +15772,16 @@ async function submitComposer(complement = false) {
         renderComposerDocks();
         return;
       }
-      if (steer && refs.length) {
-        // A steer carries text only. Sending it would silently drop the image
-        // the person attached, so ask them to choose explicitly instead.
-        composerError('运行中插话不支持附件；请移除附件或等待回合结束');
-        return;
-      }
       if (steer) {
-        await deliver({ type: 'steer_current_turn', session_id: sessionId, content });
+        await deliver({ type: 'steer_current_turn', session_id: sessionId, content, attachments: refs });
         // A steer is queued for the running turn's next model call; no message
         // event acknowledges it immediately.
         toast('已插话：将在当前回合的下一次模型调用中送达', { tone: 'info', holdMs: 2800 });
+        // The pictures traveled with the steer, so they leave the draft with
+        // the text that carried them.
+        const sent = new Set(refs.map(ref => ref.id));
+        attachmentDrafts.set(draftKey(), attachments().filter(item => !sent.has(item.attachment?.id)));
+        renderAttachments();
         if (current?.session.id === sessionId && $('message').value.trim() === content) {
           $('message').value = '';
           clearDraft();

@@ -1342,6 +1342,7 @@ fn a_promoted_steer_moves_into_the_next_turn_under_one_identity() {
             steer: leveler_client_protocol::UiPendingSteer {
                 message_id: id.clone(),
                 text: "有一个快速发版的 skill".into(),
+                attachments: Vec::new(),
                 revision: 1,
                 edit_expires_ms: None,
                 priority: false,

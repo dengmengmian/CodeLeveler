@@ -61,6 +61,76 @@ pub struct ClarificationRequest {
     pub questions: Vec<ClarificationQuestion>,
 }
 
+/// One image a person attached to their answer.
+///
+/// The bytes travel with the decision so the live turn can put them in the
+/// model's context in the same round the answer is settled. `sha256` and
+/// `name` are the durable identity the event log records; the media store
+/// keeps the original bytes for recovery and later replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClarificationImage {
+    /// The stored object's real media type, derived from its bytes.
+    pub media_type: String,
+    /// Base64 of the processed bytes.
+    pub data: String,
+    /// Content-address of the processed bytes in the media store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The user-visible filename, when the picture came from a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A person's answer: their words and any pictures they attached.
+///
+/// Empty `text` with non-empty `images` is a real answer, not a skip. Both
+/// empty is the explicit skip (`ClarifyOutcome::Answered` with an empty reply
+/// is never produced by the interactive path; it is normalized to `Skipped`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClarificationReply {
+    pub text: String,
+    pub images: Vec<ClarificationImage>,
+}
+
+impl ClarificationReply {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// Whether the reply carries anything a person actually said or showed.
+    pub fn has_content(&self) -> bool {
+        !self.text.trim().is_empty() || !self.images.is_empty()
+    }
+
+    /// The image references a durable settlement records. Bytes stay out of
+    /// the event log; the media store already has them.
+    pub fn image_refs(&self) -> Vec<ClarificationImageRef> {
+        self.images
+            .iter()
+            .map(|image| ClarificationImageRef {
+                sha256: image.sha256.clone().unwrap_or_default(),
+                media_type: image.media_type.clone(),
+                name: image.name.clone(),
+            })
+            .collect()
+    }
+}
+
+/// The durable identity of one answer image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClarificationImageRef {
+    /// Content-address in the media store. Empty on a row written before the
+    /// store was the only source; such a row cannot be replayed visually.
+    #[serde(default)]
+    pub sha256: String,
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 /// The model-facing result of an explicit user decision.
 ///
 /// Only `Answered` and `Skipped` are decisions a person made. `Unattended`,
@@ -69,9 +139,28 @@ pub struct ClarificationRequest {
 /// client would read as the user speaking.
 pub fn decision_result_text(outcome: &ClarifyOutcome) -> Option<String> {
     match outcome {
-        ClarifyOutcome::Answered(text) if !text.trim().is_empty() => Some(text.clone()),
+        ClarifyOutcome::Answered(reply) if reply.has_content() => {
+            Some(answered_result_text(&reply.text, reply.images.len()))
+        }
         ClarifyOutcome::Answered(_) | ClarifyOutcome::Skipped => Some(SKIPPED_NOTE.to_string()),
         ClarifyOutcome::Unattended | ClarifyOutcome::TimedOut | ClarifyOutcome::Cancelled => None,
+    }
+}
+
+/// The text a model sees for an answered question. An answer that is only
+/// pictures still needs one sentence saying what follows; the pictures
+/// themselves are user content, not text this function invents.
+pub fn answered_result_text(text: &str, images: usize) -> String {
+    if !text.trim().is_empty() {
+        return text.to_string();
+    }
+    match images {
+        0 => SKIPPED_NOTE.to_string(),
+        1 => "The user answered with 1 image attachment; the attached picture is their answer."
+            .to_string(),
+        count => format!(
+            "The user answered with {count} image attachments; the attached pictures are their answer."
+        ),
     }
 }
 
@@ -87,8 +176,8 @@ pub const SKIPPED_NOTE: &str =
 /// string silently impersonated the user).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClarifyOutcome {
-    /// A human answered with this text (may still be empty = explicit skip).
-    Answered(String),
+    /// A human answered with these words and/or pictures.
+    Answered(ClarificationReply),
     /// A human saw the question and explicitly skipped it.
     Skipped,
     /// No human is attached to this run (headless run, sub-agent, or the
@@ -138,5 +227,57 @@ pub struct AutoClarify;
 impl Clarifier for AutoClarify {
     async fn clarify(&self, _request: &ClarificationRequest) -> ClarifyOutcome {
         ClarifyOutcome::Unattended
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> ClarificationImage {
+        ClarificationImage {
+            media_type: "image/png".to_string(),
+            data: "aGVsbG8=".to_string(),
+            sha256: Some("abc".to_string()),
+            name: Some("shot.png".to_string()),
+        }
+    }
+
+    /// An answer made only of pictures is a person speaking, not a skip and
+    /// not an empty string.
+    #[test]
+    fn an_image_only_answer_is_a_real_answer() {
+        let outcome = ClarifyOutcome::Answered(ClarificationReply {
+            text: String::new(),
+            images: vec![image()],
+        });
+        let text = decision_result_text(&outcome).unwrap();
+        assert!(text.contains("1 image"), "{text}");
+        assert_ne!(text, SKIPPED_NOTE);
+        assert_eq!(outcome.label(), "answered");
+    }
+
+    /// Words and pictures arrive together; the words are the model-facing text
+    /// and the pictures remain part of the same reply.
+    #[test]
+    fn a_text_and_image_answer_keeps_its_words() {
+        let outcome = ClarifyOutcome::Answered(ClarificationReply {
+            text: "use this layout".to_string(),
+            images: vec![image()],
+        });
+        assert_eq!(decision_result_text(&outcome).unwrap(), "use this layout");
+    }
+
+    /// An empty reply with no image is still the explicit skip.
+    #[test]
+    fn an_empty_reply_is_the_skip_note() {
+        assert_eq!(
+            decision_result_text(&ClarifyOutcome::Answered(ClarificationReply::default())).unwrap(),
+            SKIPPED_NOTE
+        );
+        assert_eq!(
+            decision_result_text(&ClarifyOutcome::Skipped).unwrap(),
+            SKIPPED_NOTE
+        );
     }
 }

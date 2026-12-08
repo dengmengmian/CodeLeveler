@@ -371,6 +371,8 @@ async fn a_steer_during_the_last_answer_is_consumed_in_the_original_turn() {
             session_id: harness.session.clone(),
             content: "include this detail in the same answer".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -438,6 +440,8 @@ async fn a_steer_with_a_registered_secret_is_delivered_redacted() {
             session_id: harness.session.clone(),
             content: format!("请继续，并使用 {canary}"),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -563,6 +567,8 @@ async fn a_saved_edit_replaces_the_steer_and_a_withdrawn_steer_stays_out() {
                 session_id: harness.session.clone(),
                 content: text.into(),
                 message_id: Some(MessageId::new(id)),
+
+                attachments: Vec::new(),
             })
             .await
             .unwrap();
@@ -681,6 +687,8 @@ async fn immediate_steer_supersedes_an_in_flight_attempt_before_tool_dispatch() 
             session_id: harness.session.clone(),
             content: "priority-marker".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -736,6 +744,8 @@ async fn another_subscriber_sees_admission_before_an_idle_steer_starts() {
             session_id: harness.session.clone(),
             content: "answer briefly".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -798,6 +808,8 @@ async fn an_admitted_append_keeps_its_id_from_ack_to_transcript() {
             session_id: session.clone(),
             content: "also cover the admin page".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -866,6 +878,8 @@ async fn a_goal_turn_delivers_an_append_under_the_same_identity() {
             session_id: harness.session.clone(),
             content: "also cover the admin page".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -942,6 +956,8 @@ async fn a_delivered_append_reopens_under_its_own_identity() {
             session_id: harness.session.clone(),
             content: "also cover the admin page".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1041,6 +1057,8 @@ async fn another_client_reads_the_same_input_state_from_the_runtime() {
             session_id: harness.session.clone(),
             content: "also cover the admin page".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1118,6 +1136,8 @@ async fn an_interrupted_turn_promotes_its_pending_append_into_the_next_turn() {
             session_id: h.session.clone(),
             content: "有一个快速发版的 skill".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1235,6 +1255,8 @@ async fn concurrent_clients_promote_once_into_one_next_turn() {
             session_id: h.session.clone(),
             content: "来自客户端 A".into(),
             message_id: Some(first.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1244,6 +1266,8 @@ async fn concurrent_clients_promote_once_into_one_next_turn() {
             session_id: h.session.clone(),
             content: "来自客户端 B".into(),
             message_id: Some(second.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1322,6 +1346,8 @@ async fn a_normal_append_does_not_cancel_an_in_flight_model_attempt() {
             session_id: h.session.clone(),
             content: "完事之后，启动桌面端".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1427,6 +1453,8 @@ async fn multiple_normal_appends_share_the_same_turn() {
                 session_id: h.session.clone(),
                 content: text.into(),
                 message_id: Some(id.clone()),
+
+                attachments: Vec::new(),
             })
             .await
             .unwrap();
@@ -1496,6 +1524,8 @@ async fn a_withdrawn_append_is_not_promoted() {
             session_id: h.session.clone(),
             content: "remove this again".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1584,6 +1614,8 @@ async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
             session_id: h.session.clone(),
             content: "有一个快速发版的 skill".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1747,6 +1779,8 @@ async fn multiple_appends_are_promoted_in_admission_order() {
                 session_id: h.session.clone(),
                 content: text.into(),
                 message_id: Some(id.clone()),
+
+                attachments: Vec::new(),
             })
             .await
             .unwrap();
@@ -1827,6 +1861,8 @@ async fn an_exit_interrupt_keeps_the_append_for_the_next_turn() {
             session_id: h.session.clone(),
             content: "保留到下次会话".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1945,6 +1981,8 @@ async fn a_cancelled_append_is_settled_and_never_resurrects() {
             session_id: session.clone(),
             content: "also cover the admin page".into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -2047,6 +2085,8 @@ async fn steer_mid_turn(
             session_id: harness.session.clone(),
             content: content.into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap_err()

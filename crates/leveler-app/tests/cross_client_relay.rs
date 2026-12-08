@@ -463,6 +463,8 @@ async fn a_steer_has_one_identity_and_state_for_both_clients() {
             session_id: session.clone(),
             content: "ADD_ADMIN".to_string(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();

@@ -15,7 +15,8 @@ use leveler_agent::{AutoClarify, StepLimits};
 use leveler_core::{RequestId, SessionId};
 use leveler_engine::{EngineBoot, ExecutionKind, TaskEngine};
 use leveler_execution::{
-    AutoApprove, ClarificationRequest, Clarifier, ClarifyOutcome, PermissionProfile, Workspace,
+    AutoApprove, ClarificationReply, ClarificationRequest, Clarifier, ClarifyOutcome,
+    PermissionProfile, Workspace,
 };
 use leveler_model::{
     ContentPart, FinishReason, Message, ModelError, ModelEventStream, ModelProfile, ModelRef,
@@ -325,7 +326,7 @@ impl ScriptedClarifier {
 impl Clarifier for ScriptedClarifier {
     async fn clarify(&self, request: &ClarificationRequest) -> ClarifyOutcome {
         self.requests.lock().unwrap().push(request.clone());
-        ClarifyOutcome::Answered(self.answer.clone())
+        ClarifyOutcome::Answered(ClarificationReply::text(self.answer.clone()))
     }
 
     fn has_human(&self) -> bool {
@@ -2745,6 +2746,7 @@ async fn a_durable_clarification_answer_survives_into_a_later_window() {
         leveler_engine::EngineEvent::ClarificationAnswered {
             id: request_id,
             answer: ANSWER.into(),
+            images: Vec::new(),
             outcome: "answered".into(),
         },
     ] {
@@ -2850,6 +2852,7 @@ async fn a_durable_answer_cannot_restore_a_requirement_after_the_user_changed_it
         leveler_engine::EngineEvent::ClarificationAnswered {
             id: request_id,
             answer: ANSWER.into(),
+            images: Vec::new(),
             outcome: "answered".into(),
         },
     ] {

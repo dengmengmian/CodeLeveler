@@ -90,7 +90,7 @@ pub(crate) type PendingApprovals = Arc<Mutex<HashMap<ApprovalId, PendingApproval
 pub(crate) struct PendingClarification {
     pub(crate) binding: PendingBinding,
     pub(crate) request: UiClarificationRequest,
-    pub(crate) reply: oneshot::Sender<String>,
+    pub(crate) reply: oneshot::Sender<leveler_execution::ClarificationReply>,
 }
 pub(crate) type PendingClarifications = Arc<Mutex<HashMap<ClarificationId, PendingClarification>>>;
 
@@ -189,7 +189,7 @@ pub(crate) fn supersede_pending_approvals(
 pub(crate) fn resolve_clarification(
     pending: &PendingClarifications,
     request_id: &ClarificationId,
-    answer: String,
+    answer: leveler_execution::ClarificationReply,
 ) -> Result<(), ClientError> {
     let request = pending.lock().unwrap().remove(request_id).ok_or_else(|| {
         ClientError::Runtime("pending clarification not found or already resolved".to_string())
@@ -313,10 +313,10 @@ impl Clarifier for ChannelClarifier {
         let mut rx = rx;
         tokio::select! {
             answer = &mut rx => match answer {
-                // The wire keeps `answer: String` with "" meaning the user
-                // explicitly skipped (Esc / empty submit).
-                Ok(text) if text.trim().is_empty() => ClarifyOutcome::Skipped,
-                Ok(text) => ClarifyOutcome::Answered(text),
+                // An empty reply with no pictures is the user's explicit
+                // skip (Esc / empty submit). Pictures alone are a real answer.
+                Ok(reply) if !reply.has_content() => ClarifyOutcome::Skipped,
+                Ok(reply) => ClarifyOutcome::Answered(reply),
                 // The waiter was removed without an answer; nobody can answer
                 // it any more. Never a fabricated empty reply.
                 Err(_) => ClarifyOutcome::Unattended,
@@ -965,12 +965,20 @@ mod tests {
             "the request stays answerable"
         );
 
-        resolve_clarification(&pending, &id, "green".to_string()).unwrap();
+        resolve_clarification(
+            &pending,
+            &id,
+            leveler_execution::ClarificationReply::text("green"),
+        )
+        .unwrap();
         let outcome = tokio::time::timeout(std::time::Duration::from_millis(200), ask)
             .await
             .expect("the question resolves once a client answers")
             .unwrap();
-        assert_eq!(outcome, ClarifyOutcome::Answered("green".into()));
+        assert_eq!(
+            outcome,
+            ClarifyOutcome::Answered(leveler_execution::ClarificationReply::text("green"))
+        );
         assert!(pending.lock().unwrap().is_empty());
     }
 
@@ -1058,12 +1066,20 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         assert!(!ask.is_finished(), "a watched question waits");
 
-        resolve_clarification(&pending, &id, "第二个".to_string()).unwrap();
+        resolve_clarification(
+            &pending,
+            &id,
+            leveler_execution::ClarificationReply::text("第二个"),
+        )
+        .unwrap();
         let outcome = tokio::time::timeout(std::time::Duration::from_millis(200), ask)
             .await
             .expect("an answered question resolves")
             .unwrap();
-        assert_eq!(outcome, ClarifyOutcome::Answered("第二个".into()));
+        assert_eq!(
+            outcome,
+            ClarifyOutcome::Answered(leveler_execution::ClarificationReply::text("第二个"))
+        );
         assert!(pending.lock().unwrap().is_empty());
     }
 
@@ -1105,12 +1121,20 @@ mod tests {
         assert_eq!(pending.lock().unwrap().len(), 1);
 
         let _reconnected = sender.subscribe();
-        resolve_clarification(&pending, &id, "late but real".to_string()).unwrap();
+        resolve_clarification(
+            &pending,
+            &id,
+            leveler_execution::ClarificationReply::text("late but real"),
+        )
+        .unwrap();
         let outcome = tokio::time::timeout(std::time::Duration::from_millis(200), ask)
             .await
             .expect("the recovered client can still answer")
             .unwrap();
-        assert_eq!(outcome, ClarifyOutcome::Answered("late but real".into()));
+        assert_eq!(
+            outcome,
+            ClarifyOutcome::Answered(leveler_execution::ClarificationReply::text("late but real"))
+        );
         assert!(pending.lock().unwrap().is_empty());
     }
 
@@ -1155,12 +1179,20 @@ mod tests {
             "the reconnected client resets the absence"
         );
 
-        resolve_clarification(&pending, &id, "restored".to_string()).unwrap();
+        resolve_clarification(
+            &pending,
+            &id,
+            leveler_execution::ClarificationReply::text("restored"),
+        )
+        .unwrap();
         let outcome = tokio::time::timeout(std::time::Duration::from_millis(200), ask)
             .await
             .expect("the restored question is answerable")
             .unwrap();
-        assert_eq!(outcome, ClarifyOutcome::Answered("restored".into()));
+        assert_eq!(
+            outcome,
+            ClarifyOutcome::Answered(leveler_execution::ClarificationReply::text("restored"))
+        );
         assert!(pending.lock().unwrap().is_empty());
         let _ = reconnected.try_recv();
     }
@@ -1194,19 +1226,33 @@ mod tests {
             (request.id, answer)
         };
         let (first_id, first_answer) = insert("clarification-first");
-        resolve_clarification(&pending, &first_id, "first choice".into()).unwrap();
-        assert_eq!(first_answer.await.unwrap(), "first choice");
+        resolve_clarification(
+            &pending,
+            &first_id,
+            leveler_execution::ClarificationReply::text("first choice"),
+        )
+        .unwrap();
+        assert_eq!(first_answer.await.unwrap().text, "first choice");
 
         let (next_id, mut next_answer) = insert("clarification-next");
-        let duplicate =
-            resolve_clarification(&pending, &first_id, "late choice".into()).unwrap_err();
+        let duplicate = resolve_clarification(
+            &pending,
+            &first_id,
+            leveler_execution::ClarificationReply::text("late choice"),
+        )
+        .unwrap_err();
         assert!(duplicate.to_string().contains("already resolved"));
         assert!(matches!(
             next_answer.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        resolve_clarification(&pending, &next_id, "next choice".into()).unwrap();
-        assert_eq!(next_answer.await.unwrap(), "next choice");
+        resolve_clarification(
+            &pending,
+            &next_id,
+            leveler_execution::ClarificationReply::text("next choice"),
+        )
+        .unwrap();
+        assert_eq!(next_answer.await.unwrap().text, "next choice");
         assert!(pending.lock().unwrap().is_empty());
     }
 
@@ -1214,10 +1260,15 @@ mod tests {
     async fn answered_and_skipped_clarifications_stay_distinct() {
         for (wire_answer, expected) in [
             (
-                "用第二个方案".to_string(),
-                ClarifyOutcome::Answered("用第二个方案".into()),
+                leveler_execution::ClarificationReply::text("用第二个方案"),
+                ClarifyOutcome::Answered(leveler_execution::ClarificationReply::text(
+                    "用第二个方案",
+                )),
             ),
-            (String::new(), ClarifyOutcome::Skipped),
+            (
+                leveler_execution::ClarificationReply::default(),
+                ClarifyOutcome::Skipped,
+            ),
         ] {
             let (events, mut receiver) = broadcast::channel(4);
             let pending: PendingClarifications = Arc::new(Mutex::new(HashMap::new()));

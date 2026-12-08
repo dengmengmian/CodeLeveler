@@ -62,6 +62,23 @@ pub(super) fn submit(state: &mut AppState) -> Vec<Effect> {
     if raw.is_empty() && state.pending_attachments.is_empty() {
         return Vec::new();
     }
+    // Only pictures reach the model. Refuse any other staged file here, with
+    // the same rule the runtime enforces, instead of sending a message that
+    // would come back rejected.
+    if let Some(attachment) = state
+        .pending_attachments
+        .iter()
+        .find(|attachment| attachment.kind != leveler_client_protocol::AttachmentKind::Image)
+    {
+        state.notification = Some(Notification {
+            level: NotificationLevel::Warning,
+            message: state
+                .t()
+                .attachment_unsupported
+                .replace("{}", &attachment.name),
+        });
+        return Vec::new();
+    }
     // The person is acting again: the previous command's rejection notice is
     // no longer the last word about this input. Its durable transcript record
     // stays.
@@ -188,33 +205,31 @@ pub(super) fn submit(state: &mut AppState) -> Vec<Effect> {
             });
             return Vec::new();
         }
-        // Images have no mid-turn delivery lane: a steer is text only, and
-        // sending the text without them would detach the message from the
-        // picture the user staged. Say so and leave the draft untouched.
-        if !state.pending_attachments.is_empty() {
-            state.notification = Some(Notification {
-                level: NotificationLevel::Warning,
-                message: state.t().steer_attachments_unsupported.to_string(),
-            });
-            return Vec::new();
-        }
+        // The RUNNING turn's model is the one that must read this steer, and
+        // the client does not know it when the session's next model has been
+        // switched mid-turn. The runtime refuses with the same gate; that
+        // refusal restores this draft.
         if turn_input_held(state) {
             return Vec::new();
         }
         // The product default: a message typed while a turn runs joins that
-        // turn at its next model round. The composer shows the submission
-        // state until the runtime settles the input into history.
+        // turn at its next model round. Its pictures travel in the same input;
+        // the composer shows the submission state until the runtime settles
+        // the input into history.
         let text = state.composer.take().trim().to_string();
-        if text.is_empty() {
+        let attachments = std::mem::take(&mut state.pending_attachments);
+        if text.is_empty() && attachments.is_empty() {
             return Vec::new();
         }
+        let shown = state.message_with_images(attachments.len(), &text);
         let message_id = MessageId::new(leveler_core::new_uuid_string());
         state
             .transcript
-            .push_input(message_id.clone(), text.clone(), InputDelivery::Sending);
+            .push_input(message_id.clone(), shown, InputDelivery::Sending);
         let command = ClientCommand::SteerCurrentTurn {
             session_id: state.session_id.clone(),
             content: text,
+            attachments,
             message_id: Some(message_id),
         };
         return submit_turn_input(state, command);
@@ -344,13 +359,6 @@ pub(super) fn submit_secret_review(
     if turn_input_held(state) {
         return Vec::new();
     }
-    if state.is_busy() && !state.pending_attachments.is_empty() {
-        state.notification = Some(Notification {
-            level: NotificationLevel::Warning,
-            message: state.t().steer_attachments_unsupported.to_string(),
-        });
-        return Vec::new();
-    }
     if !state.is_busy() && !state.pending_attachments.is_empty() && !state.vision {
         open_unsupported_media(state);
         return Vec::new();
@@ -420,13 +428,7 @@ fn deliver_secret_input(
         return Vec::new();
     }
     if state.is_busy() {
-        if !state.pending_attachments.is_empty() {
-            state.notification = Some(Notification {
-                level: NotificationLevel::Warning,
-                message: state.t().steer_attachments_unsupported.to_string(),
-            });
-            return Vec::new();
-        }
+        let attachments = std::mem::take(&mut state.pending_attachments);
         let message_id = MessageId::new(leveler_core::new_uuid_string());
         state
             .transcript
@@ -434,6 +436,7 @@ fn deliver_secret_input(
         let command = ClientCommand::SteerUserInput {
             session_id: state.session_id.clone(),
             content,
+            attachments,
             secret_captures: captures,
             plaintext_secret_ack: plaintext_ack,
             message_id: Some(message_id),
@@ -551,27 +554,36 @@ pub(super) fn send_pending_input(state: &mut AppState, index: usize) -> Vec<Effe
         return Vec::new();
     }
     let content = item.text.clone();
+    let attachments = item.attachments.clone();
     let message_id = item.message_id.clone();
     if turn_input_held(state) {
+        return Vec::new();
+    }
+    if !state.is_busy() && !attachments.is_empty() && !state.vision {
+        state.notification = Some(Notification {
+            level: NotificationLevel::Warning,
+            message: state.t().pending_input_image_unsupported.to_string(),
+        });
         return Vec::new();
     }
     let command = if state.is_busy() {
         ClientCommand::SteerCurrentTurn {
             session_id: state.session_id.clone(),
             content,
+            attachments,
             message_id: Some(message_id),
         }
     } else {
         // The runtime announces an admitted turn's message itself
         // (`UserMessageAdded`); only the optimistic Busy is ours to set.
-        let continuation = resumes_goal(state);
+        let continuation = attachments.is_empty() && resumes_goal(state);
         state.staged_goal = Some(crate::active_goal::StagedGoal {
             title: crate::active_goal::short_title(&content),
             objective: Some(content.clone()),
             continuation,
         });
         start_turn(state);
-        turn_input_command(state, content, Vec::new())
+        turn_input_command(state, content, attachments)
     };
     let effects = submit_turn_input(state, command);
     if let Some(Effect::Submit { command_id, .. }) = effects.first() {
@@ -589,16 +601,23 @@ pub(super) fn send_pending_input(state: &mut AppState, index: usize) -> Vec<Effe
 /// two lanes never compete for the same keystroke. The item is client-local:
 /// it is not in the runtime's journal until the client actually sends it.
 pub(super) fn queue_for_after_turn(state: &mut AppState) -> Vec<Effect> {
+    // The queue is a message, not a text field: the staged pictures travel
+    // with it and are what its row, edit and eventual send carry. If the
+    // current turn cannot read them the runtime refuses the steer; if the
+    // queue drains into a new turn, `send_pending_input` applies the session
+    // model's gate before that turn starts.
     let text = state.composer.take().trim().to_string();
-    if text.is_empty() {
+    let attachments = std::mem::take(&mut state.pending_attachments);
+    if text.is_empty() && attachments.is_empty() {
         return Vec::new();
     }
-    state
-        .pending_inputs
-        .push(crate::pending_inputs::PendingInput::queued(
+    state.pending_inputs.push(
+        crate::pending_inputs::PendingInput::queued_with_attachments(
             text,
+            attachments,
             state.session_id.clone(),
-        ));
+        ),
+    );
     state.pending_selected = state.pending_inputs.len() - 1;
     Vec::new()
 }
@@ -638,11 +657,14 @@ pub(super) fn drain_pending_input(state: &mut AppState) -> Option<Effect> {
     if !state.pending_submissions.is_empty() {
         return None;
     }
-    if !state
-        .pending_inputs
-        .first()
-        .is_some_and(|item| item.is_queued() && item.session_id == state.session_id)
-    {
+    let head = state.pending_inputs.first()?;
+    if !head.is_queued() || head.session_id != state.session_id {
+        return None;
+    }
+    // A queued message with pictures cannot start on a model that cannot read
+    // them. Pause silently: the item stays queued, and the user is told when
+    // they try to send it by hand (or after switching models).
+    if !head.attachments.is_empty() && !state.vision {
         return None;
     }
     // Not busy by the checks above, so this submits a new turn (never a steer).
@@ -668,9 +690,11 @@ pub(super) fn edit_pending_input(state: &mut AppState, index: usize) {
         return;
     }
     let text = item.text.clone();
+    let attachments = item.attachments.clone();
     delete_pending_input(state, index);
     state.pending_hits.clear();
     state.composer.replace(text);
+    state.pending_attachments = attachments;
     super::shell::reset_after_submit(state);
     state.workbench_focus = WorkbenchFocus::Input;
     touch_slash_filter(state);
@@ -756,10 +780,63 @@ pub(super) fn restore_turn_input(state: &mut AppState, command: ClientCommand) {
             attachments,
             ..
         } => (content, attachments),
-        ClientCommand::SteerCurrentTurn { content, .. } => (content, Vec::new()),
-        ClientCommand::RunGoal { content, .. } => (format!("/goal {content}"), Vec::new()),
+        ClientCommand::SteerCurrentTurn {
+            content,
+            attachments,
+            ..
+        } => (content, attachments),
+        ClientCommand::RunGoal {
+            content,
+            attachments,
+            ..
+        } => (format!("/goal {content}"), attachments),
+        ClientCommand::SubmitUserInput {
+            content,
+            attachments,
+            secret_captures,
+            ..
+        } => (
+            // A captured value left the draft on purpose; its placeholder is
+            // not the person's text. The plaintext choice is theirs to get
+            // back. Pictures always come back.
+            if secret_captures.is_empty() {
+                content
+            } else {
+                String::new()
+            },
+            attachments,
+        ),
+        ClientCommand::SteerUserInput {
+            content,
+            attachments,
+            secret_captures,
+            ..
+        } => (
+            if secret_captures.is_empty() {
+                content
+            } else {
+                String::new()
+            },
+            attachments,
+        ),
         ClientCommand::ResumeTask { content, .. } => (content, Vec::new()),
         _ => return,
+    };
+    // The text a message shows names its pictures. A message that was only a
+    // picture (or a secret input whose text is not restored) still needs its
+    // tokens, or the composer's reconciliation would drop the attachments.
+    let template = state.image_token_template();
+    let tokens = crate::composer::scan_image_tokens(&text, &template).len();
+    let text = if tokens < attachments.len() {
+        let mut parts: Vec<String> = (tokens + 1..=attachments.len())
+            .map(|number| template.replace("{}", &number.to_string()))
+            .collect();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+        parts.join(" ")
+    } else {
+        text
     };
     if state.composer.canonical_text().trim().is_empty() {
         state.composer.replace(text);
@@ -2290,6 +2367,18 @@ fn run_goal(state: &mut AppState, command: &str) -> Vec<Effect> {
                 return Vec::new();
             }
             if state.is_busy() {
+                // A running goal can be upgraded by a text declaration only:
+                // the declaration rides its own channel, while pictures need
+                // the input journal a steer owns. Refuse explicitly and hand
+                // the whole draft back.
+                if !state.pending_attachments.is_empty() {
+                    state.composer.replace(format!("/goal {rest}"));
+                    state.notification = Some(Notification {
+                        level: NotificationLevel::Warning,
+                        message: state.t().goal_image_mid_turn.to_string(),
+                    });
+                    return Vec::new();
+                }
                 // Steer the running turn, same as an ordinary message: the
                 // runtime falls back to a fresh submission if it already ended.
                 let content = format!("/goal {rest}");
@@ -2301,12 +2390,23 @@ fn run_goal(state: &mut AppState, command: &str) -> Vec<Effect> {
                 let command = ClientCommand::SteerCurrentTurn {
                     session_id: state.session_id.clone(),
                     content,
+                    attachments: Vec::new(),
                     // A goal declaration has its own durable identity; it is
                     // not one of the accepted-input journal rows.
                     message_id: None,
                 };
                 return submit_turn_input(state, command);
             }
+            // A goal may open with pictures. The runtime keeps the goal axis
+            // and runs the same session-owned goal profile over the content
+            // entry; the client must not strip the images to fit the old
+            // text-only command.
+            if !state.pending_attachments.is_empty() && !state.vision {
+                state.composer.replace(format!("/goal {rest}"));
+                open_unsupported_media(state);
+                return Vec::new();
+            }
+            let attachments = std::mem::take(&mut state.pending_attachments);
             state.transcript.push_user_if_new(rest.clone());
             state.staged_goal = Some(crate::active_goal::StagedGoal {
                 title: crate::active_goal::short_title(&rest),
@@ -2323,6 +2423,7 @@ fn run_goal(state: &mut AppState, command: &str) -> Vec<Effect> {
             let command = ClientCommand::RunGoal {
                 session_id: state.session_id.clone(),
                 content: rest,
+                attachments,
                 require_new_turn: false,
             };
             submit_turn_input(state, command)

@@ -965,6 +965,12 @@ pub enum EngineEvent {
     ClarificationAnswered {
         id: ClarificationId,
         answer: String,
+        /// Pictures the person attached to the answer, by media-store
+        /// identity. Empty for a text-only answer, a skip or any other
+        /// terminal. A row that carries pictures but no words is still an
+        /// answer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<leveler_execution::ClarificationImageRef>,
         /// answered | skipped | unattended | timed_out | cancelled — how the
         /// request actually resolved. Only `answered` carries a user reply;
         /// the other variants must never be read as the user speaking.

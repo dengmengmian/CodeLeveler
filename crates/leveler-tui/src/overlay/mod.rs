@@ -1127,6 +1127,12 @@ fn clarification_content(
         ),
     ];
     let mut badges: Vec<String> = Vec::new();
+    if !ov.attachments().is_empty() {
+        badges.push(
+            t.clarify_images_badge
+                .replace("{}", &ov.attachments().len().to_string()),
+        );
+    }
     if active.is_multi() {
         badges.push(t.clarify_multi_badge.to_string());
         if active.min_choices > 0 {

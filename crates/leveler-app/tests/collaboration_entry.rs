@@ -358,6 +358,7 @@ async fn run_goal_is_durable_and_explicit_chat_restores_chat() {
         .send(ClientCommand::RunGoal {
             session_id: session.clone(),
             content: "now drive it".to_string(),
+            attachments: Vec::new(),
             require_new_turn: false,
         })
         .await
@@ -421,6 +422,7 @@ async fn an_unattended_goal_is_refused_while_another_clients_turn_runs() {
         .send(ClientCommand::RunGoal {
             session_id: session.clone(),
             content: "scheduled goal must not join".to_string(),
+            attachments: Vec::new(),
             require_new_turn: true,
         })
         .await
@@ -841,6 +843,7 @@ async fn steering_goal_command_upgrades_the_running_chat_turn() {
         .send(ClientCommand::SteerCurrentTurn {
             session_id: session.clone(),
             content: "/goal drive the goal now".to_string(),
+            attachments: Vec::new(),
             message_id: None,
         })
         .await
@@ -955,6 +958,7 @@ async fn a_busy_goal_declaration_is_durable_with_the_axis() {
         .send(ClientCommand::SteerCurrentTurn {
             session_id: session.clone(),
             content: "/goal 持久化的目标".to_string(),
+            attachments: Vec::new(),
             message_id: None,
         })
         .await
@@ -1113,6 +1117,7 @@ async fn a_mid_turn_upgrade_resumes_as_its_goal() {
         .send(ClientCommand::SteerCurrentTurn {
             session_id: session.clone(),
             content: "/goal 升级后的目标".to_string(),
+            attachments: Vec::new(),
             message_id: None,
         })
         .await

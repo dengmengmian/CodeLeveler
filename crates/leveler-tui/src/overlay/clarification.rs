@@ -28,8 +28,11 @@ use crate::composer::Composer;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClarificationOutcome {
     None,
-    /// The interaction resolved. An empty string is an explicit skip.
+    /// The interaction resolved with these words. When the interaction has
+    /// pictures staged, an empty string is still an answer.
     Answer(String),
+    /// `Esc`: the person chose not to answer. Staged pictures are not sent.
+    Skip,
     SwitchToChat,
 }
 
@@ -216,6 +219,9 @@ const HEADER_MAX_DISPLAY: usize = 8;
 #[derive(Debug, Clone)]
 pub struct ClarificationOverlay {
     pub request: UiClarificationRequest,
+    /// Pictures the person attached to this answer while the question was
+    /// open. They belong to the same decision as the typed answer.
+    attachments: Vec<leveler_client_protocol::AttachmentRef>,
     /// True when the request carried no `questions`, i.e. the client is
     /// showing the runtime's single-question projection.
     legacy: bool,
@@ -234,11 +240,27 @@ impl ClarificationOverlay {
         };
         Self {
             request,
+            attachments: Vec::new(),
             legacy,
             questions,
             active: 0,
             notice: None,
         }
+    }
+
+    /// Pictures staged with this answer, in the order they were added.
+    pub fn attachments(&self) -> &[leveler_client_protocol::AttachmentRef] {
+        &self.attachments
+    }
+
+    /// Stage one imported picture for this answer.
+    pub fn add_attachment(&mut self, attachment: leveler_client_protocol::AttachmentRef) {
+        self.attachments.push(attachment);
+    }
+
+    /// Take the staged pictures for the command that answers the question.
+    pub fn take_attachments(&mut self) -> Vec<leveler_client_protocol::AttachmentRef> {
+        std::mem::take(&mut self.attachments)
     }
 
     // ---- inspection (rendering + tests) ------------------------------------
@@ -336,7 +358,7 @@ impl ClarificationOverlay {
                 self.mutate_active(|q| q.move_cursor(-1));
                 ClarificationOutcome::None
             }
-            KeyCode::Esc => ClarificationOutcome::Answer(String::new()),
+            KeyCode::Esc => ClarificationOutcome::Skip,
             // Shift+Tab arrives as `BackTab` on most terminals and as
             // Tab+SHIFT on some; both mean "previous question".
             KeyCode::BackTab => {
@@ -638,10 +660,7 @@ mod tests {
     #[test]
     fn esc_skips_with_an_empty_answer() {
         let mut ov = legacy(vec!["A"]);
-        assert_eq!(
-            ov.on_key(key(KeyCode::Esc)),
-            ClarificationOutcome::Answer(String::new())
-        );
+        assert_eq!(ov.on_key(key(KeyCode::Esc)), ClarificationOutcome::Skip);
     }
 
     #[test]

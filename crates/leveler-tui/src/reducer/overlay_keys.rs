@@ -211,6 +211,16 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                     });
                     return Vec::new();
                 }
+                // Leaving the question keeps what the person staged. The
+                // pictures move to the composer draft; they are not sent with
+                // a decision they deliberately abandoned. Each needs a token
+                // in the draft, or the composer's token reconciliation would
+                // drop it as an unattached image.
+                let attachments = ov.take_attachments();
+                for _ in 0..attachments.len() {
+                    state.composer.insert_image_token();
+                }
+                state.pending_attachments.splice(0..0, attachments);
                 state.workbench_focus = crate::state::WorkbenchFocus::Input;
                 // The question is durable. Ending the task closes it so
                 // the runtime can accept a new conversation message.
@@ -226,16 +236,54 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                     }
                 }];
             }
-            ClarificationOutcome::Answer(answer) => {
-                let restore = PendingInteraction::Clarification(ov.request);
+            ClarificationOutcome::Skip => {
+                // Esc is "do not answer": the staged pictures are not part of
+                // the decision, so they return to the composer instead of
+                // being silently discarded or sent with a skip. Each gets a
+                // token so the composer keeps it.
+                let attachments = ov.take_attachments();
+                for _ in 0..attachments.len() {
+                    state.composer.insert_image_token();
+                }
+                state.pending_attachments.splice(0..0, attachments);
+                let restore = PendingInteraction::Clarification {
+                    request: ov.request,
+                    attachments: Vec::new(),
+                };
                 let command_id = take_or_new_command_id(state, &restore);
                 vec![Effect::SendInteraction {
                     command: ClientCommand::AnswerClarification {
                         request_id: match &restore {
-                            PendingInteraction::Clarification(r) => r.id.clone(),
+                            PendingInteraction::Clarification { request, .. } => request.id.clone(),
+                            _ => unreachable!(),
+                        },
+                        answer: String::new(),
+                        attachments: Vec::new(),
+                        // The answer targets this session's request. A runtime
+                        // that restarted has no live waiter to resolve, and
+                        // this is what lets it settle the durable request and
+                        // continue the goal.
+                        session_id: Some(state.session_id.clone()),
+                    },
+                    restore,
+                    command_id,
+                }]
+            }
+            ClarificationOutcome::Answer(answer) => {
+                let attachments = ov.take_attachments();
+                let restore = PendingInteraction::Clarification {
+                    request: ov.request,
+                    attachments: attachments.clone(),
+                };
+                let command_id = take_or_new_command_id(state, &restore);
+                vec![Effect::SendInteraction {
+                    command: ClientCommand::AnswerClarification {
+                        request_id: match &restore {
+                            PendingInteraction::Clarification { request, .. } => request.id.clone(),
                             _ => unreachable!(),
                         },
                         answer,
+                        attachments,
                         // The answer targets this session's request. A runtime
                         // that restarted has no live waiter to resolve, and
                         // this is what lets it settle the durable request and
@@ -513,9 +561,16 @@ pub fn advance_overlay(state: &mut AppState) {
         Some(PendingInteraction::Approval(request)) => {
             Some(Overlay::Approval(Box::new(ApprovalOverlay::new(request))))
         }
-        Some(PendingInteraction::Clarification(request)) => Some(Overlay::Clarification(Box::new(
-            ClarificationOverlay::new(request),
-        ))),
+        Some(PendingInteraction::Clarification {
+            request,
+            attachments,
+        }) => {
+            let mut overlay = ClarificationOverlay::new(request);
+            for attachment in attachments {
+                overlay.add_attachment(attachment);
+            }
+            Some(Overlay::Clarification(Box::new(overlay)))
+        }
         Some(PendingInteraction::DefinitionTrust(request)) => Some(Overlay::DefinitionTrust(
             Box::new(crate::overlay::DefinitionTrustOverlay::new(*request)),
         )),
@@ -529,9 +584,15 @@ pub fn restore_interaction_overlay(state: &mut AppState, restore: PendingInterac
             Overlay::Approval(ov) => state
                 .pending_interactions
                 .push_front(PendingInteraction::Approval(ov.request)),
-            Overlay::Clarification(ov) => state
-                .pending_interactions
-                .push_front(PendingInteraction::Clarification(ov.request)),
+            Overlay::Clarification(mut ov) => {
+                let attachments = ov.take_attachments();
+                state
+                    .pending_interactions
+                    .push_front(PendingInteraction::Clarification {
+                        request: ov.request,
+                        attachments,
+                    });
+            }
             Overlay::DefinitionTrust(ov) => state
                 .pending_interactions
                 .push_front(PendingInteraction::DefinitionTrust(Box::new(ov.request))),
@@ -542,8 +603,15 @@ pub fn restore_interaction_overlay(state: &mut AppState, restore: PendingInterac
         PendingInteraction::Approval(request) => {
             Overlay::Approval(Box::new(ApprovalOverlay::new(request)))
         }
-        PendingInteraction::Clarification(request) => {
-            Overlay::Clarification(Box::new(ClarificationOverlay::new(request)))
+        PendingInteraction::Clarification {
+            request,
+            attachments,
+        } => {
+            let mut overlay = ClarificationOverlay::new(request);
+            for attachment in attachments {
+                overlay.add_attachment(attachment);
+            }
+            Overlay::Clarification(Box::new(overlay))
         }
         PendingInteraction::DefinitionTrust(request) => Overlay::DefinitionTrust(Box::new(
             crate::overlay::DefinitionTrustOverlay::new(*request),

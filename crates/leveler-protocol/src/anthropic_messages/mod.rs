@@ -312,11 +312,38 @@ fn convert_messages(
             }
             Role::Tool => {
                 let mut blocks = Vec::new();
-                for part in &msg.content {
+                for (index, part) in msg.content.iter().enumerate() {
                     if let ContentPart::ToolResult { result } = part {
+                        // Images immediately after a tool result belong to it:
+                        // the executor emits a clarification answer and the
+                        // pictures the person attached to that answer as one
+                        // row. Anthropic nests them so the provider keeps the
+                        // same association.
+                        let mut images = Vec::new();
+                        for next in &msg.content[index + 1..] {
+                            match next {
+                                ContentPart::Image { source } => {
+                                    images.push(image_source(source));
+                                }
+                                _ => break,
+                            }
+                        }
+                        let content = if images.is_empty() {
+                            wire::ToolResultWireContent::Text(result.content.clone())
+                        } else {
+                            let mut parts = vec![wire::ToolResultWireBlock::Text {
+                                text: result.content.clone(),
+                            }];
+                            parts.extend(
+                                images
+                                    .into_iter()
+                                    .map(|source| wire::ToolResultWireBlock::Image { source }),
+                            );
+                            wire::ToolResultWireContent::Blocks(parts)
+                        };
                         blocks.push(ReqBlock::ToolResult {
                             tool_use_id: result.call_id.to_string(),
-                            content: result.content.clone(),
+                            content,
                             is_error: result.is_error,
                         });
                     }
@@ -917,6 +944,44 @@ mod tests {
         assert_eq!(enc.body["messages"][0]["content"][0]["type"], "tool_result");
         assert_eq!(enc.body["messages"][0]["content"][0]["tool_use_id"], "tu_1");
         assert_eq!(enc.body["messages"][0]["content"][0]["content"], "42");
+    }
+
+    #[test]
+    fn a_tool_result_answer_can_carry_pictures_inside_it() {
+        use leveler_model::ImageSource;
+        let req = ModelRequest::new(
+            ModelRef::new("anthropic", "claude-sonnet-5"),
+            vec![Message {
+                origin: None,
+                role: Role::Tool,
+                content: vec![
+                    ContentPart::ToolResult {
+                        result: leveler_model::ToolResultContent {
+                            call_id: ToolCallId::new("tu_1"),
+                            content: "use the red layout".into(),
+                            is_error: false,
+                        },
+                    },
+                    ContentPart::Image {
+                        source: ImageSource::Base64 {
+                            media_type: "image/png".into(),
+                            data: "abc".into(),
+                        },
+                    },
+                ],
+                route: None,
+            }],
+        );
+        let enc = AnthropicMessagesAdapter::new()
+            .encode_request(&req, &ctx(), false)
+            .unwrap();
+        let block = &enc.body["messages"][0]["content"][0];
+        assert_eq!(block["type"], "tool_result");
+        assert_eq!(block["content"][0]["type"], "text");
+        assert_eq!(block["content"][0]["text"], "use the red layout");
+        assert_eq!(block["content"][1]["type"], "image");
+        assert_eq!(block["content"][1]["source"]["type"], "base64");
+        assert_eq!(block["content"][1]["source"]["media_type"], "image/png");
     }
 
     #[test]

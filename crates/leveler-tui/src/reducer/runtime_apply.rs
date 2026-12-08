@@ -282,7 +282,10 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             if state.overlay.is_some() {
                 state
                     .pending_interactions
-                    .push_back(PendingInteraction::Clarification(request));
+                    .push_back(PendingInteraction::Clarification {
+                        request,
+                        attachments: Vec::new(),
+                    });
             } else {
                 state.overlay = Some(Overlay::Clarification(Box::new(ClarificationOverlay::new(
                     request,
@@ -322,10 +325,12 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             }
         }
         RuntimeEvent::ClarificationResolved { id } => {
-            dismiss_resolved_interaction(
-                state,
-                |p| matches!(p, PendingInteraction::Clarification(r) if r.id == id),
-            );
+            dismiss_resolved_interaction(state, |p| {
+                matches!(
+                    p,
+                    PendingInteraction::Clarification { request, .. } if request.id == id
+                )
+            });
             if matches!(&state.overlay, Some(Overlay::Clarification(ov)) if ov.request.id == id) {
                 state.overlay = None;
                 crate::reducer::overlay_keys::advance_overlay(state);
@@ -342,6 +347,15 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             }
         }
         RuntimeEvent::AttachmentAdded { attachment, .. } => {
+            // An open question owns typing while it is up; a picture pasted
+            // then belongs to the ANSWER, not to the composer hidden behind
+            // the overlay. Sending it later with an unrelated message would
+            // detach it from the decision it was meant for.
+            if let Some(crate::overlay::Overlay::Clarification(ov)) = state.overlay.as_mut() {
+                ov.add_attachment(attachment);
+                crate::suggestion::dismiss(state);
+                return;
+            }
             // Staging an attachment is the start of a new message, however the
             // user got here (clipboard image, `/image`, `/attach`). The last
             // turn's next step no longer describes what they are composing.
@@ -2888,6 +2902,9 @@ fn restore_history(
                 .apply_pending_steer(leveler_client_protocol::UiPendingSteer {
                     message_id: row.id,
                     text: row.text,
+                    // The row's text names its pictures; the snapshot did not
+                    // keep their refs separately.
+                    attachments: Vec::new(),
                     revision: row.revision,
                     edit_expires_ms: row.edit_expires_ms,
                     priority: row.priority,
@@ -3288,7 +3305,10 @@ fn apply_session_with(
                     PendingInteraction::Approval(request)
                 }
                 leveler_client_protocol::UiPendingInteraction::Clarification(request) => {
-                    PendingInteraction::Clarification(request)
+                    PendingInteraction::Clarification {
+                        request,
+                        attachments: Vec::new(),
+                    }
                 }
                 leveler_client_protocol::UiPendingInteraction::DefinitionTrust(request) => {
                     PendingInteraction::DefinitionTrust(Box::new(request))
@@ -3299,8 +3319,15 @@ fn apply_session_with(
                     PendingInteraction::Approval(request) => {
                         Overlay::Approval(Box::new(ApprovalOverlay::new(request)))
                     }
-                    PendingInteraction::Clarification(request) => {
-                        Overlay::Clarification(Box::new(ClarificationOverlay::new(request)))
+                    PendingInteraction::Clarification {
+                        request,
+                        attachments,
+                    } => {
+                        let mut overlay = ClarificationOverlay::new(request);
+                        for attachment in attachments {
+                            overlay.add_attachment(attachment);
+                        }
+                        Overlay::Clarification(Box::new(overlay))
                     }
                     PendingInteraction::DefinitionTrust(request) => {
                         Overlay::DefinitionTrust(Box::new(DefinitionTrustOverlay::new(*request)))

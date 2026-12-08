@@ -42,7 +42,12 @@ pub struct PendingSubmission {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingInteraction {
     Approval(UiApprovalRequest),
-    Clarification(UiClarificationRequest),
+    Clarification {
+        request: UiClarificationRequest,
+        /// Pictures staged for this answer. A failed delivery restores the
+        /// question with them instead of dropping what the person attached.
+        attachments: Vec<leveler_client_protocol::AttachmentRef>,
+    },
     DefinitionTrust(Box<leveler_client_protocol::UiDefinitionTrustRequest>),
 }
 
@@ -51,7 +56,7 @@ impl PendingInteraction {
     pub fn request_key(&self) -> String {
         match self {
             Self::Approval(r) => format!("a:{}", r.id.as_str()),
-            Self::Clarification(r) => format!("c:{}", r.id.as_str()),
+            Self::Clarification { request, .. } => format!("c:{}", request.id.as_str()),
             Self::DefinitionTrust(r) => format!("d:{}", r.id.as_str()),
         }
     }

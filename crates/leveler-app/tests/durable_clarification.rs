@@ -100,7 +100,7 @@ fn finish_goal(id: &str, summary: &str) -> MockResponse {
     )
 }
 
-fn write_config(root: &Path, base_url: &str) {
+fn write_config_with_vision(root: &Path, base_url: &str, vision: bool) {
     isolate_global_config();
     std::fs::create_dir_all(root.join("configs/providers")).unwrap();
     std::fs::create_dir_all(root.join("configs/models")).unwrap();
@@ -111,7 +111,8 @@ fn write_config(root: &Path, base_url: &str) {
     .unwrap();
     std::fs::write(
         root.join("configs/models/m.yaml"),
-        r#"
+        format!(
+            r#"
 id: m
 provider: mock
 model_id: mock-model
@@ -122,7 +123,7 @@ capabilities:
   parallel_tool_calls: false
   structured_output: true
   reasoning: false
-  vision: false
+  vision: {vision}
 limits:
   context_window: 131072
   reliable_context: 65536
@@ -132,7 +133,8 @@ limits:
 compatibility:
   synthesize_tool_call_ids: true
   drop_unsupported_fields: true
-"#,
+"#
+        ),
     )
     .unwrap();
 }
@@ -143,10 +145,14 @@ struct Fixture {
 }
 
 async fn fixture(responses: Vec<MockResponse>) -> Fixture {
+    fixture_with_vision(responses, false).await
+}
+
+async fn fixture_with_vision(responses: Vec<MockResponse>, vision: bool) -> Fixture {
     isolate_global_config();
     let server = MockServer::start(responses).await;
     let root = tempfile::tempdir().unwrap();
-    write_config(root.path(), &server.base_url());
+    write_config_with_vision(root.path(), &server.base_url(), vision);
     Fixture { root, server }
 }
 
@@ -299,6 +305,7 @@ async fn ask_once(f: &Fixture) -> Asked {
         .send(ClientCommand::RunGoal {
             session_id: session.clone(),
             content: OBJECTIVE.to_string(),
+            attachments: Vec::new(),
             require_new_turn: false,
         })
         .await
@@ -363,6 +370,86 @@ fn tool_messages(body: &str) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A picture answer is durable too: the restarted runtime reconstructs the
+/// same answer row from the event log and media store, and the continued
+/// goal's first request carries the picture.
+#[test]
+fn an_image_answer_after_a_restart_reaches_the_continued_goal() {
+    crash_test(async {
+        let f = fixture_with_vision(
+            vec![
+                enable_host_interaction(),
+                ask_question(),
+                finish_goal("c-done", "inventory report delivered"),
+            ],
+            true,
+        )
+        .await;
+        let asked = ask_once(&f).await;
+        let request_id = asked.request.id.clone();
+        let (app, session) = crash_and_restart(&f, asked).await;
+        let restarted = client(&app);
+
+        let image = answer_image(f.root.path(), "answer.png");
+        restarted
+            .send(ClientCommand::AnswerClarification {
+                request_id: request_id.clone(),
+                answer: "用这个布局".to_string(),
+                attachments: vec![image.clone()],
+                session_id: Some(session.clone()),
+            })
+            .await
+            .unwrap();
+        wait_goal_settled(&app, &session).await;
+        wait_turns_stopped(&app, &session, 2).await;
+
+        let requests = f.server.request_bodies().await;
+        assert!(
+            requests
+                .iter()
+                .any(|body| { body.contains("用这个布局") && body.contains("\"image_url\"") }),
+            "the resumed goal's request must carry the answer picture: {requests:#?}"
+        );
+
+        // The durable terminal is the identity recovery replayed.
+        let db = app.open_database().await.unwrap();
+        let stores = EngineStores::from_database(&db);
+        let log = leveler_engine::EventLog::new(stores.events.as_ref(), session.clone());
+        let settled = log
+            .clarification_settlement(&request_id)
+            .await
+            .unwrap()
+            .expect("the answer settled durably");
+        assert_eq!(settled.outcome, "answered");
+        assert_eq!(settled.images.len(), 1);
+        assert_eq!(settled.images[0].sha256, image.sha256);
+        assert_eq!(settled.images[0].media_type, "image/png");
+    });
+}
+
+fn answer_image(root: &Path, name: &str) -> leveler_client_protocol::AttachmentRef {
+    use base64::Engine;
+    const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\
++A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let store = leveler_media::MediaStore::new(root.join("state/media"));
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(PNG_1X1)
+        .unwrap();
+    let stored = store.import_bytes(&bytes).expect("the test PNG imports");
+    leveler_client_protocol::AttachmentRef {
+        id: leveler_client_protocol::AttachmentId::new(format!("att-{name}")),
+        kind: leveler_client_protocol::AttachmentKind::Image,
+        name: name.to_string(),
+        mime_type: stored.mime_type.clone(),
+        size_bytes: stored.size_bytes,
+        sha256: stored.sha256.clone(),
+        width: Some(stored.width),
+        height: Some(stored.height),
+        source_path: None,
+        preview_path: Some(stored.path.to_string_lossy().into_owned()),
+    }
 }
 
 /// The whole loop: the process disappears while the question is pending, the
@@ -430,6 +517,7 @@ fn an_answer_after_a_restart_settles_the_question_and_continues_the_goal() {
             .send(ClientCommand::AnswerClarification {
                 request_id: request_id.clone(),
                 answer: ANSWER.to_string(),
+                attachments: Vec::new(),
                 session_id: Some(session.clone()),
             })
             .await
@@ -513,6 +601,7 @@ fn a_stale_answer_does_not_resume_the_goal_a_second_time() {
             .send(ClientCommand::AnswerClarification {
                 request_id: request_id.clone(),
                 answer: ANSWER.to_string(),
+                attachments: Vec::new(),
                 session_id: Some(session.clone()),
             })
             .await
@@ -532,6 +621,7 @@ fn a_stale_answer_does_not_resume_the_goal_a_second_time() {
             .send(ClientCommand::AnswerClarification {
                 request_id: request_id.clone(),
                 answer: ANSWER.to_string(),
+                attachments: Vec::new(),
                 session_id: Some(session.clone()),
             })
             .await
@@ -553,6 +643,8 @@ fn a_stale_answer_does_not_resume_the_goal_a_second_time() {
                 request_id,
                 answer: "简洁".to_string(),
                 session_id: Some(session.clone()),
+
+                attachments: Vec::new(),
             })
             .await
             .unwrap_err()
@@ -610,6 +702,8 @@ fn a_late_answer_after_cancel_starts_no_work() {
                 request_id,
                 answer: ANSWER.to_string(),
                 session_id: Some(session.clone()),
+
+                attachments: Vec::new(),
             })
             .await
             .unwrap_err()
@@ -645,7 +739,10 @@ fn a_committed_answer_without_a_continuation_is_resumed_once() {
             let db = asked.app.open_database().await.unwrap();
             let stores = EngineStores::from_database(&db);
             let log = leveler_engine::EventLog::new(stores.events.as_ref(), session.clone());
-            let settlement = log.settle_clarification(&request_id, ANSWER).await.unwrap();
+            let settlement = log
+                .settle_clarification(&request_id, ANSWER, &[])
+                .await
+                .unwrap();
             assert!(matches!(
                 settlement,
                 leveler_engine::ClarificationSettlement::Settled(_)

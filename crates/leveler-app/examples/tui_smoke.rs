@@ -208,6 +208,8 @@ fn parse_scenarios(session_id: &leveler_core::SessionId, args: &[String]) -> Vec
                 session_id: session_id.clone(),
                 content,
                 require_new_turn: false,
+
+                attachments: Vec::new(),
             }
         } else {
             ClientCommand::SubmitMessage {
@@ -398,6 +400,8 @@ async fn drive_turn(
                         request_id: request.id,
                         answer,
                         session_id: None,
+
+                        attachments: Vec::new(),
                     })
                     .await;
             }

@@ -1097,6 +1097,7 @@ async fn load_clarification_answers(
                 id,
                 answer,
                 outcome,
+                ..
             } => {
                 let id = id.into_inner();
                 // First terminal wins, matching the durable settle path: a
@@ -2447,6 +2448,7 @@ mod clarification_answer_tests {
         EngineEvent::ClarificationAnswered {
             id: ClarificationId::new(id),
             answer: answer.into(),
+            images: Vec::new(),
             outcome: outcome.into(),
         }
     }

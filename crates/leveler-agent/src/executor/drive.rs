@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
@@ -4474,7 +4474,7 @@ impl AgentHarness for Drive<'_> {
             let session = self.executor.tool_context.session_scope();
             for input in source.pending_inputs_for_round().await? {
                 let text = input.text.as_str();
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && input.images.is_empty() {
                     continue;
                 }
                 // The journal is the identity authority and may hold the
@@ -4488,8 +4488,30 @@ impl AgentHarness for Drive<'_> {
                     .model_text
                     .clone()
                     .unwrap_or_else(|| leveler_core::scrub_registered_secrets(session, text));
-                let message = Message::user_input(text);
-                let model_message = Message::user_input(model_text.clone());
+                // Pictures are user content, not a separate message: the
+                // person's sentence and the pictures it refers to arrive in
+                // one turn, and the transcript row keeps both. The text part
+                // is always first — the journal's consume transaction compares
+                // its admitted text against `content[0].text`, and an
+                // image-only steer has to match as the empty string.
+                let user_parts = |text: &str| {
+                    let mut parts = Vec::with_capacity(1 + input.images.len());
+                    parts.push(ContentPart::Text {
+                        text: text.to_string(),
+                    });
+                    parts.extend(input.images.iter().cloned());
+                    parts
+                };
+                let message = Message::from_parts(
+                    Role::User,
+                    user_parts(text),
+                    Some(TranscriptOrigin::UserInput),
+                );
+                let model_message = Message::from_parts(
+                    Role::User,
+                    user_parts(&model_text),
+                    Some(TranscriptOrigin::UserInput),
+                );
                 // A journalled input is appended and settled in one durable
                 // transaction. `false` means the user cancelled it while this
                 // round was being prepared: it must not enter the context.
@@ -5317,6 +5339,10 @@ impl AgentHarness for Drive<'_> {
         // Images loaded via view_image this round, injected as a user message
         // after the tool results so a vision model sees them next request.
         let mut pending_images: Vec<ContentPart> = Vec::new();
+        // Pictures a person attached to a clarification answer, keyed by the
+        // tool-call slot whose result they accompany. They join the tool
+        // message itself, so the answer and its pictures are one durable row.
+        let mut answer_images: HashMap<usize, Vec<ContentPart>> = HashMap::new();
         // Read-only, side-effect-free calls deferred into a consecutive
         // group; the group is flushed before the next serial call so call
         // order is preserved without serializing independent reads.
@@ -7198,6 +7224,9 @@ impl AgentHarness for Drive<'_> {
                 if let Some(answer) = reply.answer {
                     self.clarification_answers.push(answer);
                 }
+                if !reply.images.is_empty() {
+                    answer_images.insert(index, reply.images);
+                }
                 (self.observer)(AgentEvent::ToolResult {
                     exit_code: None,
                     stop: None,
@@ -9035,10 +9064,17 @@ impl AgentHarness for Drive<'_> {
             }
         }
 
-        let results: Vec<ContentPart> = results
-            .into_iter()
-            .map(|r| r.expect("every tool call produced a result"))
-            .collect();
+        let mut parts: Vec<ContentPart> = Vec::with_capacity(results.len() + answer_images.len());
+        for (index, slot) in results.into_iter().enumerate() {
+            parts.push(slot.expect("every tool call produced a result"));
+            if let Some(images) = answer_images.remove(&index) {
+                // The answer's own result always precedes its pictures; the
+                // adapter keeps them attached to that result (Anthropic nests
+                // them, OpenAI emits the user-side image row after the tool
+                // message).
+                parts.extend(images);
+            }
+        }
 
         let tool_message = Message {
             origin: (!observed_terminal_tasks.is_empty()).then(|| {
@@ -9047,7 +9083,7 @@ impl AgentHarness for Drive<'_> {
                 }
             }),
             role: Role::Tool,
-            content: results,
+            content: parts,
             route: None,
         };
         messages.push(tool_message.clone());

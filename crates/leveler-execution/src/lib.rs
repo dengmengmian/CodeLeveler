@@ -68,8 +68,9 @@ pub use background::{
 };
 pub use checkpoint::Checkpoint;
 pub use clarify::{
-    AutoClarify, ClarificationQuestion, ClarificationQuestionKind, ClarificationRequest, Clarifier,
-    ClarifyOutcome, SKIPPED_NOTE, decision_result_text,
+    AutoClarify, ClarificationImage, ClarificationImageRef, ClarificationQuestion,
+    ClarificationQuestionKind, ClarificationReply, ClarificationRequest, Clarifier, ClarifyOutcome,
+    SKIPPED_NOTE, answered_result_text, decision_result_text,
 };
 pub use command::{
     CommandRunner, CommandStop, ManagedProcess, OutputChunk, OutputStream, OutputTee, ProcessError,

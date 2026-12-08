@@ -278,6 +278,8 @@ async fn run_and_steer(
                             session_id: session.clone(),
                             content: text,
                             message_id: Some(id),
+
+                            attachments: Vec::new(),
                         })
                         .await
                         .expect("the runtime must admit the steer");
@@ -690,6 +692,8 @@ fn real_model_pending_steer_survives_runtime_sigkill() {
                                 session_id: session.clone(),
                                 content: steer.clone(),
                                 message_id: Some(steer_id.clone()),
+
+                                attachments: Vec::new(),
                             })
                             .await
                             .unwrap();

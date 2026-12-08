@@ -3721,12 +3721,17 @@ fn clarification_queues_behind_open_approval_and_both_get_answered() {
             request_id: ClarificationId::new("c1"),
             answer: String::new(),
             session_id: Some(SessionId::new("s1")),
+
+            attachments: Vec::new(),
         },
-        PendingInteraction::Clarification(UiClarificationRequest::single(
-            ClarificationId::new("c1"),
-            "选哪个方案？",
-            vec![],
-        )),
+        PendingInteraction::Clarification {
+            request: UiClarificationRequest::single(
+                ClarificationId::new("c1"),
+                "选哪个方案？",
+                vec![],
+            ),
+            attachments: Vec::new(),
+        },
     );
     assert!(s.overlay.is_none());
 }
@@ -5198,10 +5203,63 @@ fn clarification_arrows_choose_the_option_enter_submits() {
             request_id: leveler_client_protocol::ClarificationId::new("c1"),
             answer: "替换".to_string(),
             session_id: Some(SessionId::new("s1")),
+
+            attachments: Vec::new(),
         },
-        PendingInteraction::Clarification(clarify_req()),
+        PendingInteraction::Clarification {
+            request: clarify_req(),
+            attachments: Vec::new(),
+        },
     );
     assert!(s.overlay.is_none());
+}
+
+#[test]
+fn a_picture_pasted_into_a_clarification_answers_with_it() {
+    let mut s = opened();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ClarificationRequested {
+            request: clarify_req(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AttachmentAdded {
+            attachment: attachment("answer.png"),
+            command_id: None,
+        }),
+    );
+    assert!(
+        s.pending_attachments.is_empty(),
+        "a picture pasted while the question owns typing belongs to the answer"
+    );
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let Some(Effect::SendInteraction {
+        command, restore, ..
+    }) = effects.first()
+    else {
+        panic!("expected an answer, got {effects:?}");
+    };
+    match command {
+        ClientCommand::AnswerClarification {
+            answer,
+            attachments,
+            ..
+        } => {
+            assert_eq!(answer, "保留");
+            assert_eq!(attachments.len(), 1);
+            assert_eq!(attachments[0].name, "answer.png");
+        }
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            restore,
+            PendingInteraction::Clarification { attachments, .. } if attachments.len() == 1
+        ),
+        "a failed delivery restores the question with its picture: {restore:?}"
+    );
 }
 
 #[test]
@@ -5220,9 +5278,44 @@ fn clarification_esc_skips_with_empty_answer() {
             request_id: leveler_client_protocol::ClarificationId::new("c1"),
             answer: String::new(),
             session_id: Some(SessionId::new("s1")),
+            attachments: Vec::new(),
         },
-        PendingInteraction::Clarification(clarify_req()),
+        PendingInteraction::Clarification {
+            request: clarify_req(),
+            attachments: Vec::new(),
+        },
     );
+}
+
+/// Esc is "do not answer": a staged picture is not sent with the skip, and it
+/// is not silently discarded either — it goes back to the composer draft.
+#[test]
+fn skipping_a_clarification_returns_its_picture_to_the_draft() {
+    let mut s = opened();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ClarificationRequested {
+            request: clarify_req(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AttachmentAdded {
+            attachment: attachment("answer.png"),
+            command_id: None,
+        }),
+    );
+    let effects = reduce(&mut s, key(KeyCode::Esc));
+    let Some(Effect::SendInteraction { command, .. }) = effects.first() else {
+        panic!("expected a skip, got {effects:?}");
+    };
+    assert!(matches!(
+        command,
+        ClientCommand::AnswerClarification { answer, attachments, .. }
+            if answer.is_empty() && attachments.is_empty()
+    ));
+    assert_eq!(s.pending_attachments.len(), 1);
+    assert_eq!(s.pending_attachments[0].name, "answer.png");
 }
 
 // ---- Phase 7 + 8: help, theme, completion, scroll ------------------
@@ -9188,6 +9281,100 @@ fn tab_while_busy_holds_the_input_for_after_the_turn() {
         ),
         "{effects:?}"
     );
+}
+
+/// Enter while a turn runs carries the staged picture with the text: one
+/// append, one identity, one delivery.
+#[test]
+fn entering_while_busy_steers_with_the_staged_image() {
+    let mut s = busy_state();
+    s.vision = true;
+    s.composer.replace("[图片 #1] 按这个布局改");
+    s.pending_attachments.push(attachment("layout.png"));
+    let (command, _) = submitted(&reduce(&mut s, key(KeyCode::Enter)));
+    match command {
+        ClientCommand::SteerCurrentTurn {
+            content,
+            attachments,
+            message_id: Some(_),
+            ..
+        } => {
+            assert_eq!(content, "[图片 #1] 按这个布局改");
+            assert_eq!(attachments.len(), 1);
+            assert_eq!(attachments[0].name, "layout.png");
+        }
+        other => panic!("expected a multimodal steer, got {other:?}"),
+    }
+    assert!(s.composer.is_empty());
+    assert!(
+        s.pending_attachments.is_empty(),
+        "the picture belongs to the message that was just sent"
+    );
+}
+
+/// Tab is the after-turn lane for a message, pictures included.
+#[test]
+fn tab_while_busy_holds_the_staged_images_with_the_text() {
+    let mut s = busy_state();
+    s.vision = true;
+    s.composer.replace("[图片 #1] 改这里");
+    s.pending_attachments.push(attachment("layout.png"));
+    assert!(reduce(&mut s, key(KeyCode::Tab)).is_empty());
+    assert_eq!(s.pending_inputs.len(), 1);
+    assert_eq!(s.pending_inputs[0].attachments.len(), 1);
+    assert_eq!(s.pending_inputs[0].attachments[0].name, "layout.png");
+    assert!(s.pending_attachments.is_empty());
+
+    let effects = send_first_pending(&mut s);
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::Submit {
+                command: ClientCommand::SteerCurrentTurn { attachments, .. },
+                ..
+            }] if attachments.len() == 1
+        ),
+        "{effects:?}"
+    );
+}
+
+/// A queued message with a picture returns to the composer with that picture
+/// when the user takes it back for editing.
+#[test]
+fn editing_a_queued_image_message_restores_its_picture() {
+    let mut s = busy_state();
+    s.vision = true;
+    s.composer.replace("[图片 #1] 改这里");
+    s.pending_attachments.push(attachment("layout.png"));
+    reduce(&mut s, key(KeyCode::Tab));
+    s.workbench_focus = leveler_tui::state::WorkbenchFocus::Pending;
+    s.pending_selected = 0;
+    // `e` on the selected 待发送 item takes it back for editing.
+    reduce(&mut s, key(KeyCode::Char('e')));
+    assert_eq!(s.pending_inputs.len(), 0);
+    assert_eq!(s.pending_attachments.len(), 1);
+    assert_eq!(s.pending_attachments[0].name, "layout.png");
+}
+
+/// While a turn runs, the RUNNING model is the one that must read the steer.
+/// The session's next model may already be different, so the client sends the
+/// message and the runtime refuses if the live turn cannot see pictures; that
+/// refusal restores the draft.
+#[test]
+fn a_busy_image_is_sent_for_the_runtime_to_judge_against_the_running_model() {
+    let mut s = busy_state();
+    s.vision = false;
+    s.composer.replace("[图片 #1] 改这里");
+    s.pending_attachments.push(attachment("layout.png"));
+    let (command, _) = submitted(&reduce(&mut s, key(KeyCode::Enter)));
+    assert!(
+        matches!(
+            &command,
+            ClientCommand::SteerCurrentTurn { attachments, .. } if attachments.len() == 1
+        ),
+        "{command:?}"
+    );
+    assert!(s.pending_attachments.is_empty());
 }
 
 /// Tab from the composer to 待发送, then Enter on its selected item.

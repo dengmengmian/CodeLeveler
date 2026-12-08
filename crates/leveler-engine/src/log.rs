@@ -598,23 +598,28 @@ impl<'a> EventLog<'a> {
                 EngineEvent::ClarificationAnswered {
                     id: settled,
                     answer,
+                    images,
                     outcome,
                 } if &settled == id => {
+                    let result_text = match outcome.as_str() {
+                        "answered" => {
+                            leveler_execution::answered_result_text(&answer, images.len())
+                        }
+                        "skipped" => leveler_execution::decision_result_text(
+                            &leveler_execution::ClarifyOutcome::Skipped,
+                        )
+                        .unwrap_or_default(),
+                        _ => String::new(),
+                    };
                     return Ok(Some(SettledClarification {
                         id: settled,
                         turn_id: row.turn_id.clone(),
                         // The result text is what the model sees. An answered
                         // row's result IS the answer; a skip has one canonical
                         // note; no other outcome may present a user reply.
-                        result_text: match outcome.as_str() {
-                            "answered" => answer.clone(),
-                            "skipped" => leveler_execution::decision_result_text(
-                                &leveler_execution::ClarifyOutcome::Skipped,
-                            )
-                            .unwrap_or_default(),
-                            _ => String::new(),
-                        },
+                        result_text,
                         outcome,
+                        images,
                     }));
                 }
                 _ => {}
@@ -641,11 +646,25 @@ impl<'a> EventLog<'a> {
         &self,
         id: &leveler_core::ClarificationId,
         answer: &str,
+        images: &[leveler_execution::ClarificationImageRef],
     ) -> Result<ClarificationSettlement, EngineError> {
-        let decision = if answer.trim().is_empty() {
+        let decision = if answer.trim().is_empty() && images.is_empty() {
             leveler_execution::ClarifyOutcome::Skipped
         } else {
-            leveler_execution::ClarifyOutcome::Answered(answer.to_string())
+            leveler_execution::ClarifyOutcome::Answered(leveler_execution::ClarificationReply {
+                text: answer.to_string(),
+                // Bytes stay in the media store; the durable row keeps only
+                // identity. `write_clarification_terminal` records the refs.
+                images: images
+                    .iter()
+                    .map(|image| leveler_execution::ClarificationImage {
+                        media_type: image.media_type.clone(),
+                        data: String::new(),
+                        sha256: Some(image.sha256.clone()),
+                        name: image.name.clone(),
+                    })
+                    .collect(),
+            })
         };
         // One authority for what the model sees; the live handler spells the
         // same note, so a durable replay is indistinguishable from the live
@@ -653,13 +672,14 @@ impl<'a> EventLog<'a> {
         let result_text = leveler_execution::decision_result_text(&decision)
             .expect("answered and skipped both carry a result");
         let recorded_answer = match &decision {
-            leveler_execution::ClarifyOutcome::Answered(text) => text.clone(),
+            leveler_execution::ClarifyOutcome::Answered(reply) => reply.text.clone(),
             _ => String::new(),
         };
         let terminal = ClarificationTerminal {
             recorded_answer,
             outcome: decision.label(),
             result_text,
+            images: images.to_vec(),
         };
         self.write_clarification_terminal(id, terminal).await
     }
@@ -679,6 +699,7 @@ impl<'a> EventLog<'a> {
                 recorded_answer: String::new(),
                 outcome: "cancelled",
                 result_text: String::new(),
+                images: Vec::new(),
             },
         )
         .await
@@ -706,10 +727,12 @@ impl<'a> EventLog<'a> {
             turn_id: request.turn_id.clone(),
             outcome: terminal.outcome.to_string(),
             result_text: terminal.result_text.clone(),
+            images: terminal.images.clone(),
         };
         let mut events = vec![EngineEvent::ClarificationAnswered {
             id: request.id.clone(),
             answer: terminal.recorded_answer,
+            images: terminal.images,
             outcome: settled.outcome.clone(),
         }];
         if !request.call_id.is_empty() && !request.tool.is_empty() {
@@ -1086,6 +1109,8 @@ pub struct SettledClarification {
     pub turn_id: Option<String>,
     pub outcome: String,
     pub result_text: String,
+    /// Durable pictures the person attached to this answer.
+    pub images: Vec<leveler_execution::ClarificationImageRef>,
 }
 
 /// What settling a durable clarification did.
@@ -1106,6 +1131,7 @@ struct ClarificationTerminal {
     recorded_answer: String,
     outcome: &'static str,
     result_text: String,
+    images: Vec<leveler_execution::ClarificationImageRef>,
 }
 
 #[cfg(test)]
@@ -2431,6 +2457,7 @@ mod tests {
         EngineEvent::ClarificationAnswered {
             id: leveler_core::ClarificationId::new(id),
             answer: answer.into(),
+            images: Vec::new(),
             outcome: outcome.into(),
         }
     }
@@ -2567,7 +2594,7 @@ mod tests {
             .unwrap();
 
         let settlement = log
-            .settle_clarification(&leveler_core::ClarificationId::new("c1"), "B")
+            .settle_clarification(&leveler_core::ClarificationId::new("c1"), "B", &[])
             .await
             .unwrap();
         let ClarificationSettlement::Settled(settled) = settlement else {
@@ -2588,7 +2615,7 @@ mod tests {
         assert!(
             events.iter().any(|event| matches!(
                 event,
-                EngineEvent::ClarificationAnswered { id, answer, outcome }
+                EngineEvent::ClarificationAnswered { id, answer, outcome, .. }
                     if id.as_str() == "c1" && answer == "B" && outcome == "answered"
             )),
             "the user's decision must be recorded: {events:?}"
@@ -2633,7 +2660,7 @@ mod tests {
             .unwrap();
 
         let settlement = log
-            .settle_clarification(&leveler_core::ClarificationId::new("c1"), "   ")
+            .settle_clarification(&leveler_core::ClarificationId::new("c1"), "   ", &[])
             .await
             .unwrap();
         let ClarificationSettlement::Settled(settled) = settlement else {
@@ -2661,6 +2688,70 @@ mod tests {
         )));
     }
 
+    /// Pictures are part of the decision. A reply with no words is answered,
+    /// not skipped, and its durable identity is what recovery replays.
+    #[tokio::test]
+    async fn an_image_only_answer_is_durable_and_replayable() {
+        let store = MemoryEventStore::new();
+        let session = SessionId::generate();
+        let turn = TurnId::new("turn-1");
+        let log = EventLog::new(&store, session.clone());
+        let mut sink = |_: EngineEvent| {};
+        log.append(Some(&turn), requested_clarification("c1"), &mut sink)
+            .await
+            .unwrap();
+        let image = leveler_execution::ClarificationImageRef {
+            sha256: "abc123".into(),
+            media_type: "image/png".into(),
+            name: Some("shot.png".into()),
+        };
+
+        let settlement = log
+            .settle_clarification(
+                &leveler_core::ClarificationId::new("c1"),
+                "",
+                std::slice::from_ref(&image),
+            )
+            .await
+            .unwrap();
+        let ClarificationSettlement::Settled(settled) = settlement else {
+            panic!("expected a settlement, got {settlement:?}");
+        };
+        assert_eq!(settled.outcome, "answered");
+        assert_eq!(settled.images, vec![image.clone()]);
+        assert!(
+            settled.result_text.contains("1 image"),
+            "{}",
+            settled.result_text
+        );
+
+        let replay = log
+            .clarification_settlement(&leveler_core::ClarificationId::new("c1"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.images, vec![image.clone()]);
+        assert_eq!(replay.result_text, settled.result_text);
+
+        let events: Vec<EngineEvent> = store
+            .load(&session)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| decode_row(row).unwrap())
+            .collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            EngineEvent::ClarificationAnswered { answer, images, outcome, .. }
+                if answer.is_empty() && images == &vec![image.clone()] && outcome == "answered"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            EngineEvent::ToolCallFinished { preview, is_error: false, .. }
+                if preview == &settled.result_text
+        )));
+    }
+
     /// A retried or racing answer never rewrites the first decision and never
     /// closes a second tool call.
     #[tokio::test]
@@ -2675,10 +2766,10 @@ mod tests {
             .unwrap();
         let id = leveler_core::ClarificationId::new("c1");
         assert!(matches!(
-            log.settle_clarification(&id, "A").await.unwrap(),
+            log.settle_clarification(&id, "A", &[]).await.unwrap(),
             ClarificationSettlement::Settled(_)
         ));
-        let retried = log.settle_clarification(&id, "B").await.unwrap();
+        let retried = log.settle_clarification(&id, "B", &[]).await.unwrap();
         let ClarificationSettlement::AlreadySettled(terminal) = retried else {
             panic!("expected the first terminal, got {retried:?}");
         };
@@ -2734,7 +2825,7 @@ mod tests {
         // A late answer is not a settlement and cannot start work; it reads
         // back the cancellation, so the client can report it truthfully.
         let late = log
-            .settle_clarification(&leveler_core::ClarificationId::new("c1"), "late")
+            .settle_clarification(&leveler_core::ClarificationId::new("c1"), "late", &[])
             .await
             .unwrap();
         let ClarificationSettlement::AlreadySettled(terminal) = late else {
@@ -2771,7 +2862,7 @@ mod tests {
         let session = SessionId::generate();
         let log = EventLog::new(&store, session.clone());
         assert_eq!(
-            log.settle_clarification(&leveler_core::ClarificationId::new("nope"), "A")
+            log.settle_clarification(&leveler_core::ClarificationId::new("nope"), "A", &[])
                 .await
                 .unwrap(),
             ClarificationSettlement::Unknown
@@ -2797,7 +2888,7 @@ mod tests {
         });
         let log = EventLog::new(&store, session.clone());
         let settlement = log
-            .settle_clarification(&leveler_core::ClarificationId::new("legacy"), "yes")
+            .settle_clarification(&leveler_core::ClarificationId::new("legacy"), "yes", &[])
             .await
             .unwrap();
         assert!(matches!(

@@ -58,12 +58,30 @@ pub enum ReqBlock {
     },
     ToolResult {
         tool_use_id: String,
-        content: String,
+        /// A bare string for a text result; a block list when the user's
+        /// answer carried pictures. Anthropic accepts image blocks nested in
+        /// a `tool_result`, which keeps the pictures bound to that result.
+        content: ToolResultWireContent,
         is_error: bool,
     },
     Image {
         source: ImageBlockSource,
     },
+}
+
+/// `tool_result.content`: Anthropic's two accepted spellings.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum ToolResultWireContent {
+    Text(String),
+    Blocks(Vec<ToolResultWireBlock>),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolResultWireBlock {
+    Text { text: String },
+    Image { source: ImageBlockSource },
 }
 
 #[derive(Debug, Clone, Serialize)]

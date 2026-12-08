@@ -787,6 +787,8 @@ fn an_acknowledged_plaintext_steer_is_delivered_once_and_never_persisted() {
                     secret_captures: Vec::new(),
                     plaintext_secret_ack: true,
                     message_id: Some(id.clone()),
+
+                    attachments: Vec::new(),
                 })
                 .await
                 .expect("the explicit plaintext steer is admitted");
@@ -943,6 +945,8 @@ fn a_withdrawn_plaintext_steer_never_reaches_the_provider() {
                     secret_captures: Vec::new(),
                     plaintext_secret_ack: true,
                     message_id: Some(id.clone()),
+
+                    attachments: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -1014,6 +1018,8 @@ fn an_edited_plaintext_steer_does_not_reuse_the_old_decision() {
                     secret_captures: Vec::new(),
                     plaintext_secret_ack: true,
                     message_id: Some(id.clone()),
+
+                    attachments: Vec::new(),
                 })
                 .await
                 .unwrap();
@@ -1091,6 +1097,8 @@ fn a_prioritized_plaintext_steer_keeps_its_decision() {
                     secret_captures: Vec::new(),
                     plaintext_secret_ack: true,
                     message_id: Some(id.clone()),
+
+                    attachments: Vec::new(),
                 })
                 .await
                 .unwrap();

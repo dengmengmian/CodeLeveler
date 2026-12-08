@@ -38,7 +38,11 @@ test('secret submissions validate captures, acknowledgement and session',()=>{
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'use {{s}}',secret_captures:[capture()],plaintext_secret_ack:false})));
  assert.throws(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'',secret_captures:[],plaintext_secret_ack:false})));
  assert.throws(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s2',content:'x',secret_captures:[],plaintext_secret_ack:false})));
- assert.throws(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'x',secret_captures:[],plaintext_secret_ack:false,attachments:[]})));
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'x',secret_captures:[],plaintext_secret_ack:false,attachments:[]})));
+ const image={id:'a1',kind:'image',name:'a.png',mime_type:'image/png',size_bytes:3,sha256:'a'.repeat(64),width:null,height:null};
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'x',secret_captures:[],plaintext_secret_ack:false,attachments:[image]}),()=>true));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'x',secret_captures:[],plaintext_secret_ack:false,attachments:[{...image,kind:'text_file'}]}),()=>true));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'steer_user_input',session_id:'s1',content:'x',secret_captures:[],plaintext_secret_ack:false,attachments:[image]}),()=>false));
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'capture_secret',session_id:'s1',request_id:'r1',value:'sk-test-value'})));
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'capture_secret',session_id:'s1',request_id:'r1',value:'sk-test-value',key_hint:'API_KEY'})));
  for(const bad of [
@@ -341,4 +345,15 @@ test('desktop stop is a scoped interrupt with an explicit continuation choice',(
    interrupt({extra:true}),
    {type:'interrupt_current_turn',session_id:'s1'},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)));
+});
+test('clarification answers and goals may carry registered pictures',()=>{
+ const image={id:'a1',kind:'image',name:'a.png',mime_type:'image/png',size_bytes:3,sha256:'a'.repeat(64),width:null,height:null};
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'use this',attachments:[image],session_id:'s1'}),()=>true));
+ // An image-only answer is a real answer for an open question.
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'',attachments:[image],session_id:'s1'}),()=>true));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'',attachments:[],session_id:'s1'}),()=>true));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'x',attachments:[{...image,kind:'text_file'}],session_id:'s1'}),()=>true));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'x',attachments:[image],session_id:'s1'}),()=>false));
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'run_goal',session_id:'s1',content:'fix layout',attachments:[image],require_new_turn:false}),()=>true));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'run_goal',session_id:'s1',content:'fix layout',attachments:[image],require_new_turn:false}),()=>false));
 });

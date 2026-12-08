@@ -137,9 +137,18 @@ function validateEnvelope(envelope,authorizeAttachment){
   if(!command||!allowed.has(command.type))throw new Error('Unsupported Desktop command');
   if(SNAPSHOT_VERSIONED_COMMANDS.includes(command.type)?(!Number.isSafeInteger(envelope.expected_version)||envelope.expected_version<0):envelope.expected_version!==null)throw new Error('Invalid snapshot version');
   if(command.session_id && command.session_id!==envelope.session_id)throw new Error('Session mismatch');
-  if(['submit_message','steer_current_turn'].includes(command.type)&&((!string(command.content,100000)&&!(command.type==='submit_message'&&command.content===''&&Array.isArray(command.attachments)&&command.attachments.length>0))||command.session_id!==envelope.session_id))throw new Error('Invalid message');
+  if(['submit_message','steer_current_turn'].includes(command.type)&&((!string(command.content,100000)&&!(command.content===''&&Array.isArray(command.attachments)&&command.attachments.length>0))||command.session_id!==envelope.session_id))throw new Error('Invalid message');
   if(command.type==='submit_message'&&Object.keys(command).some(key=>!['type','session_id','content','attachments'].includes(key)))throw new Error('Invalid message fields');
-  if(command.type==='submit_message'&&command.attachments!==undefined){
+  // A steer is a message too: pictures are part of the same append, so the
+  // boundary validates them exactly like a normal message instead of letting
+  // the runtime discover an unregistered ref.
+  if(command.type==='steer_current_turn'){
+    if(Object.keys(command).some(key=>!['type','session_id','content','attachments','message_id'].includes(key)))throw new Error('Invalid message fields');
+    if(!string(command.content,100000))throw new Error('Invalid message');
+    if(!command.content&&!(Array.isArray(command.attachments)&&command.attachments.length>0))throw new Error('Invalid message');
+    if(command.message_id!==undefined&&!string(command.message_id,256))throw new Error('Invalid message id');
+  }
+  if(['submit_message','steer_current_turn'].includes(command.type)&&command.attachments!==undefined){
     if(Array.isArray(command.attachments)&&command.attachments.some(ref=>ref?.kind!=='image'))throw new Error('普通文件已上传，但当前 Runtime 不支持将其内容发送给模型；请移除附件后发送文字');
     if(!Array.isArray(command.attachments)||command.attachments.length>16||command.attachments.some(ref=>!validRef(ref)||!authorizeAttachment?.(envelope.session_id,ref)))throw new Error('Invalid or unregistered attachment');
     if(new Set(command.attachments.map(ref=>ref.id)).size!==command.attachments.length)throw new Error('Duplicate attachment');
@@ -161,9 +170,10 @@ function validateEnvelope(envelope,authorizeAttachment){
   if(command.type==='run_goal'){
     const keys=Object.keys(command);
     if(!keys.includes('type')||!keys.includes('session_id')||!keys.includes('content')
-      ||keys.some(key=>!['type','session_id','content','require_new_turn'].includes(key))
+      ||keys.some(key=>!['type','session_id','content','attachments','require_new_turn'].includes(key))
       ||!string(command.content,100000)||!command.content.trim()
       ||(command.require_new_turn!==undefined&&typeof command.require_new_turn!=='boolean'))throw new Error('Invalid goal command');
+    if(command.attachments!==undefined&&(!Array.isArray(command.attachments)||command.attachments.length>16||command.attachments.some(ref=>ref?.kind!=='image'||!validRef(ref)||!authorizeAttachment?.(envelope.session_id,ref))))throw new Error('Invalid or unregistered attachment');
   }
   // Thinking is a session setting with a closed vocabulary; the Runtime maps
   // the level to the model's declared capability.
@@ -194,7 +204,9 @@ function validateEnvelope(envelope,authorizeAttachment){
     if(!command.content&&!command.attachments.length)throw new Error('Empty secret submission');
   }
   if(command.type==='steer_user_input'){
-    if(!exactKeys(command,['type','session_id','content','secret_captures','plaintext_secret_ack'])||!nonblank(command.session_id)||command.session_id!==envelope.session_id||!command.content||!validSecretInput(command))throw new Error('Invalid secret steer');
+    const keys=['type','session_id','content','secret_captures','plaintext_secret_ack',...(Object.hasOwn(command,'attachments')?['attachments']:[])];
+    if(!exactKeys(command,keys)||!nonblank(command.session_id)||command.session_id!==envelope.session_id||!command.content||!validSecretInput(command))throw new Error('Invalid secret steer');
+    if(command.attachments!==undefined&&(!Array.isArray(command.attachments)||command.attachments.length>16||command.attachments.some(ref=>ref?.kind!=='image'||!validRef(ref)||!authorizeAttachment?.(envelope.session_id,ref))))throw new Error('Invalid or unregistered attachment');
   }
   if(command.type==='capture_secret'){
     const keys=['type','session_id','request_id','value',...(Object.hasOwn(command,'key_hint')?['key_hint']:[])];
@@ -203,7 +215,11 @@ function validateEnvelope(envelope,authorizeAttachment){
   if(command.type==='revoke_secret'){
     if(!exactKeys(command,['type','session_id','secret_ref'])||!nonblank(command.session_id)||command.session_id!==envelope.session_id||!secretRef(command.secret_ref))throw new Error('Invalid secret revoke');
   }
-  if(command.type==='answer_clarification'&&(!string(command.request_id)||typeof command.answer!=='string'||command.answer.length>100000))throw new Error('Invalid clarification');
+  if(command.type==='answer_clarification'){
+    if(Object.keys(command).some(key=>!['type','request_id','answer','attachments','session_id'].includes(key))||!string(command.request_id,256)||typeof command.answer!=='string'||command.answer.length>100000)throw new Error('Invalid clarification');
+    if((!command.answer&&!(Array.isArray(command.attachments)&&command.attachments.length>0)))throw new Error('Empty clarification answer');
+    if(command.attachments!==undefined&&(!Array.isArray(command.attachments)||command.attachments.length>16||command.attachments.some(ref=>ref?.kind!=='image'||!validRef(ref)||!authorizeAttachment?.(envelope.session_id,ref))))throw new Error('Invalid or unregistered attachment');
+  }
   if(command.type==='query_session_history'&&command.session_id!==envelope.session_id)throw new Error('Invalid history query');
   if(command.type==='query_tool_output'){
     // The renderer names a call, a part index and a byte window — never a

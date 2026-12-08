@@ -152,6 +152,10 @@ fn child_limit(
 pub(crate) struct AskUserReply {
     pub content: String,
     pub answer: Option<super::ClarificationAnswer>,
+    /// Pictures the person attached to the answer. They join the model
+    /// context right after the tool result, under their own user row; the
+    /// result text stays words only.
+    pub images: Vec<leveler_model::ContentPart>,
 }
 
 impl Executor {
@@ -245,15 +249,34 @@ impl Executor {
         // unattended run or a timeout for "the user said nothing is needed".
         // The TUI recognizes these notes by their opening words to show the
         // user what happened (`unanswered_question_note`); keep them.
-        let (content, answer) = match outcome {
-            crate::executor::ClarifyOutcome::Answered(text) if !text.trim().is_empty() => {
-                let answer = super::ClarificationAnswer {
+        let (content, answer, images) = match outcome {
+            crate::executor::ClarifyOutcome::Answered(reply) if reply.has_content() => {
+                let text = reply.text.clone();
+                // An answer made only of pictures still carries a truthful
+                // one-sentence result; the pictures themselves follow as user
+                // content for providers that cannot nest images in a tool
+                // result.
+                let content = leveler_execution::answered_result_text(&text, reply.images.len());
+                let images = reply
+                    .images
+                    .into_iter()
+                    .map(|image| leveler_model::ContentPart::Image {
+                        source: leveler_model::ImageSource::Base64 {
+                            media_type: image.media_type,
+                            data: image.data,
+                        },
+                    })
+                    .collect();
+                // Authority is words the person wrote. An image-only answer
+                // remains a real answer for the transcript and the model, but
+                // it cannot authorize a text quote.
+                let answer = (!text.trim().is_empty()).then(|| super::ClarificationAnswer {
                     id: request.id,
                     call_id: request.call_id,
                     turn_id: self.turn_id.as_ref().map(ToString::to_string),
                     text: text.clone(),
-                };
-                (text, Some(answer))
+                });
+                (content, answer, images)
             }
             crate::executor::ClarifyOutcome::Answered(_) | crate::executor::ClarifyOutcome::Skipped => {
                 // One spelling of the skip note, shared with the durable
@@ -261,6 +284,7 @@ impl Executor {
                 (
                     leveler_execution::SKIPPED_NOTE.to_string(),
                     None,
+                    Vec::new(),
                 )
             }
             crate::executor::ClarifyOutcome::Unattended => (
@@ -269,16 +293,22 @@ impl Executor {
                  finish what is safely possible and state explicitly what is missing instead of guessing."
                     .to_string(),
                 None,
+                Vec::new(),
             ),
             crate::executor::ClarifyOutcome::TimedOut => (
                 "The user did not respond in time — this is NOT a user reply. Continue only if the \
                  task can proceed without the answer; otherwise state explicitly what is missing."
                     .to_string(),
                 None,
+                Vec::new(),
             ),
             crate::executor::ClarifyOutcome::Cancelled => return Err(AgentError::Cancelled),
         };
-        Ok(AskUserReply { content, answer })
+        Ok(AskUserReply {
+            content,
+            answer,
+            images,
+        })
     }
 
     /// Handle a `request_permissions` call: ask the user to approve elevated

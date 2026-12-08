@@ -342,6 +342,8 @@ async fn drive_turn_to_terminal(
                         request_id: request.id,
                         answer,
                         session_id: None,
+
+                        attachments: Vec::new(),
                     })
                     .await;
             }
@@ -620,6 +622,8 @@ async fn scenario_goal(n: usize) -> Vec<ScenarioResult> {
                 session_id: session_id.clone(),
                 content: format!("检查仓库根目录并完成目标 {i}"),
                 require_new_turn: false,
+
+                attachments: Vec::new(),
             },
             Duration::from_secs(60),
         )

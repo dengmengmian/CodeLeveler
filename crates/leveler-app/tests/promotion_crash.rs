@@ -228,6 +228,8 @@ async fn child_normal(root: &Path) {
             session_id: session.clone(),
             content: CARRY.into(),
             message_id: Some(id.clone()),
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();

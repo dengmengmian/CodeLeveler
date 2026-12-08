@@ -255,6 +255,13 @@
         "type"
       ],
       "properties": {
+        "attachments": {
+          "description": "Images that belong to this append. A running turn delivers them in the same next-round user message as `content`; the input journal keeps the refs until the transcript row consumes them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          }
+        },
         "content": {
           "type": "string"
         },
@@ -356,6 +363,13 @@
         "type"
       ],
       "properties": {
+        "attachments": {
+          "description": "Images that belong to this append. The runtime persists the refs with the input before acknowledging it and delivers the pictures in the same next-round user message as `content`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          }
+        },
         "content": {
           "type": "string"
         },
@@ -412,6 +426,13 @@
         "type"
       ],
       "properties": {
+        "attachments": {
+          "description": "Images that belong to the goal's opening request. They stay with the goal's first user message; a goal continued in a later window keeps the transcript row that carried them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          }
+        },
         "content": {
           "type": "string"
         },
@@ -787,6 +808,13 @@
       "properties": {
         "answer": {
           "type": "string"
+        },
+        "attachments": {
+          "description": "Pictures the person attached to this answer. They are part of the same decision as `answer`: a request settles as answered when either the text or the pictures carry the reply. An empty answer with no attachments is still an explicit skip.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/AttachmentRef"
+          }
         },
         "request_id": {
           "$ref": "#/definitions/ClarificationId"

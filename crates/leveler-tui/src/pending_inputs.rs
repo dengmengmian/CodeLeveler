@@ -15,6 +15,10 @@ use leveler_client_protocol::{CommandId, MessageId, SessionId};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingInput {
     pub text: String,
+    /// Pictures staged with this message. They are part of the same item
+    /// through queue → send → edit/withdraw; a queue that dropped them would
+    /// detach the sentence from what it refers to.
+    pub attachments: Vec<leveler_client_protocol::AttachmentRef>,
     pub state: PendingInputState,
     /// The session this was written for. The 待发送 area is shared bottom
     /// control state, so an item staged for one session must never be sent —
@@ -53,8 +57,18 @@ pub enum PendingInputState {
 impl PendingInput {
     /// Stage `text` for `session_id`: queued and unsent.
     pub fn queued(text: impl Into<String>, session_id: SessionId) -> Self {
+        Self::queued_with_attachments(text, Vec::new(), session_id)
+    }
+
+    /// Stage a message and the pictures that belong to it.
+    pub fn queued_with_attachments(
+        text: impl Into<String>,
+        attachments: Vec<leveler_client_protocol::AttachmentRef>,
+        session_id: SessionId,
+    ) -> Self {
         Self {
             text: text.into(),
+            attachments,
             state: PendingInputState::Queued,
             session_id,
             message_id: MessageId::new(leveler_core::new_uuid_string()),
@@ -202,7 +216,10 @@ pub(crate) fn render(frame: &mut Frame, area: Rect, state: &mut AppState, termin
         } else {
             muted
         };
-        let first_line = item.text.lines().next().unwrap_or("");
+        // An image-only message has no words; show the same placeholder the
+        // conversation row uses instead of an empty line.
+        let shown_text = state.message_with_images(item.attachments.len(), &item.text);
+        let first_line = shown_text.lines().next().unwrap_or("");
         let text_w = width
             .saturating_sub(2 + ITEM_ACTION_GAP + right_w)
             .clamp(1, ITEM_TEXT_MAX_WIDTH);

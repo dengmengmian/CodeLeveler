@@ -461,9 +461,13 @@ export function commandEnvelope(sessionId,command,observedVersion) {
 }
 export const terminalEvents = new Set(['turn_completed','turn_completed_partially_unverified','turn_completed_with_warnings','turn_answered','turn_paused','turn_blocked','turn_failed','turn_cancelled','turn_interrupted','task_cancelled','turn_truncated','turn_incomplete']);
 export function approvalDecisions(request){return request.requires_human_consent?['approve_once','deny']:['approve_once','approve_session',...(request.always_persists?['approve_always']:[]),'deny'];}
-export function clarificationAnswer(question,{picks=[],text=''}){
+export function clarificationAnswer(question,{picks=[],text='',allowEmpty=false}={}){
   const kind=question.kind??'single';text=text.trim();
-  if(kind==='text'){if(!text)throw new Error('请输入回答');return text;}
+  // An answer made only of pictures is still an answer for an OPEN question;
+  // the pictures are the reply. A legacy single-question projection with no
+  // options is open too (the TUI renders it as a text field). Choice questions
+  // still require the choice the person was asked for.
+  if(kind==='text'||(!(question.options??[]).length&&question.allow_other)){if(!text&&!allowEmpty)throw new Error('请输入回答');return text;}
   if(text){if(!question.allow_other)throw new Error('此问题不允许自由输入');if(picks.length)throw new Error('请选择选项或填写其他回答');return text;}
   if(picks.some(p=>!(question.options??[]).includes(p)))throw new Error('无效选项');
   if(kind==='single'&&picks.length!==1)throw new Error('请选择一项');

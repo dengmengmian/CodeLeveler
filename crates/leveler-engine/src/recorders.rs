@@ -313,8 +313,12 @@ impl Clarifier for RecordingClarifier {
         self.events.emit(EngineEvent::ClarificationAnswered {
             id: request.id.clone(),
             answer: match &outcome {
-                ClarifyOutcome::Answered(text) => text.clone(),
+                ClarifyOutcome::Answered(reply) => reply.text.clone(),
                 _ => String::new(),
+            },
+            images: match &outcome {
+                ClarifyOutcome::Answered(reply) => reply.image_refs(),
+                _ => Vec::new(),
             },
             outcome: outcome.label().to_string(),
         });

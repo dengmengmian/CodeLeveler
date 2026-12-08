@@ -218,6 +218,8 @@ async fn steer(f: &Fixture, id: &str, content: &str) {
                 session_id: f.session.clone(),
                 content: content.to_string(),
                 message_id: Some(MessageId::new(id)),
+
+                attachments: Vec::new(),
             })
             .await;
         if outcome.is_ok() {

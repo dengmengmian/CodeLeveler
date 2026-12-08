@@ -190,6 +190,15 @@ pub fn retention_tail_budget(
 pub const CARRIED_USER_MESSAGES_MARKER: &str =
     "## User messages carried through compaction (verbatim)";
 
+/// Marker for pictures whose messages were folded out of the active window.
+///
+/// The bytes stay in the durable transcript and the media store; this row is
+/// the model-visible link between an elided message and the fact that it had
+/// pictures. It is NOT the visual evidence itself — a folded picture must not
+/// be described as if the model can still see it.
+pub const CARRIED_IMAGES_MARKER: &str =
+    "## Images from earlier folded messages (durable transcript references)";
+
 /// Bound on the carried user text. Bounded like every other control row: when
 /// the messages exceed it, the oldest missing ones are dropped first.
 const MAX_CARRIED_USER_CHARS: usize = 4_000;
@@ -248,6 +257,67 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
         .filter(|message| is_user_authored(message))
         .map(|message| normalize(message.text_content().trim()))
         .collect();
+    // Pictures the fold removes from the active window. Their message identity
+    // is the honest trace: the bytes themselves are not replayed, and a
+    // summary's description of them would not be the user's evidence.
+    let mut images: Vec<String> = Vec::new();
+    let mut image_ordinal = 0usize;
+    let mut image_label = |message: &Message| -> Option<String> {
+        if !message
+            .content
+            .iter()
+            .any(|part| matches!(part, ContentPart::Image { .. }))
+        {
+            return None;
+        }
+        if out.iter().any(|kept| kept == message) {
+            return None;
+        }
+        let text = normalize(message.text_content().trim());
+        let shown: String = text.chars().take(120).collect();
+        image_ordinal += 1;
+        Some(if shown.is_empty() {
+            format!("(image-only message {image_ordinal})")
+        } else {
+            format!("message: {shown} [picture {image_ordinal}]")
+        })
+    };
+    for message in messages {
+        if let Some(label) = image_label(message)
+            && !images.contains(&label)
+        {
+            images.push(label);
+        }
+        // A previous fold's row is the only remaining copy of pictures it
+        // already elided; carry their identity forward.
+        if message
+            .text_content()
+            .starts_with(CARRIED_USER_MESSAGES_MARKER)
+        {
+            let mut in_images = false;
+            for row in message.text_content().lines() {
+                if row == CARRIED_IMAGES_MARKER {
+                    in_images = true;
+                    continue;
+                }
+                if in_images {
+                    if let Some(entry) = row.strip_prefix("· ") {
+                        let entry = entry.to_string();
+                        if !images.contains(&entry) {
+                            images.push(entry);
+                        }
+                    } else {
+                        in_images = false;
+                    }
+                }
+            }
+        }
+    }
+    // The list is a bounded reference, not the evidence. Say so when it is
+    // shortened; the durable transcript still holds every message.
+    let listed = images.len();
+    images.truncate(12);
+    let omitted_images = listed.saturating_sub(images.len());
     let mut missing: Vec<String> = Vec::new();
     for text in sources {
         // One retained occurrence accounts for one source row. Text is not an
@@ -260,7 +330,7 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
         }
         missing.push(text);
     }
-    if missing.is_empty() {
+    if missing.is_empty() && images.is_empty() {
         return None;
     }
     let mut chosen: Vec<&str> = Vec::new();
@@ -279,6 +349,24 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
     );
     for text in chosen {
         body.push_str(&format!("- {text}\n"));
+    }
+    if !images.is_empty() {
+        body.push('\n');
+        body.push_str(CARRIED_IMAGES_MARKER);
+        body.push_str(
+            "\nThese messages carried pictures that are no longer in the active window. The \
+             original messages and media-store objects remain in the durable transcript; this \
+             list is a reference, not the visual evidence itself.\n",
+        );
+        for image in &images {
+            body.push_str(&format!("· {image}\n"));
+        }
+        if omitted_images > 0 {
+            body.push_str(&format!(
+                "· ({omitted_images} older picture message(s) are not listed here; they remain \
+                 in the durable transcript.)\n"
+            ));
+        }
     }
     Some(Message::text(Role::System, body))
 }
@@ -564,6 +652,41 @@ pub(crate) fn summary_prompt_for(to_summarize: &[Message]) -> &'static str {
     }
 }
 
+/// Replace pictures in the briefing input with a text marker.
+///
+/// The briefing is a cost-bounded summarization pass; re-sending image bytes
+/// there is repeated injection of the same evidence, and a summary's prose is
+/// not the picture itself. The message identity survives in the marker and in
+/// the carry row the fold writes.
+fn briefing_input(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .map(|message| {
+            if !message
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::Image { .. }))
+            {
+                return message.clone();
+            }
+            let mut redacted = message.clone();
+            redacted.content = redacted
+                .content
+                .into_iter()
+                .map(|part| match part {
+                    ContentPart::Image { .. } => ContentPart::Text {
+                        text: "[image omitted from the briefing; the original message and its \
+                               media-store object remain in the durable transcript]"
+                            .to_string(),
+                    },
+                    other => other,
+                })
+                .collect();
+            redacted
+        })
+        .collect()
+}
+
 /// Mechanical acceptance for a summary that will replace model-visible history.
 pub fn accepted_summary(response: &leveler_model::ModelResponse) -> Option<String> {
     if response.finish_reason != leveler_model::FinishReason::Stop
@@ -590,7 +713,7 @@ pub async fn summary_request(
 ) -> Option<leveler_model::ModelRequest> {
     let (_, tail_start) = compaction_span(messages, keep_recent, keep_recent_tokens)?;
     let to_summarize = &messages[..tail_start];
-    let mut summary_messages = to_summarize.to_vec();
+    let mut summary_messages = briefing_input(to_summarize);
     summary_messages.push(Message::text(Role::User, summary_prompt_for(to_summarize)));
 
     let profile = runtime.profile(model).await.ok()?;
@@ -1449,6 +1572,109 @@ mod span_tests {
         assert_eq!(
             delivered_background_tasks,
             &vec!["bg-stable-1".to_string(), "bg-stable-2".to_string()]
+        );
+    }
+
+    fn image_message(text: &str) -> Message {
+        Message {
+            origin: Some(TranscriptOrigin::UserInput),
+            role: Role::User,
+            content: vec![
+                ContentPart::Text {
+                    text: text.to_string(),
+                },
+                ContentPart::Image {
+                    source: leveler_model::ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "abc".into(),
+                    },
+                },
+            ],
+            route: None,
+        }
+    }
+
+    /// A fold that elides a picture keeps its message identity in the active
+    /// context. The bytes stay in the durable transcript; the carry row is a
+    /// reference, never a claim that the model can still see the picture.
+    #[test]
+    fn a_fold_keeps_the_identity_of_pictures_it_elides() {
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("original task"),
+            image_message("look at this layout"),
+            msg(Role::Assistant, "ok"),
+            msg(Role::Assistant, "final"),
+        ];
+        let out = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = out
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the fold leaves a carry row");
+        let text = carry.text_content();
+        assert!(text.contains(CARRIED_IMAGES_MARKER), "{text}");
+        assert!(text.contains("look at this layout"), "{text}");
+        assert!(
+            !out.iter().any(|message| message
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::Image { .. }))),
+            "the folded picture itself is not replayed"
+        );
+    }
+
+    /// A picture the fold retains is still visual evidence; it must not be
+    /// listed as if it had been elided.
+    #[test]
+    fn a_retained_picture_is_not_reported_as_folded() {
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            image_message("original task"),
+            msg(Role::Assistant, "ok"),
+            msg(Role::Assistant, "more"),
+            msg(Role::Assistant, "final"),
+        ];
+        let out = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = out.iter().find(|message| {
+            message
+                .text_content()
+                .starts_with(CARRIED_USER_MESSAGES_MARKER)
+        });
+        assert!(
+            carry.is_none_or(|message| !message.text_content().contains(CARRIED_IMAGES_MARKER)),
+            "a retained picture must not be listed as folded"
+        );
+        assert!(out.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::Image { .. }))
+        }));
+    }
+
+    /// The summarization call does not pay for the same picture bytes a
+    /// second time; the marker keeps the message's identity.
+    #[test]
+    fn the_briefing_request_replaces_pictures_with_a_reference() {
+        let input = vec![image_message("look at this")];
+        let redacted = super::briefing_input(&input);
+        assert!(
+            !redacted[0]
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::Image { .. }))
+        );
+        assert!(redacted[0].text_content().contains("image omitted"));
+        // The source transcript is untouched.
+        assert!(
+            input[0]
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::Image { .. }))
         );
     }
 }

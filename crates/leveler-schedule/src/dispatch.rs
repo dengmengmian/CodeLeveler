@@ -1372,6 +1372,7 @@ impl Dispatcher {
             command: ClientCommand::RunGoal {
                 session_id: session.clone(),
                 content: goal,
+                attachments: Vec::new(),
                 // The schedule must own the turn it settles. Steering into a
                 // turn another client is running would attribute that client's
                 // work (and usage) to this run.

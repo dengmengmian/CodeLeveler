@@ -2964,8 +2964,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             if !btw
                 && state.is_busy()
                 && state.workbench_focus == WorkbenchFocus::Input
-                && !state.composer.is_empty()
-                && state.pending_attachments.is_empty() =>
+                && (!state.composer.is_empty() || !state.pending_attachments.is_empty()) =>
         {
             return submit::queue_for_after_turn(state);
         }

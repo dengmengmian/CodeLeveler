@@ -407,6 +407,8 @@ async fn explicit_cancel_of_a_running_unbound_window_settles_the_owed_goal() {
             session_id: f.session.clone(),
             content: "finish the inventory work".to_string(),
             require_new_turn: false,
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -509,6 +511,8 @@ async fn explicit_cancel_of_a_resumed_window_settles_the_owed_goal() {
             session_id: f.session.clone(),
             content: "finish the inventory work".to_string(),
             require_new_turn: false,
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -627,6 +631,8 @@ async fn explicit_cancel_of_a_running_task_records_cancelled() {
             session_id: f.session.clone(),
             content: "finish the inventory work".to_string(),
             require_new_turn: false,
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -680,6 +686,8 @@ async fn cancelling_the_continued_window_ends_the_logical_goal() {
             session_id: f.session.clone(),
             content: "finish the inventory work".to_string(),
             require_new_turn: false,
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -782,6 +790,8 @@ async fn deleting_a_running_session_is_refused_and_does_not_cancel_it() {
             session_id: f.session.clone(),
             content: "finish the inventory work".to_string(),
             require_new_turn: false,
+
+            attachments: Vec::new(),
         })
         .await
         .unwrap();

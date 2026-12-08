@@ -102,6 +102,10 @@ pub struct SessionInputRecord {
     pub origin_turn_id: Option<TurnId>,
     /// The user's text, redacted before write.
     pub content: String,
+    /// Attachment refs that belong to this input, as the client's JSON array.
+    /// Opaque to storage: the bytes live in the media store and the app layer
+    /// owns their schema.
+    pub attachments: String,
     /// Current lifecycle state.
     pub state: SessionInputState,
     /// Cancellation reason; empty for other states.
@@ -178,8 +182,9 @@ pub struct SessionInputRepository<'a> {
     db: &'a Database,
 }
 
-const COLUMNS: &str = "id, session_id, turn_id, origin_turn_id, content, state, reason, ordinal, \
-                       created_at, settled_at, revision, edit_expires_ms, priority";
+const COLUMNS: &str = "id, session_id, turn_id, origin_turn_id, content, attachments, state, \
+                       reason, ordinal, created_at, settled_at, revision, edit_expires_ms, \
+                       priority";
 
 fn decode(row: &sqlx::sqlite::SqliteRow) -> Result<SessionInputRecord, StorageError> {
     use sqlx::Row;
@@ -188,6 +193,7 @@ fn decode(row: &sqlx::sqlite::SqliteRow) -> Result<SessionInputRecord, StorageEr
     let turn_id: Option<String> = row.try_get("turn_id")?;
     let origin_turn_id: Option<String> = row.try_get("origin_turn_id")?;
     let content: String = row.try_get("content")?;
+    let attachments: String = row.try_get("attachments")?;
     let state: String = row.try_get("state")?;
     let reason: String = row.try_get("reason")?;
     let ordinal: Option<i64> = row.try_get("ordinal")?;
@@ -199,6 +205,7 @@ fn decode(row: &sqlx::sqlite::SqliteRow) -> Result<SessionInputRecord, StorageEr
         turn_id: turn_id.map(TurnId::new),
         origin_turn_id: origin_turn_id.map(TurnId::new),
         content,
+        attachments,
         state: SessionInputState::parse(&state)?,
         reason,
         ordinal: ordinal.map(|value| value as u64),
@@ -226,6 +233,22 @@ impl<'a> SessionInputRepository<'a> {
         content: &str,
         now: Timestamp,
     ) -> Result<SessionInputRecord, StorageError> {
+        self.admit_with_attachments(id, session_id, turn_id, content, "[]", now)
+            .await
+    }
+
+    /// Record an accepted input together with the attachment refs that belong
+    /// to it. `attachments` is the client-form JSON array; storage does not
+    /// interpret it.
+    pub async fn admit_with_attachments(
+        &self,
+        id: &str,
+        session_id: &SessionId,
+        turn_id: Option<&TurnId>,
+        content: &str,
+        attachments: &str,
+        now: Timestamp,
+    ) -> Result<SessionInputRecord, StorageError> {
         // One value-position sanitizer owns user input. The legacy whole-line
         // scrubber rewrote source identifiers (let password = config.password;)
         // before the model ever saw the request.
@@ -235,14 +258,16 @@ impl<'a> SessionInputRepository<'a> {
         }
         sqlx::query(
             "INSERT INTO session_inputs \
-             (id, session_id, turn_id, origin_turn_id, content, state, reason, ordinal, created_at) \
-             VALUES (?1, ?2, ?3, ?3, ?4, 'pending', '', NULL, ?5) \
+             (id, session_id, turn_id, origin_turn_id, content, attachments, state, reason, \
+              ordinal, created_at) \
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'pending', '', NULL, ?6) \
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(id)
         .bind(session_id.as_str())
         .bind(turn_id.map(TurnId::as_str))
         .bind(&content)
+        .bind(attachments)
         .bind(now.to_rfc3339())
         .execute(self.db.pool())
         .await?;
@@ -738,9 +763,51 @@ mod tests {
         assert_eq!(pending[0].id, "input-1");
     }
 
-    /// Esc stops a turn, not the text it already accepted. Promotion clears
-    /// the delivery binding without rewriting admission identity, and the next
-    /// turn can claim the row exactly once.
+    /// A picture accepted with a steer is part of that input's identity: it
+    /// survives text edits and Esc's carried-forward promotion, and an older
+    /// `admit` call still writes the empty list keep legacy rows readable.
+    #[tokio::test]
+    async fn attached_images_travel_with_the_input_row() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let session_id = session(&db).await;
+        let repo = SessionInputRepository::new(&db);
+        let now = leveler_core::now();
+        let refs = r#"[{"id":"att-1","kind":"image","name":"a.png","mime_type":"image/png","size_bytes":3,"sha256":"abc","width":1,"height":1}]"#;
+        let first_turn = TurnId::new("turn-1");
+        let admitted = repo
+            .admit_with_attachments(
+                "with-image",
+                &session_id,
+                Some(&first_turn),
+                "看这张图",
+                refs,
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(admitted.attachments, refs);
+
+        let promoted = repo
+            .promote_scoped(&session_id, &["with-image"])
+            .await
+            .unwrap();
+        assert_eq!(promoted[0].attachments, refs);
+        assert_eq!(
+            repo.load(&session_id, "with-image")
+                .await
+                .unwrap()
+                .unwrap()
+                .attachments,
+            refs
+        );
+
+        let legacy = repo
+            .admit("text-only", &session_id, None, "只有文字", now)
+            .await
+            .unwrap();
+        assert_eq!(legacy.attachments, "[]");
+    }
+
     #[tokio::test]
     async fn promotion_reserves_pending_input_for_the_next_turn() {
         let db = Database::connect_in_memory().await.unwrap();
@@ -1334,6 +1401,12 @@ mod tests {
             .execute(db.pool())
             .await
             .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../migrations/0067_session_input_attachments.sql"
+        ))
+        .execute(db.pool())
+        .await
+        .unwrap();
 
         let repo = SessionInputRepository::new(&db);
         let pending = repo

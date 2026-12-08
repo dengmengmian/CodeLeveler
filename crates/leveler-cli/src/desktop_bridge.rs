@@ -154,12 +154,15 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && (!content.is_empty() || !attachments.is_empty()) => {}
         ClientCommand::SteerUserInput {
             content,
+            attachments,
             secret_captures,
             plaintext_secret_ack,
             message_id,
             ..
         } if !content.is_empty()
             && content.chars().count() <= 100_000
+            && attachments.len() <= 16
+            && attachments.iter().all(valid_desktop_image)
             && valid_desktop_secret_captures(content, secret_captures, *plaintext_secret_ack)
             && message_id
                 .as_ref()
@@ -214,8 +217,14 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             if valid_desktop_query_id(query_id) => {}
         // An explicit goal objective is user text; the runtime owns the goal
         // lifecycle. `require_new_turn` is a typed flag, never inferred.
-        ClientCommand::RunGoal { content, .. }
-            if !content.trim().is_empty() && content.len() <= 100_000 => {}
+        ClientCommand::RunGoal {
+            content,
+            attachments,
+            ..
+        } if !content.trim().is_empty()
+            && content.len() <= 100_000
+            && attachments.len() <= 16
+            && attachments.iter().all(valid_desktop_image) => {}
         // The side question runs beside the main turn. Its text is user text;
         // the runtime owns the read-only surface and the answer lifecycle.
         ClientCommand::Btw { question, .. }
@@ -270,8 +279,29 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && valid_desktop_memory_scope(scope)
             && valid_desktop_memory_path(path)
             && valid_desktop_memory_hash(content_hash) => {}
-        ClientCommand::SteerCurrentTurn { .. }
-        | ClientCommand::CancelCurrentTurn { .. }
+        ClientCommand::SteerCurrentTurn {
+            content,
+            attachments,
+            message_id,
+            ..
+        } if content.chars().count() <= 100_000
+            && attachments.len() <= 16
+            && attachments.iter().all(valid_desktop_image)
+            && (!content.is_empty() || !attachments.is_empty())
+            && message_id
+                .as_ref()
+                .is_none_or(|id| !id.as_str().trim().is_empty() && id.as_str().len() <= 256) => {}
+        ClientCommand::AnswerClarification {
+            request_id,
+            answer,
+            attachments,
+            ..
+        } if !request_id.as_str().trim().is_empty()
+            && request_id.as_str().len() <= 256
+            && answer.chars().count() <= 100_000
+            && attachments.len() <= 16
+            && attachments.iter().all(valid_desktop_image) => {}
+        ClientCommand::CancelCurrentTurn { .. }
         | ClientCommand::InterruptCurrentTurn { .. }
         | ClientCommand::CancelTask { .. }
         | ClientCommand::QuerySessionHistory { .. }
@@ -283,8 +313,7 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
         | ClientCommand::UnarchiveSession { .. }
         | ClientCommand::ForkSession { .. }
         | ClientCommand::CompactContext { .. }
-        | ClientCommand::ApprovalDecision { .. }
-        | ClientCommand::AnswerClarification { .. } => {}
+        | ClientCommand::ApprovalDecision { .. } => {}
         _ => anyhow::bail!("command is outside supported desktop scope"),
     }
     if command.session_id().is_some_and(|id| id != session) {
