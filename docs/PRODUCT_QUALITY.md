@@ -56,7 +56,7 @@ Pictures are part of a user message, not a separate special operation:
 - An image appended while a turn runs reaches that turn's next model request without cancelling the in-flight request or tools and without rebuilding the task, goal or plan. A picture answer to an agent question settles under the same clarification identity and replays after a runtime restart.
 - Esc promotion, the after-turn queue, editing and withdrawal keep each message's pictures attached. A failed delivery keeps the full draft; an unknown outcome is never resolved by resending.
 - Vision-capable models receive pictures per their provider protocol. A model without vision produces an explicit refusal with the draft intact; pictures are never silently dropped, the model is never switched automatically, and OCR or prose summaries never stand in for the original image.
-- Compaction and resume keep a traceable attachment relation: a fold may drop image bytes but must not silently erase the fact that a message carried pictures. Folded content is not presented as current visual evidence, and resume does not replay every historical picture unconditionally.
+- Compaction and resume keep a traceable attachment relation: a fold may drop image bytes but must not silently erase the fact that a message carried pictures. Folded content is not presented as current visual evidence, and resume does not replay every historical picture unconditionally. A manual `/compact` uses the same fold: the task anchor and newest round stay verbatim, and elided user messages keep their words and picture identity in the carry row.
 
 ## Completion claims and business completion
 

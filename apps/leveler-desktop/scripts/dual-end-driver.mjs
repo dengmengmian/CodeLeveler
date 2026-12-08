@@ -46,6 +46,34 @@ async function openSession(sessionId) {
   ).catch(() => {});
 }
 
+async function attach(path) {
+  // The native picker is the real ingress; the seam returns the file a person
+  // would have chosen. The bytes still go through Main's validation and the
+  // Runtime's attachment command.
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+  }, path);
+  await page.locator('#attachment-add').click();
+  await page.locator('#command-popover button[data-command-id="file"]').click();
+  await page.waitForSelector('.attachment-chip[data-attachment-status="ready"]', { timeout: 120000 });
+  const count = await page.locator('.attachment-chip[data-attachment-status="ready"]').count();
+  return { ok: true, ready: count };
+}
+
+async function clarifyAttach(path) {
+  await app.evaluate(({ dialog }, file) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+  }, path);
+  await page.getByRole('button', { name: '添加图片', exact: true }).click();
+  await page.waitForSelector('.clarification-attachment', { timeout: 120000 });
+  await page.waitForFunction(
+    () => !document.querySelector('.clarification-attachment')?.textContent.includes('上传中'),
+    null,
+    { timeout: 120000 },
+  );
+  return { ok: true };
+}
+
 async function snapshot() {
   const messages = await page.evaluate(() =>
     [...document.querySelectorAll('.message')].map(node => ({
@@ -62,10 +90,16 @@ async function snapshot() {
       .map(node => node.textContent.trim())
       .filter(Boolean),
   );
+  const attachments = await page.evaluate(() =>
+    [...document.querySelectorAll('.attachment-chip')].map(node => ({
+      name: node.querySelector('.attachment-name')?.textContent?.trim() ?? '',
+      status: node.dataset.attachmentStatus ?? '',
+    })),
+  );
   const body = await page.evaluate(() => document.body.textContent);
   const file = path.join(output, `desktop-${Date.now()}.png`);
   await page.screenshot({ path: file });
-  return { messages, busy, notices, body, screenshot: file, errors };
+  return { messages, busy, notices, attachments, body, screenshot: file, errors };
 }
 
 async function send(text, { enter = false } = {}) {
@@ -111,6 +145,14 @@ async function handle(command) {
     case 'send':
       await send(command.text, command);
       return { ok: true };
+    case 'attach':
+      return await attach(command.path);
+    case 'clarify-attach':
+      return await clarifyAttach(command.path);
+    case 'clarify-answer': {
+      await page.getByRole('button', { name: '提交回答', exact: true }).click();
+      return { ok: true };
+    }
     case 'stop': {
       const stop = page.locator('#stop');
       if (!(await stop.isVisible())) return { ok: true, already_idle: true };

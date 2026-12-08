@@ -19,6 +19,8 @@ Usage:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import shutil
@@ -53,6 +55,23 @@ def model_answer(user_text: str) -> str:
     return f"OK:{marker}"
 
 
+def message_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text") or "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return ""
+
+
+def message_has_image(message: dict) -> bool:
+    return '"image_url"' in json.dumps(message, ensure_ascii=False)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -70,16 +89,18 @@ class Handler(BaseHTTPRequestHandler):
         messages = body.get("messages") or []
         tools = [tool.get("function", {}).get("name") for tool in body.get("tools") or []]
         user_texts = [
-            str(message.get("content") or "")
+            message_text(message)
             for message in messages
             if message.get("role") == "user"
         ]
+        with_image = any(message_has_image(message) for message in messages)
         last = user_texts[-1] if user_texts else ""
         with request_lock:
             requests.append(
                 {
                     "at": time.time(),
                     "user_texts": user_texts,
+                    "has_image": with_image,
                     "tools": tools,
                     "roles": [message.get("role") for message in messages],
                 }
@@ -241,6 +262,46 @@ def submit(pt, text: str) -> None:
     pt.key("\r")
 
 
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+    "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+def attach_tui(pt, path: Path) -> None:
+    # The terminal's image paste path: the file path arrives as bracketed
+    # paste, so the TUI stages the picture without leaving command text behind.
+    pt.write("\x1b[200~" + str(path) + "\x1b[201~")
+    time.sleep(0.4)
+    wait_screen(pt, "[图片 #1]", 30)
+
+
+def wait_model_request(needle: str, timeout: float = 120.0, require_image: bool = False) -> dict | None:
+    """Wait for the provider to receive a request carrying this text.
+
+    A TUI image preview uses terminal graphics that the PTY screen model does
+    not decode; the provider request is the delivery evidence, not a screen
+    scrape. Recaps quote old conversation text, so an image assertion also
+    requires the request itself to carry an image.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with request_lock:
+            found = next(
+                (
+                    request
+                    for request in reversed(requests)
+                    if (not require_image or request["has_image"])
+                    and any(needle in text for text in request["user_texts"])
+                ),
+                None,
+            )
+        if found is not None:
+            return found
+        time.sleep(0.2)
+    return None
+
+
 class Desktop:
     def __init__(self, env: dict[str, str], workspace: Path) -> None:
         driver = HERE.parent / "apps/leveler-desktop/scripts/dual-end-driver.mjs"
@@ -340,12 +401,14 @@ def main() -> None:
     home.mkdir(parents=True)
     (repo / "src").mkdir(parents=True)
     (repo / "src/main.rs").write_text("fn main() {}\n")
+    reference = root / "reference.png"
+    reference.write_bytes(PNG_1X1)
     (home / "config.toml").write_text(
         'default_model = "fixture/m"\nlang = "zh"\n\n'
         '[providers.fixture]\nprotocol = "openai_chat"\n'
         f'base_url = "{model_url}"\napi_key = "test-only"\n\n'
         '[models.m]\nprovider = "fixture"\nmodel_id = "m"\n'
-        "context_window = 131072\nmax_output_tokens = 4096\n"
+        "context_window = 131072\nmax_output_tokens = 4096\nvision = true\n"
     )
     subprocess.run(["git", "init", "-q"], cwd=repo, check=False)
     subprocess.run(
@@ -403,6 +466,83 @@ def main() -> None:
         desktop.must(cmd="send", text="DESKTOP_APPEND answer here")
         wait_screen(pt, "OK:DESKTOP_APPEND", 120)
         report.check("desktop_to_tui", "the Desktop append reaches the model and the TUI screen", True)
+
+        # A picture appended from the Desktop is the same user message in both
+        # clients: the TUI screen shows its answer and the provider request
+        # carries the image bytes with that text.
+        desktop.must(cmd="attach", path=str(reference))
+        desktop.must(cmd="send", text="DESKTOP_IMAGE_1 visual reference")
+        desktop_image_request = wait_model_request("DESKTOP_IMAGE_1", require_image=True)
+        report.check(
+            "desktop_image_to_tui",
+            "a Desktop picture reaches a model request and its answer reaches the TUI",
+            bool(desktop_image_request and desktop_image_request["has_image"]),
+            json.dumps(desktop_image_request, ensure_ascii=False)[:1500],
+        )
+
+        # The reverse direction: a TUI picture while the Desktop sees the same
+        # session. The Desktop's history projection must carry the image row.
+        attach_tui(pt, reference)
+        submit(pt, "TUI_IMAGE_1 visual reference")
+        tui_image_request = wait_model_request("TUI_IMAGE_1", require_image=True)
+        desktop.must(cmd="wait-text", needle="TUI_IMAGE_1", timeout_ms=120000)
+        report.check(
+            "tui_image_to_desktop",
+            "a TUI picture reaches a model request and its answer reaches the Desktop",
+            bool(tui_image_request and tui_image_request["has_image"]),
+            json.dumps(tui_image_request, ensure_ascii=False)[:1500],
+        )
+        desktop_view = desktop.snapshot()
+        report.check(
+            "cross_client_image_history",
+            "the Desktop history shows the TUI message that carried the picture",
+            any(
+                message["role"] == "user" and "TUI_IMAGE_1" in message["text"]
+                for message in desktop_view["messages"]
+            ),
+            json.dumps(desktop_view["messages"], ensure_ascii=False)[:1500],
+        )
+
+        # The same picture sent by both clients is two messages, not one
+        # message delivered twice: distinct ids, one content-addressed image.
+        attach_tui(pt, reference)
+        submit(pt, "TUI_SAME_IMAGE same picture")
+        wait_model_request("TUI_SAME_IMAGE", require_image=True)
+        desktop.must(cmd="attach", path=str(reference))
+        desktop.must(cmd="send", text="DESKTOP_SAME_IMAGE same picture")
+        desktop.must(cmd="wait-text", needle="OK:DESKTOP_SAME_IMAGE", timeout_ms=120000)
+        same_rows = rows(
+            db,
+            "select id, payload from session_messages "
+            "where payload like '%TUI_SAME_IMAGE same picture%' "
+            "or payload like '%DESKTOP_SAME_IMAGE same picture%' "
+            "order by ordinal",
+        )
+        same = []
+        for row in same_rows:
+            message = json.loads(row["payload"])
+            texts = [part.get("text", "") for part in message.get("content", []) if part.get("type") == "text"]
+            images = [
+                part.get("source", {}).get("data", "")
+                for part in message.get("content", [])
+                if part.get("type") == "image"
+            ]
+            if images:
+                same.append(
+                    {
+                        "id": row["id"],
+                        "text": " ".join(texts),
+                        "sha256": hashlib.sha256(base64.b64decode(images[0])).hexdigest(),
+                    }
+                )
+        report.check(
+            "same_picture_distinct_messages",
+            "both clients send one picture under two distinct message identities",
+            len(same) == 2
+            and len({row["id"] for row in same}) == 2
+            and len({row["sha256"] for row in same}) == 1,
+            json.dumps(same, ensure_ascii=False)[:2000],
+        )
 
         # TUI -> Desktop.
         submit(pt, "TUI_APPEND answer here")

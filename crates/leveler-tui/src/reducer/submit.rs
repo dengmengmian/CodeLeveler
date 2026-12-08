@@ -451,12 +451,11 @@ fn deliver_secret_input(
     state.staged_goal = Some(crate::active_goal::StagedGoal {
         title: crate::active_goal::short_title(&display),
         objective: Some(display.clone()),
-        continuation: attachments.is_empty() && resumes_goal(state),
+        continuation: resumes_goal(state),
     });
     start_turn(state);
     super::clear_command_notice(state);
-    state.goal_mode_active =
-        state.collaboration.eq_ignore_ascii_case("goal") && attachments.is_empty();
+    state.goal_mode_active = state.collaboration.eq_ignore_ascii_case("goal");
     let command = ClientCommand::SubmitUserInput {
         session_id: state.session_id.clone(),
         content,
@@ -492,7 +491,7 @@ pub(super) fn send_message(state: &mut AppState) -> Vec<Effect> {
     // every turn belongs to the goal on screen; in Chat the runtime's own
     // structured intent decides whether this message re-enters a goal, and the
     // client projects that fact instead of guessing it from the text.
-    let continuation = attachments.is_empty() && resumes_goal(state);
+    let continuation = resumes_goal(state);
     state.staged_goal = Some(crate::active_goal::StagedGoal {
         title: crate::active_goal::short_title(&content),
         objective: Some(content.clone()),
@@ -504,9 +503,9 @@ pub(super) fn send_message(state: &mut AppState) -> Vec<Effect> {
     start_turn(state);
     super::clear_command_notice(state);
     // Mirror session collaboration on the busy chrome (footer/plan shell).
-    // Runtime maps collaboration=goal SubmitMessage → goal turn profile.
-    state.goal_mode_active =
-        state.collaboration.eq_ignore_ascii_case("goal") && attachments.is_empty();
+    // Runtime maps collaboration=goal SubmitMessage → goal turn profile; a
+    // picture is part of that message, not a downgrade to Chat.
+    state.goal_mode_active = state.collaboration.eq_ignore_ascii_case("goal");
     let command = turn_input_command(state, content, attachments);
     submit_turn_input(state, command)
 }
@@ -576,7 +575,7 @@ pub(super) fn send_pending_input(state: &mut AppState, index: usize) -> Vec<Effe
     } else {
         // The runtime announces an admitted turn's message itself
         // (`UserMessageAdded`); only the optimistic Busy is ours to set.
-        let continuation = attachments.is_empty() && resumes_goal(state);
+        let continuation = resumes_goal(state);
         state.staged_goal = Some(crate::active_goal::StagedGoal {
             title: crate::active_goal::short_title(&content),
             objective: Some(content.clone()),

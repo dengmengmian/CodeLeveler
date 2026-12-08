@@ -9312,6 +9312,51 @@ fn entering_while_busy_steers_with_the_staged_image() {
     );
 }
 
+/// `/attach` while a turn runs is a local attachment command, not text for the
+/// running model. The image token then composes with the next instruction.
+#[test]
+fn attach_slash_while_busy_stages_the_picture_without_sending_the_command() {
+    let mut s = busy_state();
+    s.vision = true;
+    typed(&mut s, "/attach /tmp/reference.png");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::Send(ClientCommand::AddAttachment { path, .. })]
+                if path == "/tmp/reference.png"
+        ),
+        "{effects:?}"
+    );
+    assert!(
+        s.composer.is_empty(),
+        "the command text is consumed locally"
+    );
+
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AttachmentAdded {
+            command_id: None,
+            attachment: attachment("reference.png"),
+        }),
+    );
+    assert_eq!(s.composer.text(), "[图片 #1] ");
+    typed(&mut s, "TUI_IMAGE_1 visual reference");
+    let (command, _) = submitted(&reduce(&mut s, key(KeyCode::Enter)));
+    match command {
+        ClientCommand::SteerCurrentTurn {
+            content,
+            attachments,
+            ..
+        } => {
+            assert!(!content.contains("/attach"), "{content}");
+            assert!(content.contains("TUI_IMAGE_1"), "{content}");
+            assert_eq!(attachments.len(), 1);
+        }
+        other => panic!("expected a multimodal steer, got {other:?}"),
+    }
+}
+
 /// Tab is the after-turn lane for a message, pictures included.
 #[test]
 fn tab_while_busy_holds_the_staged_images_with_the_text() {
@@ -13362,6 +13407,82 @@ fn enter_with_only_an_image_sends_it() {
     });
     assert!(sent, "an image alone must be sendable: {effects:?}");
     assert!(s.pending_attachments.is_empty(), "it was sent, not kept");
+}
+
+/// A picture sent during a Goal session is still Goal work: the runtime keeps
+/// the goal profile, so the client must keep the Goal chrome and the active
+/// goal's identity instead of presenting a fresh Chat task.
+#[test]
+fn a_goal_message_with_a_picture_keeps_the_goal_chrome_and_continuation() {
+    let mut s = opened();
+    s.collaboration = "goal".into();
+    s.vision = true;
+    s.active_goal = Some(
+        leveler_tui::active_goal::ActiveGoal::running_with_objective(
+            "original goal".into(),
+            "original objective".into(),
+            std::time::Instant::now(),
+        ),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AttachmentAdded {
+            command_id: None,
+            attachment: attachment("clipboard.png"),
+        }),
+    );
+    typed(&mut s, "adjust the layout from this reference");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Submit {
+                command: ClientCommand::SubmitMessage {
+                    attachments, ..
+                },
+                ..
+            } if attachments.len() == 1
+        )),
+        "the picture must be sent: {effects:?}"
+    );
+    assert!(
+        s.goal_mode_active,
+        "a Goal message with a picture is still Goal work"
+    );
+    let goal = s.active_goal.as_ref().expect("the goal stays on screen");
+    assert_eq!(goal.title(), "original goal");
+    assert_eq!(goal.objective(), "original objective");
+}
+
+/// A picture uploaded by another client is that client's draft, not this
+/// one's. Without the command correlation both windows put the same image in
+/// their composers and one message carried two identities.
+#[test]
+fn another_clients_attachment_does_not_enter_this_composer() {
+    let mut s = opened();
+    s.vision = true;
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AttachmentAdded {
+            command_id: Some(leveler_client_protocol::CommandId::new("desktop-upload")),
+            attachment: attachment("desktop.png"),
+        }),
+    );
+    assert!(
+        s.pending_attachments.is_empty(),
+        "the Desktop's upload stayed in the Desktop draft"
+    );
+    assert_eq!(s.composer.text(), "");
+
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AttachmentAdded {
+            command_id: None,
+            attachment: attachment("tui.png"),
+        }),
+    );
+    assert_eq!(s.pending_attachments.len(), 1);
+    assert_eq!(s.pending_attachments[0].name, "tui.png");
 }
 
 /// An empty composer with nothing staged is still not a message.

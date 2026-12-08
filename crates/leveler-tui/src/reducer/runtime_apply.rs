@@ -346,7 +346,18 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 crate::reducer::overlay_keys::advance_overlay(state);
             }
         }
-        RuntimeEvent::AttachmentAdded { attachment, .. } => {
+        RuntimeEvent::AttachmentAdded {
+            attachment,
+            command_id,
+        } => {
+            // A command-correlated import belongs to the client that issued
+            // that envelope (the Desktop's draft), not to every client
+            // subscribed to the session. Staging it here would silently put
+            // another client's picture into this composer and then send it
+            // with this person's next message.
+            if command_id.is_some() {
+                return;
+            }
             // An open question owns typing while it is up; a picture pasted
             // then belongs to the ANSWER, not to the composer hidden behind
             // the overlay. Sending it later with an unrelated message would
@@ -371,7 +382,13 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             state.image_hover = None;
             state.image_post_insert = Some((index, state.composer.cursor()));
         }
-        RuntimeEvent::AttachmentProcessingFailed { error, .. } => {
+        RuntimeEvent::AttachmentProcessingFailed { error, command_id } => {
+            // Another client's failed import is that client's to report; a
+            // TUI banner would tell this person their upload failed when they
+            // never started one.
+            if command_id.is_some() {
+                return;
+            }
             state.notification = Some(Notification {
                 level: NotificationLevel::Error,
                 message: format!("附件处理失败: {error}"),

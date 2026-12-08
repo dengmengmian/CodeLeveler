@@ -46,6 +46,8 @@ pub enum MediaError {
     Decode(String),
     #[error("attachment not found")]
     NotFound,
+    #[error("attachment content does not match its identity: {0}")]
+    Corrupt(String),
     #[error("invalid attachment id")]
     InvalidId,
 }
@@ -296,10 +298,12 @@ impl MediaStore {
         }
         let png = self.root.join(format!("{sha256}.png"));
         if let Some(bytes) = read_regular_file(&png) {
+            verify_bytes(sha256, &bytes)?;
             return Ok(("image/png".to_string(), bytes));
         }
         let blob = self.root.join(sha256);
         if let Some(bytes) = read_regular_file(&blob) {
+            verify_bytes(sha256, &bytes)?;
             let mime = read_regular_file(&self.root.join(format!("{sha256}.mime")))
                 .and_then(|raw| String::from_utf8(raw).ok())
                 .map(|value| sanitize_mime(value.trim()))
@@ -451,6 +455,20 @@ fn restrict_dir(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn restrict_dir(_path: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// A content-addressed object is served only when its bytes still hash to its
+/// name. A same-user process (or an older non-atomic writer) that altered the
+/// file must not silently change what the model or the UI sees.
+fn verify_bytes(expected_sha256: &str, bytes: &[u8]) -> Result<(), MediaError> {
+    let actual = hex(&Sha256::digest(bytes));
+    if actual == expected_sha256 {
+        Ok(())
+    } else {
+        Err(MediaError::Corrupt(format!(
+            "expected {expected_sha256}, found {actual}"
+        )))
+    }
 }
 
 /// Read a path only when it is a regular file. `Path::is_file` follows a
@@ -879,6 +897,19 @@ mod tests {
         assert_eq!(stored.mime_type, "image/png");
         assert_eq!(stored.width, 1);
         assert_eq!(stored.height, 1);
+    }
+
+    #[test]
+    fn load_refuses_an_object_whose_bytes_no_longer_match_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MediaStore::new(dir.path());
+        let stored = store.import_bytes(&png_bytes(3, 3)).unwrap();
+        std::fs::write(&stored.path, png_bytes(1, 1)).unwrap();
+        let err = store.load_bytes(&stored.sha256).unwrap_err();
+        assert!(
+            matches!(err, MediaError::Corrupt(_)),
+            "tampered bytes are an integrity failure, not an image: {err}"
+        );
     }
 
     #[test]

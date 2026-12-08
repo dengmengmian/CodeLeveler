@@ -8506,7 +8506,7 @@ impl InProcessRuntimeClient {
         match Box::pin(self.handle_submit_message(
             session_id.clone(),
             text.clone(),
-            attachments,
+            admitted_attachments,
             None,
             Some(id.clone()),
             Vec::new(),
@@ -12200,7 +12200,7 @@ async fn compact_conversation(
     };
     // Strict parse: any corrupt row aborts before replace_all can destroy
     // history. Do not filter_map silently — a partial parse + rewrite is data loss.
-    let mut request_messages = match parse_history_messages_strict(&payloads) {
+    let request_messages = match parse_history_messages_strict(&payloads) {
         Ok(msgs) => msgs,
         Err(e) => {
             fail(format!("压缩失败：{e}（原对话未改动）"));
@@ -12213,16 +12213,13 @@ async fn compact_conversation(
     }
     // What the compaction replaces, for the durable `Compacted` fact below.
     let compacted_from = request_messages.len();
-    let delivered_background_tasks = request_messages
-        .iter()
-        .filter_map(|message| message.origin.as_ref())
-        .flat_map(TranscriptOrigin::delivered_background_task_ids)
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .cloned()
-        .collect();
-    request_messages.push(Message::text(Role::User, COMPACT_PROMPT));
-    let mut request = ModelRequest::new(model.clone(), request_messages);
+    let original_messages = request_messages.clone();
+    // The briefing is a cost-bounded text pass. Historical pictures stay in
+    // the transcript and media store; re-uploading every one of them here
+    // would make `/compact` itself the largest image request in the session.
+    let mut briefing_messages = leveler_context::compaction::briefing_input(&request_messages);
+    briefing_messages.push(Message::text(Role::User, COMPACT_PROMPT));
+    let mut request = ModelRequest::new(model.clone(), briefing_messages);
     let requested_effort = leveler_engine::ModelCallKind::Compaction.default_reasoning_effort();
     let profile = match app.registry().profile(model).await {
         Ok(profile) => profile,
@@ -12351,15 +12348,18 @@ async fn compact_conversation(
         }
     };
 
-    let summary_msg = Message::user(
-        format!(
-            "{}：\n{summary}",
-            leveler_client_protocol::COMPACTION_SUMMARY_PREFIX
-        ),
-        TranscriptOrigin::CompactionSummary {
-            delivered_background_tasks,
-        },
-    );
+    // `/compact` uses the SAME fold as automatic pressure compaction: the
+    // task anchor (including its picture) and the newest round stay verbatim,
+    // and every elided user message keeps its identity — pictures included —
+    // in the deterministic carry row. A summary-only replacement would erase
+    // the user's own task and evidence from the model's context.
+    let replacement =
+        leveler_context::compact_messages(&original_messages, 1, 0, Some(&summary), None);
+    if replacement == original_messages {
+        fail("压缩失败：没有可折叠的历史（原历史未改动）".to_string());
+        return false;
+    }
+    let compacted_to = replacement.len();
     let background_snapshots = match app.background_tasks().try_active_snapshots().await {
         Ok(tasks) => tasks,
         Err(error) => {
@@ -12369,9 +12369,7 @@ async fn compact_conversation(
             return false;
         }
     };
-    if let Err(e) =
-        commit_compaction_epoch(&db, session_id, summary_msg.clone(), compacted_from).await
-    {
+    if let Err(e) = commit_compaction_epoch(&db, session_id, replacement, compacted_from).await {
         // Fail closed: the transaction rolled back, so the pre-compact
         // state is intact and coherent — never a half-compacted session.
         fail(format!("压缩失败：{e}（原历史与任务状态未改动）"));
@@ -12560,7 +12558,7 @@ async fn compact_conversation(
     // row the cut committed.
     let _ = events.send(RuntimeEvent::ContextCompacted {
         from: compacted_from as u32,
-        to: 1,
+        to: compacted_to as u32,
     });
     // Clear the spinner and confirm.
     let _ = events.send(RuntimeEvent::TurnCompleted);
@@ -12602,52 +12600,31 @@ async fn reset_session_task_epoch(
 async fn commit_compaction_epoch(
     db: &leveler_storage::Database,
     session_id: &SessionId,
-    summary: Message,
+    replacement: Vec<Message>,
     compacted_from: usize,
 ) -> Result<(), anyhow::Error> {
-    // Make the manual fold carry the same durable breadcrumb as the automatic
-    // one. It is the marker the post-compaction context uses to inject the
-    // deterministic facts block, so a `/compact` does not degrade to a summary
-    // with no execution facts.
-    //
-    // The rows this transaction deletes are also the only record that some
-    // background task results were already delivered. Rebuilding the origin
-    // must carry the identities the caller computed from the history being
-    // replaced, or the next admission injects every one of them again.
-    let delivered_background_tasks = summary
-        .origin
-        .as_ref()
-        .map(|origin| origin.delivered_background_task_ids().to_vec())
-        .unwrap_or_default();
-    let summary = leveler_model::Message {
-        origin: Some(TranscriptOrigin::CompactionSummary {
-            delivered_background_tasks,
-        }),
-        role: leveler_model::Role::User,
-        content: vec![leveler_model::ContentPart::Text {
-            text: format!(
-                "{} to fit the window: `/compact` folded the earlier history.]\n\n{}",
-                leveler_model::COMPACTION_BREADCRUMB_MARKER,
-                summary.text_content()
-            ),
-        }],
-        route: None,
-    };
-    let payload =
-        serde_json::to_string(&summary).map_err(|e| anyhow::anyhow!("序列化摘要出错: {e}"))?;
+    // The replacement is the fold's model-visible output: it already carries
+    // the breadcrumb, the task anchor, the retained round and the deterministic
+    // carry row. Rebuilding a summary-only row here would discard all of them.
+    let to = replacement.len();
+    let payloads = replacement
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| anyhow::anyhow!("序列化摘要出错: {e}"))?;
     let mut events = vec![
         leveler_engine::EngineEvent::Compacted {
             from: compacted_from,
-            to: 1, // the summary row
+            to,
         }
         .to_row()
         .map_err(|e| anyhow::anyhow!("序列化压缩事件出错: {e}"))?,
     ];
     events.extend(
-        epoch_event_rows(vec![summary], 1 /* the summary row */)
+        epoch_event_rows(replacement, to as u64)
             .map_err(|e| anyhow::anyhow!("序列化任务状态出错: {e}"))?,
     );
-    db.cut_context_epoch(session_id, &[payload], &events, leveler_core::now())
+    db.cut_context_epoch(session_id, &payloads, &events, leveler_core::now())
         .await?;
     Ok(())
 }
@@ -13431,9 +13408,16 @@ mod context_ops_tests {
         let session = SessionRecord::new("/r", "g", "m", leveler_core::now());
         SessionRepository::new(&db).create(&session).await.unwrap();
         let id = SessionId::new(session.id.clone());
-        let summary = Message::text(Role::User, "对话摘要（已压缩历史）：done");
+        let messages = vec![
+            Message::text(Role::System, "sys"),
+            Message::user_input("task"),
+            Message::text(Role::Assistant, "a"),
+            Message::text(Role::Assistant, "b"),
+            Message::text(Role::Assistant, "c"),
+        ];
+        let replacement = leveler_context::compact_messages(&messages, 1, 0, Some("done"), None);
 
-        commit_compaction_epoch(&db, &id, summary, 12)
+        commit_compaction_epoch(&db, &id, replacement, 12)
             .await
             .unwrap();
 
@@ -13451,8 +13435,8 @@ mod context_ops_tests {
             .collect();
         assert_eq!(
             compacted,
-            vec![(12, 1)],
-            "one durable compaction fact, counting what it replaced"
+            vec![(12, 4)],
+            "one durable compaction fact, counting the replacement rows"
         );
         let snapshot = EventRepository::new(&db)
             .load(&id)
@@ -13486,26 +13470,41 @@ mod context_ops_tests {
         let session = SessionRecord::new("/r", "g", "m", leveler_core::now());
         SessionRepository::new(&db).create(&session).await.unwrap();
         let id = SessionId::new(session.id.clone());
-        let summary = Message::user(
-            "对话摘要（已压缩历史）：done",
-            TranscriptOrigin::CompactionSummary {
-                delivered_background_tasks: vec!["bg-1".to_string()],
+        let messages = vec![
+            Message::text(Role::System, "sys"),
+            Message::user_input("task"),
+            Message {
+                origin: Some(TranscriptOrigin::BackgroundTaskResults {
+                    task_ids: vec!["bg-1".to_string()],
+                }),
+                role: Role::User,
+                content: vec![leveler_model::ContentPart::Text {
+                    text: "background result".to_string(),
+                }],
+                route: None,
             },
-        );
+            Message::text(Role::Assistant, "a"),
+            Message::text(Role::Assistant, "b"),
+        ];
+        let replacement = leveler_context::compact_messages(&messages, 1, 0, Some("done"), None);
 
-        commit_compaction_epoch(&db, &id, summary, 12)
+        commit_compaction_epoch(&db, &id, replacement, 12)
             .await
             .unwrap();
 
         let rows = MessageRepository::new(&db).load(&id).await.unwrap();
-        assert_eq!(rows.len(), 1, "the summary is the whole new transcript");
-        let stored: Message = serde_json::from_str(&rows[0]).unwrap();
-        assert_eq!(
-            stored
-                .origin
-                .as_ref()
-                .map(TranscriptOrigin::delivered_background_task_ids),
-            Some(&["bg-1".to_string()][..]),
+        let stored: Vec<Message> = rows
+            .iter()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        assert!(
+            stored.iter().any(|message| {
+                message
+                    .origin
+                    .as_ref()
+                    .map(TranscriptOrigin::delivered_background_task_ids)
+                    == Some(&["bg-1".to_string()][..])
+            }),
             "the manual fold must keep the delivered background-task identities: {stored:?}"
         );
     }
@@ -13566,7 +13565,7 @@ mod context_ops_tests {
         commit_compaction_epoch(
             &db,
             &manual,
-            Message::text(Role::User, "对话摘要（已压缩历史）：done"),
+            vec![Message::text(Role::User, "对话摘要（已压缩历史）：done")],
             12,
         )
         .await

@@ -695,10 +695,15 @@ async fn a_terminal_fact_after_the_steered_turn_reaches_the_next_request() {
         .load(&f.session)
         .await
         .unwrap();
-    assert_eq!(
-        transcript.len(),
-        1,
+    assert!(
+        transcript.len() > 1,
         "compaction really replaced the transcript"
+    );
+    assert!(
+        transcript
+            .iter()
+            .any(|payload| payload.contains("Compacted conversation.")),
+        "the fold's summary is the model-visible replacement: {transcript:?}"
     );
 
     f.client

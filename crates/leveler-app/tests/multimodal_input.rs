@@ -500,6 +500,209 @@ fn rgba_image_ref(harness: &Harness, name: &str, rgba: [u8; 4]) -> (AttachmentRe
     )
 }
 
+/// Two clients appending at the same time are two messages, not one. The
+/// runtime admits both under distinct journal identities and the running
+/// turn's next request carries both pictures and both texts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_clients_concurrent_image_steers_keep_distinct_identities() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(
+        vec![
+            gated_answer(release.clone()),
+            text("both appends delivered"),
+        ],
+        true,
+    )
+    .await;
+    let second = harness.client.clone();
+    let mut events = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session.clone(),
+            content: "ordinary question".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_text_delta(&mut events).await;
+
+    let (left_image, left_uri) = rgba_image_ref(&harness, "left.png", [11, 22, 33, 255]);
+    let (right_image, right_uri) = rgba_image_ref(&harness, "right.png", [44, 55, 66, 255]);
+    let left_id = MessageId::new("concurrent-left");
+    let right_id = MessageId::new("concurrent-right");
+    let (left, right) = tokio::join!(
+        harness.client.send(ClientCommand::SteerCurrentTurn {
+            session_id: harness.session.clone(),
+            content: "LEFT append".into(),
+            attachments: vec![left_image.clone()],
+            message_id: Some(left_id.clone()),
+        }),
+        second.send(ClientCommand::SteerCurrentTurn {
+            session_id: harness.session.clone(),
+            content: "RIGHT append".into(),
+            attachments: vec![right_image.clone()],
+            message_id: Some(right_id.clone()),
+        })
+    );
+    left.expect("the first concurrent steer is admitted");
+    right.expect("the second concurrent steer is admitted");
+    release.notify_one();
+    settle_event(&mut events, &left_id).await;
+    settle_event(&mut events, &right_id).await;
+    wait_for_terminal(&mut events).await;
+
+    let requests = harness._server.request_bodies().await;
+    let delivered = requests
+        .iter()
+        .find(|body| body.contains("LEFT append") && body.contains("RIGHT append"))
+        .expect("both concurrent appends reach one model request");
+    assert!(
+        delivered.contains(&left_uri) && delivered.contains(&right_uri),
+        "both pictures are in the request: {delivered}"
+    );
+    assert_eq!(
+        delivered
+            .matches("\"url\":\"data:image/png;base64,")
+            .count(),
+        2,
+        "one picture per message, not a duplicate: {delivered}"
+    );
+    let db = harness.app.open_database().await.unwrap();
+    let inputs = leveler_storage::SessionInputRepository::new(&db);
+    let left_row = inputs
+        .load(&harness.session, left_id.as_str())
+        .await
+        .unwrap()
+        .expect("left journal row");
+    let right_row = inputs
+        .load(&harness.session, right_id.as_str())
+        .await
+        .unwrap()
+        .expect("right journal row");
+    assert_eq!(left_row.state, leveler_storage::SessionInputState::Consumed);
+    assert_eq!(
+        right_row.state,
+        leveler_storage::SessionInputState::Consumed
+    );
+    assert_ne!(left_row.id, right_row.id);
+    assert!(left_row.attachments.contains(&left_image.sha256));
+    assert!(right_row.attachments.contains(&right_image.sha256));
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&harness.session)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 1, "concurrent appends do not open a new turn");
+}
+
+/// A retry with the same message id cannot replace the pictures the journal
+/// already accepted. The durable row is the authority: a raced steer that
+/// falls through to the next turn must deliver the FIRST admission's picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_retry_with_a_different_picture_keeps_the_first_admission() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(
+        vec![gated_answer(release.clone()), text("promoted answer")],
+        true,
+    )
+    .await;
+    let mut events = harness.client.subscribe();
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session.clone(),
+            content: "ordinary question".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_for_text_delta(&mut events).await;
+
+    let (first, first_uri) = rgba_image_ref(&harness, "first.png", [10, 20, 30, 255]);
+    let (second, second_uri) = rgba_image_ref(&harness, "second.png", [40, 50, 60, 255]);
+    let id = MessageId::new("steer-retry");
+    harness
+        .client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: harness.session.clone(),
+            content: "keep this picture".into(),
+            attachments: vec![first.clone()],
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(RuntimeEvent::InputAdmitted { message }) = events.recv().await
+                && message.id == id
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the first steer is admitted");
+
+    // Stop without starting the next turn: the admitted row is promoted and
+    // stays the only authority for this message id.
+    harness
+        .client
+        .send(ClientCommand::InterruptCurrentTurn {
+            session_id: harness.session.clone(),
+            start_next: false,
+        })
+        .await
+        .unwrap();
+    release.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let db = harness.app.open_database().await.unwrap();
+        let turns = leveler_storage::TurnRepository::new(&db)
+            .list(&harness.session)
+            .await
+            .unwrap();
+        if turns.iter().all(|turn| turn.status != "running") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stopped turn never settled: {turns:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Drain the stopped turn's terminal before starting the retry, so the
+    // wait below observes the retry's own turn rather than this one.
+    wait_for_terminal(&mut events).await;
+
+    // The retry is the same client message id; only its attachment differs.
+    harness
+        .client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: harness.session.clone(),
+            content: "keep this picture".into(),
+            attachments: vec![second],
+            message_id: Some(id.clone()),
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+
+    let requests = harness._server.request_bodies().await;
+    let delivered = requests
+        .iter()
+        .find(|body| body.contains("keep this picture"))
+        .expect("the promoted message reaches a model request");
+    assert!(
+        delivered.contains(&first_uri),
+        "the journaled first picture is delivered: {delivered}"
+    );
+    assert!(
+        !delivered.contains(&second_uri),
+        "a retry cannot swap the picture under an accepted id: {delivered}"
+    );
+}
+
 /// Idle submission: a pure picture is a message, and several pictures keep
 /// the order the person staged them in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

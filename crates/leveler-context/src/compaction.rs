@@ -224,6 +224,25 @@ fn is_user_authored(message: &Message) -> bool {
     message.role == Role::User && matches!(message.origin, Some(TranscriptOrigin::UserInput))
 }
 
+/// Text that identifies a message for the picture carry row. A clarification
+/// answer is a tool result, not a Text part: its words are still the identity
+/// the picture belongs to.
+fn picture_identity_text(message: &Message) -> String {
+    let text = message.text_content();
+    if !text.trim().is_empty() {
+        return text;
+    }
+    message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result.content.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Build the row of user messages present in the input but absent from the
 /// folded output. Inserted after the briefing so a resumed request sees the
 /// person's own constraints next to the model-written summary.
@@ -260,26 +279,82 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
     // Pictures the fold removes from the active window. Their message identity
     // is the honest trace: the bytes themselves are not replayed, and a
     // summary's description of them would not be the user's evidence.
-    let mut images: Vec<String> = Vec::new();
+    // Ordinals continue across folds: a prior carry row is the only remaining
+    // record of an elided picture, and restarting at 1 would make two distinct
+    // messages with the same text collide and silently disappear.
     let mut image_ordinal = 0usize;
+    for message in messages {
+        let text = message.text_content();
+        if !text.starts_with(CARRIED_USER_MESSAGES_MARKER) {
+            continue;
+        }
+        for row in text.lines() {
+            let number = row
+                .split("[picture ")
+                .nth(1)
+                .and_then(|rest| rest.split(']').next())
+                .and_then(|number| number.trim().parse::<usize>().ok())
+                .or_else(|| {
+                    row.split("[pictures ")
+                        .nth(1)
+                        .and_then(|rest| rest.split(']').next())
+                        .and_then(|range| range.rsplit('-').next())
+                        .and_then(|number| number.trim().parse::<usize>().ok())
+                })
+                .or_else(|| {
+                    row.split("(image-only message ")
+                        .nth(1)
+                        .and_then(|rest| rest.split(')').next())
+                        .and_then(|inside| {
+                            inside
+                                .rsplit_once("pictures ")
+                                .map(|(_, range)| range)
+                                .unwrap_or(inside)
+                                .rsplit('-')
+                                .next()
+                                .and_then(|number| {
+                                    number.trim().trim_end_matches(',').parse::<usize>().ok()
+                                })
+                        })
+                });
+            if let Some(number) = number {
+                image_ordinal = image_ordinal.max(number);
+            }
+        }
+    }
+    let mut images: Vec<String> = Vec::new();
     let mut image_label = |message: &Message| -> Option<String> {
-        if !message
+        let count = message
             .content
             .iter()
-            .any(|part| matches!(part, ContentPart::Image { .. }))
-        {
+            .filter(|part| matches!(part, ContentPart::Image { .. }))
+            .count();
+        if count == 0 {
             return None;
         }
         if out.iter().any(|kept| kept == message) {
             return None;
         }
-        let text = normalize(message.text_content().trim());
+        let text = normalize(picture_identity_text(message).trim());
         let shown: String = text.chars().take(120).collect();
-        image_ordinal += 1;
-        Some(if shown.is_empty() {
-            format!("(image-only message {image_ordinal})")
+        let start = image_ordinal + 1;
+        image_ordinal += count;
+        let pictures = if count == 1 {
+            format!("[picture {start}]")
         } else {
-            format!("message: {shown} [picture {image_ordinal}]")
+            format!("[pictures {start}-{}]", start + count - 1)
+        };
+        Some(if shown.is_empty() {
+            if count == 1 {
+                format!("(image-only message {start})")
+            } else {
+                format!(
+                    "(image-only message, pictures {start}-{})",
+                    start + count - 1
+                )
+            }
+        } else {
+            format!("message: {shown} {pictures}")
         })
     };
     for message in messages {
@@ -306,7 +381,9 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
                         if !images.contains(&entry) {
                             images.push(entry);
                         }
-                    } else {
+                    } else if row.starts_with("## ") {
+                        // The explanatory sentence between the marker and the
+                        // bullets is not the end of the section.
                         in_images = false;
                     }
                 }
@@ -658,7 +735,7 @@ pub(crate) fn summary_prompt_for(to_summarize: &[Message]) -> &'static str {
 /// there is repeated injection of the same evidence, and a summary's prose is
 /// not the picture itself. The message identity survives in the marker and in
 /// the carry row the fold writes.
-fn briefing_input(messages: &[Message]) -> Vec<Message> {
+pub fn briefing_input(messages: &[Message]) -> Vec<Message> {
     messages
         .iter()
         .map(|message| {
@@ -1576,6 +1653,10 @@ mod span_tests {
     }
 
     fn image_message(text: &str) -> Message {
+        image_message_with(text, "abc")
+    }
+
+    fn image_message_with(text: &str, data: &str) -> Message {
         Message {
             origin: Some(TranscriptOrigin::UserInput),
             role: Role::User,
@@ -1586,7 +1667,7 @@ mod span_tests {
                 ContentPart::Image {
                     source: leveler_model::ImageSource::Base64 {
                         media_type: "image/png".into(),
-                        data: "abc".into(),
+                        data: data.to_string(),
                     },
                 },
             ],
@@ -1654,6 +1735,206 @@ mod span_tests {
                 .iter()
                 .any(|part| matches!(part, ContentPart::Image { .. }))
         }));
+    }
+
+    /// Text is not identity: two folded messages that say the same thing but
+    /// carry different pictures stay two traceable entries across successive
+    /// folds. Each fold used to restart picture numbering, so the later entry
+    /// collided with the earlier one and vanished from the carry row.
+    #[test]
+    fn identical_text_pictures_keep_distinct_identities_across_folds() {
+        let first = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            image_message_with("same words", "first-image"),
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&first, 1, 0, Some("brief"), None);
+        let first_carry = folded
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the first fold leaves a carry row");
+        assert!(first_carry.text_content().contains("[picture 1]"));
+
+        let mut second = folded.clone();
+        second.insert(
+            second.len() - 1,
+            image_message_with("same words", "second-image"),
+        );
+        let twice = compact_messages(&second, 1, 0, Some("brief"), None);
+        let carry = twice
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the second fold leaves a carry row")
+            .text_content();
+        assert!(
+            carry.contains("[picture 1]"),
+            "the older picture identity is carried: {carry}"
+        );
+        assert!(
+            carry.contains("[picture 2]"),
+            "the newer picture gets a distinct identity: {carry}"
+        );
+        assert_eq!(
+            carry.matches("- same words").count(),
+            2,
+            "two messages with the same words stay two user entries: {carry}"
+        );
+        assert_eq!(
+            carry.matches("· message: same words").count(),
+            2,
+            "two messages with the same words stay two picture entries: {carry}"
+        );
+    }
+
+    /// Image-only messages have no text to key identity on. Their numbers
+    /// must continue across folds too, or the second picture-only message is
+    /// deduplicated against the first and disappears from the carry row.
+    #[test]
+    fn image_only_messages_keep_distinct_identities_across_folds() {
+        let first = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            image_message_with("", "first-image"),
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&first, 1, 0, Some("brief"), None);
+        assert!(
+            folded
+                .iter()
+                .any(|message| message.text_content().contains("(image-only message 1)")),
+            "the first image-only identity is carried"
+        );
+
+        let mut second = folded.clone();
+        second.insert(second.len() - 1, image_message_with("", "second-image"));
+        let twice = compact_messages(&second, 1, 0, Some("brief"), None);
+        let carry = twice
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the second fold leaves a carry row")
+            .text_content();
+        assert!(
+            carry.contains("(image-only message 1)") && carry.contains("(image-only message 2)"),
+            "both image-only identities survive: {carry}"
+        );
+    }
+
+    /// A message's pictures are one ordered set. The carry row must say how
+    /// many pictures the message had, not label three images as one.
+    #[test]
+    fn a_folded_message_reports_the_number_of_pictures_it_carried() {
+        let pictures = Message {
+            origin: Some(TranscriptOrigin::UserInput),
+            role: Role::User,
+            content: vec![
+                ContentPart::Text {
+                    text: "three views".to_string(),
+                },
+                ContentPart::Image {
+                    source: leveler_model::ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "one".into(),
+                    },
+                },
+                ContentPart::Image {
+                    source: leveler_model::ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "two".into(),
+                    },
+                },
+                ContentPart::Image {
+                    source: leveler_model::ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "three".into(),
+                    },
+                },
+            ],
+            route: None,
+        };
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            pictures,
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the fold leaves a carry row")
+            .text_content();
+        assert!(
+            carry.contains("[pictures 1-3]"),
+            "the identity states the ordered set, not a single picture: {carry}"
+        );
+    }
+
+    /// A clarification answer's words live in a tool result, not a Text part.
+    /// Its picture identity must still name the answer, or a folded question
+    /// becomes an anonymous "(image-only message)".
+    #[test]
+    fn a_folded_answer_picture_keeps_the_answer_text() {
+        let answer = Message {
+            role: Role::Tool,
+            content: vec![
+                ContentPart::ToolResult {
+                    result: leveler_model::ToolResultContent {
+                        call_id: leveler_core::ToolCallId::new("call-1"),
+                        content: "use this layout".to_string(),
+                        is_error: false,
+                    },
+                },
+                ContentPart::Image {
+                    source: leveler_model::ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "answer-image".into(),
+                    },
+                },
+            ],
+            origin: None,
+            route: None,
+        };
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            answer,
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the fold leaves a carry row")
+            .text_content();
+        assert!(
+            carry.contains("use this layout") && carry.contains("[picture 1]"),
+            "the answer text and its picture stay one identity: {carry}"
+        );
     }
 
     /// The summarization call does not pay for the same picture bytes a
