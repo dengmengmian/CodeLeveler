@@ -25,7 +25,8 @@ use leveler_execution::PermissionProfile;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_storage::{
-    Database, MessageRepository, SessionInputRepository, SessionInputState, TurnRepository,
+    Database, MessageRepository, SessionInputRepository, SessionInputState, SessionMediaRepository,
+    TurnRepository,
 };
 use leveler_test_support::{MockResponse, MockServer};
 
@@ -85,6 +86,29 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     )
     .unwrap();
 }
+
+/// The attachment recovery scenario needs a model that can read the picture it
+/// is asked to submit; every other scenario in this file stays text-only.
+fn write_configs_vision(root: &Path, base_url: &str) {
+    write_configs(root, base_url);
+    fs::write(
+        root.join("configs/models/m.yaml"),
+        r#"
+id: m
+provider: mock
+model_id: mock-model
+protocol: openai_chat
+capabilities: { streaming: true, tool_calling: true, parallel_tool_calls: false, structured_output: true, reasoning: false, vision: true }
+limits: { context_window: 131072, reliable_context: 65536, max_output_tokens: 1024, max_tool_schema_bytes: 8192, max_parallel_tool_calls: 1 }
+compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
+"#,
+    )
+    .unwrap();
+}
+
+/// A 1×1 transparent PNG, the same fixture the multimodal app tests use.
+const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\
++A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 fn app_for(root: &Path) -> Arc<Application> {
     let layout = Layout::from_parts(root.to_path_buf(), root.join("configs"), root.join("state"));
@@ -200,7 +224,7 @@ async fn child_normal(root: &Path) {
         text("the carried input reached the model"),
     ])
     .await;
-    write_configs(root, &_server.base_url());
+    write_configs_vision(root, &_server.base_url());
     let app = app_for(root);
     let model = ModelRef::new("mock", "m");
     let session = app.create_session(&model, "promotion crash").await.unwrap();
@@ -212,6 +236,17 @@ async fn child_normal(root: &Path) {
         false,
     ));
     let mut events = client.subscribe();
+    // The carried input is a real user message: text plus a picture. Every
+    // promotion cut must preserve both halves of that identity.
+    client
+        .send(ClientCommand::AddAttachmentData {
+            session_id: session.clone(),
+            name: "carried.png".into(),
+            data_base64: PNG_1X1.into(),
+        })
+        .await
+        .unwrap();
+    let carried_picture = wait_for_attachment(&mut events).await;
     client
         .send(ClientCommand::SubmitMessage {
             session_id: session.clone(),
@@ -229,7 +264,7 @@ async fn child_normal(root: &Path) {
             content: CARRY.into(),
             message_id: Some(id.clone()),
 
-            attachments: Vec::new(),
+            attachments: vec![carried_picture.clone()],
         })
         .await
         .unwrap();
@@ -247,14 +282,38 @@ async fn child_normal(root: &Path) {
 
 async fn child_claim(root: &Path) {
     let _server = MockServer::start(vec![text("claimed input reached the model")]).await;
-    write_configs(root, &_server.base_url());
+    write_configs_vision(root, &_server.base_url());
     let app = app_for(root);
     let model = ModelRef::new("mock", "m");
     let session = app.create_session(&model, "claim crash").await.unwrap();
     write_session_id(root, &session);
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model,
+        PermissionProfile::FullAccess,
+        false,
+    ));
+    let mut events = client.subscribe();
+    client
+        .send(ClientCommand::AddAttachmentData {
+            session_id: session.clone(),
+            name: "carried.png".into(),
+            data_base64: PNG_1X1.into(),
+        })
+        .await
+        .unwrap();
+    let carried_picture = wait_for_attachment(&mut events).await;
+    let attachments = serde_json::to_string(&vec![carried_picture]).unwrap();
     let db = app.open_database().await.unwrap();
     SessionInputRepository::new(&db)
-        .admit(PROMOTE_ID, &session, None, CARRY, leveler_core::now())
+        .admit_with_attachments(
+            PROMOTE_ID,
+            &session,
+            None,
+            CARRY,
+            &attachments,
+            leveler_core::now(),
+        )
         .await
         .unwrap();
     SessionInputRepository::new(&db)
@@ -262,13 +321,6 @@ async fn child_claim(root: &Path) {
         .await
         .unwrap();
     drop(db);
-    let client = Arc::new(InProcessRuntimeClient::new(
-        app.clone(),
-        model,
-        PermissionProfile::FullAccess,
-        false,
-    ));
-    let _events = client.subscribe();
     client
         .send(ClientCommand::SubmitMessage {
             session_id: session.clone(),
@@ -279,6 +331,37 @@ async fn child_claim(root: &Path) {
         .unwrap();
     tokio::time::sleep(Duration::from_secs(60)).await;
     panic!("the claim failpoint did not fire");
+}
+
+/// Import one picture and die after ownership is durable, before the client
+/// can be told the import succeeded.
+async fn child_attachment_import(root: &Path) {
+    let _server = MockServer::start(vec![text("unused")]).await;
+    write_configs_vision(root, &_server.base_url());
+    let app = app_for(root);
+    let model = ModelRef::new("mock", "m");
+    let session = app
+        .create_session(&model, "attachment ack crash")
+        .await
+        .unwrap();
+    write_session_id(root, &session);
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model,
+        PermissionProfile::FullAccess,
+        false,
+    ));
+    let _events = client.subscribe();
+    client
+        .send(ClientCommand::AddAttachmentData {
+            session_id: session,
+            name: "reference.png".into(),
+            data_base64: PNG_1X1.into(),
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    panic!("the attachment acknowledgement failpoint did not fire");
 }
 
 /// Inert in a normal run; the parent invokes it with `--exact` and a scenario.
@@ -292,6 +375,7 @@ fn promotion_crash_child() {
     runtime.block_on(async move {
         match scenario.as_str() {
             "during_promotion_claim" => child_claim(&root).await,
+            "after_attachment_ownership_recorded" => child_attachment_import(&root).await,
             _ => child_normal(&root).await,
         }
     });
@@ -417,7 +501,7 @@ async fn recover_and_assert(crashed: Crashed, mode: Recovery) {
         text("a second answer must not be requested"),
     ])
     .await;
-    write_configs(&crashed.root, &server.base_url());
+    write_configs_vision(&crashed.root, &server.base_url());
     let app = app_for(&crashed.root);
     let db = app.open_database().await.unwrap();
     app.reap_zombie_turns(&db, Some(&session))
@@ -485,6 +569,15 @@ async fn recover_and_assert(crashed: Crashed, mode: Recovery) {
     assert!(
         row.ordinal.is_some(),
         "delivery writes its ordinal: {row:?}"
+    );
+    // The carried picture is not merely a journal field: the recovered turn
+    // sends it to the model once, in the same message as the carried text.
+    let bodies = server.request_bodies().await;
+    assert!(
+        bodies.iter().any(|body| {
+            body.contains(CARRY) && body.matches("data:image/png;base64,").count() == 1
+        }),
+        "the carried picture must reach the model exactly once: {bodies:#?}"
     );
     let rows = transcript_rows(&db, &session).await;
     assert_eq!(
@@ -557,4 +650,122 @@ async fn a_crash_after_the_seed_is_consumed_never_delivers_it_twice() {
     let crashed = spawn_child("after_seed_input_consumed").await;
     assert_durable_before_recovery(&crashed, SessionInputState::Consumed, 1).await;
     recover_and_assert(crashed, Recovery::NormalSubmit).await;
+}
+
+async fn wait_for_attachment(
+    rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+) -> leveler_client_protocol::AttachmentRef {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::AttachmentAdded { attachment, .. })) => return attachment,
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("no attachment acknowledgement: {other:?}"),
+        }
+    }
+}
+
+/// ACK01/ACK05: the bytes were stored and their session ownership committed,
+/// then the client lost the acknowledgement. The picture must still be
+/// recoverable by the same session, re-importing it must keep one object, and
+/// the submit that follows must reach the model with the picture exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_interrupted_before_its_ack_stays_owned_and_is_delivered_once() {
+    let crashed = spawn_child("after_attachment_ownership_recorded").await;
+    let session = crashed.session.clone();
+    {
+        let db = Database::connect(&crashed.root.join("state/sessions.db"))
+            .await
+            .unwrap();
+        let hashes = SessionMediaRepository::new(&db)
+            .hashes(&session)
+            .await
+            .unwrap();
+        assert_eq!(
+            hashes.len(),
+            1,
+            "the ownership row is durable before the ack"
+        );
+        let rows = transcript_rows(&db, &session).await;
+        assert!(
+            rows.is_empty(),
+            "no message was submitted before the cut: {rows:?}"
+        );
+        // The object itself is intact and readable: the import did not depend
+        // on the acknowledgement having been delivered.
+        let (_, bytes) = leveler_media::MediaStore::new(crashed.root.join("state/media"))
+            .load_bytes(&hashes[0])
+            .expect("the stored object survives the crash");
+        assert!(!bytes.is_empty());
+    }
+
+    let server = MockServer::start(vec![text("the picture arrived")]).await;
+    write_configs_vision(&crashed.root, &server.base_url());
+    let app = app_for(&crashed.root);
+    let db = app.open_database().await.unwrap();
+    app.reap_zombie_turns(&db, Some(&session))
+        .await
+        .expect("the dead boot's work is reaped");
+    let model = ModelRef::new("mock", "m");
+    let client = Arc::new(InProcessRuntimeClient::new(
+        app.clone(),
+        model,
+        PermissionProfile::FullAccess,
+        false,
+    ));
+    let mut events = client.subscribe();
+    // The client retries the import it never saw acknowledged. The store is
+    // content-addressed, so this must yield the same object and one owner row.
+    client
+        .send(ClientCommand::AddAttachmentData {
+            session_id: session.clone(),
+            name: "reference.png".into(),
+            data_base64: PNG_1X1.into(),
+        })
+        .await
+        .unwrap();
+    let attachment = wait_for_attachment(&mut events).await;
+    {
+        let hashes = SessionMediaRepository::new(&db)
+            .hashes(&session)
+            .await
+            .unwrap();
+        assert_eq!(
+            hashes,
+            vec![attachment.sha256.clone()],
+            "a retry must not create a second object"
+        );
+    }
+    client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "use this picture".into(),
+            attachments: vec![attachment.clone()],
+        })
+        .await
+        .unwrap();
+    wait_for_terminal(&mut events).await;
+
+    let bodies = server.request_bodies().await;
+    assert_eq!(bodies.len(), 1, "one message, one model request");
+    assert!(
+        bodies[0].contains("\"image_url\"") && bodies[0].contains("use this picture"),
+        "the retried import reaches the model as the same message: {}",
+        bodies[0]
+    );
+    assert_eq!(
+        bodies[0].matches("data:image/png;base64,").count(),
+        1,
+        "the picture is delivered once, not once per retry"
+    );
+    let db = app.open_database().await.unwrap();
+    let rows = transcript_rows(&db, &session).await;
+    assert_eq!(rows.len(), 2, "one user row and one answer: {rows:?}");
+    assert!(
+        rows.iter()
+            .any(|(payload, _)| payload.contains("use this picture")),
+        "the submitted text is durable: {rows:?}"
+    );
+    drop(crashed.marker);
 }

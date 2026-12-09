@@ -48,6 +48,8 @@ requests: list[dict] = []
 request_lock = threading.Lock()
 cancelled_streams = 0
 plan_sent = False
+ask_progress: dict[str, str] = {}
+active_ask: list[str | None] = [None]
 
 
 def model_answer(user_text: str) -> str:
@@ -95,6 +97,25 @@ class Handler(BaseHTTPRequestHandler):
         ]
         with_image = any(message_has_image(message) for message in messages)
         last = user_texts[-1] if user_texts else ""
+
+        def user_images(message: dict) -> list[str]:
+            hashes = []
+            content = message.get("content")
+            if isinstance(content, list):
+                for part in content:
+                    if not isinstance(part, dict) or part.get("type") != "image_url":
+                        continue
+                    url = part.get("image_url", {}).get("url", "")
+                    if "," not in url:
+                        continue
+                    try:
+                        hashes.append(
+                            hashlib.sha256(base64.b64decode(url.split(",", 1)[1])).hexdigest()
+                        )
+                    except Exception:
+                        continue
+            return hashes
+
         with request_lock:
             requests.append(
                 {
@@ -103,6 +124,16 @@ class Handler(BaseHTTPRequestHandler):
                     "has_image": with_image,
                     "tools": tools,
                     "roles": [message.get("role") for message in messages],
+                    "user_images": [
+                        [message_text(message), user_images(message)]
+                        for message in messages
+                        if message.get("role") == "user"
+                    ],
+                    "image_hashes": [
+                        digest
+                        for message in messages
+                        for digest in user_images(message)
+                    ],
                 }
             )
 
@@ -161,9 +192,65 @@ class Handler(BaseHTTPRequestHandler):
                 with request_lock:
                     pass
 
-        # A tool result is the runtime handing back a structured outcome: answer
-        # in prose so the turn can end.
-        if messages and messages[-1].get("role") == "tool":
+        import re as _re
+
+        # ASK_* is a deterministic three-request choreography: the task enables
+        # the host-interaction capability, the next request asks one question,
+        # and the request after the answer settles. Keying on message roles is
+        # not reliable here: the runtime represents the picture answer as a user
+        # message, and its execution observation is the last message.
+        action = None
+        tag = None
+        with request_lock:
+            # Only real agent turns advance the clarification choreography. The
+            # tool-less assist lane embeds the whole conversation (including an
+            # older ASK_* string) in its own prompt; it must never be mistaken
+            # for the task that owns the question.
+            fresh = (
+                _re.search(r"(?<![A-Z])ASK_(?:TUI|DESKTOP)", last) if tools else None
+            )
+            if not tools:
+                action = None
+            elif active_ask[0] is not None:
+                tag = active_ask[0]
+                state = ask_progress.get(tag)
+                if state == "enabled":
+                    ask_progress[tag] = "asked"
+                    action = "ask"
+                elif state == "asked":
+                    ask_progress[tag] = "settled"
+                    active_ask[0] = None
+                    action = "clarified"
+                else:
+                    tag = None
+            elif fresh:
+                tag = fresh.group(0)
+                ask_progress[tag] = "enabled"
+                active_ask[0] = tag
+                action = "capability"
+        if action == "capability":
+            start()
+            tool_call("capability", {"action": "enable", "id": "host_interaction"})
+            return
+        if action == "ask":
+            start()
+            tool_call(
+                "request_user_input",
+                {"question": f"Show me the reference image for {tag}"},
+            )
+            return
+        if action == "clarified":
+            start()
+            finish("CLARIFIED")
+            return
+
+        # A tool result for any other tool is answered in prose so the turn can
+        # end. The execution observation is a trailing system message.
+        last_non_system = next(
+            (message for message in reversed(messages) if message.get("role") != "system"),
+            None,
+        )
+        if last_non_system is not None and last_non_system.get("role") == "tool":
             start()
             finish("TOOL_DONE")
             return
@@ -266,13 +353,20 @@ PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
     "+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
+PNG_BLUE = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGNkYPj/n4GBgYEJRIAwAB0Z"
+    "AgKxZ5H2AAAAAElFTkSuQmCC"
+)
 
 
 def attach_tui(pt, path: Path) -> None:
     # The terminal's image paste path: the file path arrives as bracketed
     # paste, so the TUI stages the picture without leaving command text behind.
+    # The token is painted before the import event arrives, and older
+    # transcript rows already contain the same token text; wait for the ready
+    # paint instead of an appearance that may be an old row.
     pt.write("\x1b[200~" + str(path) + "\x1b[201~")
-    time.sleep(0.4)
+    time.sleep(1.0)
     wait_screen(pt, "[图片 #1]", 30)
 
 
@@ -403,6 +497,10 @@ def main() -> None:
     (repo / "src/main.rs").write_text("fn main() {}\n")
     reference = root / "reference.png"
     reference.write_bytes(PNG_1X1)
+    # A second, visually distinct picture: two clients must not be proven to
+    # carry "an image", but two different images with distinct identities.
+    reference_b = root / "reference-b.png"
+    reference_b.write_bytes(PNG_BLUE)
     (home / "config.toml").write_text(
         'default_model = "fixture/m"\nlang = "zh"\n\n'
         '[providers.fixture]\nprotocol = "openai_chat"\n'
@@ -601,16 +699,23 @@ def main() -> None:
         desktop.must(cmd="stop")
         desktop.must(cmd="wait-text", needle="OK:DESKTOP_PROMOTED_APPEND", timeout_ms=120000)
         snapshot = desktop.snapshot()
+        # The rendered row's article text may append its timestamp; identity is
+        # the journal row's id, which the runtime reuses for the transcript row.
+        promoted_id = rows(
+            db,
+            "select id from session_inputs where content = 'DESKTOP_PROMOTED_APPEND'",
+        )[0]["id"]
         promoted_rows = [
             m
             for m in snapshot["messages"]
-            if m["role"] == "user" and m["text"].strip() == "DESKTOP_PROMOTED_APPEND"
+            if m["role"] == "user" and m.get("id") == promoted_id
         ]
         report.check(
             "desktop_stop_promotes",
             "Desktop stop keeps the accepted append and the next turn answers it",
             len(promoted_rows) == 1,
-            f"rows={len(promoted_rows)}",
+            f"rows={len(promoted_rows)} id={promoted_id} "
+            f"users={json.dumps([m for m in snapshot['messages'] if m['role'] == 'user'], ensure_ascii=False)[:800]}",
         )
         report.dump("after-desktop-stop", pt)
 
@@ -690,9 +795,9 @@ def main() -> None:
                 sum(
                     1
                     for message in after["messages"]
-                    if message["role"] == "user" and message["text"].strip() == needle
+                    if message["role"] == "user" and needle in message["text"]
                 )
-                <= 1
+                == 1
                 for needle in (
                     "DESKTOP_PROMOTED_APPEND",
                     "TUI_PROMOTED_APPEND",
@@ -702,6 +807,251 @@ def main() -> None:
             ),
             json.dumps(after["messages"], ensure_ascii=False)[:1500],
         )
+
+        # ── Cross-client overlap with distinct pictures ──────────────────
+        # Both real clients submit their own picture while one turn is running.
+        # The journal's timestamps and origin turn prove the admission windows
+        # overlapped; the next provider request must carry each picture once,
+        # in its own message identity.
+        submit(pt, "SLOW CASE_OVERLAP")
+        desktop.must(cmd="wait-text", needle="MARK_OVERLAP_0", timeout_ms=60000)
+        attach_tui(pt, reference)
+        desktop.must(cmd="attach", path=str(reference_b))
+        overlap_errors: list[Exception] = []
+
+        def desktop_overlap_send() -> None:
+            try:
+                desktop.must(cmd="send", text="OVERLAP_DESKTOP_TURN", enter=True)
+            except Exception as error:  # noqa: BLE001
+                overlap_errors.append(error)
+
+        overlap_thread = threading.Thread(target=desktop_overlap_send)
+        overlap_thread.start()
+        submit(pt, "OVERLAP_TUI_TURN")
+        overlap_thread.join(timeout=60)
+        report.check(
+            "cross_client_overlap",
+            "both clients submitted their own picture during one running turn",
+            not overlap_errors and not overlap_thread.is_alive(),
+            str(overlap_errors),
+        )
+        idle = wait_idle(db, 240)
+        overlap_inputs = rows(
+            db,
+            "select id, content, attachments, origin_turn_id, created_at, state "
+            "from session_inputs "
+            "where content like '%OVERLAP_TUI_TURN%' or content like '%OVERLAP_DESKTOP_TURN%' "
+            "order by created_at",
+        )
+        same_turn = len({row["origin_turn_id"] for row in overlap_inputs}) == 1
+        window_ms = 0
+        if len(overlap_inputs) == 2:
+            from datetime import datetime as _dt
+
+            first = _dt.fromisoformat(overlap_inputs[0]["created_at"])
+            second = _dt.fromisoformat(overlap_inputs[1]["created_at"])
+            window_ms = int(abs((second - first).total_seconds()) * 1000)
+        report.check(
+            "cross_client_overlap",
+            "both picture messages were admitted in one window of the same turn",
+            idle
+            and len(overlap_inputs) == 2
+            and all(row["attachments"] not in ("", "[]") for row in overlap_inputs)
+            and same_turn
+            and window_ms < 1000,
+            f"idle={idle} window_ms={window_ms} rows={json.dumps(overlap_inputs, ensure_ascii=False)[:800]}",
+        )
+        with request_lock:
+            overlap_request = next(
+                (
+                    request
+                    for request in reversed(requests)
+                    if request["tools"]
+                    and any("OVERLAP_TUI_TURN" in text for text in request["user_texts"])
+                    and any("OVERLAP_DESKTOP_TURN" in text for text in request["user_texts"])
+                ),
+                None,
+            )
+        per_message = {}
+        if overlap_request:
+            for text, hashes in overlap_request["user_images"]:
+                if "OVERLAP_TUI_TURN" in text:
+                    per_message["tui"] = hashes
+                if "OVERLAP_DESKTOP_TURN" in text:
+                    per_message["desktop"] = hashes
+        blue_hash = (per_message.get("desktop") or [None])[0]
+        red_hash = (per_message.get("tui") or [None])[0]
+        slow_finished = rows(
+            db,
+            "select count(*) as n from session_messages where payload like '%MARK_OVERLAP_DONE%'",
+        )[0]["n"]
+        report.check(
+            "cross_client_overlap",
+            "each picture reached one request once and the running answer was not cancelled",
+            overlap_request is not None
+            and len(per_message.get("tui", [])) == 1
+            and len(per_message.get("desktop", [])) == 1
+            and red_hash != blue_hash
+            and slow_finished >= 1,
+            f"red={red_hash} blue={blue_hash} request={json.dumps(overlap_request, ensure_ascii=False)[:600]} "
+            f"slow_finished={slow_finished}",
+        )
+        snapshot = desktop.snapshot()
+        report.check(
+            "cross_client_overlap",
+            "both crossing messages project exactly once on both screens",
+            all(
+                sum(
+                    1
+                    for message in snapshot["messages"]
+                    if message["role"] == "user" and needle in message["text"]
+                )
+                == 1
+                for needle in ("OVERLAP_TUI_TURN", "OVERLAP_DESKTOP_TURN")
+            )
+            and all(needle in pt.screen.text() for needle in ("OVERLAP_TUI_TURN", "OVERLAP_DESKTOP_TURN")),
+            json.dumps(snapshot["messages"], ensure_ascii=False)[:800],
+        )
+
+        # ── Cross-client clarification: TUI asks, Desktop answers with a picture.
+        submit(pt, "ASK_TUI Show me a reference")
+        wait_screen(pt, "Show me the reference image for ASK_TUI", 120)
+        desktop.must(
+            cmd="wait-text",
+            needle="Show me the reference image for ASK_TUI",
+            timeout_ms=120000,
+        )
+        desktop.must(cmd="clarify-attach", path=str(reference_b))
+        desktop.must(cmd="clarify-answer")
+        wait_screen(pt, "CLARIFIED", 120)
+        desktop.must(cmd="wait-text", needle="CLARIFIED", timeout_ms=120000)
+        clarified = rows(
+            db,
+            "select count(*) as n from events where type in ('clarification_requested','clarification_resolved')",
+        )[0]["n"]
+        with request_lock:
+            answer_request = next(
+                (
+                    request
+                    for request in reversed(requests)
+                    if request["has_image"]
+                    and any("ASK_TUI" in text for text in request["user_texts"])
+                ),
+                None,
+            )
+        report.check(
+            "cross_end_clarification",
+            "a Desktop picture answers a TUI question exactly once and reaches the model",
+            answer_request is not None
+            and blue_hash in answer_request["image_hashes"]
+            and clarified >= 1,
+            f"clarified_events={clarified} request={json.dumps(answer_request, ensure_ascii=False)[:600]}",
+        )
+
+        # ── Cross-client clarification: Desktop asks, TUI answers with a picture.
+        desktop.must(cmd="send", text="ASK_DESKTOP Show me a reference", enter=True)
+        wait_screen(pt, "Show me the reference image for ASK_DESKTOP", 120)
+        attach_tui(pt, reference_b)
+        pt.key("\r")
+        wait_screen(pt, "CLARIFIED", 120)
+        desktop.must(cmd="wait-text", needle="CLARIFIED", timeout_ms=120000)
+        with request_lock:
+            answer_request = next(
+                (
+                    request
+                    for request in reversed(requests)
+                    if request["has_image"]
+                    and any("ASK_DESKTOP" in text for text in request["user_texts"])
+                ),
+                None,
+            )
+        report.check(
+            "cross_end_clarification",
+            "a TUI picture answers a Desktop question and reaches the model",
+            answer_request is not None and blue_hash in answer_request["image_hashes"],
+            json.dumps(answer_request, ensure_ascii=False)[:600],
+        )
+
+        # A restarted Desktop must project the settled clarification and its
+        # picture without duplicating the answer.
+        desktop.close()
+        desktop = Desktop(env, repo)
+        desktop.must(cmd="open", session=session_id)
+        desktop.must(cmd="wait-text", needle="CLARIFIED", timeout_ms=120000)
+        report.check(
+            "cross_end_clarification",
+            "the restarted Desktop shows the same settled answer",
+            "CLARIFIED" in desktop.snapshot()["body"],
+        )
+
+        # ── Repeated real Stop/Esc promotion loops ───────────────────────
+        # Ten independent delivery loops across the two clients. Each loop
+        # proves the runtime journal, the next-turn delivery and the Desktop
+        # projection by the input's durable identity (never by a text guess).
+        loops = int(os.environ.get("LEVELER_DUAL_PROMOTE_LOOPS", "0"))
+        loop_failures = 0
+        for index in range(loops):
+            suffix = chr(ord("A") + index)
+            append = f"{'DPROMOTE' if index % 2 == 0 else 'TPROMOTE'}_APPEND_{suffix}"
+            case = f"CASE_{'DPROMOTE' if index % 2 == 0 else 'TPROMOTE'}{suffix}"
+            if index % 2 == 0:
+                desktop.must(cmd="send", text=f"SLOW {case}")
+                desktop.must(
+                    cmd="wait-text",
+                    needle=f"MARK_{case[5:]}_0",
+                    timeout_ms=60000,
+                )
+                desktop.must(cmd="send", text=append, enter=True)
+                if not wait_input(db, append, 30):
+                    raise AssertionError(f"loop {index}: the Desktop append never reached the journal")
+                desktop.must(cmd="stop")
+                desktop.must(cmd="wait-text", needle=f"OK:{append}", timeout_ms=120000)
+            else:
+                submit(pt, f"SLOW {case}")
+                wait_screen(pt, f"MARK_{case[5:]}_0", 90)
+                submit(pt, append)
+                wait_screen(pt, "等待投递", 30)
+                pt.key("\x1b")
+                wait_screen(pt, f"OK:{append}", 120)
+            inputs = rows(
+                db,
+                "select id, state from session_inputs where content like ?",
+                (f"%{append}",),
+            )
+            delivered = rows(
+                db,
+                "select count(*) as n from session_messages "
+                "where input_id = (select id from session_inputs where content like ? order by created_at desc limit 1)",
+                (f"%{append}",),
+            )[0]["n"]
+            snapshot = desktop.snapshot()
+            projected = [
+                message
+                for message in snapshot["messages"]
+                if message["role"] == "user" and message.get("id") in {row["id"] for row in inputs}
+            ]
+            ok = (
+                len(inputs) == 1
+                and inputs[0]["state"] == "consumed"
+                and delivered == 1
+                and len(projected) == 1
+            )
+            if not ok:
+                loop_failures += 1
+            report.check(
+                "promotion_loops",
+                f"loop {index + 1}: {('Desktop stop' if index % 2 == 0 else 'TUI Esc')} "
+                "promotes one accepted append exactly once",
+                ok,
+                f"inputs={inputs} delivered={delivered} projected={len(projected)}",
+            )
+        if loops:
+            report.check(
+                "promotion_loops",
+                "every repeated Stop/Esc loop kept the input and projected it once",
+                loop_failures == 0,
+                f"loops={loops} failures={loop_failures}",
+            )
 
         # Goal/Plan continuity across both clients: the goal identity and the
         # plan are durable, and the Desktop renders the plan text the runtime

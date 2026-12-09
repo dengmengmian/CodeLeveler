@@ -77,7 +77,11 @@ async function clarifyAttach(path) {
 async function snapshot() {
   const messages = await page.evaluate(() =>
     [...document.querySelectorAll('.message')].map(node => ({
+      id: node.dataset.messageId ?? null,
       role: node.classList.contains('user') ? 'user' : node.classList.contains('assistant') ? 'assistant' : 'other',
+      // The rendered row may append a timestamp to the bubble's own text; the
+      // snapshot keeps the raw article text so callers can match their own
+      // rows, and the durable identity above is what acceptance asserts on.
       text: (node.querySelector('.markdown') ?? node).textContent.trim(),
     })),
   );

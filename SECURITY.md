@@ -379,6 +379,12 @@ authorization:
 - An admitted picture stays owned across a destructive `/compact`; an
   unsubmitted draft expires with the media grace window. Media objects are
   owner-only on disk.
+- `view_image`'s `ref` and `list` modes are the session-scoped interface above.
+  Its `path`/`paths` mode is the ordinary workspace-file read path and follows
+  the permission model, not the media ownership table: a session that can read
+  the file can pass a path to an object under `<state>/media`. That is the
+  same-OS-user boundary below, not a second authorization path for refs or for
+  submitting attachments.
 - This is session-level logical isolation. It does not defend against another
   process with the same OS user's file-read authority.
 

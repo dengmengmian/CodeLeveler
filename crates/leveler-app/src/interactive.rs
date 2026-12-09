@@ -8283,6 +8283,10 @@ impl InProcessRuntimeClient {
             });
             return Ok(());
         }
+        // The ownership row is durable; the announcement is not. A client that
+        // never saw this event still owns a resumable import (and a retry of
+        // the same bytes finds the same object).
+        leveler_core::test_crash::point("after_attachment_ownership_recorded");
         let _ = events.send(RuntimeEvent::AttachmentAdded {
             attachment,
             command_id,

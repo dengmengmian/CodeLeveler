@@ -428,10 +428,15 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
         }
     }
     // The list is a bounded reference, not the evidence. Say so when it is
-    // shortened; the durable transcript still holds every message.
+    // shortened; the durable transcript still holds every message. The bound
+    // keeps the MOST RECENT references: keeping the first twelve would pin the
+    // session's oldest pictures forever and drop the ones a later fold just
+    // elided, so the recovery lane could never reach the oldest references.
     let listed = images.len();
-    images.truncate(12);
-    let omitted_images = listed.saturating_sub(images.len());
+    let omitted_images = listed.saturating_sub(12);
+    if omitted_images > 0 {
+        images.drain(0..omitted_images);
+    }
     let mut missing: Vec<String> = Vec::new();
     for text in sources {
         // One retained occurrence accounts for one source row. Text is not an
@@ -2128,6 +2133,39 @@ mod span_tests {
                 .content
                 .iter()
                 .any(|part| matches!(part, ContentPart::Image { .. }))
+        );
+    }
+    /// The picture list is a bounded window of the MOST RECENT references, not
+    /// the first twelve the session ever saw. Keeping the oldest would pin the
+    /// earliest pictures in every later fold and never exercise recovery of an
+    /// elided middle reference.
+    #[test]
+    fn the_picture_carry_keeps_the_most_recent_references() {
+        let mut msgs = vec![msg(Role::System, "sys"), user_input("start")];
+        for i in 0..14 {
+            msgs.push(image_message_with(&format!("ref-{i:02}"), "same-bytes"));
+            msgs.push(msg(Role::Assistant, &format!("ack {i}")));
+        }
+        for i in 0..12 {
+            msgs.push(msg(Role::Assistant, &format!("padding {i}")));
+        }
+        let folded = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .expect("carry row")
+            .text_content();
+        assert!(
+            !carry.contains("[picture 1]") && !carry.contains("[picture 2]"),
+            "the oldest pictures must leave the bounded carry: {carry}"
+        );
+        assert!(
+            carry.contains("[picture 14]"),
+            "the newest picture must survive the bound: {carry}"
+        );
+        assert!(
+            carry.contains("older picture message"),
+            "the shortened list says how much it omitted: {carry}"
         );
     }
 }

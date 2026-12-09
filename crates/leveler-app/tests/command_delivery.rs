@@ -13,8 +13,8 @@ use std::sync::Arc;
 use leveler_app::runtime_boot::RuntimeBootLease;
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{
-    ClientCommand, ClientError, CommandEnvelope, InteractiveRuntimeClient,
-    PermissionProfile as WirePermissionProfile, RuntimeEvent,
+    AttachmentId, AttachmentKind, AttachmentRef, ClientCommand, ClientError, CommandEnvelope,
+    InteractiveRuntimeClient, PermissionProfile as WirePermissionProfile, RuntimeEvent,
 };
 use leveler_core::{CommandId, SessionId};
 use leveler_execution::PermissionProfile;
@@ -358,6 +358,57 @@ async fn reused_command_id_with_different_payload_is_rejected_body() {
     assert!(
         matches!(&err, ClientError::Runtime(message) if message.contains("different session or payload")),
         "id reuse with another payload must be a clear conflict, got {err:?}"
+    );
+}
+
+/// A retry that reuses the command id but swaps the picture is a DIFFERENT
+/// user message. It must be refused as a payload conflict before any of its
+/// bytes reach an admission or a turn.
+#[test]
+fn a_retried_submission_cannot_swap_its_picture_under_the_same_command_id() {
+    leveler_test_support::bounded_test(
+        "a_retried_submission_cannot_swap_its_picture_under_the_same_command_id",
+        leveler_test_support::DEFAULT_TEST_TIMEOUT,
+        a_retried_submission_cannot_swap_its_picture_under_the_same_command_id_body,
+    );
+}
+
+async fn a_retried_submission_cannot_swap_its_picture_under_the_same_command_id_body() {
+    let (_tmp, _app, client, session_id) = build_client().await;
+    let image = |sha: &str| AttachmentRef {
+        id: AttachmentId::new(format!("att-{sha}")),
+        kind: AttachmentKind::Image,
+        name: "reference.png".into(),
+        mime_type: "image/png".into(),
+        size_bytes: 68,
+        sha256: sha.into(),
+        width: Some(1),
+        height: Some(1),
+        source_path: None,
+        preview_path: None,
+    };
+    let envelope = |sha: &str| CommandEnvelope {
+        command_id: CommandId::new("cmd-image-retry"),
+        session_id: session_id.clone(),
+        expected_version: None,
+        issued_at: "2026-12-09T00:00:00Z".to_string(),
+        command: ClientCommand::SubmitMessage {
+            session_id: session_id.clone(),
+            content: "use the picture".to_string(),
+            attachments: vec![image(sha)],
+        },
+    };
+    let first = envelope("18bb460c795f6233ba52708123baecaa8e12d5eac4b16ae2c09a75cf4705314e");
+    let swapped = envelope("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    // Neither payload can be admitted in this fixture (the pictures are not
+    // owned by the session), so the first delivery fails at admission. The
+    // identity conflict is decided before that failure could matter: the same
+    // command id with different bytes is refused as a conflict.
+    let _ = client.deliver(first.clone()).await;
+    let err = client.deliver(swapped).await.unwrap_err();
+    assert!(
+        matches!(&err, ClientError::Runtime(message) if message.contains("different session or payload")),
+        "a retry may not replace the admitted picture: {err:?}"
     );
 }
 

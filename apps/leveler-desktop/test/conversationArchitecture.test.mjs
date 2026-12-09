@@ -545,3 +545,97 @@ test('the same error text in a different turn is a different failure', () => {
   assert.equal(errors.length, 2, 'two turns, two failures');
   assert.deepEqual(errors.map(item => item.error.turn), [1, 2]);
 });
+
+// The promotion surface has one durable identity: the input journal row id is
+// the user message id the runtime stages and later delivers. These tests pin
+// the projection races around a stop that promotes an accepted append.
+
+const promoted = (id, text = 'carried append') => ({
+  message: { id, role: 'user', text, kind: 'pending_input' },
+});
+
+test('a promoted row that arrives before the replay is kept exactly once', () => {
+  // Live: the stop is cancelled first, then the promotion driver stages the
+  // next turn. The durable log queried by a terminal refresh may be older than
+  // that event, so the merge must keep the live row.
+  let live = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: 'slow task' }, seq: 0 });
+  live = send(live, 'assistant_message_started', { message_id: 'm1', seq: 1 });
+  live = send(live, 'assistant_text_delta', { message_id: 'm1', delta: 'interrupted', seq: 2 });
+  live = send(live, 'turn_cancelled', { seq: 3 });
+  live = send(live, 'user_message_added', { ...promoted('promoted-1'), seq: 4 });
+  const replayed = projectSnapshot({ id: 's', messages: [], task_status: 'cancelled' }, [
+    { event: { type: 'user_message_added', message: { id: 'replay-u1', role: 'user', text: 'slow task' } } },
+    { event: { type: 'assistant_message_started', message_id: 'replay-m1' } },
+    { event: { type: 'assistant_text_delta', message_id: 'replay-m1', delta: 'interrupted' } },
+    { event: { type: 'assistant_message_completed', message_id: 'replay-m1' } },
+    { event: { type: 'turn_cancelled' } },
+  ]);
+  const merged = mergeRestoredConversation(replayed, live);
+  assert.deepEqual(
+    merged.messages.filter(message => message.text === 'carried append').map(message => message.id),
+    ['promoted-1'],
+  );
+  assert.equal(
+    conversationItems(merged).filter(item => item.kind === 'user' && item.message.text === 'carried append').length,
+    1,
+  );
+});
+
+test('a replay that already carries the promoted row does not duplicate the live row', () => {
+  let live = send(state(), 'user_message_added', { ...promoted('promoted-1'), seq: 5 });
+  // The durable transcript keeps the accepted input's identity and reports it
+  // as delivered; the live row still carries the admission-time kind.
+  const replayed = projectSnapshot({ id: 's', messages: [], task_status: 'running' }, [
+    { at: '2026-12-09T02:31:38Z', event: { type: 'user_message_added', message: { id: 'promoted-1', role: 'user', text: 'carried append', kind: 'delivered_input' } } },
+  ]);
+  const merged = mergeRestoredConversation(replayed, live);
+  const rows = merged.messages.filter(message => message.text === 'carried append');
+  assert.equal(rows.length, 1, 'the promoted row must not appear twice');
+  assert.equal(rows[0].id, 'promoted-1');
+  assert.ok(rows[0].time, 'the durable row keeps the runtime wall time');
+});
+
+test('duplicate delivery of one promoted event is idempotent', () => {
+  const event = { ...promoted('promoted-1'), seq: 7 };
+  let live = send(state(), 'user_message_added', event);
+  live = send(live, 'user_message_added', event);
+  assert.equal(live.messages.filter(message => message.id === 'promoted-1').length, 1);
+});
+
+test('a stop and the next turn arriving together keep both rows in arrival order', () => {
+  let live = send(state(), 'user_message_added', { message: { id: 'u1', role: 'user', text: 'slow task' }, seq: 0 });
+  live = send(live, 'turn_cancelled', { seq: 1 });
+  live = send(live, 'user_message_added', { ...promoted('promoted-1'), seq: 2 });
+  live = send(live, 'assistant_message_started', { message_id: 'm2', seq: 3 });
+  live = send(live, 'assistant_text_delta', { message_id: 'm2', delta: 'answer', seq: 4 });
+  live = send(live, 'turn_answered', { seq: 5 });
+  const items = conversationItems(live);
+  assert.deepEqual(
+    items.filter(item => item.kind === 'user').map(item => item.message.id),
+    ['u1', 'promoted-1'],
+  );
+  assert.ok(
+    items.findIndex(item => item.kind === 'user' && item.message.id === 'promoted-1')
+      < items.findIndex(item => item.kind === 'final'),
+    'the promoted prompt precedes the answer that belongs to it',
+  );
+});
+
+test('reconnecting while a promoted row is being staged keeps the live row', () => {
+  // A reconnect frame is a fresh snapshot. The history it carries can predate
+  // the promotion; a live row already on screen is still the person's message.
+  let live = send(state(), 'user_message_added', { ...promoted('promoted-1'), seq: 9 });
+  const reconnect = projectSnapshot({ id: 's', messages: [], task_status: 'running' }, [
+    { event: { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'slow task' } } },
+  ]);
+  const merged = mergeRestoredConversation(reconnect, live);
+  assert.equal(merged.messages.filter(message => message.id === 'promoted-1').length, 1);
+  assert.ok(conversationItems(merged).some(item => item.kind === 'user' && item.message.id === 'promoted-1'));
+});
+
+test('another client message observed live survives an older replay', () => {
+  let live = send(state(), 'user_message_added', { message: { id: 'other-1', role: 'user', text: 'from the TUI' }, seq: 12 });
+  const replay = projectSnapshot({ id: 's', messages: [], task_status: 'running' }, []);
+  const merged = mergeRestoredConversation(replay, live);
+  assert.deepEqual(merged.messages.map(message => message.id), ['other-1']);
+});
