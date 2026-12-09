@@ -1748,11 +1748,16 @@ impl Application {
         {
             Ok(payloads) => {
                 for payload in &payloads {
-                    if let Ok(message) = serde_json::from_str::<leveler_model::Message>(payload) {
-                        references
-                            .hashes
-                            .extend(session_media::carried_refs(&message));
-                    }
+                    let Ok(message) = serde_json::from_str::<leveler_model::Message>(payload)
+                    else {
+                        tracing::warn!(
+                            "media sweep skipped: a carry-reference payload could not be read"
+                        );
+                        return;
+                    };
+                    references
+                        .hashes
+                        .extend(session_media::carried_refs(&message));
                 }
             }
             Err(error) => {
