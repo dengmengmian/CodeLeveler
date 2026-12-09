@@ -301,6 +301,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                     .push_back(PendingInteraction::Clarification {
                         request,
                         attachments: Vec::new(),
+                        draft: None,
                     });
             } else {
                 state.overlay = Some(Overlay::Clarification(Box::new(ClarificationOverlay::new(
@@ -3434,6 +3435,7 @@ fn apply_session_with(
                     PendingInteraction::Clarification {
                         request,
                         attachments: Vec::new(),
+                        draft: None,
                     }
                 }
                 leveler_client_protocol::UiPendingInteraction::DefinitionTrust(request) => {
@@ -3448,8 +3450,9 @@ fn apply_session_with(
                     PendingInteraction::Clarification {
                         request,
                         attachments,
+                        draft,
                     } => {
-                        let mut overlay = ClarificationOverlay::new(request);
+                        let mut overlay = ClarificationOverlay::with_draft(request, draft);
                         for attachment in attachments {
                             overlay.add_attachment(attachment);
                         }

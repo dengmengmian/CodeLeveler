@@ -215,6 +215,40 @@ impl Question {
 /// How many display columns a derived tab label may take.
 const HEADER_MAX_DISPLAY: usize = 8;
 
+/// The person's in-progress answer at the moment a delivery was attempted.
+///
+/// An answer is user input: typed words, option picks and the questions
+/// already settled all belong to it. Delivery can fail or time out without
+/// proving the answer was not admitted, so a retry must reopen the same draft;
+/// a blank question would silently discard what the person already gave.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClarificationDraft {
+    questions: Vec<QuestionDraft>,
+    active: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct QuestionDraft {
+    /// Canonical text, not the chip presentation: a paste chip stands for its
+    /// content, and the content is what the answer carries.
+    text: String,
+    selected: Vec<bool>,
+    cursor: usize,
+    answer: Option<Answer>,
+}
+
+impl std::fmt::Debug for ClarificationDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A clarification answer can carry a credential. The restore envelope
+        // derives Debug and may reach a diagnostic sink, so its form stays
+        // shape-only and never includes the words.
+        f.debug_struct("ClarificationDraft")
+            .field("questions", &self.questions.len())
+            .field("active", &self.active)
+            .finish()
+    }
+}
+
 /// The clarification interaction.
 #[derive(Debug, Clone)]
 pub struct ClarificationOverlay {
@@ -261,6 +295,59 @@ impl ClarificationOverlay {
     /// Take the staged pictures for the command that answers the question.
     pub fn take_attachments(&mut self) -> Vec<leveler_client_protocol::AttachmentRef> {
         std::mem::take(&mut self.attachments)
+    }
+
+    /// Capture the person's in-progress answer for a delivery's restore
+    /// envelope. Taken at submit time, so a failed or timed-out send can put
+    /// the same words and picks back in front of them.
+    pub fn draft(&self) -> ClarificationDraft {
+        ClarificationDraft {
+            questions: self
+                .questions
+                .iter()
+                .map(|question| QuestionDraft {
+                    text: question.text.canonical_text(),
+                    selected: question.selected.clone(),
+                    cursor: question.cursor,
+                    answer: question.answer.clone(),
+                })
+                .collect(),
+            active: self.active,
+        }
+    }
+
+    /// Reopen the question with a previously captured draft.
+    ///
+    /// A draft whose shape does not match the request (a different question
+    /// or option count) is ignored in full: an answer to another question
+    /// must never be grafted onto this one. The request is authoritative for
+    /// what is being asked; the draft only restores what the person had
+    /// already put into it.
+    pub fn with_draft(request: UiClarificationRequest, draft: Option<ClarificationDraft>) -> Self {
+        let mut overlay = Self::new(request);
+        let Some(draft) = draft else {
+            return overlay;
+        };
+        if draft.questions.len() != overlay.questions.len()
+            || draft
+                .questions
+                .iter()
+                .zip(&overlay.questions)
+                .any(|(saved, question)| saved.selected.len() != question.selected.len())
+        {
+            return overlay;
+        }
+        overlay.active = draft.active.min(overlay.questions.len().saturating_sub(1));
+        for (question, saved) in overlay.questions.iter_mut().zip(draft.questions) {
+            if !saved.text.is_empty() {
+                question.text.insert_str(&saved.text);
+            }
+            question.selected = saved.selected;
+            question.cursor = saved.cursor.min(question.rows().saturating_sub(1));
+            question.answer = saved.answer;
+        }
+        overlay.notice = None;
+        overlay
     }
 
     // ---- inspection (rendering + tests) ------------------------------------

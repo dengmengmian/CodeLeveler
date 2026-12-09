@@ -94,7 +94,25 @@ contract. The detailed design, threat model and acceptance record live in
   and is registered for the durable-plane scrub. A capture that cannot complete
   refuses the answer and leaves the question live. A retry of the same answer
   matches the durable terminal through the vault values; a conflicting answer
-  is refused, and captures a retry created are revoked.
+  is refused, and captures a retry created are revoked. Only the references
+  that attempt created are revocable: quoting a reference the person already
+  owned is not authorship, and revoking it would destroy a legitimate
+  capability.
+- **A definite refusal revokes the captures it created, without waiting for
+  the TTL.** A submission the runtime refused before any turn or journal row
+  adopted its values (an unsupported attachment, a capability refusal, a
+  recovery gate, a storage failure while staging) revokes those captures
+  synchronously. A same-command-id retry whose journal row already exists
+  keeps that row's text and references and revokes the retry's fresh
+  captures. The 12-hour TTL remains only for outcomes no participant could
+  decide — a dropped handler, a vanished client, a dead process. An unknown
+  outcome is deliberately not revoked: a credential a running turn is using
+  must not be destroyed on a guess.
+- **A failed clarification delivery reopens the same draft.** The client's
+  restore envelope carries the typed fields, option picks, settled questions
+  and staged pictures. A retry submits the same words under the same command
+  id; a blank question would silently discard input the person already gave,
+  and can even change the answer.
 - **The host can generate a credential the model never sees.**
   `secret_generate` mints 128 random bits, captures them in the session vault,
   and writes them to an owner-only file under `~/.leveler/secrets/<session>/`.

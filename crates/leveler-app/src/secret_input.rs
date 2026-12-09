@@ -31,6 +31,19 @@ const MAX_CAPTURES_PER_MESSAGE: usize = 16;
 /// Longest placeholder a client may choose.
 const MAX_PLACEHOLDER_BYTES: usize = 256;
 
+/// A prepared admission: the text the runtime may admit, and the captures
+/// this call created.
+///
+/// The caller owns the refs. A turn that starts adopts them; a submission the
+/// runtime definitively refuses revokes them synchronously, so the vault does
+/// not wait for the TTL sweep. An unknown outcome (the handler was dropped,
+/// the client vanished) proves nothing and must leave them to the TTL: a
+/// revoke there could destroy a credential a running turn is using.
+pub(crate) struct PreparedSecretInput {
+    pub text: String,
+    pub created: Vec<SecretRef>,
+}
+
 /// Prepare `content` for admission.
 pub(crate) fn prepare_secret_input(
     vault: &SecretVault,
@@ -38,7 +51,7 @@ pub(crate) fn prepare_secret_input(
     content: &str,
     captures: &[SecretCapture],
     plaintext_ack: bool,
-) -> Result<String, ClientError> {
+) -> Result<PreparedSecretInput, ClientError> {
     // The person made an explicit decision. It is recorded as their choice,
     // not as a detection result: do not rewrite what they asked to send.
     // A capture beside it is a different decision for the same bytes, so the
@@ -60,7 +73,10 @@ pub(crate) fn prepare_secret_input(
             ));
         }
         authorize_referenced_uses(vault, session_id.as_str(), content);
-        return Ok(content.to_string());
+        return Ok(PreparedSecretInput {
+            text: content.to_string(),
+            created: Vec::new(),
+        });
     }
     if captures.len() > MAX_CAPTURES_PER_MESSAGE {
         return Err(ClientError::Runtime(format!(
@@ -71,7 +87,10 @@ pub(crate) fn prepare_secret_input(
         return match unadmitted_summary(content) {
             None => {
                 authorize_referenced_uses(vault, session_id.as_str(), content);
-                Ok(content.to_string())
+                Ok(PreparedSecretInput {
+                    text: content.to_string(),
+                    created: Vec::new(),
+                })
             }
             Some(summary) => Err(ClientError::Runtime(format!(
                 "消息中检测到疑似凭据（{summary}），但尚未安全接管。请确认后重试：                 在 TUI 中选择“安全接管”，或先用 /secret 粘贴凭据；                 如确需以明文发送，请在 TUI 中明确选择。"
@@ -165,7 +184,7 @@ pub(crate) fn prepare_secret_input(
     // names. This runs only after every refusal check, so a rejected message
     // authorizes nothing.
     authorize_referenced_uses(vault, session, &out);
-    Ok(out)
+    Ok(PreparedSecretInput { text: out, created })
 }
 
 /// Apply the user's declared targets and fields to the references this
@@ -239,7 +258,7 @@ pub(crate) fn admit_clarification_answer(
         content.replace_range(finding.start..finding.end, &placeholder);
         captures.push(SecretCapture::new(placeholder, value).with_key_hint(finding.key.clone()));
     }
-    let admitted = prepare_secret_input(vault, session, &content, &captures, false)?;
+    let prepared = prepare_secret_input(vault, session, &content, &captures, false)?;
     let registered = findings
         .iter()
         .map(|finding| leveler_core::DetectedSecret {
@@ -250,9 +269,12 @@ pub(crate) fn admit_clarification_answer(
                 .unwrap_or_else(|| "clarification".to_string()),
         })
         .collect();
-    let references = references_in(&admitted);
+    // Only the references this attempt created. The answer may quote a
+    // reference the person already owned; quoting is not authorship, and
+    // revoking one on a retry would destroy a legitimate capability.
+    let references = prepared.created;
     Ok(ClarificationAdmission {
-        text: admitted,
+        text: prepared.text,
         registered,
         references,
     })
@@ -264,25 +286,6 @@ pub(crate) struct ClarificationAdmission {
     pub text: String,
     pub registered: Vec<leveler_core::DetectedSecret>,
     pub references: Vec<SecretRef>,
-}
-
-fn references_in(text: &str) -> Vec<SecretRef> {
-    let mut references = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(relative) = text[cursor..].find("[secret:") {
-        let start = cursor + relative;
-        let Some(close) = text[start..].find(']') else {
-            break;
-        };
-        let end = start + close + 1;
-        if let Some(reference) = leveler_core::parse_secret_reference_token(&text[start..end])
-            && let Ok(reference) = SecretRef::parse(reference)
-        {
-            references.push(reference);
-        }
-        cursor = end;
-    }
-    references
 }
 
 /// Refuse a task submitted through a channel that has no credential review.
@@ -346,6 +349,19 @@ fn vault_message(error: leveler_execution::secret_vault::VaultError) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// The text of a prepared admission. These tests are about what the
+    /// runtime may admit; the capture list has its own assertions.
+    fn prepare_text(
+        vault: &SecretVault,
+        session: &SessionId,
+        content: &str,
+        captures: &[SecretCapture],
+        plaintext_ack: bool,
+    ) -> Result<String, ClientError> {
+        prepare_secret_input(vault, session, content, captures, plaintext_ack)
+            .map(|prepared| prepared.text)
+    }
     use super::*;
     use leveler_execution::secret_vault::SecretVault;
 
@@ -369,11 +385,11 @@ mod tests {
         let vault = SecretVault::new();
         let token = "mgzk1gr8k7bfm6z6t8ft6tdxd8ydmm5t";
         let content = format!("请用 key:{token} 继续跑测试");
-        let error = prepare_secret_input(&vault, &session(), &content, &[], false)
+        let error = prepare_text(&vault, &session(), &content, &[], false)
             .expect_err("an unadmitted key hand-off must be refused");
         let text = format!("{error}");
         assert!(text.contains("疑似凭据"), "{text}");
-        let acknowledged = prepare_secret_input(&vault, &session(), &content, &[], true)
+        let acknowledged = prepare_text(&vault, &session(), &content, &[], true)
             .expect("the explicit plaintext choice admits it unchanged");
         assert_eq!(acknowledged, content);
     }
@@ -383,7 +399,7 @@ mod tests {
         let vault = SecretVault::new();
         let content =
             "Authorization: Bearer <YOUR_API_TOKEN>\n请将 <YOUR_API_TOKEN> 替换为实际 Token";
-        let prepared = prepare_secret_input(&vault, &session(), content, &[], false)
+        let prepared = prepare_text(&vault, &session(), content, &[], false)
             .expect("a placeholder is a shape, not a credential");
         assert_eq!(prepared, content);
     }
@@ -391,7 +407,7 @@ mod tests {
     #[test]
     fn a_message_that_names_a_target_and_field_bounds_the_capture() {
         let vault = SecretVault::new();
-        let prepared = prepare_secret_input(
+        let prepared = prepare_text(
             &vault,
             &session(),
             "把 DEMO_API_KEY={{capture:0}} 写入 .env，然后继续",
@@ -411,7 +427,7 @@ mod tests {
         let vault = SecretVault::new();
         let reference = vault.capture("s", KEY.to_string(), None).expect("capture");
         let content = format!("请把它写到 .env.local\n[secret:{}]", reference.as_str());
-        let prepared = prepare_secret_input(&vault, &session(), &content, &[], false).unwrap();
+        let prepared = prepare_text(&vault, &session(), &content, &[], false).unwrap();
         assert_eq!(prepared, content, "ordinary text is not rewritten");
         let scope = vault.use_scope("s", &reference).unwrap();
         assert_eq!(scope.targets, vec![".env.local".to_string()]);
@@ -423,7 +439,7 @@ mod tests {
         let vault = SecretVault::new();
         let reference = vault.capture("s", KEY.to_string(), None).expect("capture");
         let content = format!("写到 .env.production：[secret:{}]", reference.as_str());
-        let prepared = prepare_secret_input(&vault, &session(), &content, &[], true).unwrap();
+        let prepared = prepare_text(&vault, &session(), &content, &[], true).unwrap();
         assert_eq!(prepared, content);
         let scope = vault.use_scope("s", &reference).unwrap();
         assert_eq!(scope.targets, vec![".env.production".to_string()]);
@@ -432,7 +448,7 @@ mod tests {
     #[test]
     fn an_acknowledged_message_cannot_also_carry_captures() {
         let vault = SecretVault::new();
-        let error = prepare_secret_input(
+        let error = prepare_text(
             &vault,
             &session(),
             "{{a}}",
@@ -449,7 +465,7 @@ mod tests {
         let vault = SecretVault::new();
         let forged = "sec_00000000000000000000000000000000";
         let content = format!("把 [secret:{forged}] 写到 .env");
-        let prepared = prepare_secret_input(&vault, &session(), &content, &[], false).unwrap();
+        let prepared = prepare_text(&vault, &session(), &content, &[], false).unwrap();
         assert_eq!(prepared, content);
         let reference = SecretRef::parse(forged).unwrap();
         assert!(vault.use_scope("s", &reference).is_err());
@@ -474,7 +490,7 @@ mod tests {
     #[test]
     fn a_high_confidence_credential_is_refused_without_capture_or_ack() {
         let vault = SecretVault::new();
-        let error = prepare_secret_input(
+        let error = prepare_text(
             &vault,
             &session(),
             &format!("帮我配置 DEEPSEEK_API_KEY={KEY}"),
@@ -495,7 +511,7 @@ mod tests {
     fn plaintext_acknowledgement_sends_the_text_unchanged() {
         let vault = SecretVault::new();
         let text = format!("DEEPSEEK_API_KEY={KEY}");
-        let prepared = prepare_secret_input(&vault, &session(), &text, &[], true).unwrap();
+        let prepared = prepare_text(&vault, &session(), &text, &[], true).unwrap();
         assert_eq!(prepared, text);
         assert_eq!(vault.len(), 0);
     }
@@ -505,7 +521,7 @@ mod tests {
         // A client that shows no review cannot prove the person saw the risk.
         // The safe outcome is a refusal with a way forward, not a silent send.
         let vault = SecretVault::new();
-        let error = prepare_secret_input(&vault, &session(), "API_KEY=abc123def", &[], false)
+        let error = prepare_text(&vault, &session(), "API_KEY=abc123def", &[], false)
             .expect_err("an unreviewed ambiguous value must not be admitted");
         assert!(!error.to_string().contains("abc123def"));
         assert_eq!(vault.len(), 0);
@@ -520,7 +536,7 @@ mod tests {
             "帮我写一个匹配 API_KEY=sk- 的正则",
         ] {
             assert_eq!(
-                prepare_secret_input(&vault, &session(), text, &[], false).unwrap(),
+                prepare_text(&vault, &session(), text, &[], false).unwrap(),
                 text
             );
         }
@@ -530,7 +546,7 @@ mod tests {
     fn a_capture_replaces_its_placeholder_and_stores_the_value() {
         let vault = SecretVault::new();
         let capture = SecretCapture::new("{{capture:0}}", KEY);
-        let prepared = prepare_secret_input(
+        let prepared = prepare_text(
             &vault,
             &session(),
             "帮我把 {{capture:0}} 配置到 .env",
@@ -563,7 +579,7 @@ mod tests {
             SecretCapture::new("{{a}}", KEY),
             SecretCapture::new("{{b}}", "ghp_16C7e42F292c6912E7710c838347Ae178B4a"),
         ];
-        let prepared = prepare_secret_input(
+        let prepared = prepare_text(
             &vault,
             &session(),
             "first {{a}} second {{b}}",
@@ -581,7 +597,7 @@ mod tests {
     fn two_captures_get_only_the_target_each_clause_binds() {
         let vault = SecretVault::new();
         let other = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
-        let prepared = prepare_secret_input(
+        let prepared = prepare_text(
             &vault,
             &session(),
             "A_KEY={{a}} 写到 .env\nB_KEY={{b}} 写到 .env.production\n不要修改 .env.local",
@@ -610,7 +626,7 @@ mod tests {
     fn an_unattributed_target_never_becomes_a_cartesian_grant() {
         let vault = SecretVault::new();
         let other = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
-        let prepared = prepare_secret_input(
+        let prepared = prepare_text(
             &vault,
             &session(),
             "这是两个测试 Key：\n\nSERVICE_A_KEY={{a}}\nSERVICE_B_KEY={{b}}\n\n\
@@ -645,7 +661,7 @@ mod tests {
             ("{{a}} and {{a}}", "{{a}}"),
             ("{{a}}", ""),
         ] {
-            let error = prepare_secret_input(
+            let error = prepare_text(
                 &vault,
                 &session(),
                 content,
@@ -661,7 +677,7 @@ mod tests {
     #[test]
     fn an_uncaptured_high_confidence_value_rolls_back_the_captures() {
         let vault = SecretVault::new();
-        let error = prepare_secret_input(
+        let error = prepare_text(
             &vault,
             &session(),
             &format!("{{{{a}}}} and also API_KEY={KEY}"),
@@ -687,7 +703,7 @@ mod tests {
             .map(|i| format!("{{{{c{i}}}}}"))
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(prepare_secret_input(&vault, &session(), &content, &captures, false).is_err());
+        assert!(prepare_text(&vault, &session(), &content, &captures, false).is_err());
         assert_eq!(vault.len(), 0);
     }
 
@@ -698,8 +714,7 @@ mod tests {
             SecretCapture::new("{{a}}", KEY),
             SecretCapture::new("{{b}}", KEY),
         ];
-        let prepared =
-            prepare_secret_input(&vault, &session(), "{{a}} {{b}}", &captures, false).unwrap();
+        let prepared = prepare_text(&vault, &session(), "{{a}} {{b}}", &captures, false).unwrap();
         let refs: Vec<&str> = prepared
             .split("[secret:")
             .skip(1)
@@ -728,7 +743,7 @@ mod tests {
             content.replace_range(finding.start..finding.end, &placeholder);
             captures.push(SecretCapture::new(placeholder, value));
         }
-        let prepared = prepare_secret_input(&vault, &session(), &content, &captures, false)
+        let prepared = prepare_text(&vault, &session(), &content, &captures, false)
             .expect("the review's own findings are the complete capture set");
         assert_eq!(prepared.matches("[secret:").count(), 2, "{prepared}");
         assert!(!prepared.contains("Alice2024"), "{prepared}");
@@ -741,7 +756,7 @@ mod tests {
     #[test]
     fn a_leftover_ambiguous_value_rolls_back_the_captures() {
         let vault = SecretVault::new();
-        let error = prepare_secret_input(
+        let error = prepare_text(
             &vault,
             &session(),
             "{{a}} 密码：Alice2024 UpStream9x",
@@ -791,10 +806,34 @@ mod tests {
             "密码是 •••••• (9 chars)",
             "使用明文：DEEPSEEK_API_KEY=sk-2f8a1c9e4b7d6a5f3e2c1b0a •••••• (40 chars)",
         ] {
-            let error = prepare_secret_input(&vault, &session(), text, &[], false)
+            let error = prepare_text(&vault, &session(), text, &[], false)
                 .expect_err("a mask is not the user's value");
             assert!(!error.to_string().contains("sk-2f8a"));
             assert_eq!(vault.len(), 0);
         }
+    }
+
+    /// A clarification answer may quote a reference the person already owns.
+    /// Quoting is not authorship: the admission may report only the captures
+    /// it created, or a later retry would revoke somebody else's capability.
+    #[test]
+    fn a_clarification_capture_never_claims_a_reference_the_answer_only_quotes() {
+        let vault = SecretVault::new();
+        let existing = vault
+            .capture("s", "ExistingSyntheticValue9".to_string(), None)
+            .expect("capture");
+        let answer = format!(
+            "用 [secret:{}] 并配置 DEEPSEEK_API_KEY={KEY}",
+            existing.as_str()
+        );
+        let admission = admit_clarification_answer(&vault, &session(), &answer)
+            .expect("the answer is admitted with a reference");
+        assert!(admission.text.contains(existing.as_str()));
+        assert_eq!(admission.references.len(), 1);
+        assert_ne!(
+            admission.references[0], existing,
+            "only the capture this answer created may be revoked"
+        );
+        assert_eq!(vault.available_count("s"), 2, "both captures stay live");
     }
 }

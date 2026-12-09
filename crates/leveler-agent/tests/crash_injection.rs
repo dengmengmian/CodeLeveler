@@ -872,32 +872,47 @@ async fn a_partial_parallel_group_keeps_the_finished_fact_and_never_fakes_the_re
         .expect("the partial group resumes");
     assert_eq!(report.final_text, ANSWER);
     let transcript = MessageRepository::new(&db).load(&session).await.unwrap();
-    let tool_rows: Vec<&String> = transcript
-        .iter()
-        .filter(|payload| payload.contains("\"role\":\"tool\""))
-        .collect();
+    // Recovery keeps the live transcript's shape for a parallel round: one
+    // assistant message carrying the calls and one tool message carrying each
+    // result. The fact under test is per call, not how the results are grouped
+    // into rows.
+    let mut results: Vec<(String, String, bool)> = Vec::new();
+    for payload in &transcript {
+        let Ok(message) = serde_json::from_str::<Message>(payload) else {
+            continue;
+        };
+        for part in message.content {
+            if let ContentPart::ToolResult { result } = part {
+                results.push((
+                    result.call_id.as_str().to_string(),
+                    result.content,
+                    result.is_error,
+                ));
+            }
+        }
+    }
     assert_eq!(
-        tool_rows.len(),
+        results.len(),
         2,
-        "both calls are represented, one as a result and one as unknown: {tool_rows:?}"
+        "both calls are represented exactly once, one as a result and one as unknown: {results:?}"
     );
-    let finished_row = tool_rows
+    let finished_result = results
         .iter()
-        .find(|row| row.contains(&finished[0]))
+        .find(|(call_id, _, _)| call_id == &finished[0])
         .expect("the durable parallel result is reconstructed");
     assert!(
-        finished_row.contains("alpha") && finished_row.contains("\"is_error\":false"),
-        "the durable result keeps its real content: {finished_row}"
+        finished_result.1.contains("alpha") && !finished_result.2,
+        "the durable result keeps its real content: {finished_result:?}"
     );
     let unfinished = if finished[0] == "r1" { "r2" } else { "r1" };
-    let unfinished_row = tool_rows
+    let unfinished_result = results
         .iter()
-        .find(|row| row.contains(unfinished))
-        .expect("the unfinished call has an explicit row");
+        .find(|(call_id, _, _)| call_id == unfinished)
+        .expect("the unfinished call has an explicit result");
     assert!(
-        unfinished_row.contains("\"is_error\":true")
-            && (unfinished_row.contains("outcome is unknown")
-                || unfinished_row.contains("not replayed")),
-        "the unfinished call must stay unknown, never success: {unfinished_row}"
+        unfinished_result.2
+            && (unfinished_result.1.contains("outcome is unknown")
+                || unfinished_result.1.contains("not replayed")),
+        "the unfinished call must stay unknown, never success: {unfinished_result:?}"
     );
 }

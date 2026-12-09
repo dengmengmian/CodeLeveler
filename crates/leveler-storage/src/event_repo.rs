@@ -157,7 +157,12 @@ impl<'a> EventRepository<'a> {
 
         let created_at = now.to_rfc3339();
         let turn = turn_id.map(|t| t.as_str().to_string());
-        let mut tx = self.db.pool().begin().await?;
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|error| StorageError::during("begin the event batch", error))?;
         // The transaction's FIRST statement must be a write.
         //
         // SQLite's `BEGIN` is deferred: a leading `SELECT` takes a read lock,
@@ -184,12 +189,14 @@ impl<'a> EventRepository<'a> {
         .bind(&created_at)
         .bind(EVENT_SCHEMA_VERSION)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|error| StorageError::during("append the event batch", error))?;
         let (base,): (i64,) =
             sqlx::query_as("SELECT MAX(sequence) FROM events WHERE session_id = ?1")
                 .bind(session_id.as_str())
                 .fetch_one(&mut *tx)
-                .await?;
+                .await
+                .map_err(|error| StorageError::during("read back the event batch", error))?;
 
         let mut records = Vec::with_capacity(prepared.len() + 1);
         records.push(EventRecord {
@@ -218,7 +225,8 @@ impl<'a> EventRepository<'a> {
             .bind(&created_at)
             .bind(EVENT_SCHEMA_VERSION)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| StorageError::during("append the event batch", error))?;
             records.push(EventRecord {
                 id,
                 session_id: session_id.as_str().to_string(),
@@ -230,7 +238,9 @@ impl<'a> EventRepository<'a> {
                 schema_version: EVENT_SCHEMA_VERSION,
             });
         }
-        tx.commit().await?;
+        tx.commit()
+            .await
+            .map_err(|error| StorageError::during("commit the event batch", error))?;
         Ok(records)
     }
 

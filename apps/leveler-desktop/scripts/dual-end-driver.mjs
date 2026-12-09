@@ -170,8 +170,30 @@ async function handle(command) {
       }
       return { ok: true };
     }
+    case 'recover': {
+      // The person's own path: `/recover` in the composer opens the
+      // confirmation from the runtime's snapshot, and the dialog's confirm
+      // button is the acknowledgement. No protocol call is injected here.
+      await send('/recover', { enter: true });
+      await page.waitForSelector('dialog.recovery-dialog[open]', { timeout: 15000 });
+      const calls = await page.evaluate(() =>
+        [...document.querySelectorAll('.recovery-row')].map(row => row.textContent),
+      );
+      await page.getByRole('button', { name: '确认结果未知', exact: true }).click();
+      await page.waitForFunction(
+        () => !document.querySelector('dialog.recovery-dialog[open]'),
+        null,
+        { timeout: 15000 },
+      );
+      return { ok: true, calls };
+    }
     case 'snapshot':
       return { ok: true, snapshot: await snapshot() };
+    case 'runtime-snapshot':
+      return {
+        ok: true,
+        snapshot: await page.evaluate(id => window.desktop.snapshot(id), command.session),
+      };
     case 'wait-text': {
       await page.waitForFunction(
         needle => document.body.textContent.includes(needle),

@@ -365,9 +365,14 @@ The host can also generate a fresh credential (`secret_generate`) that the
 model never sees, write it to an owner-only file under `~/.leveler/secrets/`,
 and hand the user its path. A refused submission restores the raw draft to the
 live composer; display masks are never recallable history and are refused as
-input. The value stays out of the provider request and the ordinary session
-stores. The authorized `.env` and generated file are plaintext on disk by
-design. The complete contract, channel matrix and honest limits are in
+input. A clarification answer whose delivery failed reopens the same draft
+(text, picks and pictures), and a retry keeps its command id. Captures a
+definite refusal created are revoked synchronously; the vault's TTL sweep is
+only the fallback for an outcome no participant could decide, because an
+unknown outcome must not destroy a credential a running turn may be using. The
+value stays out of the provider request and the ordinary session stores. The
+authorized `.env` and generated file are plaintext on disk by design. The
+complete contract, channel matrix and honest limits are in
 [docs/SECRET-BROKER.md](docs/SECRET-BROKER.md).
 
 ## Media attachments and picture history

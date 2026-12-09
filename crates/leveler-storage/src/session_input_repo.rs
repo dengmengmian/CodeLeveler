@@ -235,11 +235,16 @@ impl<'a> SessionInputRepository<'a> {
     ) -> Result<SessionInputRecord, StorageError> {
         self.admit_with_attachments(id, session_id, turn_id, content, "[]", now)
             .await
+            .map(|(record, _)| record)
     }
 
     /// Record an accepted input together with the attachment refs that belong
     /// to it. `attachments` is the client-form JSON array; storage does not
     /// interpret it.
+    ///
+    /// Returns whether this call inserted the row. `false` means the id was
+    /// already admitted (a retry): the returned record is the first
+    /// admission's, and the caller's freshly computed content was not stored.
     pub async fn admit_with_attachments(
         &self,
         id: &str,
@@ -248,7 +253,7 @@ impl<'a> SessionInputRepository<'a> {
         content: &str,
         attachments: &str,
         now: Timestamp,
-    ) -> Result<SessionInputRecord, StorageError> {
+    ) -> Result<(SessionInputRecord, bool), StorageError> {
         // One value-position sanitizer owns user input. The legacy whole-line
         // scrubber rewrote source identifiers (let password = config.password;)
         // before the model ever saw the request.
@@ -256,7 +261,7 @@ impl<'a> SessionInputRepository<'a> {
         if !found.is_empty() {
             leveler_core::register_session_secrets(session_id.as_str(), &found);
         }
-        sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO session_inputs \
              (id, session_id, turn_id, origin_turn_id, content, attachments, state, reason, \
               ordinal, created_at) \
@@ -270,7 +275,9 @@ impl<'a> SessionInputRepository<'a> {
         .bind(attachments)
         .bind(now.to_rfc3339())
         .execute(self.db.pool())
-        .await?;
+        .await?
+        .rows_affected()
+            == 1;
         let row = sqlx::query(&format!(
             "SELECT {COLUMNS} FROM session_inputs WHERE id = ?1"
         ))
@@ -284,7 +291,7 @@ impl<'a> SessionInputRepository<'a> {
                 "input id {id:?} belongs to another session"
             )));
         }
-        Ok(record)
+        Ok((record, inserted))
     }
 
     /// One input by identity, whatever its state.
@@ -774,7 +781,7 @@ mod tests {
         let now = leveler_core::now();
         let refs = r#"[{"id":"att-1","kind":"image","name":"a.png","mime_type":"image/png","size_bytes":3,"sha256":"abc","width":1,"height":1}]"#;
         let first_turn = TurnId::new("turn-1");
-        let admitted = repo
+        let (admitted, inserted) = repo
             .admit_with_attachments(
                 "with-image",
                 &session_id,
@@ -785,7 +792,23 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(inserted);
         assert_eq!(admitted.attachments, refs);
+        // A same-id retry reports that its content was not stored; the first
+        // admission's row stays authoritative.
+        let (retried, inserted) = repo
+            .admit_with_attachments(
+                "with-image",
+                &session_id,
+                Some(&first_turn),
+                "不同内容",
+                refs,
+                now,
+            )
+            .await
+            .unwrap();
+        assert!(!inserted);
+        assert_eq!(retried.content, "看这张图");
 
         let promoted = repo
             .promote_scoped(&session_id, &["with-image"])

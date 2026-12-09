@@ -88,11 +88,32 @@ Credential custody is first-class harness infrastructure, not a separate securit
 - Ordinary input, mid-turn append, the Tab queue, Esc promotion, edit/withdraw, clarifications, resume and Desktop all use the same admission and recovery contract; a clarification is not a custody exception.
 - Text, attachments and credential references share one message identity and are admitted, persisted and recovered together; partial delivery is not a legal outcome.
 - A display mask is presentation, not the user's input: it is never a recallable history entry and is never submitted as a credential.
+- A failed clarification delivery reopens the same draft (text, picks and pictures) under the same command id; a blank question would silently discard or even change the person's answer.
+- Captures a definite refusal created are revoked synchronously; the vault TTL remains only for an outcome no participant could decide, because an unknown outcome must not destroy a credential a running turn may be using.
 - Recovery never creates a new plaintext persistence path; cross-process recovery prefers a valid SecretRef and honestly asks for the value again when it has expired.
 - A missing acknowledgement does not prove the business input was not admitted; retries are idempotent and never redeliver or rewrite an admitted input.
 - The user can obtain a credential they legitimately own (including one the agent generated) through a safe channel, without disabling redaction or printing it to the transcript.
 - Provider retries have an understandable state (attempt, reason, wait time) rather than a silent pause; a normal retry does not interrupt user input.
 - Custody, approval and input continuity are accepted together; efficiency measurement includes the repeated input, repeated uploads and unnecessary confirmations a security mechanism induces, but BCT/SCT is never improved by weakening necessary custody.
+
+## Recovery, state integrity and failure resilience
+
+Recovery is Reliability and Continuity under abnormal conditions, not a separate workflow:
+
+- The runtime is the authority for recovery facts. Crash windows, dangling calls, ownership and terminals derive from durable facts; clients only project them.
+- A refusal that provably executed nothing (a recovery gate, permission, invalid input, a storage failure before admission) must not publish `Running`, advance task ownership, or leave a `dispatching` receipt.
+- The recovery gate always has a real, operable exit: evidence reaches the client, `/recover` rereads the runtime when the client holds none, and an unreachable runtime reports a true reason with a retry path.
+- An unconfirmed external side effect is never replayed; confirmed or stale evidence is never revived by late events or older snapshots. A partially finished parallel group keeps the finished fact and marks the rest explicitly unknown.
+- Diagnosis separates environment/resource classification, retryability and commit certainty, and names the operation that was running. Read-only work may retry on evidence; a write may retry only when it is provably uncommitted and the contract allows it; an unknown write outcome is never blindly replayed.
+- No reasonably recoverable fault may leave a session in a state the product itself cannot exit (permanent Running, permanent dispatching, a dead end with no entry point).
+
+## Model-native red lines
+
+The harness amplifies the model rather than replacing or restricting its judgment:
+
+- Natural-language keywords or free text never drive task state, scheduling, retries, recovery, completion or delivery.
+- No recovery agent, failure-classification agent, duplicate lifecycle state machine or duplicate fact ledger is added to solve what the existing authoritative layer can solve.
+- Prompt patches, forced tool calls and architecture rewrites are not used to hide a design problem without a root cause; fix the invariant where it is owned.
 
 ## Completion claims and business completion
 

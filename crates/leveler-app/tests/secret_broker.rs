@@ -325,6 +325,124 @@ fn a_captured_credential_reaches_neither_the_provider_nor_the_database() {
 }
 
 #[test]
+fn a_refusal_after_custody_revokes_the_capture_without_waiting_for_ttl() {
+    leveler_test_support::bounded_test(
+        "a_refusal_after_custody_revokes_the_capture_without_waiting_for_ttl",
+        Duration::from_secs(60),
+        || async {
+            let f = fixture(vec![]).await;
+            // Custody succeeds, then the submission is refused for a definite
+            // reason (a file attachment the model path cannot deliver). No
+            // turn and no journal row exists, so the capture must be revoked
+            // now rather than lingering until the vault's TTL sweep.
+            let error = f
+                .client
+                .send(ClientCommand::SubmitUserInput {
+                    session_id: f.session.clone(),
+                    content: "配置 DEEPSEEK_API_KEY={{capture-0}}，并附上说明".to_string(),
+                    attachments: vec![leveler_client_protocol::AttachmentRef {
+                        id: leveler_client_protocol::AttachmentId::new("att-notes"),
+                        kind: leveler_client_protocol::AttachmentKind::TextFile,
+                        name: "notes.txt".into(),
+                        mime_type: "text/plain".into(),
+                        size_bytes: 3,
+                        sha256: "abc".into(),
+                        width: None,
+                        height: None,
+                        source_path: None,
+                        preview_path: None,
+                    }],
+                    secret_captures: vec![SecretCapture::new("{{capture-0}}", CANARY)],
+                    plaintext_secret_ack: false,
+                })
+                .await
+                .expect_err("a text attachment is not deliverable to the model");
+            assert!(error.to_string().contains("不支持"), "{error}");
+            assert_eq!(
+                f.app.secret_vault().available_count(f.session.as_str()),
+                0,
+                "a definite refusal must revoke the capture, not leave a TTL orphan"
+            );
+            assert_eq!(f.server.request_count(), 0, "no provider request");
+            assert_value_absent_from_disk(f._tmp.path(), CANARY);
+        },
+    );
+}
+
+#[test]
+fn a_same_id_steer_retry_does_not_leave_a_second_capture() {
+    leveler_test_support::bounded_test(
+        "a_same_id_steer_retry_does_not_leave_a_second_capture",
+        Duration::from_secs(90),
+        || async {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let f = fixture(vec![
+                gated_response("first answer", release.clone()),
+                text_response("turn done"),
+            ])
+            .await;
+            let mut rx = f.client.subscribe();
+            f.client
+                .send(ClientCommand::SubmitUserInput {
+                    session_id: f.session.clone(),
+                    content: "先做一个普通任务".to_string(),
+                    attachments: Vec::new(),
+                    secret_captures: Vec::new(),
+                    plaintext_secret_ack: false,
+                })
+                .await
+                .unwrap();
+            wait_for_stream_start(&mut rx).await;
+
+            let id = MessageId::new("steer-secret-retry");
+            f.client
+                .send(ClientCommand::SteerUserInput {
+                    session_id: f.session.clone(),
+                    content: "用这个 {{capture-0}} 继续".to_string(),
+                    secret_captures: vec![SecretCapture::new("{{capture-0}}", CANARY)],
+                    plaintext_secret_ack: false,
+                    message_id: Some(id.clone()),
+                    attachments: Vec::new(),
+                })
+                .await
+                .expect("the first steer is admitted");
+            assert_eq!(
+                f.app.secret_vault().available_count(f.session.as_str()),
+                1,
+                "the admitted steer owns one capture"
+            );
+
+            // The same command id with a fresh capture: the journal row is the
+            // first admission's text and references, so nothing references the
+            // retry's new capture. It must not linger in the vault.
+            f.client
+                .send(ClientCommand::SteerUserInput {
+                    session_id: f.session.clone(),
+                    content: "用这个 {{capture-0}} 继续".to_string(),
+                    secret_captures: vec![SecretCapture::new(
+                        "{{capture-0}}",
+                        "SecondSyntheticValue9",
+                    )],
+                    plaintext_secret_ack: false,
+                    message_id: Some(id),
+                    attachments: Vec::new(),
+                })
+                .await
+                .expect("a same-id retry is idempotent");
+            assert_eq!(
+                f.app.secret_vault().available_count(f.session.as_str()),
+                1,
+                "the retry's fresh capture is revoked, not left for the TTL sweep"
+            );
+
+            release.notify_one();
+            f.wait_for_turn_end(&mut rx).await;
+            assert_value_absent_from_disk(f._tmp.path(), CANARY);
+        },
+    );
+}
+
+#[test]
 fn a_partial_capture_of_two_adjacent_credentials_is_refused_atomically() {
     leveler_test_support::bounded_test(
         "a_partial_capture_of_two_adjacent_credentials_is_refused_atomically",

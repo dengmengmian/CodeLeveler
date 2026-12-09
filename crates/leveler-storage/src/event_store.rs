@@ -493,7 +493,11 @@ impl EventStore for Database {
 
         let created_at = now.to_rfc3339();
         let turn = turn_id.map(|t| t.as_str().to_string());
-        let mut tx = self.pool().begin().await.map_err(StorageError::from)?;
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .map_err(|error| StorageError::during("begin the event batch", error))?;
         // The ownership guard rides the FIRST insert, exactly as the
         // single-event path does, so there is still no window between "token
         // verified" and "row written". That statement is also deliberately the
@@ -530,7 +534,7 @@ impl EventStore for Database {
         .bind(token.owner_epoch.get() as i64)
         .execute(&mut *tx)
         .await
-        .map_err(StorageError::from)?;
+        .map_err(|error| StorageError::during("append the event batch", error))?;
         if inserted.rows_affected() != 1 {
             drop(tx);
             return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
@@ -541,7 +545,7 @@ impl EventStore for Database {
                 .bind(session_id.as_str())
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(StorageError::from)?;
+                .map_err(|error| StorageError::during("read back the event batch", error))?;
 
         let mut records = Vec::with_capacity(prepared.len() + 1);
         records.push(EventRecord {
@@ -571,7 +575,7 @@ impl EventStore for Database {
             .bind(EVENT_SCHEMA_VERSION)
             .execute(&mut *tx)
             .await
-            .map_err(StorageError::from)?;
+            .map_err(|error| StorageError::during("append the event batch", error))?;
             records.push(EventRecord {
                 id,
                 session_id: session_id.as_str().to_string(),
@@ -583,7 +587,9 @@ impl EventStore for Database {
                 schema_version: EVENT_SCHEMA_VERSION,
             });
         }
-        tx.commit().await.map_err(StorageError::from)?;
+        tx.commit()
+            .await
+            .map_err(|error| StorageError::during("commit the event batch", error))?;
         Ok(records)
     }
 }

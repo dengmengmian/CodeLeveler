@@ -241,6 +241,7 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                 // the decision, so they return to the composer instead of
                 // being silently discarded or sent with a skip. Each gets a
                 // token so the composer keeps it.
+                let draft = ov.draft();
                 let attachments = ov.take_attachments();
                 for _ in 0..attachments.len() {
                     state.composer.insert_image_token();
@@ -249,6 +250,7 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                 let restore = PendingInteraction::Clarification {
                     request: ov.request,
                     attachments: Vec::new(),
+                    draft: Some(draft),
                 };
                 let command_id = take_or_new_command_id(state, &restore);
                 vec![Effect::SendInteraction {
@@ -270,10 +272,12 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                 }]
             }
             ClarificationOutcome::Answer(answer) => {
+                let draft = ov.draft();
                 let attachments = ov.take_attachments();
                 let restore = PendingInteraction::Clarification {
                     request: ov.request,
                     attachments: attachments.clone(),
+                    draft: Some(draft),
                 };
                 let command_id = take_or_new_command_id(state, &restore);
                 vec![Effect::SendInteraction {
@@ -564,8 +568,9 @@ pub fn advance_overlay(state: &mut AppState) {
         Some(PendingInteraction::Clarification {
             request,
             attachments,
+            draft,
         }) => {
-            let mut overlay = ClarificationOverlay::new(request);
+            let mut overlay = ClarificationOverlay::with_draft(request, draft);
             for attachment in attachments {
                 overlay.add_attachment(attachment);
             }
@@ -585,12 +590,14 @@ pub fn restore_interaction_overlay(state: &mut AppState, restore: PendingInterac
                 .pending_interactions
                 .push_front(PendingInteraction::Approval(ov.request)),
             Overlay::Clarification(mut ov) => {
+                let draft = ov.draft();
                 let attachments = ov.take_attachments();
                 state
                     .pending_interactions
                     .push_front(PendingInteraction::Clarification {
                         request: ov.request,
                         attachments,
+                        draft: Some(draft),
                     });
             }
             Overlay::DefinitionTrust(ov) => state
@@ -606,8 +613,9 @@ pub fn restore_interaction_overlay(state: &mut AppState, restore: PendingInterac
         PendingInteraction::Clarification {
             request,
             attachments,
+            draft,
         } => {
-            let mut overlay = ClarificationOverlay::new(request);
+            let mut overlay = ClarificationOverlay::with_draft(request, draft);
             for attachment in attachments {
                 overlay.add_attachment(attachment);
             }

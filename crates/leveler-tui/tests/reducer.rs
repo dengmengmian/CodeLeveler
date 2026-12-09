@@ -71,7 +71,27 @@ fn assert_send_interaction(
             command_id,
         } => {
             assert_eq!(command, &expected_command);
-            assert_eq!(restore, &expected_restore);
+            // A clarification's restore also carries the person's in-progress
+            // draft. Its content is asserted by behavior tests that reopen the
+            // envelope; here the identity and attachments are the contract.
+            match (restore, &expected_restore) {
+                (
+                    PendingInteraction::Clarification {
+                        request,
+                        attachments,
+                        ..
+                    },
+                    PendingInteraction::Clarification {
+                        request: expected_request,
+                        attachments: expected_attachments,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(request, expected_request);
+                    assert_eq!(attachments, expected_attachments);
+                }
+                _ => assert_eq!(restore, &expected_restore),
+            }
             assert!(
                 !command_id.as_str().is_empty(),
                 "command_id must be non-empty"
@@ -3731,6 +3751,7 @@ fn clarification_queues_behind_open_approval_and_both_get_answered() {
                 vec![],
             ),
             attachments: Vec::new(),
+            draft: None,
         },
     );
     assert!(s.overlay.is_none());
@@ -5209,9 +5230,131 @@ fn clarification_arrows_choose_the_option_enter_submits() {
         PendingInteraction::Clarification {
             request: clarify_req(),
             attachments: Vec::new(),
+            draft: None,
         },
     );
     assert!(s.overlay.is_none());
+}
+
+#[test]
+fn a_failed_clarification_delivery_reopens_the_typed_answer() {
+    let mut s = opened();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ClarificationRequested {
+            request: clarify_req(),
+        }),
+    );
+    // Move to the free-text row and type an answer of the person's own.
+    reduce(&mut s, key(KeyCode::Down));
+    reduce(&mut s, key(KeyCode::Down));
+    for character in "自定义答案".chars() {
+        reduce(&mut s, key(KeyCode::Char(character)));
+    }
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let Some(Effect::SendInteraction {
+        command,
+        restore,
+        command_id,
+    }) = effects.first().cloned()
+    else {
+        panic!("expected an answer, got {effects:?}");
+    };
+    match &command {
+        ClientCommand::AnswerClarification { answer, .. } => assert_eq!(answer, "自定义答案"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    assert!(
+        s.overlay.is_none(),
+        "the question leaves the screen while its answer is in flight"
+    );
+    let first_id = command_id;
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::InteractionUncertain {
+            key: restore.request_key(),
+            restore,
+            snapshot: None,
+        }),
+    );
+    let Some(Overlay::Clarification(overlay)) = &s.overlay else {
+        panic!(
+            "the question must reopen after a failed delivery: {:?}",
+            s.overlay
+        );
+    };
+    assert_eq!(overlay.active(), 0);
+    // Resubmitting the reopened draft sends the same words under the same id:
+    // the person does not retype anything, and the retry is idempotent.
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let Some(Effect::SendInteraction {
+        command,
+        command_id,
+        ..
+    }) = effects.first().cloned()
+    else {
+        panic!("expected a retried answer, got {effects:?}");
+    };
+    match &command {
+        ClientCommand::AnswerClarification { answer, .. } => assert_eq!(answer, "自定义答案"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    assert_eq!(
+        command_id, first_id,
+        "a retry of the same clarification answer reuses its command id"
+    );
+}
+
+#[test]
+fn a_failed_clarification_delivery_reopens_the_same_pick() {
+    let mut s = opened();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ClarificationRequested {
+            request: clarify_req(),
+        }),
+    );
+    reduce(&mut s, key(KeyCode::Down));
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let Some(Effect::SendInteraction {
+        command,
+        restore,
+        command_id,
+    }) = effects.first().cloned()
+    else {
+        panic!("expected an answer, got {effects:?}");
+    };
+    match &command {
+        ClientCommand::AnswerClarification { answer, .. } => assert_eq!(answer, "替换"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    let first_id = command_id;
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::InteractionUncertain {
+            key: restore.request_key(),
+            restore,
+            snapshot: None,
+        }),
+    );
+    assert!(
+        matches!(s.overlay, Some(Overlay::Clarification(_))),
+        "the question must reopen after a failed delivery"
+    );
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let Some(Effect::SendInteraction {
+        command,
+        command_id,
+        ..
+    }) = effects.first().cloned()
+    else {
+        panic!("expected a retried answer, got {effects:?}");
+    };
+    match &command {
+        ClientCommand::AnswerClarification { answer, .. } => assert_eq!(answer, "替换"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    assert_eq!(command_id, first_id);
 }
 
 #[test]
@@ -5283,6 +5426,7 @@ fn clarification_esc_skips_with_empty_answer() {
         PendingInteraction::Clarification {
             request: clarify_req(),
             attachments: Vec::new(),
+            draft: None,
         },
     );
 }

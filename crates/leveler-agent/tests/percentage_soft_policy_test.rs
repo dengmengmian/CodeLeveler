@@ -58,7 +58,15 @@ impl ModelRuntime for Script {
         request: ModelRequest,
         _: CancellationToken,
     ) -> Result<ModelResponse, ModelError> {
-        self.requests.lock().unwrap().push(request);
+        self.requests.lock().unwrap().push(request.clone());
+        // A compaction summary is a real model request the drive makes between
+        // steps. A real provider answers it with prose; these scripted reads
+        // only grow the transcript. Consuming the read queue here would both
+        // reject every summary (it carries a tool call) and silently shorten
+        // the script the task is steering.
+        if request.tool_choice == leveler_model::ToolChoice::None {
+            return Ok(answer("Summary of the earlier reads, kept for the fold."));
+        }
         self.responses
             .lock()
             .unwrap()
@@ -182,6 +190,9 @@ struct Observed {
     /// The largest projected request the drive actually sent.
     max_projected: u64,
     answered: bool,
+    /// Why the drive stopped short, when it did: a bare "must finish" tells a
+    /// future reader nothing about which bound actually fired.
+    stop_reason: Option<String>,
 }
 
 async fn run_case(window: u32, reliable: u32, output: u32, percent: u8, rounds: usize) -> Observed {
@@ -241,6 +252,7 @@ async fn run_case(window: u32, reliable: u32, output: u32, percent: u8, rounds: 
             .count(),
         max_projected: max_projected.min(hard),
         answered: outcome.is_ok(),
+        stop_reason: outcome.as_ref().err().map(|error| format!("{error:?}")),
     }
 }
 
@@ -259,7 +271,8 @@ async fn one_arithmetic_serves_32k_through_1m() {
         let observed = run_case(window, reliable, output, 85, 20).await;
         assert!(
             observed.answered,
-            "window {window}: the task must still finish"
+            "window {window}: the task must still finish: {:?}",
+            observed.stop_reason
         );
         folded.push((window, observed.compactions));
     }
@@ -318,7 +331,8 @@ async fn every_percentage_keeps_the_hard_capacity() {
             );
             assert!(
                 observed.answered,
-                "w={window} pct={percent}: the task must finish"
+                "w={window} pct={percent}: the task must finish: {:?}",
+                observed.stop_reason
             );
             assert!(
                 observed.max_projected <= hard,

@@ -4696,13 +4696,16 @@ impl InProcessRuntimeClient {
     /// Take custody of every value a client captured and replace its
     /// placeholder with the opaque reference. Refuses a message that still
     /// carries an unacknowledged high-confidence credential.
+    ///
+    /// The returned captures belong to the caller: commit them by admitting
+    /// the turn, or revoke them when the submission is definitively refused.
     fn prepare_secrets(
         &self,
         session_id: &SessionId,
         content: &str,
         captures: &[leveler_client_protocol::secret::SecretCapture],
         plaintext_ack: bool,
-    ) -> Result<String, ClientError> {
+    ) -> Result<crate::secret_input::PreparedSecretInput, ClientError> {
         crate::secret_input::prepare_secret_input(
             self.app.secret_vault().as_ref(),
             session_id,
@@ -4710,6 +4713,21 @@ impl InProcessRuntimeClient {
             captures,
             plaintext_ack,
         )
+    }
+
+    /// Drop captures a refused submission created. Only called where the
+    /// runtime proved that no turn or journal row adopted them: an unknown
+    /// outcome must leave them to the vault's TTL, because revoking on an
+    /// unproven outcome could destroy a credential a running turn is using.
+    fn revoke_secret_refs(
+        &self,
+        session_id: &SessionId,
+        refs: &[leveler_execution::secret_vault::SecretRef],
+    ) {
+        let vault = self.app.secret_vault();
+        for reference in refs {
+            vault.revoke(session_id.as_str(), reference);
+        }
     }
 
     /// Whether the ordinary projection would change `text`: a credential
@@ -4893,7 +4911,7 @@ impl InProcessRuntimeClient {
         content: &str,
         attachments: &[AttachmentRef],
         window: Option<&TurnId>,
-    ) -> Result<leveler_storage::SessionInputRecord, ClientError> {
+    ) -> Result<(leveler_storage::SessionInputRecord, bool), ClientError> {
         let db = self
             .app
             .open_database()
@@ -6573,13 +6591,22 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
-        let content = self.prepare_secrets(
+        let prepared = self.prepare_secrets(
             &session_id,
             &content,
             &secret_captures,
             plaintext_secret_ack,
         )?;
-        Self::refuse_unsupported_attachments(&attachments)?;
+        let created = prepared.created;
+        let content = prepared.text;
+        // Every refusal below is definite: no turn and no journal row adopted
+        // these captures, so they are revoked here instead of waiting for the
+        // vault's TTL sweep.
+        let refused = |error: ClientError| {
+            self.revoke_secret_refs(&session_id, &created);
+            error
+        };
+        Self::refuse_unsupported_attachments(&attachments).map_err(refused)?;
         // A client that sends the explicit command while a turn already runs
         // must get the same upgrade as a text steer. Refusing with "session is
         // busy" would make Goal entry depend on which command shape a client
@@ -6589,44 +6616,58 @@ impl InProcessRuntimeClient {
         // settle (and charge) work it did not start.
         if self.active.is_running(&session_id) {
             if !attachments.is_empty() {
-                return Err(ClientError::Runtime(
+                return Err(refused(ClientError::Runtime(
                     "运行中切换 Goal 暂不支持图片；请移除图片后重试，或等待当前任务结束后再以图片开始 Goal"
                         .into(),
-                ));
+                )));
             }
             if require_new_turn {
-                return Err(ClientError::Runtime(
+                return Err(refused(ClientError::Runtime(
                     "the session already has an active turn; this delivery requires a new \
                      turn and does not join another client's work"
                         .into(),
-                ));
+                )));
             }
-            return self
-                .steer_into_goal(session_id, content, Vec::new(), plaintext_secret_ack)
+            let result = self
+                .steer_into_goal(
+                    session_id.clone(),
+                    content,
+                    Vec::new(),
+                    plaintext_secret_ack,
+                )
                 .await;
+            if result.is_err() {
+                self.revoke_secret_refs(&session_id, &created);
+            }
+            return result;
         }
-        let config = self.runtime_config(&session_id).await?;
+        let config = self.runtime_config(&session_id).await.map_err(refused)?;
         // A Goal turn is an agent turn. Refuse before the declaration is
         // persisted: a deterministic session must not be given a goal it can
         // never execute.
-        let model = require_model(&config, &session_id)?;
-        self.refuse_unreadable_images(&model, &attachments).await?;
+        let model = require_model(&config, &session_id).map_err(refused)?;
+        self.refuse_unreadable_images(&model, &attachments)
+            .await
+            .map_err(refused)?;
         self.authorize_image_attachments(&session_id, &attachments)
-            .await?;
+            .await
+            .map_err(refused)?;
         let axis_changed =
             config.collaboration != leveler_lifecycle::CollaborationMode::Goal.as_str();
         // The axis and the declaration are one durable fact. Writing the axis
         // first and leaving the text in this process's memory is the window
         // this closes: a crash there used to leave a Goal session whose
         // objective had never been persisted anywhere.
-        self.persist_goal_declaration(&session_id, &content).await?;
+        self.persist_goal_declaration(&session_id, &content)
+            .await
+            .map_err(refused)?;
         if axis_changed && let Ok(session) = self.snapshot(&session_id).await {
             let _ = self
                 .events_for(&session_id)
                 .send(RuntimeEvent::SessionUpdated { session });
         }
-        let config = self.runtime_config(&session_id).await?;
-        let model = require_model(&config, &session_id)?;
+        let config = self.runtime_config(&session_id).await.map_err(refused)?;
+        let model = require_model(&config, &session_id).map_err(refused)?;
         let cancel = self
             .stage_turn(
                 &session_id,
@@ -6636,19 +6677,25 @@ impl InProcessRuntimeClient {
                 None,
                 None,
             )
-            .await?;
+            .await
+            .map_err(refused)?;
         if plaintext_secret_ack {
             self.grant_seed_plaintext(&session_id, &content);
         }
         // The axis is already `goal`; the content entry runs the SAME
         // session-owned goal profile with every attachment preserved. The
         // text-only goal entry cannot carry pictures.
+        let session_for_revoke = session_id.clone();
         let accepted = if attachments.is_empty() {
             self.spawn_goal_turn(session_id, content, cancel, config, model)
         } else {
             self.spawn_turn(session_id, content, attachments, cancel, config, model)
         };
-        await_turn_acceptance(accepted).await
+        let outcome = await_turn_acceptance(accepted).await;
+        if outcome.is_err() {
+            self.revoke_secret_refs(&session_for_revoke, &created);
+        }
+        outcome
     }
 
     /// Hand a `/goal <task>` declaration to the turn that is already running.
@@ -6666,8 +6713,10 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
-        let task =
+        let prepared =
             self.prepare_secrets(&session_id, &task, &secret_captures, plaintext_secret_ack)?;
+        let created = prepared.created;
+        let task = prepared.text;
         // The durable form and the in-memory copy must be byte-identical:
         // the executor consumes the durable declaration by compare-and-swap
         // on this text.
@@ -6676,7 +6725,10 @@ impl InProcessRuntimeClient {
         // executor drains the declaration, the session's Goal axis and its
         // objective are still one consistent pair on disk, and the next Goal
         // turn adopts it.
-        self.persist_goal_declaration(&session_id, &task).await?;
+        if let Err(error) = self.persist_goal_declaration(&session_id, &task).await {
+            self.revoke_secret_refs(&session_id, &created);
+            return Err(error);
+        }
         if plaintext_secret_ack {
             self.grant_goal_plaintext(&session_id, &task);
         }
@@ -6798,17 +6850,26 @@ impl InProcessRuntimeClient {
                 )),
             };
         }
-        let content = self.prepare_secrets(
+        let prepared = self.prepare_secrets(
             &session_id,
             &content,
             &secret_captures,
             plaintext_secret_ack,
         )?;
-        Self::refuse_unsupported_attachments(&attachments)?;
-        let config = self.runtime_config(&session_id).await?;
+        let created = prepared.created;
+        let content = prepared.text;
+        // Every refusal below is definite: no turn and no journal row adopted
+        // these captures, so they are revoked here instead of waiting for the
+        // vault's TTL sweep.
+        let refused = |error: ClientError| {
+            self.revoke_secret_refs(&session_id, &created);
+            error
+        };
+        Self::refuse_unsupported_attachments(&attachments).map_err(refused)?;
+        let config = self.runtime_config(&session_id).await.map_err(refused)?;
         // Every route below runs a model. A session that exists only for
         // deterministic host commands says so here, before it stages a turn.
-        let model = require_model(&config, &session_id)?;
+        let model = require_model(&config, &session_id).map_err(refused)?;
         // Continuation, pause and amendment are read by the MODEL from the
         // user's message and declared through the structured intent tool; the
         // runtime validates that declaration against the durable goal. This
@@ -6819,9 +6880,12 @@ impl InProcessRuntimeClient {
         // staging and sending — arrives here, and here the answer is the same:
         // a model that cannot read an image is told so, never handed the text
         // with the picture removed.
-        self.refuse_unreadable_images(&model, &attachments).await?;
+        self.refuse_unreadable_images(&model, &attachments)
+            .await
+            .map_err(refused)?;
         self.authorize_image_attachments(&session_id, &attachments)
-            .await?;
+            .await
+            .map_err(refused)?;
         // An explicit `/name` for an untrusted Skill is the user asking for
         // that procedure, not a blank cheque. Ordinary modes ask here, before
         // any message row is staged; FullAccess never prompts. The approval
@@ -6842,7 +6906,8 @@ impl InProcessRuntimeClient {
                 trust_authorizer.as_ref(),
             )
             .await
-            .map_err(ClientError::Runtime)?;
+            .map_err(ClientError::Runtime)
+            .map_err(refused)?;
         let seed_message_id = seed_input_id.as_deref().map(MessageId::new);
         let cancel = self
             .stage_turn(
@@ -6853,13 +6918,15 @@ impl InProcessRuntimeClient {
                 seed_message_id,
                 seed_input_id,
             )
-            .await?;
+            .await
+            .map_err(refused)?;
         if plaintext_secret_ack && !promoted {
             self.grant_seed_plaintext(&session_id, &content);
         }
         // CollaborationMode is the single source of turn profile:
         // goal → goal_mode / update_goal path; chat|plan → content turn.
         // Plan read_only is applied inside engine from session.collaboration.
+        let session_for_revoke = session_id.clone();
         let accepted = if collaboration_routes_submit_to_goal(&config.collaboration) {
             if !attachments.is_empty() {
                 // The content entry resolves the same session-owned Goal
@@ -6871,7 +6938,11 @@ impl InProcessRuntimeClient {
         } else {
             self.spawn_turn(session_id, content, attachments, cancel, config, model)
         };
-        await_turn_acceptance(accepted).await
+        let outcome = await_turn_acceptance(accepted).await;
+        if outcome.is_err() {
+            self.revoke_secret_refs(&session_for_revoke, &created);
+        }
+        outcome
     }
 
     /// Route an explicit resume command into the session's logical task.
@@ -6886,7 +6957,9 @@ impl InProcessRuntimeClient {
         content: String,
         origin: Option<&CommandId>,
     ) -> Result<(), ClientError> {
-        let content = self.prepare_secrets(&session_id, &content, &[], false)?;
+        let content = self
+            .prepare_secrets(&session_id, &content, &[], false)?
+            .text;
         // Continuation intent is not enough: the runtime must also own a
         // resumable task. An explicitly cancelled task must never be silently
         // reopened, so it is told apart from the ordinary "nothing to resume".
@@ -8522,21 +8595,30 @@ impl InProcessRuntimeClient {
         secret_captures: Vec<leveler_client_protocol::secret::SecretCapture>,
         plaintext_secret_ack: bool,
     ) -> Result<(), ClientError> {
-        let content = self.prepare_secrets(
+        let prepared = self.prepare_secrets(
             &session_id,
             &content,
             &secret_captures,
             plaintext_secret_ack,
         )?;
-        Self::refuse_unsupported_attachments(&attachments)?;
+        let created = prepared.created;
+        let content = prepared.text;
+        // Every refusal in this function is definite: no turn and no journal
+        // row adopted these captures, so they are revoked here instead of
+        // waiting for the vault's TTL sweep.
+        let refused = |error: ClientError| {
+            self.revoke_secret_refs(&session_id, &created);
+            error
+        };
+        Self::refuse_unsupported_attachments(&attachments).map_err(refused)?;
         // `/goal` is control input with its own durable declaration;
         // it is not a plain append and never enters the input journal.
         if let Some(command) = leveler_client_protocol::parse_goal_command(&content) {
             use leveler_client_protocol::GoalCommand;
             if !attachments.is_empty() && !matches!(&command, GoalCommand::Run(_)) {
-                return Err(ClientError::Runtime(
+                return Err(refused(ClientError::Runtime(
                     "该 /goal 命令不接受图片附件；请移除图片后重试".into(),
-                ));
+                )));
             }
             if self.active.is_running(&session_id) {
                 if !attachments.is_empty() {
@@ -8544,25 +8626,38 @@ impl InProcessRuntimeClient {
                     // channel. The pictures have no journal row to belong to
                     // here, so the honest answer is a refusal, not a silent
                     // detach.
-                    return Err(ClientError::Runtime(
+                    return Err(refused(ClientError::Runtime(
                         "运行中切换 Goal 暂不支持图片；请移除图片后重试，或等待当前任务结束后再以图片开始 Goal"
                             .into(),
-                    ));
+                    )));
                 }
-                return match command {
+                let uses_captures = matches!(&command, GoalCommand::Run(_));
+                let result = match command {
                     GoalCommand::Run(task) => {
-                        self.steer_into_goal(session_id, task, Vec::new(), plaintext_secret_ack)
-                            .await
+                        self.steer_into_goal(
+                            session_id.clone(),
+                            task,
+                            Vec::new(),
+                            plaintext_secret_ack,
+                        )
+                        .await
                     }
-                    GoalCommand::Clear => self.clear_goal_axis(session_id).await,
-                    GoalCommand::Status => self.goal_status(session_id).await,
+                    GoalCommand::Clear => self.clear_goal_axis(session_id.clone()).await,
+                    GoalCommand::Status => self.goal_status(session_id.clone()).await,
                     GoalCommand::Usage => Err(ClientError::Runtime(
                         "用法: /goal <任务>（/goal clear 返回 Chat，/goal status 查看模式）".into(),
                     )),
                 };
+                // A control command that never admits the text (`clear`,
+                // `status`, a usage error) has no use for the captures the
+                // client handed over; only `Run` carries them into the turn.
+                if result.is_err() || !uses_captures {
+                    self.revoke_secret_refs(&session_id, &created);
+                }
+                return result;
             }
-            return Box::pin(self.handle_submit_message(
-                session_id,
+            let result = Box::pin(self.handle_submit_message(
+                session_id.clone(),
                 content,
                 attachments,
                 None,
@@ -8571,12 +8666,16 @@ impl InProcessRuntimeClient {
                 plaintext_secret_ack,
             ))
             .await;
+            if result.is_err() {
+                self.revoke_secret_refs(&session_id, &created);
+            }
+            return result;
         }
         let content = content.trim().to_string();
         if (content.is_empty() && attachments.is_empty()) || content.len() > 256 * 1024 {
-            return Err(ClientError::Runtime(
+            return Err(refused(ClientError::Runtime(
                 "steer input must contain between 1 byte and 256 KiB, or at least one image".into(),
-            ));
+            )));
         }
         // The pictures join the RUNNING turn's next round, so the capability
         // that matters is that turn's model, not the session's next one. With
@@ -8584,14 +8683,21 @@ impl InProcessRuntimeClient {
         // same gate an ordinary submission uses.
         if !attachments.is_empty() {
             if let Some(model) = self.active.run_model(&session_id) {
-                self.refuse_unreadable_images(&model, &attachments).await?;
+                self.refuse_unreadable_images(&model, &attachments)
+                    .await
+                    .map_err(refused)?;
             } else {
-                let config = self.runtime_config(&session_id).await?;
-                self.refuse_unreadable_images(&require_model(&config, &session_id)?, &attachments)
-                    .await?;
+                let config = self.runtime_config(&session_id).await.map_err(refused)?;
+                self.refuse_unreadable_images(
+                    &require_model(&config, &session_id).map_err(refused)?,
+                    &attachments,
+                )
+                .await
+                .map_err(refused)?;
             }
             self.authorize_image_attachments(&session_id, &attachments)
-                .await?;
+                .await
+                .map_err(refused)?;
         }
         let id = message_id
             .map(|id| id.as_str().to_string())
@@ -8644,9 +8750,9 @@ impl InProcessRuntimeClient {
                 .await
                 .unwrap_or(false);
                 if !completed {
-                    return Err(ClientError::SteerConflict(
+                    return Err(refused(ClientError::SteerConflict(
                         leveler_client_protocol::SteerConflict::Unavailable,
-                    ));
+                    )));
                 }
                 None
             } else if self
@@ -8656,9 +8762,9 @@ impl InProcessRuntimeClient {
             {
                 Some(guard)
             } else {
-                return Err(ClientError::SteerConflict(
+                return Err(refused(ClientError::SteerConflict(
                     leveler_client_protocol::SteerConflict::Unavailable,
-                ));
+                )));
             }
         } else {
             None
@@ -8673,7 +8779,8 @@ impl InProcessRuntimeClient {
                     ClientError::Runtime("当前任务尚未进入可追加指令的执行窗口".into())
                 })
             })
-            .transpose()?;
+            .transpose()
+            .map_err(refused)?;
         // A steer is appended as plain text and never rebuilds the
         // turn's skill injection. Refuse a `/name` or `$name` skill
         // request here, before any journal row exists, so no client
@@ -8684,11 +8791,18 @@ impl InProcessRuntimeClient {
         if admission_guard.is_some()
             && let Some(reason) = mid_turn_skill_refusal
         {
-            return Err(ClientError::Runtime(reason));
+            return Err(refused(ClientError::Runtime(reason)));
         }
-        let row = self
+        let (row, inserted) = self
             .admit_input(&session_id, &id, &content, &attachments, window.as_ref())
-            .await?;
+            .await
+            .map_err(refused)?;
+        if !inserted {
+            // The journal row is the first admission's text and references.
+            // Captures this retry created were never stored anywhere, so they
+            // would only become TTL orphans.
+            self.revoke_secret_refs(&session_id, &created);
+        }
         let text = row.content.clone();
         // The journal row is the authority on what this input carries: a
         // retry with the same id must project the FIRST admission's pictures,
@@ -8773,6 +8887,8 @@ impl InProcessRuntimeClient {
                         None,
                     );
                 }
+                // No turn will consume the row's references.
+                self.revoke_secret_refs(&session_id, &created);
                 Err(error)
             }
         }
@@ -9309,7 +9425,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 } else {
                     content
                 };
-                let goal = self.prepare_secrets(&session_id, &goal, &[], false)?;
+                let goal = self.prepare_secrets(&session_id, &goal, &[], false)?.text;
                 // Fail before the declaration is written: a confirmed plan
                 // needs an execution model.
                 let config = self.runtime_config(&session_id).await?;
@@ -9745,7 +9861,9 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 // A side question has no credential review surface, so it
                 // follows the same rule as every other unreviewed command: a
                 // detected credential is refused before it reaches a provider.
-                let question = self.prepare_secrets(&session_id, &question, &[], false)?;
+                let question = self
+                    .prepare_secrets(&session_id, &question, &[], false)?
+                    .text;
                 let question =
                     leveler_core::scrub_registered_secrets(session_id.as_str(), &question);
                 self.spawn_btw(session_id, question, config, model);

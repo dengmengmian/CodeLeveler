@@ -47,6 +47,11 @@ pub enum PendingInteraction {
         /// Pictures staged for this answer. A failed delivery restores the
         /// question with them instead of dropping what the person attached.
         attachments: Vec<leveler_client_protocol::AttachmentRef>,
+        /// The words and picks the person had entered when delivery was
+        /// attempted. A failed or timed-out send reopens this draft; a blank
+        /// question would silently discard input they already gave. `None`
+        /// while the runtime merely announced the question.
+        draft: Option<crate::overlay::clarification::ClarificationDraft>,
     },
     DefinitionTrust(Box<leveler_client_protocol::UiDefinitionTrustRequest>),
 }
