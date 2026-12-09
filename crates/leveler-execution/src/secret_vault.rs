@@ -36,6 +36,28 @@ pub const MAX_SECRETS_PER_SESSION: usize = 32;
 /// pasting a file, not a credential.
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 
+/// Mint a random credential for the host to hand to a service.
+///
+/// The model never sees the value. It receives the reference returned by
+/// [`SecretVault::capture`] and the user receives a host-written file. The
+/// value is 128 bits from the OS entropy source rendered as 32 lowercase hex
+/// characters, so it is safe in a dotenv value, a CLI argument read from a
+/// file, and nearly every password field.
+pub fn new_credential_value() -> Zeroizing<String> {
+    let mut bytes = [0u8; 16];
+    if getrandom::getrandom(&mut bytes).is_err() {
+        // The same rule as `SecretRef::generate`: a predictable credential is
+        // worse than a refused one.
+        panic!("operating system entropy source unavailable");
+    }
+    let mut value = Zeroizing::new(String::with_capacity(32));
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(value, "{byte:02x}");
+    }
+    value
+}
+
 /// Errors that are safe to show a caller. None of them contains the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {

@@ -38,8 +38,9 @@ pub fn refuse_shell_script(cmd: &str) -> Option<String> {
     if let Some(token) = sensitive_shell_token(cmd) {
         return Some(crate::recoverable::permission_refused(&format!(
             "refused a command touching a credential-bearing file (`{token}`). \
-                 .env*, key/cert files, .ssh/.aws paths, credentials.json and \
-                 similar are blocked from tool access at every layer."
+                 .env*, key/cert files, .ssh/.aws paths and credentials.json \
+                 require your explicit approval for this exact command; an \
+                 approved call runs."
         )));
     }
     if let Some(detail) = comment_swallows_trailing_command(cmd) {
@@ -527,9 +528,9 @@ pub(crate) fn refuse_sensitive_args(args: &[String]) -> Option<String> {
     })?;
     Some(crate::recoverable::permission_refused(&format!(
         "refused a command argument pointing at a credential-bearing file \
-             (`{hit}`). .env*, key/cert files, .ssh/.aws paths, \
-             credentials.json and similar are blocked from tool access at \
-             every layer."
+             (`{hit}`). .env*, key/cert files, .ssh/.aws paths and \
+             credentials.json require your explicit approval for this exact \
+             command; an approved call runs."
     )))
 }
 

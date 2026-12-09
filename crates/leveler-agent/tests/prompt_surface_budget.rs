@@ -1027,7 +1027,11 @@ async fn progressive_initial_surface_inventory() {
     // message of a session; hiding the only safe way to use it behind a
     // capability the model has not enabled yet would leave the model holding
     // a reference it cannot act on.
-    assert_eq!(initial.tools.len(), 22, "pinned initial surface grew");
+    // 23 (was 22): `secret_generate` lets the host create a credential the
+    // model never sees and hand the user an owner-only file. The real session
+    // that motivated the Secret Broker could not deliver a model-generated
+    // password at all: the answer was redacted and no reveal path existed.
+    assert_eq!(initial.tools.len(), 23, "pinned initial surface grew");
     // 7000 (was 6800): the Goal completion contract now carries the
     // mechanical `verification` evidence field the runtime checks. That is
     // ~100 tokens on a surface already pinned; the alternative — a completion
@@ -1108,10 +1112,15 @@ async fn progressive_initial_surface_inventory() {
     // the shape the model must copy. The remaining 13-token headroom is
     // deliberately kept small, so the next field-sized addition is a budget
     // decision rather than an unnoticed drift.
+    // 9900 (was 9650): `secret_generate` adds a host-generated credential lane
+    // (measured 9846). A model can now create a service password the host
+    // keeps, deliver it to the person as an owner-only file, and use it
+    // through the existing broker without ever receiving the value. The 54-
+    // token headroom keeps the next field-sized addition a budget decision.
     let tools_report = report("progressive_initial", &initial);
     eprintln!("{tools_report}");
     assert!(
-        schema_tokens <= 9650,
+        schema_tokens <= 9900,
         "initial schema grew beyond its fixed budget: {schema_tokens}\n{tools_report}"
     );
     assert!(initial.tools.len() < full.tools.len());

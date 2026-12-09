@@ -224,6 +224,21 @@ impl Tool for SecretApplyTool {
         if let Some(reason) = scope_refusal(&scope, &target, &input.field) {
             return Ok(ToolOutput::error(reason));
         }
+        // A credential written into a tracked (non-ignored) file is one `git
+        // add -A` away from a commit. Modes with an approval surface refuse a
+        // target the person never named unless the file is ignored; the
+        // model must ask them to name it. Full is the person's explicit
+        // no-confinement choice, so there the existing warning remains.
+        if !context.policy.unrestricted_execution()
+            && git_ignored(&context, &target) == Some(false)
+            && !scope.targets.iter().any(|named| named == &target)
+        {
+            return Ok(ToolOutput::error(format!(
+                "{target} is inside a Git repository and is not ignored; writing a \
+                 credential there risks committing it. Ask the user to name this \
+                 exact target in their message if they want it, or ignore the file."
+            )));
+        }
 
         if let Some(denied) = context.write_path_denied(&target) {
             return Ok(ToolOutput::error(denied));
@@ -619,6 +634,176 @@ fn short_reference(reference: &SecretRef) -> String {
     format!("sec_…{}", &text[text.len().saturating_sub(6)..])
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct GenerateInput {
+    /// A short owner-facing file name, e.g. `panel-password`. Letters, digits,
+    /// dot, dash and underscore only; no directory component.
+    name: String,
+    /// The field or purpose this credential is for, e.g. `GOST_PANEL_PASSWORD`.
+    /// A name only.
+    #[serde(default)]
+    key_hint: Option<String>,
+}
+
+/// Generate a fresh credential into host custody and a private file.
+///
+/// The value never enters the model context, a tool result, or the session
+/// store. The model receives a `[secret:sec_…]` reference it can pass to
+/// `secret_apply`; the person receives a 0600 file under the runtime's home
+/// whose path the model may name. This closes the loop the real session hit:
+/// a model-generated password was redacted from the answer and the user could
+/// not obtain it.
+pub struct SecretGenerateTool;
+
+/// Longest owner-facing file name the generator accepts.
+const MAX_GENERATED_NAME: usize = 64;
+
+#[async_trait]
+impl Tool for SecretGenerateTool {
+    fn name(&self) -> &'static str {
+        "secret_generate"
+    }
+
+    fn description(&self) -> &'static str {
+        "Generate a new random credential. The host creates the value, keeps it \
+         in its vault, and writes it to a private (owner-only) file under the \
+         runtime home. You receive only `secret_ref` and `path`; the value is \
+         never shown to you. Use `secret_apply` with the reference to configure \
+         a dotenv field, or tell the user the `path` so they can read the value \
+         themselves. Never try to read the file: its contents are the credential."
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        super::schema_of::<GenerateInput>()
+    }
+
+    fn risk(&self) -> RiskLevel {
+        RiskLevel::WorkspaceWrite
+    }
+
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        context: ToolContext,
+        _cancellation: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let input: GenerateInput = super::parse_input(self.name(), input)?;
+        if !valid_generated_name(&input.name) {
+            return Ok(ToolOutput::error(
+                "name must be 1-64 characters of letters, digits, dot, dash or \
+                 underscore, and must not contain a directory component",
+            ));
+        }
+        let Some(session) = context.session_scope.as_deref() else {
+            return Ok(ToolOutput::error(
+                "this call has no session; generated credentials are session-scoped",
+            ));
+        };
+        let Some(vault) = context.execution.secret_vault.clone() else {
+            return Ok(ToolOutput::error(
+                "this runtime holds no secret vault; a generated credential has \
+                 nowhere safe to live",
+            ));
+        };
+        let Some(home) = leveler_core::leveler_home_dir(&context.execution.environment) else {
+            return Ok(ToolOutput::error(
+                "cannot resolve the runtime home for the private credential file",
+            ));
+        };
+        let value = leveler_execution::secret_vault::new_credential_value();
+        let reference = match vault.capture(session, value.to_string(), input.key_hint.clone()) {
+            Ok(reference) => reference,
+            Err(error) => return Ok(ToolOutput::error(error.to_string())),
+        };
+        // The model must never see this value, but a Full-mode shell can read
+        // the delivered file. Registering it makes every durable plane scrub
+        // it if it is ever echoed, exactly like a user-provided capture.
+        leveler_core::register_session_secrets(
+            session,
+            &[leveler_core::DetectedSecret {
+                value: value.to_string(),
+                key: input
+                    .key_hint
+                    .clone()
+                    .unwrap_or_else(|| "generated".to_string()),
+            }],
+        );
+        let directory = home.join("secrets").join(session);
+        let path = directory.join(&input.name);
+        if let Err(error) = write_private_file(&directory, &path, value.as_bytes()).await {
+            vault.revoke(session, &reference);
+            return Ok(ToolOutput::error(format!(
+                "cannot write the private credential file: {error}"
+            )));
+        }
+        Ok(ToolOutput::ok(format!(
+            "Generated a new credential and wrote it to {} with owner-only \
+             permissions. secret_ref={}. The value is in the vault and that \
+             file; it was not shown to you. Tell the user the path (and the \
+             secret_ref) so they can use it.",
+            path.display(),
+            reference.as_str()
+        ))
+        .with_metadata(serde_json::json!({
+            "secret_ref": reference.as_str(),
+            "path": path.display().to_string(),
+            "value_exposed": false,
+        })))
+    }
+}
+
+fn valid_generated_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_GENERATED_NAME
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Create `directory` owner-only and write `bytes` to `path` atomically at
+/// 0600 (on Unix; the Windows helper applies an owner-only DACL).
+async fn write_private_file(
+    directory: &std::path::Path,
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(directory).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).await;
+    }
+    let temporary = directory.join(format!(".{}.tmp", leveler_core::new_uuid_string()));
+    {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            // `tokio::fs::OpenOptions::mode` creates the file with 0600 from
+            // the first byte; there is no world-readable window.
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary).await?;
+        use tokio::io::AsyncWriteExt;
+        if let Err(error) = file.write_all(bytes).await {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(error);
+        }
+        if let Err(error) = file.flush().await {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(error);
+        }
+    }
+    tokio::fs::rename(&temporary, path).await.inspect_err(|_| {
+        // Best-effort cleanup; the caller reports the rename failure.
+        let _ = std::fs::remove_file(&temporary);
+    })?;
+    tighten_to_private(path).await;
+    Ok(())
+}
+
 /// Set `field` in `content`, preserving every other line and the file's line
 /// endings. Returns `(new_content, changed)`.
 fn update_env(content: &str, field: &str, value: &str) -> (String, bool) {
@@ -764,6 +949,19 @@ async fn tighten_to_private(path: &std::path::Path) -> bool {
 /// `.gitignore`. This is a visibility hint, not an authorization decision: the
 /// broker cannot prove what a future commit will include.
 fn git_visibility_warning(context: &ToolContext, target: &str) -> Option<String> {
+    if git_ignored(context, target) != Some(false) {
+        return None;
+    }
+    Some(format!(
+        "{target} is not ignored by .gitignore; make sure the credential cannot be \
+         committed"
+    ))
+}
+
+/// `Some(true)` when a Git repository owns the workspace and `.gitignore`
+/// covers `target`, `Some(false)` when it does not, `None` outside a
+/// repository.
+fn git_ignored(context: &ToolContext, target: &str) -> Option<bool> {
     let workspace = context.execution_workspace().ok()?;
     let root = workspace.root();
     if !root.join(".git").exists() {
@@ -773,16 +971,11 @@ fn git_visibility_warning(context: &ToolContext, target: &str) -> Option<String>
     builder.add(root.join(".gitignore"));
     let matcher = builder.build().ok()?;
     let relative = std::path::Path::new(target);
-    if matcher
-        .matched_path_or_any_parents(relative, false)
-        .is_ignore()
-    {
-        return None;
-    }
-    Some(format!(
-        "{target} is not ignored by .gitignore; make sure the credential cannot be \
-         committed"
-    ))
+    Some(
+        matcher
+            .matched_path_or_any_parents(relative, false)
+            .is_ignore(),
+    )
 }
 
 #[cfg(test)]
@@ -1332,6 +1525,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tracked_repo_target_needs_the_users_own_naming_or_an_ignore_rule() {
+        // Auto: a target the model chose inside a Git repository, not
+        // ignored, is refused; the value would be one `git add -A` away from
+        // a commit. Nothing is written.
+        let (context, dir, _vault, reference) = broker_ctx(&[]);
+        std::fs::create_dir(dir.join(".git")).unwrap();
+        let refused = apply(&context, &reference, "DEMO_API_KEY", ".env").await;
+        assert!(refused.is_error, "{}", refused.content);
+        assert!(
+            refused.content.contains("Git repository"),
+            "{}",
+            refused.content
+        );
+        assert!(!dir.join(".env").exists());
+
+        // Ignoring the file is the safe configuration; the write proceeds
+        // without even a visibility warning.
+        std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+        let allowed = apply(&context, &reference, "DEMO_API_KEY", ".env").await;
+        assert!(!allowed.is_error, "{}", allowed.content);
+
+        // A person who names the exact target authorizes it; the visibility
+        // hint stays so the risk is still visible.
+        let (context, dir, vault, reference) = broker_ctx(&[]);
+        std::fs::create_dir(dir.join(".git")).unwrap();
+        assert!(vault.authorize_declaration(
+            "s",
+            &reference,
+            &leveler_core::DotenvUseDeclaration {
+                targets: vec![".env".to_string()],
+                fields: vec!["DEMO_API_KEY".to_string()],
+                ..Default::default()
+            }
+        ));
+        let named = apply(&context, &reference, "DEMO_API_KEY", ".env").await;
+        assert!(!named.is_error, "{}", named.content);
+        assert!(named.content.contains("Warning"), "{}", named.content);
+
+        // Full is the person's explicit no-confinement choice: the write is
+        // allowed and only the hint remains.
+        let (context, dir, _vault, reference) = broker_ctx(&[]);
+        std::fs::create_dir(dir.join(".git")).unwrap();
+        let context = context.with_permission_profile(
+            leveler_execution::SharedPermissionProfile::new(PermissionProfile::FullAccess),
+        );
+        let full = apply(&context, &reference, "DEMO_API_KEY", ".env").await;
+        assert!(!full.is_error, "{}", full.content);
+        assert!(dir.join(".env").exists());
+    }
+
+    #[tokio::test]
     async fn an_ambiguous_unbound_use_is_not_guessed() {
         for mode in [
             PermissionProfile::Assisted,
@@ -1576,5 +1820,92 @@ mod tests {
             &serde_json::json!({ "secret_ref": "not-a-ref", "field": "X", "target": ".env" }),
             true
         ));
+    }
+
+    // ── Host-generated credentials ─────────────────────────────────────────
+
+    /// A context whose `LEVELER_HOME` is an isolated temp dir, so the
+    /// generator's private file never touches the developer's real home.
+    fn generate_ctx() -> (ToolContext, tempfile::TempDir, Arc<SecretVault>) {
+        let (context, _workspace) = super::super::test_ctx(PermissionProfile::Assisted, &[]);
+        let home = tempfile::tempdir().unwrap();
+        let environment = leveler_core::EnvSnapshot::new(
+            [(
+                std::ffi::OsString::from("LEVELER_HOME"),
+                std::ffi::OsString::from(home.path()),
+            )],
+            home.path().to_path_buf(),
+            std::env::temp_dir(),
+        );
+        let vault = Arc::new(SecretVault::new());
+        let mut context = context
+            .with_session_scope("s")
+            .with_secret_vault(vault.clone());
+        context.execution.environment = Arc::new(environment);
+        (context, home, vault)
+    }
+
+    #[tokio::test]
+    async fn generation_hands_the_model_a_reference_and_the_user_a_private_file() {
+        let (context, home, vault) = generate_ctx();
+        let output = SecretGenerateTool
+            .execute(
+                serde_json::json!({"name": "panel-password", "key_hint": "PANEL_PASSWORD"}),
+                context.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!output.is_error, "{}", output.content);
+        let reference = SecretRef::parse(output.metadata["secret_ref"].as_str().unwrap()).unwrap();
+        let path = std::path::PathBuf::from(output.metadata["path"].as_str().unwrap());
+        assert!(path.starts_with(home.path()), "{}", path.display());
+        let value = std::fs::read_to_string(&path).unwrap();
+        assert!(!value.is_empty());
+        assert!(!output.content.contains(&value), "{}", output.content);
+        assert_eq!(value.len(), 32, "128 bits rendered as hex");
+        assert_eq!(
+            vault
+                .with_value("s", &reference, |stored| stored.to_string())
+                .unwrap(),
+            value,
+            "the reference resolves to the value in the file"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0,
+                "the owner-only file must not be group/world readable"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn generation_refuses_path_like_names_and_missing_custody() {
+        let (context, _home, _vault) = generate_ctx();
+        for name in ["../escape", "a/b", ".", "..", ""] {
+            let output = SecretGenerateTool
+                .execute(
+                    serde_json::json!({"name": name}),
+                    context.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(output.is_error, "{name:?} was accepted: {}", output.content);
+        }
+        let (context_without_vault, _workspace) =
+            super::super::test_ctx(PermissionProfile::Assisted, &[]);
+        let output = SecretGenerateTool
+            .execute(
+                serde_json::json!({"name": "panel-password"}),
+                context_without_vault,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(output.is_error, "{}", output.content);
     }
 }

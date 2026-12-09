@@ -163,6 +163,14 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Normal,
     },
     ToolTaxonomyEntry {
+        name: "secret_generate",
+        kind: ToolKind::Write,
+        presentation_en: "Generate secret",
+        presentation_zh: "生成凭据",
+        read_only_default: false,
+        visibility: ActivityVisibility::Normal,
+    },
+    ToolTaxonomyEntry {
         name: "secret_inspect",
         kind: ToolKind::Read,
         presentation_en: "Check secret",

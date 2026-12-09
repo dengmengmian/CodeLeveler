@@ -77,6 +77,7 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "read_symbol",
     "run_command",
     "secret_apply",
+    "secret_generate",
     "secret_inspect",
     "shell_command",
     "view_image",
@@ -646,6 +647,9 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
     // The tools refuse when no vault is attached to the execution.
     registry.register(Arc::new(tools::SecretApplyTool));
     registry.register(Arc::new(tools::SecretInspectTool));
+    // A host-generated credential: the model receives a reference and the
+    // person receives an owner-only file. The value is never in the context.
+    registry.register(Arc::new(tools::SecretGenerateTool));
     // bash, and the background lifecycle it creates
     registry.register(Arc::new(tools::RunCommandTool::new(commands.clone())));
     registry.register(Arc::new(tools::ShellCommandTool::new(commands)));
@@ -841,8 +845,10 @@ mod tests {
             "apply_patch",
             "write_file",
             // credential custody: the model can place a captured value, never
-            // read it
+            // read it; the host can also generate one and hand the person a
+            // private file
             "secret_apply",
+            "secret_generate",
             "secret_inspect",
             // bash, and the background lifecycle run_command can create
             "run_command",
@@ -961,14 +967,15 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == present), "missing {present}");
         }
-        // core 14 + intel 5 + vcs 2 + web 2 + media 1 + skills 1
-        // + browser 3 + computer use 2 + native actions 3 = 33. The harness
+        // core 15 + intel 5 + vcs 2 + web 2 + media 1 + skills 1
+        // + browser 3 + computer use 2 + native actions 3 = 34. The harness
         // controls (`update_plan` and the injected ones) are not in this
         // count: they are not a capability the host composes, so
         // `leveler_agent::register_harness_controls` adds them on top.
-        // The broker pair (`secret_apply` / `secret_inspect`) is core because
-        // custody must exist without any optional pack.
-        assert_eq!(names.len(), 33);
+        // The broker trio (`secret_apply` / `secret_generate` /
+        // `secret_inspect`) is core because custody must exist without any
+        // optional pack.
+        assert_eq!(names.len(), 34);
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
