@@ -83,6 +83,13 @@ impl LevelerHome {
         self.root.join("skills")
     }
 
+    /// Host-generated credentials the person may read: `secrets/`, one
+    /// owner-only session directory per session. Never part of configuration
+    /// and never a model-visible path by itself.
+    pub fn secrets_dir(&self) -> PathBuf {
+        self.root.join("secrets")
+    }
+
     // ── state/ — durable ────────────────────────────────────────────────────
 
     /// Durable-state root: `state/`.

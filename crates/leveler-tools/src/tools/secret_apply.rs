@@ -705,7 +705,12 @@ impl Tool for SecretGenerateTool {
                  nowhere safe to live",
             ));
         };
-        let Some(home) = leveler_core::leveler_home_dir(&context.execution.environment) else {
+        // The home is where the delivered file lives. A process-local temp
+        // fallback would be a path the person cannot find, so require a real
+        // home instead of inventing one.
+        let Some(home) =
+            leveler_core::LevelerHome::resolve_optional(&context.execution.environment)
+        else {
             return Ok(ToolOutput::error(
                 "cannot resolve the runtime home for the private credential file",
             ));
@@ -728,7 +733,7 @@ impl Tool for SecretGenerateTool {
                     .unwrap_or_else(|| "generated".to_string()),
             }],
         );
-        let directory = home.join("secrets").join(session);
+        let directory = home.secrets_dir().join(session);
         let path = directory.join(&input.name);
         if let Err(error) = write_private_file(&directory, &path, value.as_bytes()).await {
             vault.revoke(session, &reference);
