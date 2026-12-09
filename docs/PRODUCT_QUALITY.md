@@ -91,6 +91,7 @@ Credential custody is first-class harness infrastructure, not a separate securit
 - Recovery never creates a new plaintext persistence path; cross-process recovery prefers a valid SecretRef and honestly asks for the value again when it has expired.
 - A missing acknowledgement does not prove the business input was not admitted; retries are idempotent and never redeliver or rewrite an admitted input.
 - The user can obtain a credential they legitimately own (including one the agent generated) through a safe channel, without disabling redaction or printing it to the transcript.
+- Provider retries have an understandable state (attempt, reason, wait time) rather than a silent pause; a normal retry does not interrupt user input.
 - Custody, approval and input continuity are accepted together; efficiency measurement includes the repeated input, repeated uploads and unnecessary confirmations a security mechanism induces, but BCT/SCT is never improved by weakening necessary custody.
 
 ## Completion claims and business completion
