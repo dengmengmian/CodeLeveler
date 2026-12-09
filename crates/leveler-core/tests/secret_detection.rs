@@ -205,6 +205,64 @@ fn an_unlabelled_token_next_to_credential_words_is_ambiguous() {
     assert!(found[0].evidence.contains(&SecretEvidence::ProseCue));
 }
 
+/// Passwords may contain common symbol characters; the prose lane must keep
+/// them inside the value while still ending at sentence punctuation.
+#[test]
+fn prose_credentials_may_contain_symbol_characters() {
+    let cases = [
+        ("密码：Xk9#mQ2vL，请记下", "Xk9#mQ2vL"),
+        ("password: aB3$dE5&gH7", "aB3$dE5&gH7"),
+        ("令牌是 tK8%pL2@zR4", "tK8%pL2@zR4"),
+        // A trailing `!` is sentence punctuation; `/secret` is the exact lane
+        // for a value that really ends in one.
+        ("密码：Xk9#mQ2vL! 然后继续", "Xk9#mQ2vL"),
+    ];
+    for (input, expected) in cases {
+        let found = detect_secrets(input);
+        let values: Vec<&str> = found.iter().map(|finding| finding.value(input)).collect();
+        assert!(values.contains(&expected), "{input}: {values:?}");
+    }
+}
+
+/// A credential label can introduce more than one value on the same line.
+/// `帐号密码：<user> <pass>` names an account pair; the first plausible token
+/// must not hide the second. Returning only the first is how a real message
+/// was admitted with the password still in plaintext (and then refused by the
+/// runtime's independent rescan).
+#[test]
+fn every_adjacent_credential_after_one_label_is_reported() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "帐号密码：Alice2024 UpStream9x",
+            &["Alice2024", "UpStream9x"],
+        ),
+        (
+            "account password: Alice2024 UpStream9x",
+            &["Alice2024", "UpStream9x"],
+        ),
+        (
+            "root密码：R00tPass99，代理帐号密码：Proxy2024 UpStream9x",
+            &["R00tPass99", "Proxy2024", "UpStream9x"],
+        ),
+        ("密码\tAlice2024\tUpStream9x", &["Alice2024", "UpStream9x"]),
+        (
+            "密码：Alice2024\n密码：UpStream9x",
+            &["Alice2024", "UpStream9x"],
+        ),
+        ("密码：Alice2024, UpStream9x", &["Alice2024", "UpStream9x"]),
+    ];
+    for (input, expected) in cases {
+        let found = detect_secrets(input);
+        let values: Vec<&str> = found.iter().map(|finding| finding.value(input)).collect();
+        for value in *expected {
+            assert!(
+                values.contains(value),
+                "missed {value:?} in {input:?}: {values:?}"
+            );
+        }
+    }
+}
+
 // ── Negative corpus: ordinary development material ─────────────────────────
 
 #[test]

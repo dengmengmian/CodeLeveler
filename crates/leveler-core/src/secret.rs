@@ -160,6 +160,30 @@ pub fn masked_secret(value: &str) -> String {
     format!("•••••• ({chars} chars)")
 }
 
+/// Whether `text` carries the display-only mask produced by
+/// [`masked_secret`] (`•••••• (N chars)`).
+///
+/// The mask is how a transcript shows a captured value; it is not a value.
+/// Text containing one is a recalled display form, not the user's original
+/// input, and submitting it would hand a model a fake credential.
+pub fn contains_display_mask(text: &str) -> bool {
+    const MASK_HEAD: &str = "•••••• (";
+    let mut search = 0usize;
+    while let Some(relative) = text[search..].find(MASK_HEAD) {
+        let digits_start = search + relative + MASK_HEAD.len();
+        let tail = &text[digits_start..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && tail[digits..].starts_with(" chars)") {
+            return true;
+        }
+        search = (digits_start + digits).min(text.len());
+        if search >= text.len() {
+            break;
+        }
+    }
+    false
+}
+
 /// The transcript token for a captured reference: `[secret:sec_…]`.
 ///
 /// One spelling, defined here, because the model reads it in a message, the
@@ -1235,6 +1259,11 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
             let window_end = (after_cue + 64).min(line.len());
             let window_start = crate::text::floor_char_boundary(line, after_cue);
             let window_end = crate::text::ceil_char_boundary(line, window_end);
+            // Every plausible token in the cue's window is a candidate, not
+            // just the first. A label like `帐号密码：<user> <pass>` names an
+            // account pair; stopping at the first token hid the password from
+            // the review while the runtime's independent rescan still found
+            // it, which turned a review into an unrecoverable refusal.
             for (start, end) in ascii_token_spans(&line[window_start..window_end]) {
                 let start = window_start + start;
                 let end = window_start + end;
@@ -1248,7 +1277,6 @@ fn prose_credential_findings(line: &str, offset: usize) -> Vec<SecretFinding> {
                         key: None,
                         evidence: vec![SecretEvidence::ProseCue, SecretEvidence::OpaqueValue],
                     });
-                    break;
                 }
             }
             search = after_cue;
@@ -1268,17 +1296,42 @@ fn ascii_token_spans(text: &str) -> Vec<(usize, usize)> {
         if bytes[i].is_ascii_alphanumeric() {
             let start = i;
             i += 1;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-'))
-            {
+            while i < bytes.len() && is_credential_token_byte(bytes[i]) {
                 i += 1;
             }
+            // Passwords commonly contain `!@#$%^&*+=~`. They are part of the
+            // token only between alphanumerics: a trailing `!` is sentence
+            // punctuation, not a value byte.
+            let consumed = i;
+            while i > start + 1 && !bytes[i - 1].is_ascii_alphanumeric() {
+                i -= 1;
+            }
             spans.push((start, i));
+            i = consumed;
         } else {
             i += 1;
         }
     }
     spans
+}
+
+fn is_credential_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'_' | b'-'
+                | b'!'
+                | b'@'
+                | b'#'
+                | b'$'
+                | b'%'
+                | b'^'
+                | b'&'
+                | b'*'
+                | b'+'
+                | b'='
+                | b'~'
+        )
 }
 
 fn plausible_unlabelled_credential(value: &str) -> bool {
