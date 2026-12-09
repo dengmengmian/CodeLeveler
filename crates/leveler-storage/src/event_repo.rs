@@ -101,14 +101,16 @@ impl<'a> EventRepository<'a> {
         .bind(now.to_rfc3339())
         .bind(EVENT_SCHEMA_VERSION)
         .execute(self.db.pool())
-        .await?;
+        .await
+        .map_err(|error| StorageError::during("append event", error))?;
         let row = sqlx::query_as::<_, EventRecord>(
             "SELECT id, session_id, turn_id, sequence, type AS event_type, payload, created_at, \
              schema_version FROM events WHERE id = ?1",
         )
         .bind(&id)
         .fetch_one(self.db.pool())
-        .await?;
+        .await
+        .map_err(|error| StorageError::during("read back the appended event", error))?;
         Ok(row)
     }
 

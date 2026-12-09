@@ -838,6 +838,31 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             if let Some(snapshot) = snapshot {
                 runtime_apply::apply_session_confirmation(state, *snapshot, false);
             }
+            // `/recover` asked for a fresh runtime answer and did not get a
+            // definite one. It is a read, so retrying is safe: settle the
+            // request from whatever evidence arrived, otherwise say it could
+            // not be read.
+            if matches!(command, ClientCommand::OpenSession { .. }) && state.recovery_resync_pending
+            {
+                state.recovery_resync_pending = false;
+                if state.interrupted_tool_calls.is_empty() {
+                    state.notification = Some(Notification {
+                        level: if resynced {
+                            NotificationLevel::Info
+                        } else {
+                            NotificationLevel::Error
+                        },
+                        message: if resynced {
+                            state.t().recovery_nothing_to_ack.to_string()
+                        } else {
+                            state.t().recovery_resync_failed.to_string()
+                        },
+                    });
+                } else {
+                    let _ = overlay_keys::open_recovery_confirm(state);
+                }
+                return;
+            }
             crate::pending_steer::completed(state, &command, false);
             // The stop may or may not have reached the runtime. A call still
             // running says exactly that; one that settled says how.

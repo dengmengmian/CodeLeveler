@@ -65,8 +65,15 @@ impl<'a> TerminalRepository<'a> {
         state: AgentState,
         now: Timestamp,
     ) -> Result<EventRecord, StorageError> {
-        let mut tx = self.db.pool().begin().await?;
-        let event = append_event(&mut tx, session_id, None, event_type, payload, &now).await?;
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|error| StorageError::during("begin the task terminal", error))?;
+        let event = append_event(&mut tx, session_id, None, event_type, payload, &now)
+            .await
+            .map_err(|error| error.with_operation("append the task terminal event"))?;
         let updated = sqlx::query(
             "UPDATE sessions SET outcome = ?2, status = ?3, state = ?4, updated_at = ?5 \
              WHERE id = ?1",
@@ -82,7 +89,10 @@ impl<'a> TerminalRepository<'a> {
             Ok(updated) => updated,
             Err(error) => {
                 tx.rollback().await?;
-                return Err(error.into());
+                return Err(StorageError::during(
+                    "update the session terminal projection",
+                    error,
+                ));
             }
         };
         if updated.rows_affected() != 1 {
@@ -92,7 +102,9 @@ impl<'a> TerminalRepository<'a> {
                 session_id.as_str()
             )));
         }
-        tx.commit().await?;
+        tx.commit()
+            .await
+            .map_err(|error| StorageError::during("commit the task terminal", error))?;
         Ok(event)
     }
 
@@ -112,7 +124,12 @@ impl<'a> TerminalRepository<'a> {
         outcome: TurnOutcome,
         now: Timestamp,
     ) -> Result<EventRecord, StorageError> {
-        let mut tx = self.db.pool().begin().await?;
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|error| StorageError::during("begin the turn terminal", error))?;
         // A retried turn terminal is idempotent by turn identity. The same
         // fact returns the committed row; a different fact is a typed
         // conflict. This is the turn counterpart of the task terminal's
@@ -146,7 +163,8 @@ impl<'a> TerminalRepository<'a> {
             payload,
             &now,
         )
-        .await?;
+        .await
+        .map_err(|error| error.with_operation("append the turn terminal event"))?;
         let updated = sqlx::query("UPDATE turns SET status = ?2, finished_at = ?3 WHERE id = ?1")
             .bind(turn_id.as_str())
             .bind(outcome.as_str())
@@ -157,7 +175,10 @@ impl<'a> TerminalRepository<'a> {
             Ok(updated) => updated,
             Err(error) => {
                 tx.rollback().await?;
-                return Err(error.into());
+                return Err(StorageError::during(
+                    "update the turn terminal projection",
+                    error,
+                ));
             }
         };
         if updated.rows_affected() != 1 {
@@ -167,7 +188,9 @@ impl<'a> TerminalRepository<'a> {
                 turn_id.as_str()
             )));
         }
-        tx.commit().await?;
+        tx.commit()
+            .await
+            .map_err(|error| StorageError::during("commit the turn terminal", error))?;
         Ok(event)
     }
 }

@@ -313,3 +313,52 @@ fn an_acknowledged_call_is_filtered_from_a_later_snapshot() {
     );
     assert!(s.interrupted_tool_calls.is_empty());
 }
+
+/// A resync with no definite answer must not leave `/recover` latched forever.
+/// It is a read, so the client settles the request and tells the person to
+/// retry once the connection is back.
+#[test]
+fn an_unanswered_resync_settles_the_recover_request() {
+    let mut s = state();
+    typed(&mut s, "/recover");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command: ClientCommand::OpenSession {
+                session_id: SessionId::new("s1"),
+            },
+            snapshot: None,
+        }),
+    );
+    assert!(!s.recovery_resync_pending);
+    assert!(s.overlay.is_none());
+    assert_eq!(
+        s.notification.as_ref().map(|n| n.message.as_str()),
+        Some("无法从运行时读取恢复状态；连接恢复后请重试 /recover。")
+    );
+}
+
+/// An uncertain resync that still produced a snapshot uses it: evidence opens
+/// the confirmation rather than reporting an unreadable state.
+#[test]
+fn an_uncertain_resync_uses_whatever_evidence_arrived() {
+    let mut s = state();
+    typed(&mut s, "/recover");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command: ClientCommand::OpenSession {
+                session_id: SessionId::new("s1"),
+            },
+            snapshot: Some(Box::new(snapshot(
+                vec![interrupted("call-q", "shell_command")],
+                Some(9),
+            ))),
+        }),
+    );
+    assert!(!s.recovery_resync_pending);
+    assert_eq!(s.interrupted_tool_calls.len(), 1);
+    assert!(matches!(s.overlay, Some(Overlay::ConfirmRecovery(_))));
+}

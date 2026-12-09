@@ -178,6 +178,32 @@ async fn a_refused_submission_leaves_the_session_clean_and_its_evidence_visible(
         "a pre-admission refusal left a phantom in-flight receipt: {receipt:?}"
     );
 
+    // A redelivery carrying the same command id is a safe retry: nothing ran,
+    // so it must reach the gate again instead of being consumed or reported as
+    // an unknown outcome — and it must not create work.
+    let turns_before = TurnRepository::new(&db).list(&session).await.unwrap().len();
+    let retried = CommandEnvelope {
+        command_id: rejected_id.clone(),
+        session_id: session.clone(),
+        expected_version: None,
+        issued_at: leveler_core::now().to_rfc3339(),
+        command: ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "继续".into(),
+            attachments: vec![],
+        },
+    };
+    let err = client
+        .deliver(retried)
+        .await
+        .expect_err("the same refusal must repeat for a redelivery");
+    assert!(matches!(err, ClientError::RecoveryRequired(_)));
+    assert_eq!(
+        TurnRepository::new(&db).list(&session).await.unwrap().len(),
+        turns_before,
+        "a refused redelivery must not open a turn"
+    );
+
     // The refused attempt must not have published Running or advanced ownership.
     let epoch_after = OwnershipStore::current(&app.open_database().await.unwrap(), &task_id)
         .await

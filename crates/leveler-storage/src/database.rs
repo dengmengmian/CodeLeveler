@@ -70,6 +70,18 @@ pub enum StorageError {
     /// The query itself failed — connection, constraint, or syntax.
     #[error("database error: {0}")]
     Sqlx(#[from] sqlx::Error),
+    /// The same failure, named with the durable operation that was running.
+    /// A turn can fail minutes into tool execution; without this context the
+    /// surviving evidence says only that "the database failed", not which
+    /// write was interrupted.
+    #[error("database error during {operation}: {source}")]
+    During {
+        /// The durable operation that was running (for example `append event`).
+        operation: &'static str,
+        /// The SQLx failure itself, preserved for classification.
+        #[source]
+        source: sqlx::Error,
+    },
     /// A migration could not be applied at startup.
     #[error("migration error: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
@@ -82,6 +94,44 @@ pub enum StorageError {
     /// A durable file could not be secured or opened.
     #[error("storage I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl StorageError {
+    /// Name the durable operation a query failed in.
+    pub(crate) fn during(operation: &'static str, source: sqlx::Error) -> Self {
+        Self::During { operation, source }
+    }
+
+    /// Attach an operation name to a failure that came from raw SQLx.
+    pub(crate) fn with_operation(self, operation: &'static str) -> Self {
+        match self {
+            Self::Sqlx(source) => Self::during(operation, source),
+            other => other,
+        }
+    }
+
+    /// Whether the failure is an environment/resource condition a later attempt
+    /// may survive, rather than a durable data or contract error.
+    ///
+    /// Diagnostic only: no writer is retried automatically. A write whose
+    /// outcome is unknown must not be replayed; the recovery gate owns that
+    /// decision. Read-only callers may use this to choose a bounded retry.
+    pub fn is_transient_environment(&self) -> bool {
+        let error = match self {
+            Self::Sqlx(error) | Self::During { source: error, .. } => error,
+            _ => return false,
+        };
+        match error {
+            sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
+            sqlx::Error::Database(database) => matches!(
+                database.code().as_deref(),
+                // SQLITE_BUSY, SQLITE_IOERR, SQLITE_FULL, SQLITE_CANTOPEN,
+                // SQLITE_PROTOCOL, SQLITE_LOCKED.
+                Some("5" | "10" | "13" | "14" | "15" | "6")
+            ),
+            _ => false,
+        }
+    }
 }
 
 /// A handle to the SQLite database (WAL mode, foreign keys on).
@@ -206,6 +256,28 @@ pub async fn peek_repository(db_path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mid-turn failure must name the durable operation, and an environment
+    /// condition must be distinguishable from a data/contract error. No writer
+    /// is retried from this classification.
+    #[test]
+    fn a_storage_failure_names_its_operation_and_separates_environment_faults() {
+        let io = StorageError::during(
+            "append event",
+            sqlx::Error::Io(std::io::Error::from_raw_os_error(28)),
+        );
+        assert_eq!(
+            io.to_string(),
+            "database error during append event: error communicating with database: No space left on device (os error 28)"
+        );
+        assert!(io.is_transient_environment());
+
+        let named = StorageError::Sqlx(sqlx::Error::RowNotFound).with_operation("finish turn");
+        assert!(named.to_string().contains("during finish turn"));
+        assert!(!named.is_transient_environment());
+
+        assert!(!StorageError::InvalidData("corrupt row".into()).is_transient_environment());
+    }
 
     #[tokio::test]
     async fn optional_workspace_migration_preserves_old_children() {
