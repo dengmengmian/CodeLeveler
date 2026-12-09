@@ -149,20 +149,33 @@ async fn a_refused_submission_leaves_the_session_clean_and_its_evidence_visible(
         .expect("task exists")
         .epoch;
 
+    let rejected = envelope(
+        &session,
+        ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "继续".into(),
+            attachments: vec![],
+        },
+    );
+    let rejected_id = rejected.command_id.clone();
     let err = client
-        .deliver(envelope(
-            &session,
-            ClientCommand::SubmitMessage {
-                session_id: session.clone(),
-                content: "继续".into(),
-                attachments: vec![],
-            },
-        ))
+        .deliver(rejected)
         .await
         .expect_err("the dangling side effect must gate the turn");
     assert!(
         matches!(err, ClientError::RecoveryRequired(_)),
         "unexpected error: {err:?}"
+    );
+
+    // The refusal provably executed nothing, so its receipt must not be left
+    // looking like an unknown outcome: the same command id could safely retry.
+    let receipt = leveler_storage::CommandReceiptRepository::new(&db)
+        .dispatching_boot(&rejected_id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(receipt, leveler_storage::DispatchingBoot::NotDispatching),
+        "a pre-admission refusal left a phantom in-flight receipt: {receipt:?}"
     );
 
     // The refused attempt must not have published Running or advanced ownership.
