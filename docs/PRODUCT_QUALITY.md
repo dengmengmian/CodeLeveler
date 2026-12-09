@@ -80,6 +80,19 @@ Content addressing owns integrity and deduplication, not authorization:
 - Unsubmitted staging follows the store's grace window: a stale draft does not pin storage forever.
 - This is session-level logical isolation, not operating-system security isolation. It must not be described as defending against another process with the same OS user's file-read authority.
 
+## Credential safety and the input lifecycle
+
+Credential custody is first-class harness infrastructure, not a separate security workflow, and it must not be paid for with lost input or interrupted conversation:
+
+- A security refusal never silently loses user input: text, attachments and already-captured references return to an editable state after a refusal.
+- Ordinary input, mid-turn append, the Tab queue, Esc promotion, edit/withdraw, clarifications, resume and Desktop all use the same admission and recovery contract; a clarification is not a custody exception.
+- Text, attachments and credential references share one message identity and are admitted, persisted and recovered together; partial delivery is not a legal outcome.
+- A display mask is presentation, not the user's input: it is never a recallable history entry and is never submitted as a credential.
+- Recovery never creates a new plaintext persistence path; cross-process recovery prefers a valid SecretRef and honestly asks for the value again when it has expired.
+- A missing acknowledgement does not prove the business input was not admitted; retries are idempotent and never redeliver or rewrite an admitted input.
+- The user can obtain a credential they legitimately own (including one the agent generated) through a safe channel, without disabling redaction or printing it to the transcript.
+- Custody, approval and input continuity are accepted together; efficiency measurement includes the repeated input, repeated uploads and unnecessary confirmations a security mechanism induces, but BCT/SCT is never improved by weakening necessary custody.
+
 ## Completion claims and business completion
 
 These are separate facts and must be reported separately:

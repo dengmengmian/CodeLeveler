@@ -65,14 +65,49 @@ contract. The detailed design, threat model and acceptance record live in
   `ReplaceFileW`, which keeps the replaced file's (possibly broad) DACL. The
   committed file is verified again. An existing file is tightened even when
   the value is unchanged.
+- **A detected candidate the review shows is the complete capture set.** The
+  detector reports every plausible value in a credential cue's window, not just
+  the first, so a label such as `帐号密码：<user> <pass>` offers both values.
+  The runtime still rescans independently after replacing captures: a value
+  the review never showed refuses the whole message and rolls back the captures
+  (nothing reaches a model). The second scan is a safety boundary, not a
+  second review.
+- **A refused submission returns the user's draft.** A capture refusal restores
+  the raw words and the pictures to the live composer (memory only; the draft
+  writer still refuses a text that contains a candidate). A reviewed
+  submission records no recallable history entry: the mask is a display form,
+  and the raw text is a credential. Text containing a display mask
+  (`•••••• (N chars)`) is refused at submission and at runtime admission.
 - **Drafts and history do not store an undecided candidate.** The composer
   keeps the raw text in memory while the person edits. A draft containing any
   detected candidate — high-confidence or ambiguous — is not written to disk;
   an old unsafe draft is removed when the client opens (the Desktop rescans
   its persisted drafts at startup and rewrites only the clean ones). History
-  entries are masked for every detected candidate before they are written, and
-  an old history file is sanitized and rewritten on open. Ordinary code,
-  templates and environment references are left byte-identical.
+  entries are masked for every detected candidate before they are written, an
+  old history file is sanitized and rewritten on open, and a persisted display
+  mask is dropped rather than offered for recall. Ordinary code, templates and
+  environment references are left byte-identical.
+- **Clarification answers use the same custody.** An answer to an agent's
+  question has no review surface, so every detected candidate is captured and
+  replaced with a reference before the answer settles. The value never enters
+  the durable terminal, the tool result, tool arguments or a provider request,
+  and is registered for the durable-plane scrub. A capture that cannot complete
+  refuses the answer and leaves the question live. A retry of the same answer
+  matches the durable terminal through the vault values; a conflicting answer
+  is refused, and captures a retry created are revoked.
+- **The host can generate a credential the model never sees.**
+  `secret_generate` mints 128 random bits, captures them in the session vault,
+  and writes them to an owner-only file under `~/.leveler/secrets/<session>/`.
+  The model receives the reference and the path, never the value; the person
+  can read the file, and the model can use the reference through
+  `secret_apply`. This closes the delivery gap where a model-generated password
+  was redacted from the answer with no way for the user to obtain it.
+- **A tracked repository target needs the user's own naming.** In Auto and
+  Restricted, `secret_apply` refuses a `.env` inside a Git repository that
+  `.gitignore` does not cover unless the user's own message named that exact
+  target. Ignoring the file is the other safe path. Full is the person's
+  explicit no-confinement choice: the write proceeds with the visibility
+  warning.
 - **The plaintext acknowledgement is a per-command decision.** It is carried
   by that one `SubmitUserInput` / `SteerUserInput`, never stored as custody,
   never combined with captures, and never reused for a later command. It
@@ -86,6 +121,7 @@ contract. The detailed design, threat model and acceptance record live in
 | --- | --- | --- | --- |
 | TUI chat / Goal / Steer | review opens for every finding | yes | explicit choice in the review |
 | `/secret` | masked paste, no detection needed | yes | n/a |
+| Clarification answer | runtime captures every finding; no review surface | automatic | not offered |
 | Resume | the replayed text goes through the same admission | yes when captured before | explicit choice |
 | Older clients (`SubmitMessage`, `SteerCurrentTurn`, …) | no review surface | no | no; any finding is refused |
 | Direct client / IPC | same runtime admission | yes when it sends the new command | per-command ack |
@@ -127,6 +163,22 @@ process isolation between same-user processes.
   references and the user must provide the credential again. A revoked or
   expired reference never resolves, and the user cannot revive it by merely
   mentioning it.
+- A clarification answer is captured without a review step. The runtime never
+  sends the value in plaintext, but the person did not see a per-value
+  confirmation. A value the detector misses in an answer still reaches the
+  model as typed text; `/secret` and the normal message review are the lanes
+  that show what was detected.
+- Retry matching for a captured clarification answer compares the non-secret
+  text and the reference count, then the vault values when the first capture is
+  still alive. After a runtime restart the first value is gone from both sides;
+  a structurally identical retry is accepted as the same decision, so two
+  different same-length values in an identical sentence cannot be told apart
+  in that state. The terminal itself is immutable either way.
+- A generated credential is written to `~/.leveler/secrets/<session>/<name>` at
+  owner-only permissions. It is not deleted when the session ends or the
+  reference is revoked; the user (or the host's cleanup) owns that file. A
+  Full-mode agent can read it through the ordinary shell tools, as it can read
+  any file.
 - A multi-line value (an unencrypted PEM block) can be captured but the 1.0
   dotenv writer refuses it rather than writing an invalid quoted value.
 
@@ -138,7 +190,7 @@ process isolation between same-user processes.
 | Vault, references, use scope | `crates/leveler-execution/src/secret_vault.rs` |
 | Admission transform | `crates/leveler-app/src/secret_input.rs` |
 | Wire types | `crates/leveler-client-protocol/src/secret.rs` |
-| Broker tools | `crates/leveler-tools/src/tools/secret_apply.rs` |
+| Broker tools (`secret_apply`, `secret_inspect`, `secret_generate`) | `crates/leveler-tools/src/tools/secret_apply.rs` |
 | Path authority | `crates/leveler-execution/src/workspace.rs` |
 | Atomic editor | `crates/leveler-tools/src/workspace/editor.rs` |
 | TUI review and `/secret` | `crates/leveler-tui/src/overlay/secret.rs`, `reducer/` |

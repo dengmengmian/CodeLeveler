@@ -354,12 +354,19 @@ resource boundary the call was admitted under.
 ## Credential custody
 
 A credential the user hands to CodeLeveler is captured only by an explicit
-decision (the TUI review or `/secret`). The model receives an opaque
-`[secret:sec_…]` reference, never the value. The host writes it only to a
-dotenv file the user's own message named, within the workspace, through the
-ordinary atomic editor; an out-of-scope target or field is refused in every
-permission mode, including Full. The value stays out of the provider request
-and the ordinary session stores. The authorized `.env` is plaintext on disk by
+decision (the TUI review, `/secret`, or the Desktop review), except in a
+clarification answer: that surface has no review, so the runtime captures every
+detected value and the model receives only a reference. The host writes a value
+only to a dotenv file the user's own message named, within the workspace,
+through the ordinary atomic editor; an out-of-scope target or field is refused
+in every permission mode, including Full. In Auto and Restricted a tracked
+(non-ignored) repository target additionally requires the user's own naming.
+The host can also generate a fresh credential (`secret_generate`) that the
+model never sees, write it to an owner-only file under `~/.leveler/secrets/`,
+and hand the user its path. A refused submission restores the raw draft to the
+live composer; display masks are never recallable history and are refused as
+input. The value stays out of the provider request and the ordinary session
+stores. The authorized `.env` and generated file are plaintext on disk by
 design. The complete contract, channel matrix and honest limits are in
 [docs/SECRET-BROKER.md](docs/SECRET-BROKER.md).
 
