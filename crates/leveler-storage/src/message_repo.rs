@@ -695,6 +695,22 @@ impl<'a> MessageRepository<'a> {
         Ok(rows.into_iter().map(|(payload,)| payload).collect())
     }
 
+    /// Every payload that carries a folded-picture reference row.
+    ///
+    /// A manual `/compact` removes the original image rows; the carry row is
+    /// then the only durable reference to those objects. The media sweep must
+    /// treat their refs as live, or a grace-period sweep would delete bytes the
+    /// session can still name.
+    pub async fn carried_picture_payloads(&self) -> Result<Vec<String>, StorageError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT payload FROM session_messages \
+             WHERE instr(payload, 'Images from earlier folded messages') > 0",
+        )
+        .fetch_all(self.db.pool())
+        .await?;
+        Ok(rows.into_iter().map(|(payload,)| payload).collect())
+    }
+
     /// The payloads of this session's review-settlement notices, in order.
     ///
     /// The notice row is the durable record that a settled review's result was

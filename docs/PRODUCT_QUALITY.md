@@ -58,6 +58,28 @@ Pictures are part of a user message, not a separate special operation:
 - Vision-capable models receive pictures per their provider protocol. A model without vision produces an explicit refusal with the draft intact; pictures are never silently dropped, the model is never switched automatically, and OCR or prose summaries never stand in for the original image.
 - Compaction and resume keep a traceable attachment relation: a fold may drop image bytes but must not silently erase the fact that a message carried pictures. Folded content is not presented as current visual evidence, and resume does not replay every historical picture unconditionally. A manual `/compact` uses the same fold: the task anchor and newest round stay verbatim, and elided user messages keep their words and picture identity in the carry row.
 
+## Historical evidence recovery
+
+Information may leave the active context, but eviction must not silently destroy the historical accessibility of user input:
+
+- Pictures, files and other attachments keep a stable content identity and source type (an ordinary user message, a running append, an answer to the agent's question, or a tool product). A fold moves the active window; it does not delete the session's durable history.
+- The model may reopen necessary historical evidence on demand through an existing, permission-checked capability. The harness neither keeps every historical picture in every request nor replays them after every compaction.
+- Picture numbers are display labels; the content reference is the identity. Messages with the same text and different pictures, or the same picture in different messages, remain individually locatable.
+- A reference resolves only inside its owning session. Knowing another session's sha256 is not access; re-importing the same bytes into the target session is a legitimate new import.
+- Corrupt, missing or undecodable media fails explicitly. OCR, summaries, filenames or model memory never stand in for the original visual evidence.
+- Pictures beyond the bounded carry capacity remain discoverable by enumerating session history or the durable attachment index; the answer is not an unbounded carry row or context window.
+- A manual `/compact` removes the original message rows. The durable attachment index and the carry refs keep those pictures recoverable on demand; an admitted attachment does not lose ownership because of compaction.
+
+## Attachment isolation
+
+Content addressing owns integrity and deduplication, not authorization:
+
+- Media bytes may be shared physically, but logical access has an explicit owner. A session's import fact (including a not-yet-submitted draft) and the messages that session already persisted are the only ownership sources.
+- By default one session cannot reference another session's attachment by sha256 alone; cross-session reuse requires the target session to really import the same content.
+- Attachments keep their ownership consistent through admission, retry, withdrawal, editing and deletion. Legitimate older attachments remain reachable.
+- Unsubmitted staging follows the store's grace window: a stale draft does not pin storage forever.
+- This is session-level logical isolation, not operating-system security isolation. It must not be described as defending against another process with the same OS user's file-read authority.
+
 ## Completion claims and business completion
 
 These are separate facts and must be reported separately:
@@ -75,6 +97,15 @@ Efficiency and completion timing are reported with an explicit evidence basis:
 - **Business Completion Time (BCT)**: from the unified task start to the last trustworthy evidence that every business requirement is satisfied. A final passing test may estimate it, but is not automatically the exact BCT. Mark it `UNKNOWN` when it cannot be traced.
 - **Session Completion Time (SCT)**: from the same start to the persisted structured terminal state. Report independent business acceptance next to it; `Session completed + business FAIL` is a valid pair.
 - **Closeout Overhead**: `SCT - BCT`, only when both are trustworthy and cover the same task.
+
+Efficiency attribution rules:
+
+- Work after BCT is not automatically waste. Separate required business verification, the model's own extra verification, the normal final answer, provider latency, driver waiting and harness-induced work.
+- Attribution distinguishes at least `HARNESS_DIRECT` (runtime / context / storage time), `HARNESS_INDUCED` (extra model or tool round-trips caused by harness behavior), `MODEL_REQUIRED` / `MODEL_REDUNDANT`, `TOOL_REQUIRED` / `TOOL_REDUNDANT`, `INTERFACE_FRICTION`, `PROVIDER_LATENCY` / `PROVIDER_RETRY`, `DRIVER_OVERHEAD` and `UNATTRIBUTED`.
+- Parallel work reports accumulated time, real wall time and critical-path contribution separately; tool time plus provider time is not wall time.
+- Tool-error statistics separate schema/argument errors, security refusals, environment failures and ordinary non-zero exits. A security refusal is neither interface friction nor something to hide.
+- The model continuing to work does not by itself make the model the root cause of extra cost. Requests induced by the harness control plane, evidence rejection, context defects or tool-interface friction are `HARNESS_INDUCED`.
+- Change the harness only with a reproducible causal chain. Never lower SCT by forcing the model to stop at BCT, imposing a fixed request cap, classifying completion from natural language, removing required acceptance or weakening safety checks.
 
 Acceptance-infrastructure rules:
 

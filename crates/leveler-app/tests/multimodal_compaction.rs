@@ -54,6 +54,19 @@ fn summary_response(summary: &str) -> MockResponse {
     }
 }
 
+fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    MockResponse::Sse {
+        body: format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                "index": 0, "id": id,
+                "function": {"name": name, "arguments": arguments.to_string()}
+            }]}}]}),
+            serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        ),
+    }
+}
+
 struct Harness {
     _tmp: tempfile::TempDir,
     server: MockServer,
@@ -115,12 +128,19 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
     }
 }
 
-fn image_ref(harness: &Harness, name: &str) -> AttachmentRef {
+async fn image_ref(harness: &Harness, name: &str) -> AttachmentRef {
     let store = leveler_media::MediaStore::new(&harness.media_root);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(PNG_1X1)
         .unwrap();
     let stored = store.import_bytes(&bytes).expect("the test PNG imports");
+    // The runtime records imports; this direct-store test helper is the same
+    // product fact, not a bypass of the session ownership boundary.
+    let db = harness.app.open_database().await.unwrap();
+    leveler_storage::SessionMediaRepository::new(&db)
+        .record(&harness.session, &stored.sha256, leveler_core::now())
+        .await
+        .unwrap();
     AttachmentRef {
         id: AttachmentId::new(format!("att-{name}")),
         kind: AttachmentKind::Image,
@@ -142,12 +162,23 @@ fn stored_uri(harness: &Harness, sha256: &str) -> String {
 }
 
 /// A distinct picture (the 1×1 PNG constant above is one fixed image).
-fn distinct_image_ref(harness: &Harness, name: &str, rgba: [u8; 4]) -> (AttachmentRef, String) {
+async fn distinct_image_ref(
+    harness: &Harness,
+    name: &str,
+    rgba: [u8; 4],
+) -> (AttachmentRef, String) {
     let store = leveler_media::MediaStore::new(&harness.media_root);
     let stored = store
         .import_rgba(1, 1, &rgba)
         .expect("the test picture imports");
     let (media_type, data) = store.load_base64(&stored.sha256).unwrap();
+    // The runtime records imports; this direct-store test helper is the same
+    // product fact, not a bypass of the session ownership boundary.
+    let db = harness.app.open_database().await.unwrap();
+    leveler_storage::SessionMediaRepository::new(&db)
+        .record(&harness.session, &stored.sha256, leveler_core::now())
+        .await
+        .unwrap();
     (
         AttachmentRef {
             id: AttachmentId::new(format!("att-{name}")),
@@ -225,9 +256,11 @@ fn request_with_image(body: &str, text: &str) -> bool {
 async fn manual_compaction_keeps_the_task_picture_and_a_text_only_briefing() {
     let harness = harness().await;
     let mut events = harness.client.subscribe();
-    let image = image_ref(&harness, "reference.png");
+    let image = image_ref(&harness, "reference.png").await;
     let image_uri = stored_uri(&harness, &image.sha256);
-    let (middle_image, middle_uri) = distinct_image_ref(&harness, "middle.png", [10, 20, 30, 255]);
+    let (middle_image, middle_uri) =
+        distinct_image_ref(&harness, "middle.png", [10, 20, 30, 255]).await;
+    let middle_sha = middle_image.sha256.clone();
 
     harness
         .client
@@ -341,5 +374,52 @@ async fn manual_compaction_keeps_the_task_picture_and_a_text_only_briefing() {
     assert!(
         after.contains("second instruction") && after.contains("picture 1"),
         "the elided picture's message identity stays traceable: {after}"
+    );
+
+    // The elided middle picture's bytes are no longer in the transcript after
+    // the destructive /compact. The carry ref (and the durable attachment
+    // index) must still let the model reopen it on demand.
+    assert!(
+        !payloads.iter().any(|payload| payload.contains(&middle_uri)),
+        "the manual fold removed the middle picture's message row: this turn \
+         proves reference recovery, not a retained row"
+    );
+    harness.server.clear().await;
+    harness
+        .server
+        .push(tool_call(
+            "call-media",
+            "capability",
+            serde_json::json!({"action": "enable", "id": "media"}),
+        ))
+        .await;
+    harness
+        .server
+        .push(tool_call(
+            "call-view",
+            "view_image",
+            serde_json::json!({"ref": middle_sha}),
+        ))
+        .await;
+    harness.server.push(sse_text("reopened")).await;
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session.clone(),
+            content: "reopen the second picture".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_terminal(&mut events).await;
+
+    let bodies = harness.server.request_bodies().await;
+    let recovered = bodies
+        .iter()
+        .find(|body| body.contains("已重新读取本会话的图片"))
+        .expect("the view_image result reached a provider request");
+    assert!(
+        recovered.contains(&middle_uri),
+        "the elided picture's original bytes reached the model again: {recovered}"
     );
 }

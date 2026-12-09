@@ -4395,6 +4395,8 @@ impl InProcessRuntimeClient {
             let config = self.runtime_config(session).await?;
             let model = require_model(&config, session)?;
             self.refuse_unreadable_images(&model, &attachments).await?;
+            self.authorize_image_attachments(session, &attachments)
+                .await?;
         }
         let answer = match answer_session {
             Some(session) => {
@@ -5658,6 +5660,35 @@ impl InProcessRuntimeClient {
         )))
     }
 
+    /// Refuse an image attachment this session does not own.
+    ///
+    /// A sha256 is a content address, not an authorization token: the media
+    /// store is shared, so knowing another session's hash must not make its
+    /// picture part of this session's input. An import recorded for THIS
+    /// session, or a picture already in THIS session's transcript, is a real
+    /// ownership source. The check runs before any journal row or turn row is
+    /// written, so a refusal leaves no partial admission behind.
+    async fn authorize_image_attachments(
+        &self,
+        session_id: &SessionId,
+        attachments: &[AttachmentRef],
+    ) -> Result<(), ClientError> {
+        if !attachments
+            .iter()
+            .any(|attachment| attachment.kind == AttachmentKind::Image)
+        {
+            return Ok(());
+        }
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        crate::session_media::authorize_image_attachments(&db, session_id, attachments)
+            .await
+            .map_err(ClientError::Runtime)
+    }
+
     /// Refuse an attachment kind the model path cannot deliver. Today only
     /// pictures reach the model; accepting a text file here would silently
     /// drop it from the sentence the model reads.
@@ -6419,6 +6450,8 @@ impl InProcessRuntimeClient {
         // never execute.
         let model = require_model(&config, &session_id)?;
         self.refuse_unreadable_images(&model, &attachments).await?;
+        self.authorize_image_attachments(&session_id, &attachments)
+            .await?;
         let axis_changed =
             config.collaboration != leveler_lifecycle::CollaborationMode::Goal.as_str();
         // The axis and the declaration are one durable fact. Writing the axis
@@ -6626,6 +6659,8 @@ impl InProcessRuntimeClient {
         // a model that cannot read an image is told so, never handed the text
         // with the picture removed.
         self.refuse_unreadable_images(&model, &attachments).await?;
+        self.authorize_image_attachments(&session_id, &attachments)
+            .await?;
         // An explicit `/name` for an untrusted Skill is the user asking for
         // that procedure, not a blank cheque. Ordinary modes ask here, before
         // any message row is staged; FullAccess never prompts. The approval
@@ -8162,7 +8197,11 @@ impl InProcessRuntimeClient {
     }
     // The import result is asynchronous; carry this envelope's immutable
     // identity into the worker rather than keeping a shared current-command id.
-    fn import_attachment_data(
+    //
+    // Ownership is durable BEFORE the ref is announced. A client that receives
+    // an attachment may submit it immediately; a broadcast that raced ahead of
+    // the ownership row would make this session's own import look foreign.
+    async fn import_attachment_data(
         &self,
         session_id: SessionId,
         name: String,
@@ -8171,13 +8210,14 @@ impl InProcessRuntimeClient {
     ) -> Result<(), ClientError> {
         let media_root = self.media_root.clone();
         let events = self.events_for(&session_id);
-        tokio::task::spawn_blocking(move || {
+        let worker_name = name.clone();
+        let imported = tokio::task::spawn_blocking(move || {
             let store = MediaStore::new(&media_root);
-            let result = match store.import_base64(&data_base64) {
+            match store.import_base64(&data_base64) {
                 Ok(stored) => Ok(AttachmentRef {
                     id: AttachmentId::new(leveler_core::new_uuid_string()),
                     kind: AttachmentKind::Image,
-                    name,
+                    name: worker_name,
                     mime_type: stored.mime_type,
                     size_bytes: stored.size_bytes,
                     sha256: stored.sha256,
@@ -8187,12 +8227,12 @@ impl InProcessRuntimeClient {
                     preview_path: Some(stored.path.to_string_lossy().into_owned()),
                 }),
                 Err(MediaError::Unsupported(_)) => {
-                    let mime = mime_from_name(&name);
+                    let mime = mime_from_name(&worker_name);
                     match store.put_base64(&data_base64, &mime) {
                         Ok((sha256, size_bytes)) => Ok(AttachmentRef {
                             id: AttachmentId::new(leveler_core::new_uuid_string()),
                             kind: kind_from_mime(&mime),
-                            name,
+                            name: worker_name,
                             mime_type: mime,
                             size_bytes,
                             sha256,
@@ -8205,19 +8245,47 @@ impl InProcessRuntimeClient {
                     }
                 }
                 Err(error) => Err(error.to_string()),
-            };
-            match result {
-                Ok(attachment) => {
-                    let _ = events.send(RuntimeEvent::AttachmentAdded {
-                        attachment,
-                        command_id,
-                    });
-                }
-                Err(error) => {
-                    let _ =
-                        events.send(RuntimeEvent::AttachmentProcessingFailed { error, command_id });
-                }
             }
+        })
+        .await
+        .map_err(|error| ClientError::Runtime(format!("附件导入任务失败: {error}")))?;
+        self.publish_imported_attachment(session_id, imported, command_id, events)
+            .await
+    }
+
+    /// Record ownership, then announce (or fail) one imported attachment.
+    async fn publish_imported_attachment(
+        &self,
+        session_id: SessionId,
+        imported: Result<AttachmentRef, String>,
+        command_id: Option<CommandId>,
+        events: crate::event_bridge::RuntimeEventSender,
+    ) -> Result<(), ClientError> {
+        let attachment = match imported {
+            Ok(attachment) => attachment,
+            Err(error) => {
+                let _ = events.send(RuntimeEvent::AttachmentProcessingFailed { error, command_id });
+                return Ok(());
+            }
+        };
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        if let Err(error) = leveler_storage::SessionMediaRepository::new(&db)
+            .record(&session_id, &attachment.sha256, leveler_core::now())
+            .await
+        {
+            let _ = events.send(RuntimeEvent::AttachmentProcessingFailed {
+                error: format!("附件归属保存失败: {error}"),
+                command_id,
+            });
+            return Ok(());
+        }
+        let _ = events.send(RuntimeEvent::AttachmentAdded {
+            attachment,
+            command_id,
         });
         Ok(())
     }
@@ -8354,6 +8422,8 @@ impl InProcessRuntimeClient {
                 self.refuse_unreadable_images(&require_model(&config, &session_id)?, &attachments)
                     .await?;
             }
+            self.authorize_image_attachments(&session_id, &attachments)
+                .await?;
         }
         let id = message_id
             .map(|id| id.as_str().to_string())
@@ -8963,7 +9033,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             } => {
                 let media_root = self.media_root.clone();
                 let events = self.events_for(&session_id);
-                tokio::task::spawn_blocking(move || {
+                let imported = tokio::task::spawn_blocking(move || {
                     let store = MediaStore::new(&media_root);
                     let source = PathBuf::from(&path);
                     let name = name.unwrap_or_else(|| {
@@ -8973,43 +9043,39 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             .unwrap_or_else(|| path.clone())
                     });
                     match store.import_path(&source) {
-                        Ok(stored) => {
-                            let _ = events.send(RuntimeEvent::AttachmentAdded {
-                                command_id: None,
-                                attachment: AttachmentRef {
-                                    id: AttachmentId::new(leveler_core::new_uuid_string()),
-                                    kind: AttachmentKind::Image,
-                                    name,
-                                    mime_type: stored.mime_type,
-                                    size_bytes: stored.size_bytes,
-                                    sha256: stored.sha256,
-                                    width: Some(stored.width),
-                                    height: Some(stored.height),
-                                    source_path: Some(path),
-                                    preview_path: Some(stored.path.to_string_lossy().into_owned()),
-                                },
-                            });
-                        }
-                        Err(e) => {
-                            let _ = events.send(RuntimeEvent::AttachmentProcessingFailed {
-                                command_id: None,
-                                error: e.to_string(),
-                            });
-                        }
+                        Ok(stored) => Ok(AttachmentRef {
+                            id: AttachmentId::new(leveler_core::new_uuid_string()),
+                            kind: AttachmentKind::Image,
+                            name,
+                            mime_type: stored.mime_type,
+                            size_bytes: stored.size_bytes,
+                            sha256: stored.sha256,
+                            width: Some(stored.width),
+                            height: Some(stored.height),
+                            source_path: Some(path),
+                            preview_path: Some(stored.path.to_string_lossy().into_owned()),
+                        }),
+                        Err(e) => Err(e.to_string()),
                     }
-                });
-                Ok(())
+                })
+                .await
+                .map_err(|error| ClientError::Runtime(format!("附件导入任务失败: {error}")))?;
+                self.publish_imported_attachment(session_id, imported, None, events)
+                    .await
             }
             ClientCommand::AddAttachmentData {
                 session_id,
                 name,
                 data_base64,
-            } => self.import_attachment_data(session_id, name, data_base64, None),
+            } => {
+                self.import_attachment_data(session_id, name, data_base64, None)
+                    .await
+            }
             ClientCommand::AddClipboardImage { session_id } => {
                 let media_root = self.media_root.clone();
                 let events = self.events_for(&session_id);
-                tokio::task::spawn_blocking(move || {
-                    let result = (|| -> Result<AttachmentRef, String> {
+                let imported = tokio::task::spawn_blocking(move || {
+                    (|| -> Result<AttachmentRef, String> {
                         let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
                         let image = clipboard.get_image().map_err(|e| e.to_string())?;
                         let stored = MediaStore::new(&media_root)
@@ -9027,23 +9093,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                             source_path: None,
                             preview_path: Some(stored.path.to_string_lossy().into_owned()),
                         })
-                    })();
-                    match result {
-                        Ok(attachment) => {
-                            let _ = events.send(RuntimeEvent::AttachmentAdded {
-                                attachment,
-                                command_id: None,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = events.send(RuntimeEvent::AttachmentProcessingFailed {
-                                command_id: None,
-                                error: format!("剪贴板图片：{e}"),
-                            });
-                        }
-                    }
-                });
-                Ok(())
+                    })()
+                    .map_err(|error| format!("剪贴板图片：{error}"))
+                })
+                .await
+                .map_err(|error| ClientError::Runtime(format!("附件导入任务失败: {error}")))?;
+                self.publish_imported_attachment(session_id, imported, None, events)
+                    .await
             }
             ClientCommand::ApprovalDecision {
                 request_id,
@@ -10575,12 +10631,15 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     session_id,
                     name,
                     data_base64,
-                } => self.import_attachment_data(
-                    session_id,
-                    name,
-                    data_base64,
-                    Some(command_id.clone()),
-                ),
+                } => {
+                    self.import_attachment_data(
+                        session_id,
+                        name,
+                        data_base64,
+                        Some(command_id.clone()),
+                    )
+                    .await
+                }
                 command => self.send_with_origin(command, &command_id).await,
             }
         };

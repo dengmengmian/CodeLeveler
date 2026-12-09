@@ -393,6 +393,13 @@ fn an_image_answer_after_a_restart_reaches_the_continued_goal() {
         let restarted = client(&app);
 
         let image = answer_image(f.root.path(), "answer.png");
+        // The answer's import is the ownership fact a live runtime records;
+        // the crash happened after the client imported, before it answered.
+        let db = app.open_database().await.unwrap();
+        leveler_storage::SessionMediaRepository::new(&db)
+            .record(&session, &image.sha256, leveler_core::now())
+            .await
+            .unwrap();
         restarted
             .send(ClientCommand::AnswerClarification {
                 request_id: request_id.clone(),

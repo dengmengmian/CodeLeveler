@@ -1,5 +1,6 @@
 //! Anchored context compaction: span selection, folding, token estimate.
 
+use base64::Engine as _;
 use leveler_model::{ContentPart, Message, Role, RuntimeNoticeKind, TranscriptOrigin};
 
 /// The fold decision is the SAME type the harness resolves and the accounting
@@ -243,6 +244,54 @@ fn picture_identity_text(message: &Message) -> String {
         .join("\n")
 }
 
+/// The content identity of one picture part, when the part is decodable.
+///
+/// The ref is the sha256 of the stored bytes — the same key the media store
+/// uses — so it names the picture, not the message or its ordinal. A part the
+/// harness cannot decode has no ref: the carry row never invents an identity
+/// for content nobody can reopen.
+fn picture_content_ref(part: &ContentPart) -> Option<String> {
+    let ContentPart::Image {
+        source: leveler_model::ImageSource::Base64 { data, .. },
+    } = part
+    else {
+        return None;
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    use sha2::{Digest, Sha256};
+    Some(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+/// The picture ordinals a carry row names, so a later fold can continue the
+/// sequence instead of restarting at 1 and colliding with an earlier entry.
+/// Both the current `[picture N · ref …]` form and every older form parse.
+fn picture_ordinals_in_row(row: &str) -> Vec<usize> {
+    let number_after = |rest: &str| -> Option<usize> {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    let mut numbers = Vec::new();
+    if let Some(rest) = row.split("[picture ").nth(1) {
+        numbers.extend(number_after(rest));
+    }
+    if let Some(rest) = row.split("[pictures ").nth(1)
+        && let Some(end) = rest.split('-').nth(1)
+    {
+        numbers.extend(number_after(end));
+    }
+    if let Some(rest) = row.split("(image-only message ").nth(1) {
+        numbers.extend(number_after(rest));
+    }
+    if let Some(rest) = row.split("(image-only message, pictures ").nth(1)
+        && let Some(end) = rest.split('-').nth(1)
+    {
+        numbers.extend(number_after(end));
+    }
+    numbers
+}
+
 /// Build the row of user messages present in the input but absent from the
 /// folded output. Inserted after the briefing so a resumed request sees the
 /// person's own constraints next to the model-written summary.
@@ -289,69 +338,57 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
             continue;
         }
         for row in text.lines() {
-            let number = row
-                .split("[picture ")
-                .nth(1)
-                .and_then(|rest| rest.split(']').next())
-                .and_then(|number| number.trim().parse::<usize>().ok())
-                .or_else(|| {
-                    row.split("[pictures ")
-                        .nth(1)
-                        .and_then(|rest| rest.split(']').next())
-                        .and_then(|range| range.rsplit('-').next())
-                        .and_then(|number| number.trim().parse::<usize>().ok())
-                })
-                .or_else(|| {
-                    row.split("(image-only message ")
-                        .nth(1)
-                        .and_then(|rest| rest.split(')').next())
-                        .and_then(|inside| {
-                            inside
-                                .rsplit_once("pictures ")
-                                .map(|(_, range)| range)
-                                .unwrap_or(inside)
-                                .rsplit('-')
-                                .next()
-                                .and_then(|number| {
-                                    number.trim().trim_end_matches(',').parse::<usize>().ok()
-                                })
-                        })
-                });
-            if let Some(number) = number {
+            if let Some(number) = picture_ordinals_in_row(row).into_iter().max() {
                 image_ordinal = image_ordinal.max(number);
             }
         }
     }
     let mut images: Vec<String> = Vec::new();
     let mut image_label = |message: &Message| -> Option<String> {
-        let count = message
+        let picture_parts: Vec<&ContentPart> = message
             .content
             .iter()
             .filter(|part| matches!(part, ContentPart::Image { .. }))
-            .count();
+            .collect();
+        let count = picture_parts.len();
         if count == 0 {
             return None;
         }
         if out.iter().any(|kept| kept == message) {
             return None;
         }
+        let refs: Vec<String> = picture_parts
+            .iter()
+            .filter_map(|part| picture_content_ref(part))
+            .collect();
         let text = normalize(picture_identity_text(message).trim());
         let shown: String = text.chars().take(120).collect();
         let start = image_ordinal + 1;
         image_ordinal += count;
-        let pictures = if count == 1 {
-            format!("[picture {start}]")
+        let end = start + count - 1;
+        // The refs are the durable identity; the numbers are human labels.
+        // A partial set of refs (some parts undecodable) must not be printed
+        // as if it mapped every picture, so it is omitted rather than
+        // misaligned.
+        let refs_suffix = if refs.len() == count {
+            if count == 1 {
+                format!(" · ref {}", refs[0])
+            } else {
+                format!(" · refs {}", refs.join(" "))
+            }
         } else {
-            format!("[pictures {start}-{}]", start + count - 1)
+            String::new()
+        };
+        let pictures = if count == 1 {
+            format!("[picture {start}{refs_suffix}]")
+        } else {
+            format!("[pictures {start}-{end}{refs_suffix}]")
         };
         Some(if shown.is_empty() {
             if count == 1 {
-                format!("(image-only message {start})")
+                format!("(image-only message {start}{refs_suffix})")
             } else {
-                format!(
-                    "(image-only message, pictures {start}-{})",
-                    start + count - 1
-                )
+                format!("(image-only message, pictures {start}-{end}{refs_suffix})")
             }
         } else {
             format!("message: {shown} {pictures}")
@@ -432,8 +469,10 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
         body.push_str(CARRIED_IMAGES_MARKER);
         body.push_str(
             "\nThese messages carried pictures that are no longer in the active window. The \
-             original messages and media-store objects remain in the durable transcript; this \
-             list is a reference, not the visual evidence itself.\n",
+             original messages and media-store objects remain in the durable transcript. If \
+             `view_image` is not in your tools, enable the `media` capability; then call it \
+             with a listed `ref` to look at one again. This list is a reference, not the \
+             visual evidence itself.\n",
         );
         for image in &images {
             body.push_str(&format!("· {image}\n"));
@@ -441,7 +480,7 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
         if omitted_images > 0 {
             body.push_str(&format!(
                 "· ({omitted_images} older picture message(s) are not listed here; they remain \
-                 in the durable transcript.)\n"
+                 in the durable transcript and can be enumerated with `view_image` `list`.)\n"
             ));
         }
     }
@@ -1706,6 +1745,139 @@ mod span_tests {
                 .any(|part| matches!(part, ContentPart::Image { .. }))),
             "the folded picture itself is not replayed"
         );
+    }
+
+    /// One pixel of real PNG bytes. A ref is derived from the stored content,
+    /// so the fixture must be decodable; arbitrary strings are not identities.
+    const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\
++A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    fn content_ref_of(data_b64: &str) -> String {
+        use base64::Engine as _;
+        use sha2::{Digest, Sha256};
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_b64)
+            .expect("the fixture is base64");
+        format!("{:x}", Sha256::digest(&bytes))
+    }
+
+    /// A folded picture's carry entry names the durable content it can be
+    /// reopened by. The number is a human label; the ref is the identity.
+    #[test]
+    fn a_folded_picture_carries_its_content_ref() {
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            image_message_with("layout reference", PNG_1X1),
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the fold leaves a carry row")
+            .text_content();
+        let reference = content_ref_of(PNG_1X1);
+        assert!(
+            carry.contains(&format!("[picture 1 · ref {reference}]")),
+            "the carry entry must be reopenable by its content ref: {carry}"
+        );
+    }
+
+    /// Several pictures in one message keep their order, so a ref cannot be
+    /// matched to the wrong picture when the model asks for one.
+    #[test]
+    fn several_folded_pictures_carry_ordered_refs() {
+        let second = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8\
++z8AAwAB/ALnH0uAAAAAAElFTkSuQmCC";
+        let mut pictures = image_message_with("two views", PNG_1X1);
+        pictures.content.push(ContentPart::Image {
+            source: leveler_model::ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: second.to_string(),
+            },
+        });
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            pictures,
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the fold leaves a carry row")
+            .text_content();
+        let first = content_ref_of(PNG_1X1);
+        let second = content_ref_of(second);
+        assert!(
+            carry.contains(&format!("[pictures 1-2 · refs {first} {second}]")),
+            "the refs follow the message's picture order: {carry}"
+        );
+    }
+
+    /// The ref survives a later fold: the prior carry row is the only copy of
+    /// the elided picture, and dropping its ref would make it unrecoverable.
+    #[test]
+    fn a_content_ref_survives_a_second_fold() {
+        let first = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            image_message_with("layout reference", PNG_1X1),
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&first, 1, 0, Some("brief"), None);
+        let twice = compact_messages(&folded, 1, 0, Some("brief"), None);
+        let carry = twice
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the second fold leaves a carry row")
+            .text_content();
+        assert!(
+            carry.contains(&format!("[picture 1 · ref {}]", content_ref_of(PNG_1X1))),
+            "the ref is carried, not re-derived from a lost message: {carry}"
+        );
+    }
+
+    /// A part the harness cannot decode is still counted honestly, but no ref
+    /// is invented for content nobody can reopen.
+    #[test]
+    fn an_unreadable_picture_gets_no_invented_ref() {
+        let msgs = vec![
+            msg(Role::System, "sys"),
+            user_input("task"),
+            image_message_with("broken picture", "not-base64!"),
+            msg(Role::Assistant, "a"),
+            msg(Role::Assistant, "b"),
+        ];
+        let folded = compact_messages(&msgs, 1, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|message| {
+                message
+                    .text_content()
+                    .starts_with(CARRIED_USER_MESSAGES_MARKER)
+            })
+            .expect("the fold leaves a carry row")
+            .text_content();
+        assert!(carry.contains("[picture 1]"), "{carry}");
+        assert!(!carry.contains("ref "), "no ref may be invented: {carry}");
     }
 
     /// A picture the fold retains is still visual evidence; it must not be

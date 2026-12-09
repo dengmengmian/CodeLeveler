@@ -51,6 +51,7 @@ pub mod search_config;
 pub mod secret_input;
 mod session;
 pub mod session_history;
+mod session_media;
 pub mod session_projection;
 pub mod settings_service;
 mod side_question;
@@ -1717,7 +1718,7 @@ impl Application {
                 return;
             }
         };
-        let references = media_gc::collect_media_references(&payloads);
+        let mut references = media_gc::collect_media_references(&payloads);
         if references.unreadable > 0 {
             tracing::warn!(
                 unreadable = references.unreadable,
@@ -1726,6 +1727,47 @@ impl Application {
             return;
         }
         let policy = media_gc::sweep_policy();
+        let staged = leveler_storage::SessionMediaRepository::new(&db);
+        // A staged draft is live only inside the same grace window the store
+        // already gives an unreferenced object. Past it, an unsubmitted import
+        // is stale and must not pin bytes forever.
+        let Ok(grace) = chrono::TimeDelta::from_std(policy.min_age) else {
+            tracing::warn!("media sweep skipped: the grace window is out of range");
+            return;
+        };
+        let cutoff = leveler_core::now() - grace;
+        if let Err(error) = staged.prune_drafts_older_than(cutoff).await {
+            tracing::warn!(%error, "media sweep skipped: staged-attachment pruning failed");
+            return;
+        }
+        // A manual /compact can make the carry row the only reference to an
+        // object. Those refs are durable evidence and must stay live.
+        match leveler_storage::MessageRepository::new(&db)
+            .carried_picture_payloads()
+            .await
+        {
+            Ok(payloads) => {
+                for payload in &payloads {
+                    if let Ok(message) = serde_json::from_str::<leveler_model::Message>(payload) {
+                        references
+                            .hashes
+                            .extend(session_media::carried_refs(&message));
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "media sweep skipped: carry-reference query failed");
+                return;
+            }
+        }
+        let staged_hashes = match staged.all_hashes().await {
+            Ok(hashes) => hashes,
+            Err(error) => {
+                tracing::warn!(%error, "media sweep skipped: staged-attachment query failed");
+                return;
+            }
+        };
+        references.hashes.extend(staged_hashes);
         let result =
             tokio::task::spawn_blocking(move || media_gc::sweep(root, &references, policy)).await;
         match result {
@@ -2224,6 +2266,21 @@ impl Application {
         // nothing; the tool is capability, not a permission decision.
         if let Some(tool) = self.foreign_session_tool(session_scope).await {
             registry.register(tool);
+        }
+        // The media surface also answers from the session's own durable
+        // transcript: a picture folded out of the active window keeps a
+        // content ref, and this is the only tool that can resolve one. It
+        // replaces the path-only implementation rather than adding a second
+        // image tool. The binding is the session, so the model cannot name
+        // another session's history.
+        if registry.get("view_image").is_some()
+            && let Some(scope) = session_scope
+        {
+            let db = self.open_database().await?;
+            registry.register(Arc::new(session_media::SessionViewImageTool::new(
+                db,
+                leveler_core::SessionId::new(scope.to_string()),
+            )));
         }
         let registry = if self.layout.primary_workspace().is_none() {
             registry.workspace_independent_subset()

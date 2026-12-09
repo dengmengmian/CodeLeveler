@@ -131,12 +131,19 @@ compatibility: {{ synthesize_tool_call_ids: true, drop_unsupported_fields: true 
 }
 
 /// Store the test picture through the same store the runtime reads.
-fn image_ref(harness: &Harness, name: &str) -> AttachmentRef {
+async fn image_ref(harness: &Harness, name: &str) -> AttachmentRef {
     let store = leveler_media::MediaStore::new(&harness.media_root);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(PNG_1X1)
         .unwrap();
     let stored = store.import_bytes(&bytes).expect("the test PNG imports");
+    // The runtime records imports; this direct-store test helper is the same
+    // product fact, not a bypass of the session ownership boundary.
+    let db = harness.app.open_database().await.unwrap();
+    leveler_storage::SessionMediaRepository::new(&db)
+        .record(&harness.session, &stored.sha256, leveler_core::now())
+        .await
+        .unwrap();
     AttachmentRef {
         id: AttachmentId::new(format!("att-{name}")),
         kind: AttachmentKind::Image,
@@ -192,6 +199,35 @@ async fn settle_event(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, s
     }
 }
 
+/// Both appends settle, in whichever order the runtime delivers them. The
+/// contract is delivery of each identity, not an ordering between two
+/// concurrent clients.
+async fn settle_both(
+    rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    left: &MessageId,
+    right: &MessageId,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let (mut left_seen, mut right_seen) = (false, false);
+    while !(left_seen && right_seen) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, rx.recv()).await {
+            Ok(Ok(RuntimeEvent::InputSettled {
+                message_id, state, ..
+            })) if message_id == *left || message_id == *right => {
+                assert_eq!(state, UiInputState::Delivered);
+                if message_id == *left {
+                    left_seen = true;
+                } else {
+                    right_seen = true;
+                }
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            other => panic!("missing settlement for a concurrent append: {other:?}"),
+        }
+    }
+}
+
 async fn wait_for_text_delta(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
@@ -235,7 +271,7 @@ async fn an_image_steer_reaches_the_running_turn() {
         .unwrap();
     wait_for_text_delta(&mut events).await;
 
-    let image = image_ref(&harness, "layout.png");
+    let image = image_ref(&harness, "layout.png").await;
     let id = MessageId::new("steer-with-image");
     harness
         .client
@@ -297,7 +333,7 @@ async fn an_image_only_steer_is_a_real_message() {
         .unwrap();
     wait_for_text_delta(&mut events).await;
 
-    let image = image_ref(&harness, "only.png");
+    let image = image_ref(&harness, "only.png").await;
     let id = MessageId::new("image-only-steer");
     harness
         .client
@@ -358,7 +394,7 @@ async fn an_escalated_image_steer_starts_the_next_turn_with_its_picture() {
         .unwrap();
     wait_for_text_delta(&mut events).await;
 
-    let image = image_ref(&harness, "promoted.png");
+    let image = image_ref(&harness, "promoted.png").await;
     let id = MessageId::new("promoted-image");
     harness
         .client
@@ -450,7 +486,7 @@ async fn an_image_steer_to_a_non_vision_model_is_refused_before_admission() {
         .unwrap();
     wait_for_text_delta(&mut events).await;
 
-    let image = image_ref(&harness, "unsupported.png");
+    let image = image_ref(&harness, "unsupported.png").await;
     let error = harness
         .client
         .send(ClientCommand::SteerCurrentTurn {
@@ -477,12 +513,19 @@ async fn an_image_steer_to_a_non_vision_model_is_refused_before_admission() {
 }
 
 /// A distinct 1×1 RGBA picture through the same store the runtime reads.
-fn rgba_image_ref(harness: &Harness, name: &str, rgba: [u8; 4]) -> (AttachmentRef, String) {
+async fn rgba_image_ref(harness: &Harness, name: &str, rgba: [u8; 4]) -> (AttachmentRef, String) {
     let store = leveler_media::MediaStore::new(&harness.media_root);
     let stored = store
         .import_rgba(1, 1, &rgba)
         .expect("the test picture imports");
     let (media_type, data) = store.load_base64(&stored.sha256).unwrap();
+    // The runtime records imports; this direct-store test helper is the same
+    // product fact, not a bypass of the session ownership boundary.
+    let db = harness.app.open_database().await.unwrap();
+    leveler_storage::SessionMediaRepository::new(&db)
+        .record(&harness.session, &stored.sha256, leveler_core::now())
+        .await
+        .unwrap();
     (
         AttachmentRef {
             id: AttachmentId::new(format!("att-{name}")),
@@ -527,8 +570,8 @@ async fn two_clients_concurrent_image_steers_keep_distinct_identities() {
         .unwrap();
     wait_for_text_delta(&mut events).await;
 
-    let (left_image, left_uri) = rgba_image_ref(&harness, "left.png", [11, 22, 33, 255]);
-    let (right_image, right_uri) = rgba_image_ref(&harness, "right.png", [44, 55, 66, 255]);
+    let (left_image, left_uri) = rgba_image_ref(&harness, "left.png", [11, 22, 33, 255]).await;
+    let (right_image, right_uri) = rgba_image_ref(&harness, "right.png", [44, 55, 66, 255]).await;
     let left_id = MessageId::new("concurrent-left");
     let right_id = MessageId::new("concurrent-right");
     let (left, right) = tokio::join!(
@@ -548,8 +591,7 @@ async fn two_clients_concurrent_image_steers_keep_distinct_identities() {
     left.expect("the first concurrent steer is admitted");
     right.expect("the second concurrent steer is admitted");
     release.notify_one();
-    settle_event(&mut events, &left_id).await;
-    settle_event(&mut events, &right_id).await;
+    settle_both(&mut events, &left_id, &right_id).await;
     wait_for_terminal(&mut events).await;
 
     let requests = harness._server.request_bodies().await;
@@ -618,8 +660,8 @@ async fn a_steer_retry_with_a_different_picture_keeps_the_first_admission() {
         .unwrap();
     wait_for_text_delta(&mut events).await;
 
-    let (first, first_uri) = rgba_image_ref(&harness, "first.png", [10, 20, 30, 255]);
-    let (second, second_uri) = rgba_image_ref(&harness, "second.png", [40, 50, 60, 255]);
+    let (first, first_uri) = rgba_image_ref(&harness, "first.png", [10, 20, 30, 255]).await;
+    let (second, second_uri) = rgba_image_ref(&harness, "second.png", [40, 50, 60, 255]).await;
     let id = MessageId::new("steer-retry");
     harness
         .client
@@ -709,7 +751,7 @@ async fn a_steer_retry_with_a_different_picture_keeps_the_first_admission() {
 async fn an_idle_submit_keeps_several_pictures_in_order() {
     let harness = harness(vec![text("ok"), text("ok again")], true).await;
     let mut events = harness.client.subscribe();
-    let (red, red_uri) = rgba_image_ref(&harness, "red.png", [255, 0, 0, 255]);
+    let (red, red_uri) = rgba_image_ref(&harness, "red.png", [255, 0, 0, 255]).await;
     harness
         .client
         .send(ClientCommand::SubmitMessage {
@@ -720,7 +762,7 @@ async fn an_idle_submit_keeps_several_pictures_in_order() {
         .await
         .unwrap();
     wait_for_terminal(&mut events).await;
-    let (blue, blue_uri) = rgba_image_ref(&harness, "blue.png", [0, 0, 255, 255]);
+    let (blue, blue_uri) = rgba_image_ref(&harness, "blue.png", [0, 0, 255, 255]).await;
     harness
         .client
         .send(ClientCommand::SubmitMessage {
@@ -764,8 +806,8 @@ async fn an_idle_submit_keeps_several_pictures_in_order() {
 async fn two_pictures_in_one_message_keep_their_order() {
     let harness = harness(vec![text("ok")], true).await;
     let mut events = harness.client.subscribe();
-    let (first, first_uri) = rgba_image_ref(&harness, "first.png", [10, 20, 30, 255]);
-    let (second, second_uri) = rgba_image_ref(&harness, "second.png", [40, 50, 60, 255]);
+    let (first, first_uri) = rgba_image_ref(&harness, "first.png", [10, 20, 30, 255]).await;
+    let (second, second_uri) = rgba_image_ref(&harness, "second.png", [40, 50, 60, 255]).await;
     harness
         .client
         .send(ClientCommand::SubmitMessage {
@@ -800,7 +842,7 @@ fn goal_complete() -> MockResponse {
 async fn a_goal_can_open_with_a_picture() {
     let harness = harness(vec![goal_complete(), text("done")], true).await;
     let mut events = harness.client.subscribe();
-    let image = image_ref(&harness, "goal.png");
+    let image = image_ref(&harness, "goal.png").await;
     harness
         .client
         .send(ClientCommand::RunGoal {
@@ -842,7 +884,7 @@ async fn a_goal_can_open_with_a_picture() {
 async fn a_goal_slash_message_with_a_picture_keeps_the_goal_route() {
     let harness = harness(vec![goal_complete(), text("done")], true).await;
     let mut events = harness.client.subscribe();
-    let image = image_ref(&harness, "slash-goal.png");
+    let image = image_ref(&harness, "slash-goal.png").await;
     harness
         .client
         .send(ClientCommand::SubmitMessage {
@@ -907,7 +949,7 @@ async fn an_image_answer_reaches_the_model_with_its_clarification() {
     .await
     .expect("the agent asks its question");
 
-    let image = image_ref(&harness, "answer.png");
+    let image = image_ref(&harness, "answer.png").await;
     harness
         .client
         .send(ClientCommand::AnswerClarification {

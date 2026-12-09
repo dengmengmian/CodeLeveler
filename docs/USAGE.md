@@ -52,6 +52,7 @@ configuration guidance, not a claim of live compatibility verification.
 - When the agent asks a question, answer with text, a pasted picture, or a selected image; a picture-only answer is a real answer. The pictures and the answer share one interaction identity, and the original task continues after the answer.
 - `/goal` can open with pictures. Switching to Goal mid-turn together with pictures is not supported yet; the client says so and keeps the draft.
 - When the current model cannot read images, the send is refused explicitly and the full draft is kept. Pictures are never silently dropped, and the client never switches models on its own.
+- A picture folded out of the active context stays in the session history. The agent can enable the `media` capability, reopen one with `view_image`'s `ref`, or enumerate this session's pictures with `list`. Another session's picture references are not readable.
 - Skills in the workspace are listed by name, scope and description even before the Skills capability is enabled. `load_skill` (and the procedure body) is added by enabling that capability; `/name` still delivers an explicitly named procedure.
 - `Ctrl+R` searches input history. Enter restores an entry to the draft without sending it.
 - `Ctrl+Z` undoes input; `Ctrl+Shift+Z` or `Alt+Z` redoes it.

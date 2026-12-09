@@ -25,6 +25,7 @@ mod review_facts;
 mod review_repo;
 mod session_facts;
 mod session_input_repo;
+mod session_media_repo;
 mod session_recap_repo;
 mod session_repo;
 mod session_store;
@@ -69,6 +70,7 @@ pub use session_input_repo::{
     SessionInputMutation, SessionInputRecord, SessionInputRepository, SessionInputState,
     SessionInputStore,
 };
+pub use session_media_repo::SessionMediaRepository;
 pub use session_recap_repo::{SessionRecapRecord, SessionRecapRepository};
 pub use session_repo::{
     SessionEdit, SessionEditResult, SessionRecord, SessionRepository, SessionSettingsSnapshot,

@@ -47,7 +47,12 @@ fn model_yaml(id: &str, vision: bool) -> String {
 async fn build_client(
     model_id: &str,
     vision: bool,
-) -> (tempfile::TempDir, Arc<InProcessRuntimeClient>, SessionId) {
+) -> (
+    tempfile::TempDir,
+    Arc<Application>,
+    Arc<InProcessRuntimeClient>,
+    SessionId,
+) {
     isolate_global_config();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -70,12 +75,12 @@ async fn build_client(
     let model = ModelRef::new("mock", model_id);
     let session_id = app.create_session(&model, "chat").await.unwrap();
     let client = Arc::new(InProcessRuntimeClient::new(
-        app,
+        app.clone(),
         model,
         PermissionProfile::Assisted,
         false,
     ));
-    (tmp, client, session_id)
+    (tmp, app, client, session_id)
 }
 
 /// An attachment pointing at bytes that are not in the media store.
@@ -113,7 +118,7 @@ async fn next_error(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> 
 /// be the same: refuse, and say why.
 #[tokio::test]
 async fn an_image_for_a_model_that_cannot_see_is_refused_not_dropped() {
-    let (_tmp, client, session_id) = build_client("blind", false).await;
+    let (_tmp, _app, client, session_id) = build_client("blind", false).await;
     let mut rx = client.subscribe();
 
     let error = client
@@ -143,14 +148,23 @@ async fn an_image_for_a_model_that_cannot_see_is_refused_not_dropped() {
 /// never given — the turn fails instead.
 #[tokio::test]
 async fn an_image_whose_bytes_are_gone_fails_the_turn() {
-    let (_tmp, client, session_id) = build_client("seeing", true).await;
+    let (_tmp, app, client, session_id) = build_client("seeing", true).await;
     let mut rx = client.subscribe();
 
+    // The client imported this object; the bytes are what disappear later.
+    // Ownership is therefore a real fact, and the turn must fail when the
+    // bytes cannot be read back — not be refused as a foreign attachment.
+    let sha256 = "a".repeat(64);
+    let db = app.open_database().await.unwrap();
+    leveler_storage::SessionMediaRepository::new(&db)
+        .record(&session_id, &sha256, leveler_core::now())
+        .await
+        .unwrap();
     let _ = client
         .send(ClientCommand::SubmitMessage {
             session_id: session_id.clone(),
             content: "这张图里写了什么？".to_string(),
-            attachments: vec![attachment(&"a".repeat(64))],
+            attachments: vec![attachment(&sha256)],
         })
         .await;
 
@@ -360,7 +374,7 @@ async fn a_goal_image_keeps_its_goal_identity_through_submit_and_continue() {
 async fn uploaded_generic_file_is_stored_and_reported_without_claiming_model_reading() {
     use leveler_client_protocol::{CommandEnvelope, CommandId};
     use leveler_local_transport::LocalRuntimeService;
-    let (_tmp, client, session_id) = build_client("blind-upload", false).await;
+    let (_tmp, _app, client, session_id) = build_client("blind-upload", false).await;
     let mut events = client.subscribe_session(&session_id);
     let envelope = CommandEnvelope {
         command_id: CommandId::new("generic-upload-1"),
@@ -417,7 +431,7 @@ async fn uploaded_generic_file_is_stored_and_reported_without_claiming_model_rea
 #[tokio::test]
 async fn uploaded_file_failure_reports_original_command_id() {
     use leveler_client_protocol::{CommandEnvelope, CommandId};
-    let (_tmp, client, session_id) = build_client("blind-upload-failure", false).await;
+    let (_tmp, _app, client, session_id) = build_client("blind-upload-failure", false).await;
     let mut events = client.subscribe_session(&session_id);
     let mut envelope = CommandEnvelope {
         command_id: CommandId::new("failed-upload-1"),

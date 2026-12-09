@@ -2199,6 +2199,7 @@ dependencies = [
 name = "leveler-context"
 version = "1.0.30"
 dependencies = [
+ "base64 0.22.1",
  "cap-std",
  "leveler-core",
  "leveler-definition-trust",
