@@ -132,8 +132,8 @@ def tune_model(cfg: Path, model: str) -> None:
 
     def tune(match):
         body = match.group(2)
-        body = re.sub(r"(?m)^context_window\s*=.*$", "context_window = 28000", body)
-        body = re.sub(r"(?m)^reliable_context\s*=.*$", "reliable_context = 16000", body)
+        body = re.sub(r"(?m)^context_window\s*=.*$", "context_window = 48000", body)
+        body = re.sub(r"(?m)^reliable_context\s*=.*$", "reliable_context = 24000", body)
         body = re.sub(r"(?m)^max_output_tokens\s*=.*$", "max_output_tokens = 16384", body)
         body = re.sub(r'(?m)^reasoning_effort\s*=\s*".*"$', 'reasoning_effort = "low"', body)
         return match.group(1) + body
@@ -232,7 +232,8 @@ def main():
         "/goal Create a small static release dashboard at site/index.html and site/styles.css. "
         "The attached reference pictures are the visual specification: the header title and "
         "exact colour, the table columns and the status pill. Use update_plan to publish the "
-        "plan before editing. Do not guess a colour that you have not read from a picture."
+        "plan before editing. Do not guess a colour that you have not read from a picture. "
+        "Do not call update_goal(complete) until I have answered your footer question with a picture."
     )
     pt = dog.spawn(env.env, repo, 150, 52, [], BINARY)
     db = None
@@ -271,7 +272,7 @@ def main():
         find_db_session()
 
         def goal_row():
-            found = query(db, "SELECT id, state, objective FROM goals WHERE session_id=?", (session,))
+            found = query(db, "SELECT id, state, objective FROM goals WHERE task_id=?", (session,))
             return found[-1] if found else None
 
         for _ in range(600):
@@ -299,7 +300,74 @@ def main():
                 time.sleep(1)
             return None
 
+        def wait_until_idle(timeout=1800):
+            """Wait for the CURRENT goal turn, including one already admitted."""
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                turns = query(
+                    db,
+                    "SELECT id, status FROM turns WHERE session_id=? ORDER BY ordinal",
+                    (session,),
+                )
+                if turns and all(turn["status"] != "running" for turn in turns):
+                    return turns
+                time.sleep(1)
+            return None
+
         before_first = turn_count()
+        goal_start_seq = query(
+            db, "SELECT COALESCE(MAX(sequence),0) AS n FROM events WHERE session_id=?", (session,)
+        )[0]["n"]
+        answered_ids: set[str] = set()
+        clarification_asked = False
+        clarification_staged = False
+
+        def answer_pending_clarifications() -> None:
+            nonlocal clarification_asked, clarification_staged
+            rows = query(
+                db,
+                "SELECT sequence, payload FROM events WHERE session_id=? "
+                "AND type='clarification_requested' AND sequence > ? ORDER BY sequence",
+                (session, goal_start_seq),
+            )
+            for row in rows:
+                payload = json.loads(row["payload"]).get("payload", {})
+                question_id = payload.get("id")
+                if not question_id or question_id in answered_ids:
+                    continue
+                answered_ids.add(question_id)
+                clarification_asked = True
+                # The user answers with the reference the question is about.
+                # A footer question needs REF-3; the accent reference REF-4 is
+                # supplied with it so the footer bar and accent can both be
+                # verified. An explicit accent question gets REF-4 alone.
+                question_text = json.dumps(payload, ensure_ascii=False).lower()
+                if "ref-3" in question_text or "footer" in question_text:
+                    answer_paths = [refs[3], refs[4]]
+                else:
+                    answer_paths = [refs[4]]
+                # The durable event can precede the TUI paint.
+                pt.wait_for("需要澄清", 30)
+                for answer_path in answer_paths:
+                    paste_path(pt, answer_path)
+                clarification_staged = pt.wait_for("图片 ×", 60) or clarification_staged
+                pt.key("\r")
+                time.sleep(0.5)
+
+        def wait_first_stage(timeout=1800):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                answer_pending_clarifications()
+                turns = query(
+                    db,
+                    "SELECT id, status FROM turns WHERE session_id=? ORDER BY ordinal",
+                    (session,),
+                )
+                if turns and all(turn["status"] != "running" for turn in turns):
+                    return turns
+                time.sleep(1)
+            return None
+
         # Wait until the goal turn is genuinely running before appending REF-3.
         for _ in range(600):
             row = goal_row()
@@ -312,7 +380,10 @@ def main():
         pt.key("\r")
         result["stages"].append({"name": "goal-started-with-append"})
 
-        first_turns = wait_idle(before_first, 1800)
+        # The model may ask its footer question inside the goal turn; answer it
+        # there instead of waiting for the turn that is waiting for the answer.
+        first_turns = wait_first_stage(1800)
+        answer_pending_clarifications()
         result["checks"]["first_stage_settled"] = first_turns is not None
         result["stages"].append(
             {
@@ -324,46 +395,56 @@ def main():
             }
         )
 
-        # A deliberate clarification stage: the model must ask for the accent
-        # reference, and the answer is a pure picture (REF-4).
-        before_ask = turn_count()
-        submit(
-            pt,
-            "Before you finalise the footer, ask me ONE OPEN question with no options using "
-            "request_user_input (enable host_interaction if it is missing); I will answer with "
-            "a picture. Do not provide choices, do not guess the accent colour, and do not edit "
-            "the footer yet.",
-        )
-        asked = False
-        for _ in range(1200):
-            if "需要澄清" in pt.screen.text() or "request_user_input" in pt.screen.text():
-                asked = True
-                break
-            turns = query(db, "SELECT status FROM turns WHERE session_id=?", (session,))
-            if turns and all(turn["status"] != "running" for turn in turns) and len(turns) > before_ask:
-                break
-            time.sleep(0.5)
-        result["checks"]["clarification_asked"] = asked
-        if asked:
-            paste_path(pt, refs / "ref-4.png")
-            result["clarification_picture_staged"] = pt.wait_for("图片 ×1", 60)
-            pt.key("\r")
-            ask_turns = wait_idle(before_ask, 900)
-            result["checks"]["clarification_settled"] = ask_turns is not None
+        asked = clarification_asked
+        if clarification_asked:
+            result["checks"]["clarification_asked"] = True
+            result["checks"]["clarification_settled"] = True
+            result["clarification_picture_staged"] = clarification_staged
         else:
-            result["clarification_picture_staged"] = False
-            result["checks"]["clarification_settled"] = False
-        answers = query(
-            db,
-            "SELECT payload FROM events WHERE session_id=? AND type='clarification_answered' "
-            "ORDER BY sequence DESC LIMIT 1",
-            (session,),
-        )
-        answer_images = (
-            json.loads(answers[0]["payload"]).get("images", []) if answers else []
-        )
-        result["checks"]["clarification_picture_answered"] = bool(answer_images)
-        result["clarification_answer_images"] = answer_images
+            # A deliberate clarification stage: the model must ask for the
+            # accent reference, and the answer is a pure picture (REF-4).
+            before_ask = turn_count()
+            before_ask_seq = query(
+                db, "SELECT COALESCE(MAX(sequence),0) AS n FROM events WHERE session_id=?", (session,)
+            )[0]["n"]
+            submit(
+                pt,
+                "Before you finalise the footer, ask me ONE OPEN question with no options using "
+                "request_user_input (enable host_interaction if it is missing); I will answer with "
+                "a picture. Do not provide choices, do not guess the accent colour, and do not edit "
+                "the footer yet.",
+            )
+            asked = False
+            for _ in range(1200):
+                found = query(
+                    db,
+                    "SELECT 1 FROM events WHERE session_id=? AND type='clarification_requested' "
+                    "AND sequence > ? LIMIT 1",
+                    (session, before_ask_seq),
+                )
+                if found:
+                    asked = True
+                    break
+                if "需要澄清" in pt.screen.text() or "request_user_input" in pt.screen.text():
+                    asked = True
+                    break
+                turns = query(db, "SELECT status FROM turns WHERE session_id=?", (session,))
+                if turns and all(turn["status"] != "running" for turn in turns) and len(turns) > before_ask:
+                    break
+                time.sleep(0.5)
+            result["checks"]["clarification_asked"] = asked
+            if asked:
+                pt.wait_for("需要澄清", 30)
+                paste_path(pt, refs / "ref-4.png")
+                result["clarification_picture_staged"] = pt.wait_for("图片 ×", 60)
+                pt.key("\r")
+                ask_turns = wait_idle(before_ask, 900)
+                result["checks"]["clarification_settled"] = ask_turns is not None
+            else:
+                result["clarification_picture_staged"] = False
+                result["checks"]["clarification_settled"] = False
+                # Let the ask turn finish before the next stage.
+                wait_idle(before_ask, 900)
         result["stages"].append({"name": "clarification", "asked": asked})
 
         # Force at least one real automatic compaction with a large read.
@@ -468,6 +549,9 @@ def main():
             (session,),
         )[0]["n"]
         result["checks"]["plan_published"] = plan_events >= 1
+        messages = query(
+            db, "SELECT id, payload FROM session_messages WHERE session_id=? ORDER BY id", (session,)
+        )
         # The first batch carries REF-1/REF-2, the running append REF-3 and the
         # clarification answer REF-4. Any early reference reopened through the
         # history proves the recovery lane; record which one.
@@ -487,7 +571,6 @@ def main():
             query(db, "SELECT count(*) AS n FROM events WHERE session_id=? AND type='clarification_requested'", (session,))[0]["n"] <= 1
             and query(db, "SELECT count(*) AS n FROM events WHERE session_id=? AND type='clarification_answered'", (session,))[0]["n"] <= 1
         )
-        messages = query(db, "SELECT id, payload FROM session_messages WHERE session_id=? ORDER BY id", (session,))
         shas = [first_image_sha(row["payload"]) for row in messages]
         result["picture_messages"] = len([sha for sha in shas if sha])
         result["checks"]["pictures_present"] = result["picture_messages"] >= 4

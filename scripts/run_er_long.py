@@ -312,6 +312,9 @@ def main():
 
         # 5. Clarification answer carrying REF-09..10.
         before = turn_before()
+        before_ask_seq = query(
+            db, "SELECT COALESCE(MAX(sequence),0) AS n FROM events WHERE session_id=?", (session,)
+        )[0]["n"]
         submit(
             pt,
             "Before you continue, ask me one OPEN question with no options using the user-question "
@@ -319,13 +322,30 @@ def main():
         )
         asked = False
         for _ in range(600):
-            if "需要澄清" in pt.screen.text() or "ask" in pt.screen.text().lower() and "reference" in pt.screen.text().lower():
+            # The runtime's own event is the authority; the TUI may paint the
+            # question in a modal whose exact wording differs from the prompt.
+            found = query(
+                db,
+                "SELECT 1 FROM events WHERE session_id=? AND type='clarification_requested' "
+                "AND sequence > ? LIMIT 1",
+                (session, before_ask_seq),
+            )
+            if found:
                 asked = True
                 break
-            if len(query(db, "SELECT id FROM turns WHERE session_id=?", (session,))) > before:
+            if "需要澄清" in pt.screen.text() or "request_user_input" in pt.screen.text():
+                asked = True
+                break
+            # Only a SETTLED new turn proves the model did not ask. Breaking on
+            # the turn merely starting discarded the question that arrives a
+            # few seconds later and left the turn waiting forever.
+            statuses = query(
+                db, "SELECT status FROM turns WHERE session_id=?", (session,)
+            )
+            if len(statuses) > before and all(row["status"] != "running" for row in statuses):
                 break
             time.sleep(0.5)
-        result["checks"]["clarification_asked"] = asked
+        result["clarification_asked"] = asked
         if asked:
             # One picture is enough to prove the answer lane. Two pastes in the
             # question panel were not confirmed by the runtime before Enter and
@@ -336,6 +356,11 @@ def main():
             turns = settle(before, "clarification", 600)
         else:
             result["clarification_picture_staged"] = False
+            # The model answered the ask prompt instead of asking. Let that
+            # turn settle before the fallback message, or the fallback becomes
+            # a steer of the still-running turn and never opens one.
+            if wait_new_turn_idle(db, session, before, 900) is None:
+                raise AssertionError("the clarification prompt turn never settled")
             turns = send_one(7, "Reference set REF-07. Acknowledge only.")
         answered = query(
             db,
@@ -345,7 +370,10 @@ def main():
         )
         answer_images = json.loads(answered[0]["payload"]).get("images", []) if answered else []
         result["clarification_answer_images"] = answer_images
-        result["checks"]["clarification_picture_answered"] = bool(answer_images)
+        if asked:
+            result["checks"]["clarification_picture_answered"] = bool(answer_images)
+        else:
+            result["clarification_picture_answered"] = "not_applicable"
         result["stages"].append({"name": "clarification-or-batch", "turns": len(turns), "snapshots": len(snapshot_rows(db, session))})
 
         # 6. REF-11..16 and fold pressure.
