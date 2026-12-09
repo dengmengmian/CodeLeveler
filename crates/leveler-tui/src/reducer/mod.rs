@@ -1027,7 +1027,11 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 // Busy was this input's own optimism (a steer rides a turn the
                 // runtime reported); with no snapshot, undo exactly that.
                 None if state.pending_submissions.is_empty()
-                    && !matches!(pending.command, ClientCommand::SteerCurrentTurn { .. }) =>
+                    && !matches!(
+                        pending.command,
+                        ClientCommand::SteerCurrentTurn { .. }
+                            | ClientCommand::SteerUserInput { .. }
+                    ) =>
                 {
                     state.status = RuntimeStatus::Idle;
                 }
@@ -1045,6 +1049,10 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                     // message. Remove only that unproven row: an admission or
                     // settlement already observed is a fact and stays.
                     if let ClientCommand::SteerCurrentTurn {
+                        message_id: Some(id),
+                        ..
+                    }
+                    | ClientCommand::SteerUserInput {
                         message_id: Some(id),
                         ..
                     } = &pending.command

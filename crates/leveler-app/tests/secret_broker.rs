@@ -325,6 +325,76 @@ fn a_captured_credential_reaches_neither_the_provider_nor_the_database() {
 }
 
 #[test]
+fn a_partial_capture_of_two_adjacent_credentials_is_refused_atomically() {
+    leveler_test_support::bounded_test(
+        "a_partial_capture_of_two_adjacent_credentials_is_refused_atomically",
+        Duration::from_secs(60),
+        || async {
+            let f = fixture(vec![text_response("configured")]).await;
+            let captured = "S3ntinelUser9";
+            let leftover = "S3ntinelPass9";
+
+            // A client that reviewed only the first of two values: the
+            // runtime's independent rescan sees the second and refuses the
+            // whole message, revoking the capture. Nothing reaches a model.
+            let error = f
+                .client
+                .send(ClientCommand::SubmitUserInput {
+                    session_id: f.session.clone(),
+                    content: format!("帐号密码：{{{{capture-0}}}} {leftover}，请部署"),
+                    attachments: Vec::new(),
+                    secret_captures: vec![SecretCapture::new("{{capture-0}}", captured)],
+                    plaintext_secret_ack: false,
+                })
+                .await
+                .expect_err("an uncaptured adjacent value refuses the whole message");
+            let message = error.to_string();
+            assert!(message.contains("未安全接管"), "{message}");
+            assert!(!message.contains(captured), "the refusal echoed a value");
+            assert!(!message.contains(leftover), "the refusal echoed a value");
+            assert_eq!(f.server.request_count(), 0, "no provider request");
+            assert_eq!(
+                f.app.secret_vault().available_count(f.session.as_str()),
+                0,
+                "the partial capture was rolled back"
+            );
+            assert_value_absent_from_disk(f._tmp.path(), captured);
+            assert_value_absent_from_disk(f._tmp.path(), leftover);
+
+            // The same message, with both values reviewed, is admitted and the
+            // model receives exactly two references.
+            let mut rx = f.client.subscribe();
+            f.client
+                .send(ClientCommand::SubmitUserInput {
+                    session_id: f.session.clone(),
+                    content: "帐号密码：{{capture-0}} {{capture-1}}，请部署".to_string(),
+                    attachments: Vec::new(),
+                    secret_captures: vec![
+                        SecretCapture::new("{{capture-0}}", captured),
+                        SecretCapture::new("{{capture-1}}", leftover),
+                    ],
+                    plaintext_secret_ack: false,
+                })
+                .await
+                .expect("both reviewed values are admitted");
+            f.wait_for_turn_end(&mut rx).await;
+            let bodies = f.server.request_bodies().await;
+            assert!(!bodies.is_empty(), "the model was called");
+            for body in &bodies {
+                assert!(!body.contains(captured), "{body}");
+                assert!(!body.contains(leftover), "{body}");
+                assert!(
+                    body.matches("[secret:sec_").count() >= 2,
+                    "the model must receive both references: {body}"
+                );
+            }
+            assert_value_absent_from_disk(f._tmp.path(), captured);
+            assert_value_absent_from_disk(f._tmp.path(), leftover);
+        },
+    );
+}
+
+#[test]
 fn a_plaintext_acknowledgement_is_one_command_and_confers_no_custody() {
     leveler_test_support::bounded_test(
         "a_plaintext_acknowledgement_is_one_command_and_confers_no_custody",

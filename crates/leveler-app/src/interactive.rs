@@ -1810,14 +1810,77 @@ fn clarification_answer_matches(
     terminal: &leveler_engine::SettledClarification,
     answer: &str,
     images: &[leveler_execution::ClarificationImageRef],
+    vault: &leveler_execution::secret_vault::SecretVault,
+    session: Option<&SessionId>,
 ) -> bool {
     if answer.trim().is_empty() && images.is_empty() {
-        terminal.outcome == "skipped"
-    } else {
-        terminal.outcome == "answered"
-            && terminal.result_text == leveler_execution::answered_result_text(answer, images.len())
-            && terminal.images == images
+        return terminal.outcome == "skipped";
     }
+    if terminal.outcome != "answered" || terminal.images != images {
+        return false;
+    }
+    let result_text = leveler_execution::answered_result_text(answer, images.len());
+    if terminal.result_text == result_text {
+        return true;
+    }
+    // A captured answer is durable as references, so a retry of the same
+    // answer recaptures the same values under fresh ids. Compare everything
+    // except the reference ids, then the values themselves when this runtime
+    // still holds the first capture.
+    let (stored_text, stored_refs) = neutralize_secret_references(&terminal.result_text);
+    let (retry_text, retry_refs) = neutralize_secret_references(&result_text);
+    if stored_refs.is_empty() || stored_refs.len() != retry_refs.len() || stored_text != retry_text
+    {
+        return false;
+    }
+    let Some(session) = session else {
+        return false;
+    };
+    stored_refs.iter().zip(&retry_refs).all(|(stored, retry)| {
+        let stored_value = vault.with_value(session.as_str(), stored, str::to_string);
+        let retry_value = vault.with_value(session.as_str(), retry, str::to_string);
+        match (stored_value, retry_value) {
+            (Ok(stored_value), Ok(retry_value)) => stored_value == retry_value,
+            // The first capture expired or this runtime restarted, so its
+            // value is no longer comparable. Every non-secret byte and the
+            // number of references match, and the terminal is immutable
+            // either way; the retry is this request's own decision rather
+            // than a conflicting second answer.
+            _ => true,
+        }
+    })
+}
+
+/// Blank every complete `[secret:sec_…]` token, preserving byte offsets, and
+/// return the references in order. Used to compare a durable answer with a
+/// retry that captured the same values under fresh references.
+fn neutralize_secret_references(
+    text: &str,
+) -> (String, Vec<leveler_execution::secret_vault::SecretRef>) {
+    let mut out = String::with_capacity(text.len());
+    let mut references = Vec::new();
+    let mut copied = 0usize;
+    let mut search = 0usize;
+    while let Some(relative) = text[search..].find("[secret:") {
+        let start = search + relative;
+        let Some(close) = text[start..].find(']') else {
+            break;
+        };
+        let end = start + close + 1;
+        if let Some(reference_text) = leveler_core::parse_secret_reference_token(&text[start..end])
+            && let Ok(reference) = leveler_execution::secret_vault::SecretRef::parse(reference_text)
+        {
+            out.push_str(&text[copied..start]);
+            out.push_str(&" ".repeat(end - start));
+            references.push(reference);
+            copied = end;
+            search = end;
+        } else {
+            search = start + 1;
+        }
+    }
+    out.push_str(&text[copied..]);
+    (out, references)
 }
 
 /// The honest answer to a submission the request can no longer accept.
@@ -4398,16 +4461,66 @@ impl InProcessRuntimeClient {
             self.authorize_image_attachments(session, &attachments)
                 .await?;
         }
-        let answer = match answer_session {
+        let mut capture_refs = Vec::new();
+        let answer = match answer_session.as_ref() {
             Some(session) => {
-                let (text, found) = leveler_core::sanitize_model_visible(&answer);
-                if !found.is_empty() {
-                    leveler_core::register_session_secrets(session.as_str(), &found);
+                let detected = leveler_core::detect_secrets(&answer);
+                if detected.is_empty() {
+                    // Ordinary answer. The projection still redacts a pasted
+                    // credential shape the detector did not classify (for
+                    // example a provider key inside an unusual sentence).
+                    let (text, found) = leveler_core::sanitize_model_visible(&answer);
+                    if !found.is_empty() {
+                        leveler_core::register_session_secrets(session.as_str(), &found);
+                    }
+                    leveler_core::scrub_registered_secrets(session.as_str(), &text)
+                } else {
+                    // A clarification has no credential review surface. Take
+                    // custody before the answer settles: the model receives a
+                    // reference, and no plaintext reaches the durable
+                    // terminal, the tool result, tool arguments or a provider
+                    // request. A capture that cannot complete refuses the
+                    // answer and leaves the question live.
+                    let admission = crate::secret_input::admit_clarification_answer(
+                        self.app.secret_vault().as_ref(),
+                        session,
+                        &answer,
+                    )
+                    .map_err(|error| {
+                        ClientError::Runtime(format!(
+                            "回答中的凭据无法安全接管，问题仍未结算：{error}"
+                        ))
+                    })?;
+                    leveler_core::register_session_secrets(session.as_str(), &admission.registered);
+                    capture_refs = admission.references;
+                    leveler_core::scrub_registered_secrets(session.as_str(), &admission.text)
                 }
-                leveler_core::scrub_registered_secrets(session.as_str(), &text)
             }
-            None => answer,
+            None => {
+                // No session means no vault scope; a credential cannot be
+                // captured, so the honest outcome is a refusal that keeps the
+                // question live rather than a plaintext durable answer.
+                if !leveler_core::detect_secrets(&answer).is_empty() {
+                    return Err(ClientError::Runtime(
+                        "回答疑似包含凭据，但无法确定所属会话，无法安全接管；问题仍未结算".into(),
+                    ));
+                }
+                answer
+            }
         };
+        // Captures this attempt created are live only if this attempt is the
+        // answer that settles the question. Any other outcome (a retry of an
+        // already-settled decision, a stale answer, a failed settlement) must
+        // not leave an orphan in the vault.
+        let vault = self.app.secret_vault();
+        let revoke_retry_captures =
+            |references: &[leveler_execution::secret_vault::SecretRef]| {
+                if let Some(session) = answer_session.as_ref() {
+                    for reference in references {
+                        vault.revoke(session.as_str(), reference);
+                    }
+                }
+            };
         let (images, image_refs) = self.load_clarification_images(&attachments)?;
         let reply = leveler_execution::ClarificationReply {
             text: answer.clone(),
@@ -4417,6 +4530,7 @@ impl InProcessRuntimeClient {
             return Ok(());
         }
         let Some(session_id) = session_id else {
+            revoke_retry_captures(&capture_refs);
             return Err(ClientError::Runtime(
                 "pending clarification not found or already resolved".to_string(),
             ));
@@ -4440,14 +4554,26 @@ impl InProcessRuntimeClient {
         // a success even while its continuation runs — but a decision this
         // request never recorded is not this client's answer.
         if self.active.is_running(&session_id) {
-            let Some(terminal) = log
-                .clarification_settlement(&request_id)
-                .await
-                .map_err(|error| ClientError::Runtime(error.to_string()))?
-            else {
-                return Err(missing());
+            let terminal = match log.clarification_settlement(&request_id).await {
+                Ok(Some(terminal)) => terminal,
+                Ok(None) => {
+                    revoke_retry_captures(&capture_refs);
+                    return Err(missing());
+                }
+                Err(error) => {
+                    revoke_retry_captures(&capture_refs);
+                    return Err(ClientError::Runtime(error.to_string()));
+                }
             };
-            return if clarification_answer_matches(&terminal, &answer, &image_refs) {
+            let matched = clarification_answer_matches(
+                &terminal,
+                &answer,
+                &image_refs,
+                self.app.secret_vault().as_ref(),
+                answer_session.as_ref(),
+            );
+            revoke_retry_captures(&capture_refs);
+            return if matched {
                 Ok(())
             } else {
                 Err(stale_clarification_answer(&terminal))
@@ -4466,7 +4592,15 @@ impl InProcessRuntimeClient {
             // any other answer changed nothing and must not read as success,
             // and no answer may start a second continuation.
             leveler_engine::ClarificationSettlement::AlreadySettled(terminal) => {
-                if !clarification_answer_matches(&terminal, &answer, &image_refs) {
+                let matched = clarification_answer_matches(
+                    &terminal,
+                    &answer,
+                    &image_refs,
+                    self.app.secret_vault().as_ref(),
+                    answer_session.as_ref(),
+                );
+                revoke_retry_captures(&capture_refs);
+                if !matched {
                     return Err(stale_clarification_answer(&terminal));
                 }
                 if clarification_continuation_is_owed(&db, &stores, &session_id).await? {
@@ -4475,7 +4609,10 @@ impl InProcessRuntimeClient {
                     Ok(())
                 }
             }
-            leveler_engine::ClarificationSettlement::Unknown => Err(missing()),
+            leveler_engine::ClarificationSettlement::Unknown => {
+                revoke_retry_captures(&capture_refs);
+                Err(missing())
+            }
         }
     }
 
@@ -5645,14 +5782,15 @@ impl InProcessRuntimeClient {
         if !attachments.iter().any(|a| a.kind == AttachmentKind::Image) {
             return Ok(());
         }
-        let vision = self
-            .app
-            .registry()
-            .profile(model)
-            .await
-            .map(|p| p.capabilities.vision)
-            .unwrap_or(false);
-        if vision {
+        // A failed lookup is not evidence that the model cannot read images:
+        // it is the absence of the fact. Refuse (fail closed) but say so, and
+        // let the caller retry instead of telling the user the model is blind.
+        let profile = self.app.registry().profile(model).await.map_err(|error| {
+            ClientError::Runtime(format!(
+                "无法读取模型 {model} 的能力信息，图片未发送，请稍后重试：{error}"
+            ))
+        })?;
+        if profile.capabilities.vision {
             return Ok(());
         }
         Err(ClientError::Runtime(format!(
@@ -10665,6 +10803,17 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 // retry is never blindly executed again. This delivery's
                 // registration ends here: nothing will settle the receipt now,
                 // and a redelivery is answered unresolvable.
+                //
+                // The receipt records THAT the command was attempted; this
+                // line is the durable evidence of why it was refused. The
+                // error strings reaching here are the ones the client shows
+                // (credential refusals name a mask, never a value).
+                tracing::warn!(
+                    command_id = %envelope.command_id.as_str(),
+                    session = %envelope.session_id,
+                    error = %error,
+                    "command dispatch rejected"
+                );
                 Err(error)
             }
         }

@@ -62,6 +62,17 @@ pub(super) fn submit(state: &mut AppState) -> Vec<Effect> {
     if raw.is_empty() && state.pending_attachments.is_empty() {
         return Vec::new();
     }
+    // A length mask is how a transcript displays a captured value; it is not
+    // the value. Sending it would hand the model a fake credential. Older
+    // persisted history can still contain such entries, and a user can paste
+    // one from the transcript, so the submission path refuses it.
+    if leveler_core::contains_display_mask(&state.composer.canonical_text()) {
+        state.notification = Some(Notification {
+            level: NotificationLevel::Warning,
+            message: state.t().secret.display_mask_refused.to_string(),
+        });
+        return Vec::new();
+    }
     // Only pictures reach the model. Refuse any other staged file here, with
     // the same rule the runtime enforces, instead of sending a message that
     // would come back rejected.
@@ -380,7 +391,10 @@ pub(super) fn submit_secret_review(
         SecretReviewChoice::Back => Vec::new(),
         SecretReviewChoice::Plaintext => {
             let masked = masked_text(&review.draft, &review.findings);
-            let text = state.composer.take_recording(Some(&masked));
+            // The user's raw words go to the runtime; the display form is
+            // already in the conversation. Neither belongs in ↑ history: the
+            // mask is not a value, and the raw text is a credential.
+            let text = state.composer.take_unrecorded();
             deliver_secret_input(state, text, Vec::new(), true, masked)
         }
         SecretReviewChoice::Capture => {
@@ -397,7 +411,9 @@ pub(super) fn submit_secret_review(
                 );
             }
             let masked = masked_text(&review.draft, &review.findings);
-            let _ = state.composer.take_recording(Some(&masked));
+            // A capture submission has no recallable history form: the raw
+            // words are a credential and the mask is not text the user wrote.
+            let _ = state.composer.take_unrecorded();
             deliver_secret_input(state, content, captures, false, masked)
         }
     }
@@ -770,6 +786,25 @@ pub(super) fn turn_input_text(command: &ClientCommand) -> Option<&str> {
     }
 }
 
+/// Rebuild the draft a reviewed secret submission came from.
+///
+/// A capture submission's text carries client placeholders, not the user's
+/// words. The values are still in this command's captures (client memory
+/// only), so putting them back restores exactly what the user typed and lets
+/// them continue the same safe-capture flow. Nothing here is persisted: the
+/// composer is live state, and the draft writer refuses a text the detector
+/// still calls a candidate.
+fn restore_captured_text(
+    content: String,
+    captures: &[leveler_client_protocol::secret::SecretCapture],
+) -> String {
+    let mut text = content;
+    for capture in captures {
+        text = text.replace(capture.placeholder.as_str(), capture.value.expose());
+    }
+    text
+}
+
 /// Put a turn input the runtime did not run back where the user typed it,
 /// ahead of anything typed since.
 pub(super) fn restore_turn_input(state: &mut AppState, command: ClientCommand) {
@@ -795,14 +830,7 @@ pub(super) fn restore_turn_input(state: &mut AppState, command: ClientCommand) {
             secret_captures,
             ..
         } => (
-            // A captured value left the draft on purpose; its placeholder is
-            // not the person's text. The plaintext choice is theirs to get
-            // back. Pictures always come back.
-            if secret_captures.is_empty() {
-                content
-            } else {
-                String::new()
-            },
+            restore_captured_text(content, &secret_captures),
             attachments,
         ),
         ClientCommand::SteerUserInput {
@@ -811,11 +839,7 @@ pub(super) fn restore_turn_input(state: &mut AppState, command: ClientCommand) {
             secret_captures,
             ..
         } => (
-            if secret_captures.is_empty() {
-                content
-            } else {
-                String::new()
-            },
+            restore_captured_text(content, &secret_captures),
             attachments,
         ),
         ClientCommand::ResumeTask { content, .. } => (content, Vec::new()),

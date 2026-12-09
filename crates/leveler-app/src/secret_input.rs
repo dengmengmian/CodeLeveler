@@ -43,6 +43,16 @@ pub(crate) fn prepare_secret_input(
     // not as a detection result: do not rewrite what they asked to send.
     // A capture beside it is a different decision for the same bytes, so the
     // combination is malformed rather than one silently winning.
+    //
+    // A display mask is neither bytes nor a decision: it is how a transcript
+    // renders a captured value. Admitting it would deliver a fake credential
+    // to the model, so it is refused before either choice is considered.
+    if leveler_core::contains_display_mask(content) {
+        return Err(ClientError::Runtime(
+            "消息包含脱敏占位符（••••••），它是显示用的掩码而不是真实凭据；请重新输入，或用安全粘贴提供凭据"
+                .to_string(),
+        ));
+    }
     if plaintext_ack {
         if !captures.is_empty() {
             return Err(ClientError::Runtime(
@@ -96,8 +106,18 @@ pub(crate) fn prepare_secret_input(
     let mut created: Vec<SecretRef> = Vec::new();
     let mut by_value: Vec<(&str, SecretRef)> = Vec::new();
     let mut out = content.to_string();
+    let mut registry_inputs: Vec<leveler_core::DetectedSecret> = Vec::new();
     for capture in captures {
         let value = capture.value.expose();
+        if !by_value.iter().any(|(known, _)| *known == value) {
+            registry_inputs.push(leveler_core::DetectedSecret {
+                value: value.to_string(),
+                key: capture
+                    .key_hint
+                    .clone()
+                    .unwrap_or_else(|| "captured".to_string()),
+            });
+        }
         let reference =
             if let Some((_, reference)) = by_value.iter().find(|(known, _)| *known == value) {
                 // The same value appearing twice is one credential: one capture,
@@ -123,6 +143,10 @@ pub(crate) fn prepare_secret_input(
             &format!("[secret:{}]", reference.as_str()),
         );
     }
+    // The model receives references, but a Full-mode shell can read the
+    // authorized `.env`. Registering the captured values means any later echo
+    // of one is scrubbed from the durable and model-visible planes.
+    leveler_core::register_session_secrets(session, &registry_inputs);
 
     // A capture is not a licence to send the rest: if the message still
     // carries an unadmitted credential candidate — high-confidence OR
@@ -181,6 +205,84 @@ fn authorize_referenced_uses(vault: &SecretVault, session: &str, content: &str) 
         }
         cursor = end;
     }
+}
+
+/// Take custody of every credential candidate in a clarification answer.
+///
+/// A clarification surface has no credential review: the person is answering
+/// the agent's question, not composing a reviewed message. The safe decision
+/// that needs no second UI is the one-way one — capture every detected value
+/// and hand the model an opaque reference. The answer's own words stay in
+/// place, so the model still receives the business information.
+///
+/// Returns the rewritten answer and the values that were captured, so the
+/// caller can register them for the durable-plane scrub. Refuses (fail
+/// closed) if custody cannot be completed; the question then stays live.
+pub(crate) fn admit_clarification_answer(
+    vault: &SecretVault,
+    session: &SessionId,
+    answer: &str,
+) -> Result<ClarificationAdmission, ClientError> {
+    let findings = detect_secrets(answer);
+    if findings.is_empty() {
+        return Ok(ClarificationAdmission {
+            text: answer.to_string(),
+            registered: Vec::new(),
+            references: Vec::new(),
+        });
+    }
+    let mut content = answer.to_string();
+    let mut captures = Vec::new();
+    for finding in findings.iter().rev() {
+        let value = finding.value(answer).to_string();
+        let placeholder = format!("{{{{secret-clarify:{}}}}}", leveler_core::new_uuid_string());
+        content.replace_range(finding.start..finding.end, &placeholder);
+        captures.push(SecretCapture::new(placeholder, value).with_key_hint(finding.key.clone()));
+    }
+    let admitted = prepare_secret_input(vault, session, &content, &captures, false)?;
+    let registered = findings
+        .iter()
+        .map(|finding| leveler_core::DetectedSecret {
+            value: finding.value(answer).to_string(),
+            key: finding
+                .key
+                .clone()
+                .unwrap_or_else(|| "clarification".to_string()),
+        })
+        .collect();
+    let references = references_in(&admitted);
+    Ok(ClarificationAdmission {
+        text: admitted,
+        registered,
+        references,
+    })
+}
+
+/// A clarification answer after custody: its words, the values to register
+/// for the durable-plane scrub, and the references this attempt created.
+pub(crate) struct ClarificationAdmission {
+    pub text: String,
+    pub registered: Vec<leveler_core::DetectedSecret>,
+    pub references: Vec<SecretRef>,
+}
+
+fn references_in(text: &str) -> Vec<SecretRef> {
+    let mut references = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(relative) = text[cursor..].find("[secret:") {
+        let start = cursor + relative;
+        let Some(close) = text[start..].find(']') else {
+            break;
+        };
+        let end = start + close + 1;
+        if let Some(reference) = leveler_core::parse_secret_reference_token(&text[start..end])
+            && let Ok(reference) = SecretRef::parse(reference)
+        {
+            references.push(reference);
+        }
+        cursor = end;
+    }
+    references
 }
 
 /// Refuse a task submitted through a channel that has no credential review.
@@ -606,5 +708,93 @@ mod tests {
         assert_eq!(refs.len(), 2);
         assert_eq!(refs[0], refs[1], "one value, one reference");
         assert_eq!(vault.available_count("s"), 1);
+    }
+
+    /// The client review and the runtime rescan must see the same message.
+    /// Capturing every finding the detector returned leaves nothing for the
+    /// independent rescan to refuse — the exact failure that made a real
+    /// first message unrecoverable.
+    #[test]
+    fn capturing_every_detected_finding_satisfies_the_runtime_rescan() {
+        let vault = SecretVault::new();
+        let text = "帐号密码：Alice2024 UpStream9x，请部署";
+        let findings = detect_secrets(text);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        let mut content = text.to_string();
+        let mut captures = Vec::new();
+        for (index, finding) in findings.iter().enumerate().rev() {
+            let value = finding.value(text).to_string();
+            let placeholder = format!("{{{{capture:{index}}}}}");
+            content.replace_range(finding.start..finding.end, &placeholder);
+            captures.push(SecretCapture::new(placeholder, value));
+        }
+        let prepared = prepare_secret_input(&vault, &session(), &content, &captures, false)
+            .expect("the review's own findings are the complete capture set");
+        assert_eq!(prepared.matches("[secret:").count(), 2, "{prepared}");
+        assert!(!prepared.contains("Alice2024"), "{prepared}");
+        assert!(!prepared.contains("UpStream9x"), "{prepared}");
+        assert_eq!(vault.available_count("s"), 2);
+    }
+
+    /// A capture is not a licence to send the rest. A leftover candidate is
+    /// refused atomically and the vault is left clean.
+    #[test]
+    fn a_leftover_ambiguous_value_rolls_back_the_captures() {
+        let vault = SecretVault::new();
+        let error = prepare_secret_input(
+            &vault,
+            &session(),
+            "{{a}} 密码：Alice2024 UpStream9x",
+            &[SecretCapture::new("{{a}}", KEY)],
+            false,
+        )
+        .expect_err("the second value was never captured");
+        assert!(!error.to_string().contains("UpStream9x"));
+        assert_eq!(vault.available_count("s"), 0);
+    }
+
+    /// A clarification has no review surface, so every detected value is
+    /// captured and only references continue. The question stays answerable.
+    #[test]
+    fn a_clarification_answer_is_captured_before_it_settles() {
+        let vault = SecretVault::new();
+        let answer = "root 密码：hunter2-abc123，帐号密码：Alice2024 UpStream9x";
+        let admission = admit_clarification_answer(&vault, &session(), answer).expect("capture");
+        let prepared = admission.text;
+        assert!(!prepared.contains("hunter2-abc123"), "{prepared}");
+        assert!(!prepared.contains("Alice2024"), "{prepared}");
+        assert!(!prepared.contains("UpStream9x"), "{prepared}");
+        assert!(prepared.contains("root 密码："), "{prepared}");
+        assert_eq!(prepared.matches("[secret:").count(), 3, "{prepared}");
+        assert_eq!(vault.available_count("s"), 3);
+        assert_eq!(admission.registered.len(), 3);
+        assert_eq!(admission.references.len(), 3);
+    }
+
+    #[test]
+    fn an_ordinary_clarification_answer_is_not_rewritten() {
+        let vault = SecretVault::new();
+        let admission =
+            admit_clarification_answer(&vault, &session(), "用 8080 端口，域名 example.com")
+                .expect("ordinary answer");
+        assert_eq!(admission.text, "用 8080 端口，域名 example.com");
+        assert!(admission.registered.is_empty());
+        assert!(admission.references.is_empty());
+        assert_eq!(vault.len(), 0);
+    }
+
+    /// A display mask is not a credential and must never be admitted as one.
+    #[test]
+    fn a_display_mask_is_refused_as_fake_input() {
+        let vault = SecretVault::new();
+        for text in [
+            "密码是 •••••• (9 chars)",
+            "使用明文：DEEPSEEK_API_KEY=sk-2f8a1c9e4b7d6a5f3e2c1b0a •••••• (40 chars)",
+        ] {
+            let error = prepare_secret_input(&vault, &session(), text, &[], false)
+                .expect_err("a mask is not the user's value");
+            assert!(!error.to_string().contains("sk-2f8a"));
+            assert_eq!(vault.len(), 0);
+        }
     }
 }

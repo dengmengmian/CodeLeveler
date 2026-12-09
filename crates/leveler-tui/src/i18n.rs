@@ -2503,6 +2503,9 @@ pub struct SecretText {
     pub local_command_refused: &'static str,
     /// `/secret` takes no argument; the value goes into the masked field.
     pub paste_secret_usage: &'static str,
+    /// The composer holds a transcript mask (`•••••• (N chars)`), which is a
+    /// display form, not a credential.
+    pub display_mask_refused: &'static str,
 }
 
 /// `/memory` page copy. The page is a view over the runtime's memory API, so
@@ -3640,6 +3643,7 @@ static ZH: UiText = UiText {
         capture_failed: "安全接管失败：{}",
         local_command_refused: "该命令无法安全接管凭据；请改用 /secret，或把凭据移出该命令",
         paste_secret_usage: "用法：/secret 打开掩码输入框；/secret revoke <sec_…> 撤销本会话的凭据",
+        display_mask_refused: "这段文本含脱敏占位符（••••••），它是显示用的掩码而不是真实凭据；请重新输入或使用 /secret 安全粘贴",
     },
     schedules: SchedulesText {
         title: "定时任务",
@@ -5634,6 +5638,7 @@ static EN: UiText = UiText {
         capture_failed: "Secure capture failed: {}",
         local_command_refused: "This command cannot take custody of a credential; use /secret, or remove the credential from it",
         paste_secret_usage: "usage: /secret opens the masked field; /secret revoke <sec_…> revokes a capture in this session",
+        display_mask_refused: "This text contains a display mask (••••••), not a real value; type it again or use /secret",
     },
     schedules: SchedulesText {
         title: "Scheduled tasks",

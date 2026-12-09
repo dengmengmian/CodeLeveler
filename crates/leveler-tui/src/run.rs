@@ -1824,6 +1824,10 @@ fn persist_draft(path: &std::path::Path, draft: &str) {
 fn history_tail(history: &[String]) -> Vec<String> {
     history[history.len().saturating_sub(HISTORY_CAP)..]
         .iter()
+        // A length mask is a display form, never the user's words. Older
+        // builds persisted reviewed submissions in that form; recalling one
+        // would offer a fake credential, so such entries are dropped.
+        .filter(|entry| !leveler_core::contains_display_mask(entry))
         .map(|entry| mask_sensitive_values(entry))
         .collect()
 }
@@ -2705,6 +2709,23 @@ mod secret_persistence_tests {
         let on_disk = std::fs::read_to_string(&history).unwrap();
         assert!(!on_disk.contains("abc123"), "{on_disk}");
         assert!(!on_disk.contains("sk-CANARY"), "{on_disk}");
+    }
+
+    /// A saved mask entry is a display form. Recall must not offer it as the
+    /// user's words, and the file is rewritten without it.
+    #[test]
+    fn a_persisted_display_mask_is_dropped_from_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history.json");
+        std::fs::write(
+            &history,
+            r#"["•••••• (24 chars) 请部署","•••••• (9 chars)","cargo test"]"#,
+        )
+        .unwrap();
+        let loaded = load_persisted_history(&history).unwrap();
+        assert_eq!(loaded, vec!["cargo test".to_string()]);
+        let on_disk = std::fs::read_to_string(&history).unwrap();
+        assert!(!on_disk.contains("••••••"), "{on_disk}");
     }
 
     #[test]

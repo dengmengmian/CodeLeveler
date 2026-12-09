@@ -791,6 +791,29 @@ impl Composer {
     }
 
     pub(crate) fn take_recording(&mut self, history_entry: Option<&str>) -> String {
+        let text = self.clear_after_submit();
+        let entry = history_entry
+            .map(str::to_string)
+            .unwrap_or_else(|| text.clone());
+        let trimmed = entry.trim();
+        if !trimmed.is_empty() && self.history.last().map(|h| h.as_str()) != Some(entry.as_str()) {
+            self.history.push(entry);
+        }
+        text
+    }
+
+    /// Take a submission that must not become a recallable history entry.
+    ///
+    /// The history is the user's own words, replayed into the composer by ↑.
+    /// A reviewed credential submission has no such words to replay: its
+    /// display form is a length mask (`•••••• (N chars)`) and its capture form
+    /// is a placeholder. Recording either would make recall produce text the
+    /// user never typed and could send a fake credential.
+    pub(crate) fn take_unrecorded(&mut self) -> String {
+        self.clear_after_submit()
+    }
+
+    fn clear_after_submit(&mut self) -> String {
         let text = self.canonical_text();
         self.clear_edit_history();
         self.buffer.clear();
@@ -799,13 +822,6 @@ impl Composer {
         self.cursor = 0;
         self.history_index = None;
         self.stash = None;
-        let entry = history_entry
-            .map(str::to_string)
-            .unwrap_or_else(|| text.clone());
-        let trimmed = entry.trim();
-        if !trimmed.is_empty() && self.history.last().map(|h| h.as_str()) != Some(entry.as_str()) {
-            self.history.push(entry);
-        }
         text
     }
 

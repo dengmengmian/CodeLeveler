@@ -18599,3 +18599,170 @@ fn secret_revoke_without_a_reference_is_a_usage_notice() {
         notification_text(&s)
     );
 }
+
+/// One label can introduce an account pair. The review must offer every
+/// candidate, because the runtime rescans the whole message: a value the
+/// review never showed is an unrecoverable refusal.
+#[test]
+fn every_adjacent_credential_is_offered_for_capture() {
+    let mut s = state();
+    typed(&mut s, "帐号密码：Alice2024 UpStream9x");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(effects.is_empty(), "{effects:?}");
+    let Some(leveler_tui::overlay::Overlay::SecretReview(review)) = s.overlay.as_ref() else {
+        panic!("expected the credential review");
+    };
+    assert_eq!(review.findings.len(), 2, "{:?}", review.findings.len());
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let ClientCommand::SubmitUserInput {
+        content,
+        secret_captures,
+        ..
+    } = secret_review_command(&effects)
+    else {
+        unreachable!()
+    };
+    assert_eq!(secret_captures.len(), 2);
+    assert_eq!(content.matches("{{secret-capture:").count(), 2, "{content}");
+}
+
+/// A reviewed submission has no recallable history form: the mask is a
+/// display, and the raw text is a credential. ↑ must not offer either.
+#[test]
+fn a_reviewed_submission_does_not_enter_recall_history() {
+    for (text, capture) in [
+        (format!("部署 DEEPSEEK_API_KEY={BROKER_CANARY}"), true),
+        (format!("部署 DEEPSEEK_API_KEY={BROKER_CANARY}"), false),
+    ] {
+        let mut s = state();
+        typed(&mut s, &text);
+        reduce(&mut s, key(KeyCode::Enter));
+        if !capture {
+            reduce(&mut s, key(KeyCode::Down));
+        }
+        let effects = reduce(&mut s, key(KeyCode::Enter));
+        assert_eq!(effects.len(), 1, "{effects:?}");
+        let history = s.composer.history().join("\n");
+        assert!(
+            !history.contains(BROKER_CANARY),
+            "raw value recalled: {history}"
+        );
+        assert!(
+            !history.contains("••••••"),
+            "display mask recalled: {history}"
+        );
+    }
+}
+
+/// A capture the runtime refuses returns the user's exact draft (values and
+/// pictures), so the safe-capture flow can continue without retyping.
+#[test]
+fn a_rejected_capture_restores_the_raw_draft_and_its_pictures() {
+    let mut s = state();
+    s.vision = true;
+    let draft = "帐号密码：Alice2024 UpStream9x，请部署到生产";
+    typed(&mut s, draft);
+    s.pending_attachments.push(attachment("console.png"));
+    s.composer.insert_image_token();
+    let expected = s.composer.canonical_text();
+    reduce(&mut s, key(KeyCode::Enter));
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let (command_id, command) = match effects.as_slice() {
+        [
+            Effect::Submit {
+                command,
+                command_id,
+            },
+        ] => (command_id.clone(), command.clone()),
+        other => panic!("expected one Submit, got {other:?}"),
+    };
+    assert!(matches!(command, ClientCommand::SubmitUserInput { .. }));
+    assert!(s.composer.is_empty());
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::SubmissionRejected {
+            command_id,
+            message: "消息中仍有未安全接管的疑似凭据".into(),
+            recovery: false,
+            snapshot: None,
+        }),
+    );
+    assert_eq!(
+        s.composer.canonical_text(),
+        expected,
+        "the raw words and the picture reference are back"
+    );
+    assert_eq!(s.pending_attachments.len(), 1);
+    let history = s.composer.history().join("\n");
+    assert!(!history.contains("Alice2024"), "{history}");
+    assert!(!history.contains("••••••"), "{history}");
+}
+
+/// A transcript mask is a display form, not a value. Submitting it would
+/// deliver a fake credential, so the composer refuses and keeps the draft.
+#[test]
+fn a_display_mask_is_not_sent_as_a_credential() {
+    let mut s = state();
+    let text = "部署用的密码是 •••••• (9 chars)";
+    typed(&mut s, text);
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(s.composer.text(), text, "the draft is kept");
+    assert!(
+        notification_text(&s).contains("脱敏"),
+        "{}",
+        notification_text(&s)
+    );
+}
+
+/// A refused secret steer never becomes a message: its optimistic row is
+/// removed, the raw draft comes back, and the still-running turn is not
+/// reported idle by this client.
+#[test]
+fn a_rejected_secret_steer_removes_its_ghost_row_and_restores_the_draft() {
+    let mut s = opened();
+    s.status = RuntimeStatus::Busy;
+    let draft = format!("补充 DEEPSEEK_API_KEY={BROKER_CANARY}");
+    typed(&mut s, &draft);
+    reduce(&mut s, key(KeyCode::Enter));
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    let (command_id, message_id) = match effects.as_slice() {
+        [
+            Effect::Submit {
+                command:
+                    ClientCommand::SteerUserInput {
+                        message_id: Some(message_id),
+                        ..
+                    },
+                command_id,
+            },
+        ] => (command_id.clone(), message_id.clone()),
+        other => panic!("expected one secret steer, got {other:?}"),
+    };
+    assert!(
+        s.transcript.input_state(&message_id).is_some(),
+        "the steer is painted while sending"
+    );
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::SubmissionRejected {
+            command_id,
+            message: "消息中仍有未安全接管的疑似凭据".into(),
+            recovery: false,
+            snapshot: None,
+        }),
+    );
+    assert_eq!(s.composer.canonical_text(), draft, "the raw draft returns");
+    assert_eq!(
+        s.transcript.input_state(&message_id),
+        None,
+        "a steer the runtime refused leaves no ghost row"
+    );
+    assert_eq!(
+        s.status,
+        RuntimeStatus::Busy,
+        "the running turn still owns the session"
+    );
+}

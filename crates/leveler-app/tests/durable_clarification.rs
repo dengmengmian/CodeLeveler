@@ -589,6 +589,176 @@ fn an_answer_after_a_restart_settles_the_question_and_continues_the_goal() {
     });
 }
 
+/// A clarification answer that carries a credential is taken into custody
+/// before it settles: the durable terminal, the tool result and every provider
+/// request contain a reference, never the value.
+#[test]
+fn a_credential_answer_is_captured_before_it_settles() {
+    crash_test(async {
+        let secret = "hunter2-abc123";
+        let answer = format!("root 密码：{secret}");
+        let f = fixture(vec![
+            enable_host_interaction(),
+            ask_question(),
+            finish_goal("c-done", "done"),
+        ])
+        .await;
+        let asked = ask_once(&f).await;
+        asked
+            .client
+            .send(ClientCommand::AnswerClarification {
+                request_id: asked.request.id.clone(),
+                answer: answer.clone(),
+                attachments: Vec::new(),
+                session_id: Some(asked.session.clone()),
+            })
+            .await
+            .unwrap();
+        wait_goal_settled(&asked.app, &asked.session).await;
+
+        let db = asked.app.open_database().await.unwrap();
+        let rows = EventRepository::new(&db)
+            .load(&asked.session)
+            .await
+            .unwrap();
+        let answered: Vec<_> = rows
+            .iter()
+            .filter(|row| row.event_type == "clarification_answered")
+            .collect();
+        assert_eq!(answered.len(), 1, "exactly one terminal");
+        assert!(
+            !answered[0].payload.contains(secret),
+            "the durable terminal kept the plaintext: {}",
+            answered[0].payload
+        );
+        assert!(
+            answered[0].payload.contains("[secret:"),
+            "the durable terminal must carry a reference: {}",
+            answered[0].payload
+        );
+        for row in rows
+            .iter()
+            .filter(|row| row.event_type == "tool_call_finished")
+        {
+            assert!(
+                !row.payload.contains(secret),
+                "a durable tool result kept the plaintext: {}",
+                row.payload
+            );
+        }
+
+        let bodies = f.server.request_bodies().await;
+        for body in &bodies {
+            assert!(
+                !body.contains(secret),
+                "a provider request carried the value: {body}"
+            );
+        }
+        assert!(
+            bodies.iter().any(|body| body.contains("[secret:sec_")),
+            "the model must receive the reference: {bodies:#?}"
+        );
+        assert_value_absent_from_disk(f.root.path(), secret);
+    });
+}
+
+/// Every stored byte under the fixture, including the SQLite database and its
+/// WAL: the claim is about durable planes, not one repository projection.
+fn assert_value_absent_from_disk(root: &Path, value: &str) {
+    fn walk(dir: &Path, value: &str) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, value);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(value),
+                    "the value reached {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    walk(root, value);
+}
+
+/// A retry of the same credential answer is the same decision: it matches the
+/// durable terminal through the vault values, creates no second settlement and
+/// leaves no orphan capture. A different answer is refused.
+#[test]
+fn a_retried_credential_answer_matches_without_an_extra_capture() {
+    crash_test(async {
+        let secret = "hunter2-abc123";
+        let answer = format!("root 密码：{secret}");
+        let f = fixture(vec![
+            enable_host_interaction(),
+            ask_question(),
+            finish_goal("c-done", "done"),
+        ])
+        .await;
+        let asked = ask_once(&f).await;
+        let reply = |answer: &str| ClientCommand::AnswerClarification {
+            request_id: asked.request.id.clone(),
+            answer: answer.to_string(),
+            attachments: Vec::new(),
+            session_id: Some(asked.session.clone()),
+        };
+        asked.client.send(reply(&answer)).await.unwrap();
+        wait_goal_settled(&asked.app, &asked.session).await;
+        assert_eq!(
+            asked
+                .app
+                .secret_vault()
+                .available_count(asked.session.as_str()),
+            1,
+            "the settled answer owns one live capture"
+        );
+
+        asked.client.send(reply(&answer)).await.unwrap();
+        assert_eq!(
+            asked
+                .app
+                .secret_vault()
+                .available_count(asked.session.as_str()),
+            1,
+            "the retry's fresh captures are revoked after the match"
+        );
+
+        let error = asked
+            .client
+            .send(reply("root 密码：differentpass9"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("未生效"), "{error}");
+        assert!(!error.contains("differentpass9"), "{error}");
+        assert_eq!(
+            asked
+                .app
+                .secret_vault()
+                .available_count(asked.session.as_str()),
+            1,
+            "a conflicting answer leaves no capture behind"
+        );
+
+        let db = asked.app.open_database().await.unwrap();
+        let rows = EventRepository::new(&db)
+            .load(&asked.session)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.event_type == "clarification_answered")
+                .count(),
+            1,
+            "the terminal is immutable"
+        );
+    });
+}
+
 /// A retry of the same answer is the same decision; a different answer to an
 /// already-settled request did not happen and must not read as success.
 #[test]
