@@ -775,6 +775,19 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             message,
             snapshot,
         } => {
+            // `/recover`'s freshness read is not a user-visible command: a
+            // rejection means the runtime could not answer, so say the state
+            // could not be read and leave the command available to retry.
+            if matches!(command, ClientCommand::OpenSession { .. }) && state.recovery_resync_pending
+            {
+                state.recovery_resync_pending = false;
+                tracing::warn!(%message, "recovery resync failed");
+                state.notification = Some(Notification {
+                    level: NotificationLevel::Error,
+                    message: state.t().recovery_resync_failed.to_string(),
+                });
+                return;
+            }
             let settings_page_error = state.active_screen == Screen::Settings
                 && crate::settings::is_edit_command(&command);
             let mcp_page_error = state.active_screen == Screen::Mcp

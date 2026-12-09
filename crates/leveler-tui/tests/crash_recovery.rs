@@ -229,9 +229,28 @@ fn cancelling_keeps_the_gate_and_the_evidence() {
 }
 
 #[test]
-fn recover_without_evidence_says_there_is_nothing_to_acknowledge() {
+fn recover_without_evidence_asks_the_runtime_before_saying_there_is_nothing() {
     let mut s = state(Vec::new());
-    open_recovery(&mut s);
+    typed(&mut s, "/recover");
+    let effects = reduce(&mut s, key(KeyCode::Enter));
+    assert_eq!(
+        effects,
+        vec![Effect::Send(ClientCommand::OpenSession {
+            session_id: SessionId::new("s1"),
+        })],
+        "an empty local view is not the runtime's verdict"
+    );
+    assert!(s.recovery_resync_pending);
+    assert!(s.notification.is_none());
+
+    // The runtime's answer is authoritative: no evidence means no gate.
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionOpened {
+            session: snapshot(Vec::new()),
+        }),
+    );
+    assert!(!s.recovery_resync_pending);
     assert!(s.overlay.is_none());
     assert_eq!(
         s.notification.as_ref().map(|n| n.message.as_str()),

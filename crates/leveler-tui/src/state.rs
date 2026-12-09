@@ -431,6 +431,18 @@ pub struct AppState {
     /// only: the runtime enforces the gate, and releasing it takes this
     /// client's explicit `AcknowledgeCrashWindow` command.
     pub interrupted_tool_calls: Vec<leveler_client_protocol::UiInterruptedToolCall>,
+    /// Call ids this client already acknowledged. A late `TurnFailed` carrying
+    /// the same recovery stop must not resurrect evidence the runtime already
+    /// closed.
+    pub recovery_acknowledged_calls: Vec<String>,
+    /// The snapshot version at which provisional evidence (a typed
+    /// `RecoveryStop`, not yet a snapshot) was recorded. A snapshot at or below
+    /// this version cannot have observed the rejection, so it must not clear
+    /// the evidence; a later one is authoritative.
+    pub recovery_evidence_version: Option<i64>,
+    /// A `/recover` asked the runtime for a fresh snapshot because this client
+    /// held no evidence. The next `SessionOpened` decides what to show.
+    pub recovery_resync_pending: bool,
     /// Multi-agent view model: what each child is for and what the parent did
     /// with what it produced. Built from events, never from prose.
     pub team: crate::multi_agent::TaskTeamView,
@@ -1000,6 +1012,9 @@ impl AppState {
             btw: crate::btw::BtwThread::default(),
             background_task_labels: std::collections::HashMap::new(),
             interrupted_tool_calls: Vec::new(),
+            recovery_acknowledged_calls: Vec::new(),
+            recovery_evidence_version: None,
+            recovery_resync_pending: false,
             team: crate::multi_agent::TaskTeamView::default(),
             unfinished_goals: Vec::new(),
             composer: Composer::new(),

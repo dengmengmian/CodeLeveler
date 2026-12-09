@@ -1676,6 +1676,9 @@ pub struct UiText {
     pub recovery_nothing_to_ack: &'static str,
     pub recovery_cancelled: &'static str,
     pub recovery_failed: &'static str,
+    /// `/recover` could not obtain the runtime's recovery state. The user can
+    /// retry the command; nothing else is blocked by this failure.
+    pub recovery_resync_failed: &'static str,
     /// How to reach the acknowledgement surface from a refused turn.
     pub recovery_next_step: &'static str,
     pub submission_held: &'static str,
@@ -3962,6 +3965,7 @@ static ZH: UiText = UiText {
     recovery_nothing_to_ack: "没有需要确认的中断调用。",
     recovery_cancelled: "已取消，恢复阻断保持不变。",
     recovery_failed: "恢复确认失败。",
+    recovery_resync_failed: "无法从运行时读取恢复状态；连接恢复后请重试 /recover。",
     recovery_next_step: "输入 /recover 查看并确认上次中断的调用。",
     submission_held: "无法确认消息是否发送成功，为避免重复执行，已暂停发送新消息。",
     submission_unresolvable: "无法确认任务是否完成，系统不会自动重试。请先检查结果。",
@@ -5957,6 +5961,7 @@ static EN: UiText = UiText {
     recovery_nothing_to_ack: "There are no interrupted calls to acknowledge.",
     recovery_cancelled: "Cancelled; the recovery block stays in place.",
     recovery_failed: "Recovery acknowledgement failed.",
+    recovery_resync_failed: "The runtime did not return the recovery state. Retry /recover once the connection is back.",
     recovery_next_step: "Type /recover to review and acknowledge the interrupted calls.",
     submission_held: "We couldn't confirm whether the message was sent. To avoid running it twice, new messages are paused.",
     submission_unresolvable: "We can't confirm whether the task completed; it won't be retried automatically. Check the result first.",

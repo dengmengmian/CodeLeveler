@@ -1041,7 +1041,23 @@ pub(super) fn handle_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         // Review the crash window and explicitly acknowledge that the
         // interrupted calls' outcomes are unknown. It never replays them and
         // never claims they succeeded.
-        "recover" => open_recovery_confirm(state),
+        //
+        // The runtime is the authority for the gate. A client that holds no
+        // evidence may simply be stale (the rejection snapshot was lost, or
+        // this process never saw the typed stop), so `/recover` re-reads the
+        // session before deciding there is nothing to acknowledge.
+        "recover" => {
+            if state.recovery_resync_pending {
+                Vec::new()
+            } else if state.interrupted_tool_calls.is_empty() {
+                state.recovery_resync_pending = true;
+                vec![Effect::Send(ClientCommand::OpenSession {
+                    session_id: state.session_id.clone(),
+                })]
+            } else {
+                open_recovery_confirm(state)
+            }
+        }
         // The runtime copies record + transcript into a fresh session and
         // leaves this one open, so there is nothing to confirm here.
         "fork" => vec![Effect::Send(ClientCommand::ForkSession {

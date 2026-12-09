@@ -2370,6 +2370,7 @@ impl CodingRuntime {
         observer: &mut (dyn FnMut(EngineEvent) + Send),
         cancellation: CancellationToken,
     ) -> Result<TaskReport, EngineError> {
+        self.refuse_pending_crash_window(session_id).await?;
         let token = self
             .engine
             .start_task(
@@ -2547,6 +2548,7 @@ impl CodingRuntime {
         // context), unlike resume which must reconstruct exactly. The load
         // happens after crash reconciliation so reconstructed results are in
         // the context of this very turn.
+        self.refuse_pending_crash_window(session_id).await?;
         let token = self
             .engine
             .start_task(
@@ -3344,6 +3346,7 @@ impl CodingRuntime {
                 delivery.model_steps,
             ));
         }
+        self.refuse_pending_crash_window(session_id).await?;
         let token = self
             .engine
             .mark_running(session_id, AgentState::Execute)
@@ -3832,6 +3835,57 @@ impl CodingRuntime {
         )
         .await?;
         result
+    }
+
+    /// Refuse a submission whose session carries a dangling call the crash
+    /// window would block, BEFORE any ownership or status write.
+    ///
+    /// A refused attempt never became a turn; publishing `Running` for it (and
+    /// advancing the owner epoch) leaves the durable session claiming work that
+    /// does not exist. The same decision runs again under ownership in
+    /// [`Self::recover_crash_window`], which stays the reconciler for skippable
+    /// observations and owns the crash-window writes.
+    ///
+    /// A dangling call attributed to a running turn whose boot is still alive
+    /// (or could not be probed) is left to the ownership acquisition: that
+    /// runtime may still settle the call, and the admission will refuse as
+    /// busy. A turn whose owner boot is proven dead is residue on the same
+    /// terms as a finished turn.
+    async fn refuse_pending_crash_window(&self, session_id: &SessionId) -> Result<(), EngineError> {
+        let running: HashMap<String, Option<String>> = self
+            .engine
+            .stores
+            .turns
+            .list_for_session(session_id)
+            .await?
+            .into_iter()
+            .filter(|turn| turn.status == "running")
+            .map(|turn| (turn.id, turn.owner_boot_id))
+            .collect();
+        let log = EventLog::new(self.engine.stores.events.as_ref(), session_id.clone());
+        for call in log.dangling_tool_calls().await? {
+            if let Some(owner) = call.turn_id.as_ref().and_then(|turn| running.get(turn)) {
+                // A live boot may still settle this call itself, and the
+                // ownership acquisition will refuse a session it still owns; a
+                // probe that cannot tell must not be read as dead. Only a
+                // proven-dead boot leaves residue that must gate here.
+                let liveness = owner
+                    .as_deref()
+                    .map(leveler_core::BootId::new)
+                    .map(|boot| self.engine.boot.liveness.liveness(&boot))
+                    .unwrap_or(leveler_core::BootLiveness::Unknown);
+                if liveness != leveler_core::BootLiveness::Dead {
+                    continue;
+                }
+            }
+            if call.pending_approval || !self.factory.registry.recovery_is_skippable(&call.name) {
+                return Err(EngineError::RecoveryConfirmationRequired {
+                    call_id: call.call_id,
+                    tool: call.name,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The explicit reconciliation flow behind `RecoveryConfirmationRequired`:

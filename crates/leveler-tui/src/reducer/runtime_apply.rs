@@ -1,6 +1,6 @@
 use leveler_client_protocol::{
-    NotificationLevel, PermissionProfile, RuntimeEvent, RuntimeStatus, UiInputState, UiPlanState,
-    UiRole, UiSessionSnapshot,
+    NotificationLevel, PermissionProfile, RecoveryStop, RuntimeEvent, RuntimeStatus, UiInputState,
+    UiInterruptedCallState, UiInterruptedToolCall, UiPlanState, UiRole, UiSessionSnapshot,
 };
 
 use crate::overlay::Overlay;
@@ -173,11 +173,27 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 });
             }
         }
-        RuntimeEvent::SessionOpened { session } => apply_session(state, session),
+        RuntimeEvent::SessionOpened { session } => {
+            apply_session(state, session);
+            resolve_recovery_resync(state);
+        }
         // The runtime states what it closed; the snapshot that follows is the
         // authority for the session's new state. The count is the runtime's
         // own fact, so the copy can name it without guessing.
         RuntimeEvent::CrashWindowAcknowledged { closed, .. } => {
+            // The runtime closed these calls; keep their ids so a late or
+            // stale snapshot cannot resurrect the evidence.
+            for call in state.interrupted_tool_calls.drain(..) {
+                if !state.recovery_acknowledged_calls.contains(&call.call_id) {
+                    state.recovery_acknowledged_calls.push(call.call_id);
+                }
+            }
+            if state.recovery_acknowledged_calls.len() > 64 {
+                let excess = state.recovery_acknowledged_calls.len() - 64;
+                state.recovery_acknowledged_calls.drain(..excess);
+            }
+            state.recovery_evidence_version = None;
+            state.recovery_resync_pending = false;
             let message = state
                 .t()
                 .recovery_acknowledged
@@ -1052,6 +1068,12 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             recovery,
         } => {
             note_turn_settled(state);
+            // A recovery stop names the call the runtime refuses to replay.
+            // Keep that typed evidence even when the rejection snapshot could
+            // not reach this client; the next snapshot stays authoritative.
+            if let Some(stop) = &recovery {
+                remember_recovery_stop(state, stop);
+            }
             state.status = RuntimeStatus::Error;
             state.finalization_stage = None;
             clear_activity(state);
@@ -3014,13 +3036,16 @@ pub(super) enum TranscriptAdoption {
 /// the command was dispatched. The snapshot was captured as the command was
 /// admitted, so every field in it is older than that terminal: adopting its
 /// `running` status would reopen a finished turn, and its cleanup would cancel
-/// the recap the finished turn just asked for. It has nothing left to say.
+/// the recap the finished turn just asked for. The crash-window evidence is
+/// the exception: it is the only thing that can explain and release a recovery
+/// rejection, so merge exactly that fact.
 pub(super) fn apply_session_confirmation(
     state: &mut AppState,
     session: UiSessionSnapshot,
     settled_after_dispatch: bool,
 ) {
     if settled_after_dispatch {
+        apply_snapshot_evidence(state, &session);
         return;
     }
     apply_session_with(state, session, TranscriptAdoption::KeepLive);
@@ -3028,6 +3053,87 @@ pub(super) fn apply_session_confirmation(
 
 fn apply_session(state: &mut AppState, session: UiSessionSnapshot) {
     apply_session_with(state, session, TranscriptAdoption::Replace);
+}
+
+/// Merge one snapshot's crash-window evidence, honouring what the client
+/// already knows.
+///
+/// A snapshot with evidence is authoritative. An empty snapshot clears the
+/// client's evidence only when it can have observed the rejection that
+/// produced it: provisional evidence is recorded with the version the client
+/// last saw, and an older (or same-version) snapshot cannot invalidate it.
+/// Call ids this client already acknowledged stay closed even if an older
+/// snapshot still lists them.
+fn apply_snapshot_evidence(state: &mut AppState, session: &UiSessionSnapshot) {
+    let acknowledged = &state.recovery_acknowledged_calls;
+    let incoming: Vec<_> = session
+        .interrupted_tool_calls
+        .iter()
+        .filter(|call| !acknowledged.contains(&call.call_id))
+        .cloned()
+        .collect();
+    if !incoming.is_empty() {
+        state.interrupted_tool_calls = incoming;
+        state.recovery_evidence_version = None;
+        return;
+    }
+    if let Some(provisional_version) = state.recovery_evidence_version
+        && session.last_sequence.unwrap_or(0) <= provisional_version
+    {
+        // A snapshot at or below the version the rejection was observed at
+        // predates it; it cannot clear evidence it never saw.
+        return;
+    }
+    state.interrupted_tool_calls.clear();
+    state.recovery_evidence_version = None;
+}
+
+/// Record the typed recovery evidence a terminal carried when the snapshot
+/// path left the client without it.
+///
+/// The runtime's `TurnFailed` names the exact interrupted call. It is
+/// provisional — a later snapshot remains the authority — but without it a
+/// rejection could leave the client telling the user to run `/recover` while
+/// holding nothing to acknowledge.
+fn remember_recovery_stop(state: &mut AppState, stop: &RecoveryStop) {
+    if state
+        .recovery_acknowledged_calls
+        .iter()
+        .any(|id| id == &stop.call_id)
+        || state
+            .interrupted_tool_calls
+            .iter()
+            .any(|call| call.call_id == stop.call_id)
+    {
+        return;
+    }
+    state.interrupted_tool_calls.push(UiInterruptedToolCall {
+        call_id: stop.call_id.clone(),
+        tool: stop.tool.clone(),
+        pending_approval: false,
+        state: UiInterruptedCallState::Unknown,
+    });
+    state.recovery_evidence_version = Some(state.snapshot_version.unwrap_or(0));
+}
+
+/// Answer a `/recover` that had to ask the runtime for a fresh snapshot.
+///
+/// The snapshot is now applied. Evidence opens the confirmation; an empty
+/// answer means the runtime no longer holds the gate this client heard about,
+/// and saying so is the truthful result rather than a no-op.
+fn resolve_recovery_resync(state: &mut AppState) {
+    if !state.recovery_resync_pending {
+        return;
+    }
+    state.recovery_resync_pending = false;
+    if state.interrupted_tool_calls.is_empty() {
+        state.notification = Some(Notification {
+            level: NotificationLevel::Info,
+            message: state.t().recovery_nothing_to_ack.to_string(),
+        });
+        return;
+    }
+    let _ = super::overlay_keys::open_recovery_confirm(state);
 }
 
 /// Surface the runtime's structured start-up recovery state.
@@ -3201,8 +3307,11 @@ fn apply_session_with(
     // latch is over.
     state.session_deleted = false;
     // The runtime's own crash-window evidence, not a client-side guess. An
-    // empty list means this session holds no recovery gate right now.
-    state.interrupted_tool_calls = session.interrupted_tool_calls.clone();
+    // empty list means this session holds no recovery gate right now — but a
+    // snapshot taken before a rejected submission cannot have observed that
+    // rejection, so it must not erase the typed evidence that rejection
+    // delivered.
+    apply_snapshot_evidence(state, &session);
     // A snapshot is the runtime's own answer. Whatever broke the event stream
     // or left a command's outcome unknown, the client can see canonical state
     // again — the reconnect authority the disconnected state was waiting for.

@@ -268,6 +268,27 @@ impl ActiveTurns {
             .contains_key(session_id)
     }
 
+    /// Whether the admitted attempt has durably started a turn.
+    ///
+    /// An admission exists from the moment a submission is accepted, but the
+    /// turn is only real once `TurnStarted` was observed. A refused attempt
+    /// (the crash-recovery gate, an ownership conflict) never reaches that
+    /// point, so its dangling calls are crash residue a client must be able
+    /// to see — unlike the open calls of a genuinely running turn.
+    pub(crate) fn has_started_turn(&self, session_id: &SessionId) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .is_some_and(|turn| {
+                turn.steering
+                    .window
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+            })
+    }
+
     pub(crate) fn steering(&self, session_id: &SessionId) -> Option<Arc<ActiveSteering>> {
         self.observe_steering(session_id, || ())
             .map(|(steering, ())| steering)

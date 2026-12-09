@@ -4337,8 +4337,15 @@ function openCheckpointDialog() {
   dialog.showModal();
 }
 
-function openRecoveryDialog() {
-  const calls = current?.session?.interrupted_tool_calls ?? [];
+async function openRecoveryDialog() {
+  let calls = current?.session?.interrupted_tool_calls ?? [];
+  if (!calls.length) {
+    // This view's snapshot can predate a rejection the runtime refused after
+    // it was taken. The runtime is the authority for the gate, so ask it once
+    // before telling the person there is nothing to confirm.
+    await refreshMetadata();
+    calls = current?.session?.interrupted_tool_calls ?? [];
+  }
   if (!calls.length) { composerError('当前没有需要确认的中断调用'); return; }
   const dialog = el('dialog', 'modal recovery-dialog');
   const card = el('div', 'modal-card');
@@ -6404,8 +6411,8 @@ function commandCatalog() {
     ['system', 'recap', '目标回顾', session, 'history', null, sessionReason],
     ['system', 'restore', '恢复检查点', !running && !!current?.session.checkpoints?.length, 'history', null,
       !session ? sessionReason : running ? idleReason : '当前会话没有可恢复的检查点', ['checkpoint', 'rewind']],
-    ['system', 'recover', '确认中断调用', !running && !!current?.session.interrupted_tool_calls?.length, 'refresh', null,
-      !session ? sessionReason : running ? idleReason : '当前没有需要确认的中断调用'],
+    ['system', 'recover', '确认中断调用', !running && !!session, 'refresh', null,
+      !session ? sessionReason : running ? idleReason : null],
     ['system', 'doctor', '诊断', session, 'pulse', null, sessionReason],
     ['system', 'clean', '清理本地存储', false, 'trash', true, '在终端运行 leveler clean 查看清理计划'],
     ['system', 'trust', '定义信任', true, 'shield', null, null],
@@ -6777,7 +6784,7 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   if (id === 'recover') {
     if (!current) { composerError('请先选择或新建会话'); return; }
     if (['running', 'waiting_user'].includes(current.status)) { composerError('回合运行中不能确认中断调用，请先停止或等待结束'); return; }
-    openRecoveryDialog();
+    action(() => openRecoveryDialog(), { onError: composerError, clearGlobal: false });
     return;
   }
   if (id === 'doctor') {

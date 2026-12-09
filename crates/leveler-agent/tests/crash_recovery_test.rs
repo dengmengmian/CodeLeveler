@@ -1501,3 +1501,98 @@ async fn an_interrupted_observation_is_skipped_and_does_not_block_resume() {
         "a skipped observation is recorded as an errored result, never as a success"
     );
 }
+
+/// A session whose last turn failed left a side-effecting call without a
+/// result (the production shape: `shell_command` killed by a storage error).
+///
+/// The recovery gate refuses the next turn. That refusal is a fact about the
+/// existing dangling call, not evidence that a new task is running: the
+/// session must not become `Running`, and the refused attempt must not acquire
+/// (and therefore must not advance) task ownership.
+#[tokio::test]
+async fn a_refused_crash_window_does_not_publish_running_or_advance_ownership() {
+    use leveler_core::TaskId;
+    use leveler_lifecycle::SessionStatus;
+    use leveler_storage::{SessionRepository, TurnRepository};
+
+    let (engine, db, dir) = harness(Arc::new(AutoApprove), resume_to_completion()).await;
+    let spec = direct_spec(dir.path());
+    let session = engine.create_task(&spec).await.unwrap();
+    seed_transcript(&db, &session).await;
+
+    let turn = crashed_turn(&db, &session, "user").await;
+    let turn_id = TurnId::new(turn.id);
+    EventLog::new(&db, session.clone())
+        .append(
+            Some(&turn_id),
+            EngineEvent::ToolCallStarted {
+                call_id: "c-production".into(),
+                name: "shell_command".into(),
+                arguments: serde_json::json!({"cmd": "du -sh ."}).to_string(),
+                parallel: false,
+                risk: engine
+                    .factory
+                    .registry
+                    .get("shell_command")
+                    .map(|tool| tool.risk()),
+                agent_id: None,
+                model_step: None,
+            },
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    TurnRepository::new(&db)
+        .finish(&turn_id, "failed", leveler_core::now())
+        .await
+        .unwrap();
+
+    let task_id = TaskId::new(session.as_str());
+    let epoch_before = engine
+        .engine
+        .stores
+        .ownership
+        .current(&task_id)
+        .await
+        .unwrap()
+        .expect("the task exists")
+        .epoch;
+
+    let err = engine
+        .resume(&session, &spec, &mut |_| {}, CancellationToken::new())
+        .await
+        .expect_err("the dangling side effect must gate the turn");
+    assert!(
+        matches!(
+            &err,
+            EngineError::RecoveryConfirmationRequired { call_id, tool }
+                if call_id == "c-production" && tool == "shell_command"
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let epoch_after = engine
+        .engine
+        .stores
+        .ownership
+        .current(&task_id)
+        .await
+        .unwrap()
+        .expect("the task exists")
+        .epoch;
+    assert_eq!(
+        epoch_before, epoch_after,
+        "a refused attempt must not acquire task ownership"
+    );
+
+    let row = SessionRepository::new(&db)
+        .get(&session)
+        .await
+        .unwrap()
+        .expect("the session exists");
+    assert_ne!(
+        row.status,
+        SessionStatus::Running,
+        "a refused attempt must not leave the session Running"
+    );
+}

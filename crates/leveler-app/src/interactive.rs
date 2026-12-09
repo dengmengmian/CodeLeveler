@@ -204,6 +204,18 @@ fn hit_after_turn_started_test_barrier() {
     );
 }
 
+/// Deliver a first-window refusal only after the rejected attempt released its
+/// admission slot. The client's recovery evidence comes from a snapshot taken
+/// after this reply; while the failed attempt still occupied the slot, that
+/// snapshot would report the session as running and hide the crash window.
+fn send_deferred_rejection(
+    deferred: &mut Option<(oneshot::Sender<Result<(), ClientError>>, ClientError)>,
+) {
+    if let Some((sender, error)) = deferred.take() {
+        let _ = sender.send(Err(error));
+    }
+}
+
 /// Same contract, between a successful dispatch and its receipt being settled:
 /// the exact window that leaves a `dispatching` receipt behind a dead boot.
 #[cfg(feature = "test-crash-barrier")]
@@ -6247,6 +6259,10 @@ impl InProcessRuntimeClient {
                 // opening of its continuation window.
                 let mut content = content;
                 let mut first_window = true;
+                let mut deferred_rejection: Option<(
+                    oneshot::Sender<Result<(), ClientError>>,
+                    ClientError,
+                )> = None;
                 let mut started = false;
                 let mut user_cancelled = false;
                 // A transient provider failure does not end an owed goal. The
@@ -6356,7 +6372,12 @@ impl InProcessRuntimeClient {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         started = match slot.take() {
                             Some(tx) => {
-                                let _ = tx.send(Err(turn_rejection(&result)));
+                                // Hold the refusal until this attempt's
+                                // admission is released. A client that asks
+                                // for a snapshot while the rejected attempt
+                                // still owns the slot would see a "running"
+                                // session with its crash evidence suppressed.
+                                deferred_rejection = Some((tx, turn_rejection(&result)));
                                 false
                             }
                             None => true,
@@ -6501,6 +6522,7 @@ impl InProcessRuntimeClient {
                         // start. The last durable terminal is the authority and
                         // this window wrote nothing: stop silently.
                         active.finish(&admission);
+                        send_deferred_rejection(&mut deferred_rejection);
                         break;
                     }
                     // TaskFinished is the normal path's one terminal authority.
@@ -6514,6 +6536,7 @@ impl InProcessRuntimeClient {
                             let _ = events.send(turn_runtime_event(result));
                         }
                     });
+                    send_deferred_rejection(&mut deferred_rejection);
                     break;
                 }
                 // The goal's terminal may have ended this session's Goal route;
@@ -7162,16 +7185,13 @@ impl InProcessRuntimeClient {
                 // `TurnStarted` is the only consumer of the acceptance
                 // sender. Still holding it after the turn returned means the
                 // turn never reached durable admission.
-                let started = {
+                let (started, mut deferred_rejection) = {
                     let mut slot = accepted_tx
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     match slot.take() {
-                        Some(tx) => {
-                            let _ = tx.send(Err(turn_rejection(&result)));
-                            false
-                        }
-                        None => true,
+                        Some(tx) => (false, Some((tx, turn_rejection(&result)))),
+                        None => (true, None),
                     }
                 };
                 // A cancel is the user saying stop: pending text is not
@@ -7188,6 +7208,7 @@ impl InProcessRuntimeClient {
                 } else {
                     active.finish(&admission);
                 }
+                send_deferred_rejection(&mut deferred_rejection);
                 // A resume that ends its goal for good also ends Goal mode.
                 client
                     .publish_routes_after_turn(&session_id, &axis_at_start)
@@ -7965,6 +7986,10 @@ impl InProcessRuntimeClient {
                 emit_project_rules(&events, repo.as_deref());
                 let accepted_tx = Arc::new(Mutex::new(Some(accepted_tx)));
                 let mut first_window = true;
+                let mut deferred_rejection: Option<(
+                    oneshot::Sender<Result<(), ClientError>>,
+                    ClientError,
+                )> = None;
                 let mut started = false;
                 let mut user_cancelled = false;
                 let mut parts = Some(parts);
@@ -8048,7 +8073,7 @@ impl InProcessRuntimeClient {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             match slot.take() {
                                 Some(tx) => {
-                                    let _ = tx.send(Err(turn_rejection(&result)));
+                                    deferred_rejection = Some((tx, turn_rejection(&result)));
                                     false
                                 }
                                 None => true,
@@ -8122,6 +8147,7 @@ impl InProcessRuntimeClient {
                             let _ = events.send(turn_runtime_event(result));
                         }
                     });
+                    send_deferred_rejection(&mut deferred_rejection);
                     break;
                 }
                 // A turn can end the session's Goal route (a final goal
@@ -10798,6 +10824,22 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 }
             }
             Err(error) => {
+                // The crash-window gate refuses BEFORE the turn is admitted:
+                // no turn, tool, model request or transcript write happened,
+                // so this command is retryable under the same id. Leaving it
+                // `dispatching` would report a known refusal as an unknown
+                // outcome.
+                if matches!(error, ClientError::RecoveryRequired(_))
+                    && receipts.mark_failed(&command_id).await.is_ok()
+                {
+                    tracing::warn!(
+                        command_id = %envelope.command_id.as_str(),
+                        session = %envelope.session_id,
+                        error = %error,
+                        "command refused by the crash-window gate before admission"
+                    );
+                    return Err(error);
+                }
                 // A returned error does not prove the command had no partial
                 // effect. Leave the durable receipt in `dispatching`, so a
                 // retry is never blindly executed again. This delivery's
@@ -11178,11 +11220,19 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
 
         // The crash window: starts with no finish. A call is only crash
         // residue when no live turn owns it — while a turn runs here, its open
-        // calls are ordinary in-flight work. A turn whose owner boot cannot be
-        // probed keeps its `Unknown` state rather than being called
+        // calls are ordinary in-flight work. An admission that never started a
+        // turn (a submission the recovery gate refused) is not live work, so
+        // its evidence must still be reported. A turn whose owner boot cannot
+        // be probed keeps its `Unknown` state rather than being called
         // interrupted.
-        let interrupted_tool_calls =
-            project_interrupted_tool_calls(&db, &facts, &probe, session_id, runtime_active).await?;
+        let interrupted_tool_calls = project_interrupted_tool_calls(
+            &db,
+            &facts,
+            &probe,
+            session_id,
+            self.active.has_started_turn(session_id),
+        )
+        .await?;
 
         // Unlike the best-effort fields above, a child row that cannot be
         // decoded fails the snapshot: it is canonical history, and every other
@@ -11295,17 +11345,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
 /// Project the session's crash window for a client snapshot.
 ///
 /// A `tool_call_started` with no `tool_call_finished` is either ordinary live
-/// work (a turn running here, or a running turn another live runtime owns) or
-/// crash residue. Only residue is reported. Liveness of a turn whose boot
-/// cannot be probed stays `Unknown`; it is never labelled interrupted.
+/// work (a turn that actually started here, or a running turn another live
+/// runtime owns) or crash residue. Only residue is reported. Liveness of a turn
+/// whose boot cannot be probed stays `Unknown`; it is never labelled
+/// interrupted.
 async fn project_interrupted_tool_calls(
     db: &leveler_storage::Database,
     facts: &leveler_storage::SessionFacts,
     probe: &dyn BootLivenessProbe,
     session_id: &SessionId,
-    runtime_active: bool,
+    turn_running: bool,
 ) -> Result<Vec<UiInterruptedToolCall>, ClientError> {
-    if runtime_active {
+    if turn_running {
         return Ok(Vec::new());
     }
     let running_liveness: HashMap<&str, BootLiveness> = facts
