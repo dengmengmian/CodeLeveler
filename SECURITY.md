@@ -363,6 +363,25 @@ and the ordinary session stores. The authorized `.env` is plaintext on disk by
 design. The complete contract, channel matrix and honest limits are in
 [docs/SECRET-BROKER.md](docs/SECRET-BROKER.md).
 
+## Media attachments and picture history
+
+The content-addressed media store (`<state>/media`) separates integrity from
+authorization:
+
+- A sha256 proves the bytes; it does not grant access. A session may use an
+  object because it imported it (including an unsubmitted draft) or because its
+  durable transcript already contains it. A hash learned from another session
+  is not an authorization source.
+- A picture folded out of the active context remains in the session's durable
+  history. `view_image` resolves a listed content ref only after finding that
+  ref in the owning session's transcript, a harness-authored carry row, or the
+  admitted attachment index. A user-authored message cannot forge a carry ref.
+- An admitted picture stays owned across a destructive `/compact`; an
+  unsubmitted draft expires with the media grace window. Media objects are
+  owner-only on disk.
+- This is session-level logical isolation. It does not defend against another
+  process with the same OS user's file-read authority.
+
 ## Known trade-offs (by design)
 
 These are deliberate boundaries, documented so they are not mistaken for
