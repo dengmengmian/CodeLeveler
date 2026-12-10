@@ -12,6 +12,41 @@ pub(crate) const REQUEST_USER_INPUT_TOOL: &str = "request_user_input";
 /// Legacy alias kept for older prompts / transcripts; same Clarifier path.
 pub(crate) const ASK_USER_TOOL: &str = "ask_user";
 
+/// The first command word of an `effect` target when it names a tool the
+/// runtime itself executes.
+///
+/// An `effect` is proved by a recorded command execution. A host tool is not a
+/// command, so an effect target naming one can never be satisfied: the goal
+/// would end blocked with the business work complete and no legal completion
+/// path. Refuse the declaration where the model can still fix it, instead of
+/// letting the completion gate manufacture a dead end.
+pub(crate) fn control_tool_effect_target(target: &str) -> Option<&str> {
+    let word = target.split_whitespace().next()?;
+    let is_host_tool = leveler_tools::MODEL_SURFACE_TOOLS.contains(&word)
+        || word == "update_plan"
+        || matches!(
+            word,
+            UPDATE_GOAL_TOOL
+                | COMMIT_TASK_TOOL
+                | DECLARE_SCOPE_TOOL
+                | DECLARE_INTENT_TOOL
+                | GET_GOAL_SCOPE_TOOL
+                | REQUEST_USER_INPUT_TOOL
+                | ASK_USER_TOOL
+        );
+    is_host_tool.then_some(word)
+}
+
+/// The refusal for an `effect` requirement whose target is a host tool.
+pub(crate) fn control_tool_effect_refusal(field: &str, tool: &str) -> String {
+    format!(
+        "`{field}` names `{tool}`, a runtime control tool, not a command. The completion gate \
+         proves an `effect` only from a recorded command execution, so this requirement could \
+         never be satisfied. Fix: register the instruction as `named` (model judgement), or set \
+         the target to the exact shell command the user asked to run."
+    )
+}
+
 /// Shared schema for `request_user_input` and `ask_user`.
 ///
 /// `questions` is the multi-question form: one interaction the user answers

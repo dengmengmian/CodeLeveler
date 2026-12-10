@@ -1257,6 +1257,262 @@ async fn a_supplement_to_a_paused_goal_is_scope_and_keeps_the_pause() {
     );
 }
 
+/// A pause boundary declared before its named step completes is still the
+/// user's authorization when the model closes the same round with
+/// `update_goal(yield)`. The yield is the model's window note, not a release of
+/// the pause: the goal must be parked paused, not continued by the runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yield_at_the_users_pause_boundary_parks_the_goal_paused() {
+    let mut responses = paused_after_stage_one();
+    // The final plain answer is replaced by the structured yield the real
+    // model chose in the dogfood sample, including its visible delivery.
+    responses.pop();
+    responses.push(sse(vec![
+        answer_frame("阶段 1 已落地，停在 stage-1 暂停边界。"),
+        tool_call_frame(
+            "c-yield",
+            "update_goal",
+            serde_json::json!({
+                "status": "yield",
+                "deliver_answer": true,
+                "summary": "阶段 1 已落地，停在 stage-1 暂停边界。"
+            }),
+        ),
+        finish_frame("tool_calls"),
+    ]));
+    // If the runtime wrongly continues past the boundary, the next window
+    // consumes this answer and the assertions below still catch the release.
+    responses.push(plain_answer("阶段 2 仍未获得授权。"));
+    let f = fixture(responses, leveler_agent::CollaborationMode::Goal).await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: PAUSED_OBJECTIVE.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+    settled(&f, 1).await;
+
+    let goals = goals(&f).await;
+    let db = f.app.open_database().await.unwrap();
+    let turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
+    assert_eq!(goals.len(), 1, "{goals:?}");
+    assert_eq!(
+        goals[0].state,
+        GoalState::Running,
+        "a yielded window does not settle the goal: {goals:?}"
+    );
+    assert!(
+        goals[0].user_paused_at.is_some(),
+        "the model's own plan reached the user's boundary, so the pause is in \
+         force even when the model closes the window with yield: {goals:?}"
+    );
+    assert!(
+        !f._tmp.path().join("stage-2.txt").exists(),
+        "the withheld stage stayed withheld"
+    );
+    assert_eq!(
+        turns.len(),
+        1,
+        "the runtime must not open a continuation window past the pause: {turns:?}"
+    );
+    assert_eq!(user_input_count(&f).await, 1, "no user message was added");
+}
+
+/// The same pause boundary reached from a Chat turn that committed a goal with
+/// `commit_task`. The goal lineage, not the session axis, decides the
+/// continuation; the yield must still park at the user's boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_turn_that_commits_a_goal_parks_at_the_yielded_pause_boundary() {
+    let quote = "阶段 1 完成后停下，等待我确认再执行阶段 2";
+    let mut responses = vec![sse(vec![
+        tool_call_frame(
+            "c-commit",
+            "commit_task",
+            serde_json::json!({
+                "acceptance": [
+                    "阶段 1 文件已创建并通过 cat 确认",
+                    "阶段 2 只在用户确认后执行并通过 cat 确认"
+                ],
+                "requirements": [
+                    {"kind": "named", "text": "完成阶段 1", "source_quote": quote},
+                    {"kind": "named", "text": "阶段 2 只在确认后执行", "source_quote": quote}
+                ]
+            }),
+        ),
+        finish_frame("tool_calls"),
+    ])];
+    responses.extend(paused_after_stage_one().into_iter().take(4));
+    responses.push(sse(vec![
+        answer_frame("阶段 1 已落地，停在 stage-1 暂停边界。"),
+        tool_call_frame(
+            "c-yield",
+            "update_goal",
+            serde_json::json!({
+                "status": "yield",
+                "deliver_answer": true,
+                "summary": "阶段 1 已落地，停在 stage-1 暂停边界。"
+            }),
+        ),
+        finish_frame("tool_calls"),
+    ]));
+    responses.push(plain_answer("阶段 2 仍未获得授权。"));
+    let f = fixture(responses, leveler_agent::CollaborationMode::Chat).await;
+
+    let runtime_client = client(&f);
+    let mut events = runtime_client.subscribe_session(&f.session);
+    runtime_client
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: PAUSED_OBJECTIVE.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+    wait_for_turn_terminal(&mut events).await;
+
+    let goals = goals(&f).await;
+    assert_eq!(goals.len(), 1, "{goals:?}");
+    assert_eq!(goals[0].state, GoalState::Running, "{goals:?}");
+    assert!(
+        goals[0].user_paused_at.is_some(),
+        "the committed goal parks at the user's boundary: {goals:?}"
+    );
+    let db = f.app.open_database().await.unwrap();
+    let turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
+    assert_eq!(
+        turns.len(),
+        1,
+        "no continuation window may run past the pause: {turns:?}"
+    );
+    assert!(!f._tmp.path().join("stage-2.txt").exists());
+}
+
+/// A Chat turn that committed a goal and yielded with no pause in force is
+/// continued by the runtime: the same goal, a fresh window, no user message.
+/// This is the TurnYielded contract, and it must not depend on the session's
+/// collaboration axis.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_committed_goal_continues_a_yielded_window_without_a_user_message() {
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-commit",
+                    "commit_task",
+                    serde_json::json!({
+                        "acceptance": ["the inventory work is done"]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            yielded_turn("阶段 1 已落地；下一窗口继续。"),
+            completed_turn("c-done", "the inventory work is done"),
+        ],
+        leveler_agent::CollaborationMode::Chat,
+    )
+    .await;
+
+    let runtime_client = client(&f);
+    let mut events = runtime_client.subscribe_session(&f.session);
+    runtime_client
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: OBJECTIVE.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+    wait_for_turn_terminal(&mut events).await;
+
+    let goals = goals(&f).await;
+    assert_eq!(
+        goals.len(),
+        1,
+        "the continuation is the same goal: {goals:?}"
+    );
+    assert!(
+        goals[0].windows_run >= 2,
+        "the yielded window was continued by the runtime: {goals:?}"
+    );
+    let db = f.app.open_database().await.unwrap();
+    let turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
+    assert_eq!(
+        turns.len(),
+        2,
+        "one durable turn row per work window: {turns:?}"
+    );
+    assert_eq!(
+        user_input_count(&f).await,
+        1,
+        "the second window is the runtime's, not the user's"
+    );
+    assert!(
+        f.server.request_bodies().await.len() >= 3,
+        "the model really drove the second window"
+    );
+}
+
+/// An `effect` requirement added mid-goal cannot name a host tool either: the
+/// same declaration rule applies to `declare_scope`, and the refusal must
+/// leave the turn alive so the model can register the instruction as `named`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scope_effect_target_that_names_a_runtime_tool_is_refused() {
+    let message = "帮我完成报告。先调用 update_plan 记录计划。";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-commit",
+                    "commit_task",
+                    serde_json::json!({"acceptance": ["报告已完成"]}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "add",
+                            "kind": "effect",
+                            "text": "记录计划",
+                            "target": "update_plan",
+                            "source_quote": "先调用 update_plan 记录计划"
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            completed_turn("c-done", "报告已完成"),
+            plain_answer("报告已完成。"),
+        ],
+        leveler_agent::CollaborationMode::Chat,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+    settled(&f, 1).await;
+
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("runtime control tool") && text.contains("`named`")),
+        "the scope declaration must be refused with the legal alternative: {results:?}"
+    );
+}
+
 /// A status question is answered and changes nothing: no amendment, no new
 /// goal, no release of the pause.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

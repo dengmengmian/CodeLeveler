@@ -63,6 +63,10 @@ struct TurnFacts {
     /// them.
     commands: Vec<String>,
     plans: Vec<Vec<(String, String)>>,
+    /// Questions the model asked and the answer this driver gave on the
+    /// user's behalf. A real client answers these; a driver that only waits
+    /// turns an ordinary pause confirmation into a timeout.
+    clarifications: Vec<(String, String)>,
     text: String,
     terminal: bool,
     failure: Option<String>,
@@ -70,6 +74,31 @@ struct TurnFacts {
     /// Every goal projection the runtime published while this turn ran. A
     /// client's paused badge reads exactly these rows.
     tasks: Vec<leveler_client_protocol::UiExecutionTask>,
+}
+
+/// The answer the user would give to the model's question, read from the
+/// message they just submitted: "stop after stage 1" prefers the pause option,
+/// "confirm, continue" prefers the continuation option.
+fn clarification_answer(submitted: &str, options: &[String]) -> String {
+    const PAUSE: [&str; 4] = ["暂停", "不执行", "停下", "保持"];
+    const CONTINUE: [&str; 3] = ["继续", "确认", "执行"];
+    let pause_side = |option: &&String| PAUSE.iter().any(|hint| option.contains(hint));
+    let continue_side = |option: &&String| CONTINUE.iter().any(|hint| option.contains(hint));
+    let picked = if submitted.contains("停下")
+        || submitted.contains("暂停")
+        || submitted.contains("等我确认")
+        || submitted.contains("仍然等")
+    {
+        options.iter().find(pause_side)
+    } else if submitted.contains("继续") || submitted.contains("确认") {
+        options.iter().find(continue_side)
+    } else {
+        None
+    };
+    picked
+        .cloned()
+        .or_else(|| options.first().cloned())
+        .unwrap_or_default()
 }
 
 impl TurnFacts {
@@ -87,6 +116,14 @@ async fn run_turn(
     command: ClientCommand,
 ) -> TurnFacts {
     let mut facts = TurnFacts::default();
+    let submitted = match &command {
+        ClientCommand::SubmitMessage { content, .. } => content.clone(),
+        _ => String::new(),
+    };
+    let session_id = match &command {
+        ClientCommand::SubmitMessage { session_id, .. } => session_id.clone(),
+        _ => unreachable!("the dogfood driver only submits messages"),
+    };
     client
         .send(command)
         .await
@@ -149,6 +186,17 @@ async fn run_turn(
                 facts.terminal = true;
                 facts.outcome = Some("answered".into());
             }
+            Ok(Ok(RuntimeEvent::TurnCompletedPartiallyUnverified { requirements })) => {
+                facts.terminal = true;
+                facts.outcome = Some(format!(
+                    "completed_partially_unverified: {}",
+                    requirements.join("; ")
+                ));
+            }
+            Ok(Ok(RuntimeEvent::TurnBlocked { reason })) => {
+                facts.terminal = true;
+                facts.outcome = Some(format!("blocked: {reason}"));
+            }
             Ok(Ok(RuntimeEvent::TurnPaused { .. })) => {
                 facts.terminal = true;
                 facts.outcome = Some("paused".into());
@@ -173,6 +221,19 @@ async fn run_turn(
                 facts.terminal = true;
                 facts.failure = Some(error);
             }
+            Ok(Ok(RuntimeEvent::ClarificationRequested { request })) => {
+                let answer = clarification_answer(&submitted, &request.options);
+                client
+                    .send(ClientCommand::AnswerClarification {
+                        request_id: request.id,
+                        answer: answer.clone(),
+                        attachments: Vec::new(),
+                        session_id: Some(session_id.clone()),
+                    })
+                    .await
+                    .expect("the driver must answer a clarification like the user would");
+                facts.clarifications.push((request.question, answer));
+            }
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
                 facts.failure = Some(error.to_string());
@@ -183,6 +244,7 @@ async fn run_turn(
     }
     println!("  plans={:?}", facts.plans);
     println!("  commands={:?}", facts.commands);
+    println!("  clarifications={:?}", facts.clarifications);
     println!(
         "  tools={:?} outcome={:?} failure={:?}\n  answer: {}",
         facts.tools,

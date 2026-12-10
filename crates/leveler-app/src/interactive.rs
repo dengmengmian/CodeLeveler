@@ -8068,6 +8068,10 @@ impl InProcessRuntimeClient {
                 let mut parts = Some(parts);
                 let mut recovery_context: Option<leveler_agent::coding::GoalRecoveryContext> = None;
                 let mut recovery_attempts: u32 = 0;
+                // Consecutive yielded windows that executed no work at all.
+                // Same bound as the Goal loop: a model that always yields
+                // must not keep opening empty windows.
+                let mut windows_without_work: u32 = 0;
                 loop {
                     // Each window owns its bridge and terminal slot: an
                     // intermediate failure is durable but not this logical
@@ -8085,8 +8089,22 @@ impl InProcessRuntimeClient {
                             }
                         });
                     let observer_acceptance = accepted_tx.clone();
+                    // Whether THIS window executed anything that can justify
+                    // opening another one. A continuation that only declares
+                    // `update_goal(yield)` again has nothing new to carry.
+                    let mut window_executed_work = false;
                     let result = {
                         let mut observer = |event: leveler_engine::EngineEvent| {
+                            if let leveler_engine::EngineEvent::ToolCallStarted {
+                                name,
+                                agent_id,
+                                ..
+                            } = &event
+                                && agent_id.is_none()
+                                && name != leveler_agent::UPDATE_GOAL_TOOL
+                            {
+                                window_executed_work = true;
+                            }
                             steering.note_window(&event);
                             if matches!(event, leveler_engine::EngineEvent::TurnStarted { .. }) {
                                 client.publish_turn_running(session_id.clone(), events.clone());
@@ -8168,6 +8186,68 @@ impl InProcessRuntimeClient {
                     if matches!(&result, Err(crate::AppError::GoalSettled(_))) {
                         active.finish(&admission);
                         break;
+                    }
+                    // A Chat turn that bound a goal can end its WINDOW through
+                    // `update_goal(yield)` while the goal still owes work. The
+                    // durable contract is the same as the Goal loop's: the
+                    // window terminal is published now, and the runtime — not
+                    // the user — opens the next window for the same goal.
+                    let yielded = matches!(
+                        &result,
+                        Ok(outcome) if outcome.stop_reason == leveler_agent::StopReason::Yielded
+                    );
+                    if yielded && started {
+                        if let Some(event) = terminal {
+                            let _ = events.send(event);
+                        }
+                        if admission
+                            .task_cancel()
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            // The user ended the LOGICAL task between windows.
+                            match app.cancel_task(&session_id).await {
+                                Ok(Some(event)) => {
+                                    let projection_events = events.clone();
+                                    active.finish_with(&admission, || {
+                                        let mut cancel_bridge = EventBridge::new(projection_events);
+                                        cancel_bridge.forward(event);
+                                    });
+                                }
+                                Ok(None) => {
+                                    active.finish(&admission);
+                                }
+                                Err(error) => {
+                                    active.finish_with(&admission, || {
+                                        let _ = events.send(RuntimeEvent::Notification {
+                                            level: NotificationLevel::Error,
+                                            message: format!("任务取消失败：{error}"),
+                                        });
+                                    });
+                                }
+                            }
+                            user_cancelled = true;
+                            break;
+                        }
+                        if cancel.is_cancelled() {
+                            // Esc ended the turn after its window had already
+                            // yielded. The goal keeps its resumable truth.
+                            user_cancelled = true;
+                            active.finish(&admission);
+                            break;
+                        }
+                        if window_executed_work {
+                            windows_without_work = 0;
+                        } else {
+                            windows_without_work = windows_without_work.saturating_add(1);
+                        }
+                        if windows_without_work >= MAX_GOAL_WINDOWS_WITHOUT_WORK {
+                            let _ = events.send(RuntimeEvent::GoalContinuationStopped {
+                                consecutive_windows_without_work: windows_without_work,
+                            });
+                            active.finish(&admission);
+                            break;
+                        }
+                        continue;
                     }
                     // A Chat turn can have bound a goal mid-flight. A
                     // transient provider failure then leaves that goal owed:

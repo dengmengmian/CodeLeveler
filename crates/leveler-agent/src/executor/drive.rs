@@ -3337,6 +3337,29 @@ impl Drive<'_> {
                 return Err(IntentCall::Refused(scope_shape_refusal(index, &error)));
             }
         }
+        for (index, operation) in declaration.operations.iter().enumerate() {
+            let (kind, target) = match operation {
+                leveler_lifecycle::ScopeOperation::Add { kind, target, .. }
+                | leveler_lifecycle::ScopeOperation::Replace { kind, target, .. } => {
+                    (Some(*kind), target.as_deref())
+                }
+                leveler_lifecycle::ScopeOperation::Amend { kind, target, .. } => {
+                    (*kind, target.as_deref())
+                }
+                _ => (None, None),
+            };
+            if kind == Some(leveler_lifecycle::RequirementKind::Effect)
+                && let Some(tool) =
+                    target.and_then(crate::injected_tools::control_tool_effect_target)
+            {
+                return Err(IntentCall::Refused(
+                    crate::injected_tools::control_tool_effect_refusal(
+                        &format!("operations[{index}].target"),
+                        tool,
+                    ),
+                ));
+            }
+        }
         for operation in &declaration.operations {
             let quote = operation.source_quote().trim();
             if !authority.authorizes_scope_change(quote) {
@@ -6705,27 +6728,36 @@ impl AgentHarness for Drive<'_> {
                         }
                     }
                 }
-                // The user's pause is not the model's obstruction. A model
-                // that reaches the authorized boundary truthfully reports
-                // "waiting for the user", and `blocked` is the only terminal
-                // that phrase resembles — but a block would hide the pause,
-                // end the session's goal route and leave the goal resumable
-                // only by a literal `继续`. State the fact and let the round
-                // end normally; the closeout records the pause.
-                if reason == StopReason::Blocked {
+                // The user's pause is not the model's obstruction, and it is
+                // not a window boundary either. A model that reaches the
+                // authorized boundary truthfully reports "waiting for the
+                // user", and `blocked` / `yield` are the only terminals that
+                // phrase resembles — but a block would hide the pause and end
+                // the session's goal route, while a yield promises the runtime
+                // will continue the work the user withheld. State the fact and
+                // let the round end normally; the closeout records the pause.
+                if matches!(reason, StopReason::Blocked | StopReason::Yielded) {
                     let (goal_paused, reached) =
                         user_pause_state(self.executor, &self.plan_state).await?;
                     if self.executor.goal_mode() && (goal_paused || reached) {
                         denied_calls_this_round += 1;
-                        let message = "update_goal(blocked) is not the resolution for this \
-                                       round: the user paused the goal at the boundary they \
-                                       stated, and the model's own plan reached it. Nothing is \
-                                       obstructed — the remaining work is withheld pending the \
-                                       user's authorization. End the round normally; the user's \
-                                       own continuation releases the pause, and \
-                                       update_goal(complete) is still the terminal once every \
-                                       stage is done."
-                            .to_string();
+                        let message = if reason == StopReason::Yielded {
+                            "update_goal(yield) is not the resolution for this round: the user \
+                             paused the goal at the boundary they stated, and the model's own \
+                             plan reached it. A yield promises the runtime will continue a goal \
+                             the user withheld. End the round normally; only the user's own \
+                             continuation releases the pause."
+                                .to_string()
+                        } else {
+                            "update_goal(blocked) is not the resolution for this round: the user \
+                             paused the goal at the boundary they stated, and the model's own \
+                             plan reached it. Nothing is obstructed — the remaining work is \
+                             withheld pending the user's authorization. End the round normally; \
+                             the user's own continuation releases the pause, and \
+                             update_goal(complete) is still the terminal once every stage is \
+                             done."
+                                .to_string()
+                        };
                         (self.observer)(AgentEvent::GoalIntercepted {
                             kind: "user_pause_boundary".to_string(),
                             detail: message.clone(),
@@ -11217,6 +11249,16 @@ fn parse_commit_requirements(
                 kind.as_str()
             ));
         }
+        if kind == leveler_lifecycle::RequirementKind::Effect
+            && let Some(tool) = target
+                .as_deref()
+                .and_then(crate::injected_tools::control_tool_effect_target)
+        {
+            return Err(crate::injected_tools::control_tool_effect_refusal(
+                &format!("requirements[{index}].target"),
+                tool,
+            ));
+        }
         let check = match object.get("check") {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(text)) => Some(text.clone()),
@@ -11421,6 +11463,49 @@ mod commit_declaration_tests {
         .expect("a named requirement has no mechanical target");
         assert_eq!(declaration.requirements.len(), 1);
         assert_eq!(declaration.requirements[0].target, None);
+    }
+
+    /// A host tool is not a command. An `effect` target naming one can never
+    /// match a recorded command execution, so the declaration is refused
+    /// where the model can still register the instruction as `named` — not
+    /// left to become an unsatisfiable requirement that blocks the goal.
+    #[test]
+    fn an_effect_target_that_names_a_runtime_tool_is_refused_at_declaration() {
+        let message = "先调用 commit_task 登记任务，再用 update_plan 记录两个阶段。";
+        let error = parse_commit_declaration(
+            &json!({
+                "objective": "完成两阶段任务",
+                "acceptance": ["两个阶段都完成"],
+                "requirements": [
+                    {
+                        "kind": "effect",
+                        "text": "登记任务",
+                        "target": "commit_task",
+                        "source_quote": "先调用 commit_task 登记任务"
+                    },
+                    {
+                        "kind": "effect",
+                        "text": "记录计划",
+                        "target": "update_plan --steps",
+                        "source_quote": "再用 update_plan 记录两个阶段"
+                    }
+                ]
+            }),
+            message,
+        )
+        .expect_err("a runtime control tool is not an executable effect");
+        assert!(
+            error.contains("`requirements[0].target`"),
+            "the refusal must name the exact element: {error}"
+        );
+        assert!(
+            error.contains("runtime control tool"),
+            "the refusal must say why the target cannot be evidence: {error}"
+        );
+        assert!(
+            error.contains("`named`"),
+            "the refusal must name the legal alternative: {error}"
+        );
     }
 
     /// A source span names lines; the runtime cuts the user's own bytes, so

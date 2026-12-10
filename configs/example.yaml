@@ -54,7 +54,9 @@
 #     max_parallel_tool_calls = 1
 #     reasoning = true              # model can reason (drives UI rendering)
 #     reasoning_style = "thinking_flag"   # HOW to ask for it — see below
-#     reasoning_effort = "max"      # CodeLeveler default (provider default is high)
+#     reasoning_effort = "max"      # harness default for CodeLeveler-initiated calls (compaction,
+#                                   # recap, memory). The session's main seat is `thinking` above,
+#                                   # default high; `/thinking` overrides it for one session.
 #     # pricing is USD/MTok (DeepSeek off-peak; input = cache-miss):
 #     # pricing = { input_usd_per_mtok = 0.15, output_usd_per_mtok = 0.6 }
 #

@@ -4,7 +4,7 @@
 use tokio_util::sync::CancellationToken;
 
 use leveler_app::Application;
-use leveler_model::ModelRuntime;
+use leveler_model::{ModelRuntime, ThinkingLevel};
 use leveler_project::Layout;
 use leveler_provider::probe_basic;
 
@@ -288,11 +288,18 @@ pub(crate) async fn cmd_models_show(
         );
         println!("  requested:  (none)");
         println!(
-            "  effective:  {}",
+            "  harness:    {}  (CodeLeveler-initiated calls: compaction, recap, memory)",
             resolved
                 .effective
                 .map(|e| e.as_wire().to_string())
                 .unwrap_or_else(|| "n/a".into())
+        );
+        // The main session seat is the Thinking Level, not the model's
+        // harness default. Naming both here is what prevents `default: max`
+        // from being read as "the session sends max".
+        println!(
+            "  user seat:  {}  (Thinking Level; /thinking overrides)",
+            profile.thinking.unwrap_or(ThinkingLevel::Auto).as_str()
         );
     }
     Ok(std::process::ExitCode::SUCCESS)
