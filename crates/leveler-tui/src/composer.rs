@@ -1085,6 +1085,57 @@ impl Composer {
         index
     }
 
+    /// Take a trailing `/image <path>` or `/attach <path>` command when the
+    /// only text before it is already-inserted image tokens.
+    ///
+    /// The first attach inserts its token at the cursor. A person who then
+    /// types `/image <path>` again has a buffer that no longer starts with
+    /// `/`, so the ordinary slash parse would send the command text to the
+    /// model and lose the second picture. The tokens are not prose: removing
+    /// just the command keeps what the person already attached.
+    pub fn take_trailing_attach_command(&mut self) -> Option<String> {
+        let text = self.buffer.clone();
+        for marker in ["/image ", "/attach "] {
+            let Some(pos) = text.rfind(marker) else {
+                continue;
+            };
+            let rest = text[pos + marker.len()..].trim();
+            if rest.is_empty() || rest.contains('\n') {
+                continue;
+            }
+            let mut words = rest.split_whitespace();
+            let Some(path) = words.next() else {
+                continue;
+            };
+            if words.next().is_some() {
+                continue;
+            }
+            // Everything before the command must be image tokens (and the
+            // whitespace between them). Prose before it is a message.
+            let prefix = &text[..pos];
+            let mut masked = prefix.to_string();
+            for (range, _) in scan_image_tokens(prefix, &self.image_token)
+                .into_iter()
+                .rev()
+            {
+                masked.replace_range(range, "");
+            }
+            if !masked.trim().is_empty() {
+                continue;
+            }
+            let mut kept = prefix.to_string();
+            while kept.ends_with('\n') {
+                kept.pop();
+            }
+            if !kept.is_empty() && !kept.ends_with(' ') {
+                kept.push(' ');
+            }
+            self.rewrite(kept, usize::MAX);
+            return Some(path.to_string());
+        }
+        None
+    }
+
     /// Remove the `ordinal`-th token (1-based) and the space it brought with
     /// it, then renumber what is left.
     pub fn remove_image_token(&mut self, ordinal: usize) {

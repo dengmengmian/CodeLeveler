@@ -146,6 +146,15 @@ async function handle(command) {
     case 'open':
       await openSession(command.session);
       return { ok: true };
+    case 'composer':
+      return { ok: true, value: await page.locator('#message').inputValue() };
+    case 'send-existing': {
+      // Submit whatever the person already has in the composer. This is the
+      // draft-preservation path: no fill, no replacement text.
+      const before = await page.locator('#message').inputValue();
+      await page.locator('#send').click();
+      return { ok: true, sent: before };
+    }
     case 'send':
       await send(command.text, command);
       return { ok: true };
@@ -168,6 +177,23 @@ async function handle(command) {
         if (await stop.isVisible()) throw error;
         return { ok: true, already_idle: true };
       }
+      return { ok: true };
+    }
+    case 'recover-open': {
+      await send('/recover', { enter: true });
+      await page.waitForSelector('dialog.recovery-dialog[open]', { timeout: 15000 });
+      const calls = await page.evaluate(() =>
+        [...document.querySelectorAll('.recovery-row')].map(row => row.textContent),
+      );
+      return { ok: true, calls };
+    }
+    case 'recover-confirm': {
+      await page.getByRole('button', { name: '确认结果未知', exact: true }).click();
+      await page.waitForFunction(
+        () => !document.querySelector('dialog.recovery-dialog[open]'),
+        null,
+        { timeout: 15000 },
+      );
       return { ok: true };
     }
     case 'recover': {

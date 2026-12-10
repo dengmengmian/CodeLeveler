@@ -148,6 +148,14 @@ pub(super) fn submit(state: &mut AppState) -> Vec<Effect> {
         canonical = state.composer.canonical_text();
         canonical.trim()
     };
+    // An attach command typed after an earlier image token is still that
+    // command. Keep the tokens, consume only the command, and use the same
+    // attach effect the normal slash path uses.
+    if !raw.starts_with('/')
+        && let Some(path) = state.composer.take_trailing_attach_command()
+    {
+        return handle_slash(state, &format!("attach {path}"));
+    }
     if let Some(rest) = command_text.strip_prefix('/') {
         let name = rest
             .lines()
@@ -3165,6 +3173,80 @@ mod nth_answer_tests {
             nth_complete_answer(transcript.items(), 1),
             Some("second answer"),
             "a streaming message never becomes /copy's target"
+        );
+    }
+}
+
+#[cfg(test)]
+mod attach_after_image_token_tests {
+    use super::*;
+    use crate::state::Boot;
+    use crate::theme::Theme;
+    use leveler_client_protocol::SessionId;
+
+    fn state() -> AppState {
+        AppState::new(
+            Theme::no_color(),
+            Boot {
+                session_id: SessionId::new("s-attach"),
+                user: "u".into(),
+                version: "0.1.0".into(),
+                show_welcome: false,
+                draft_path: None,
+                history_path: None,
+                context_window: 200_000,
+                locale: crate::i18n::Locale::Zh,
+                untrusted_config: Vec::new(),
+                model_notice: None,
+                thinking: None,
+            },
+        )
+    }
+
+    /// A person adds one picture, then types `/image <path>` again. The first
+    /// attach inserted `[image #1]` at the cursor, so the second command no
+    /// longer starts the buffer. It is still the attach command the user
+    /// typed: sending it as model text both loses the picture and spends a
+    /// turn on a path string.
+    #[test]
+    fn a_second_image_command_after_an_inserted_token_stays_a_command() {
+        let mut s = state();
+        s.composer.insert_image_token();
+        s.composer.insert_str("/image /tmp/green.png");
+
+        let effects = submit(&mut s);
+
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Send(ClientCommand::AddAttachment { path, .. }) if path == "/tmp/green.png"
+            )),
+            "the trailing command must attach, not become a message: {effects:?}"
+        );
+        let text = s.composer.canonical_text();
+        assert!(
+            text.contains("[图片 #1]"),
+            "the first token survives: {text:?}"
+        );
+        assert!(
+            !text.contains("/image"),
+            "the command text is consumed: {text:?}"
+        );
+    }
+
+    /// User prose that merely mentions an attach path is not a command.
+    #[test]
+    fn prose_before_an_attach_path_is_not_hijacked() {
+        let mut s = state();
+        s.composer.insert_str("看一下 /image /tmp/green.png");
+
+        let effects = submit(&mut s);
+
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Send(ClientCommand::AddAttachment { .. }))),
+            "prose must not become an attach command: {effects:?}"
         );
     }
 }

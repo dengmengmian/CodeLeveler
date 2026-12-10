@@ -131,6 +131,7 @@ Harness 放大模型能力，不替代或限制模型判断：
 
 - **BCT（Business Completion Time）**：从统一任务起点到最后一次可信的“全部业务要求已满足”证据。最后一次通过的测试可以估算 BCT，但不自动等于精确 BCT；无法追溯时标 `UNKNOWN`。
 - **SCT（Session Completion Time）**：从同一起点到持久化的结构化终态。必须与独立业务验收并列报告；`Session completed + 业务 FAIL` 是合法组合。
+- **VCT（Verification Confirmation Time）**：从同一起点到独立业务验收确认通过。独立验收可以在任务结束后运行，因此 VCT 可以大于 SCT；VCT 不得当作 BCT。
 - **Closeout Overhead**：`SCT - BCT`，只在本任务范围内两者都可信时计算。
 
 效率归因规则：
@@ -138,7 +139,8 @@ Harness 放大模型能力，不替代或限制模型判断：
 - BCT 之后的工作不自动等于无效开销。必须区分必要的业务验证、模型自主的额外验证、正常最终回复、Provider 延迟、测试驱动等待与 Harness 诱发的工作。
 - 归因至少区分：`HARNESS_DIRECT`（Runtime / Context / Storage 直接耗时）、`HARNESS_INDUCED`（Harness 行为引发的额外模型或工具往返）、`MODEL_REQUIRED` / `MODEL_REDUNDANT`、`TOOL_REQUIRED` / `TOOL_REDUNDANT`、`INTERFACE_FRICTION`、`PROVIDER_LATENCY` / `PROVIDER_RETRY`、`DRIVER_OVERHEAD`、`UNATTRIBUTED`。
 - 并行活动分别记录累计耗时、实际 wall time 与关键路径贡献；不得把工具时间与 Provider 时间直接相加当作墙钟时间。
-- 工具错误统计必须区分 Schema / 参数错误、安全拒绝、环境失败与普通非零退出；安全拒绝不得混入接口摩擦，也不得被隐藏。
+- **Direct Harness Overhead**：Runtime、Context、Storage、序列化与 UI 投影等 Harness 自身处理实际占用的时间，按区间并集或关键路径计算。**Harness-Induced Overhead**：由 Harness 接口、状态契约、错误反馈、证据要求或执行策略引起的额外模型请求、工具操作、验证、Token 与等待；继续区分必要安全守卫、必要证据验证、可避免的接口摩擦、可避免的重复验证、真实产品缺陷、模型自身错误与无法确定的归因。守卫拒绝不自动等于无效开销；扣除 Provider 与工具时间后的残差只能是未归因时间，除非有直接测量，不得全部认定为 Harness 直接开销。
+- 工具错误统计必须区分 Schema / 参数错误、安全拒绝、环境失败与普通非零退出；安全拒绝不得混入接口摩擦，也不得被隐藏。**Tool Interface Quality** 按工具记录调用次数、错误次数、Schema / 参数错误率、首调成功率、工具选择错误、证据 / 状态守卫拒绝、环境错误、真实产品缺陷、合法与重复调用、错误恢复所需请求 / Token / 时间；重点观察 `commit_task`、`declare_scope`、`update_goal`、`shell_command`、`run_command`、`read_file`、`apply_patch`。错误最终恢复不证明接口摩擦已消除。
 - 模型继续执行不自动意味着模型自身是额外开销的根因。Harness 控制面、证据拒绝、上下文缺陷或工具接口摩擦诱发的请求记为 `HARNESS_INDUCED`。
 - 只有存在可复现因果链时才修改 Harness；不得通过强制模型在 BCT 立即结束、固定请求次数上限、自然语言完成判断、删减必要验收或放宽安全约束来降低 SCT。
 
