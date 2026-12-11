@@ -746,7 +746,10 @@ def main():
                 for _ in range(2):
                     resumed.key("\x1b")
                     time.sleep(0.3)
-                wait(resumed, "输入消息", 60)
+                # The resumed composer does not re-show the boot placeholder
+                # after a review/compaction; its footer is the stable boundary
+                # that proves the input surface, not a transcript row.
+                wait(resumed, "命令 ·", 60)
                 turns_before_resume = rows(db, "select count(*) as n from turns")[0]["n"]
                 requests_before_resume = rows(
                     db, "select count(*) as n from model_requests"
