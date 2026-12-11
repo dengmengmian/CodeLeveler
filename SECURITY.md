@@ -238,11 +238,12 @@ credential, not workspace data, so the read boundary belongs to **every**
 Agent-initiated command in **every** non-Full profile — including V2 Auto's
 `EffectAuto`, whose write scope is `Unrestricted` and which therefore runs
 under a lightweight `(allow default)` Seatbelt profile whose only extra rules
-are the read and write denials for `<home>/run/sockets`. A workspace-fenced
+are the read and write denials for `<home>/run/sockets` and
+`<home>/secrets/`. A workspace-fenced
 profile additionally re-allows its writable roots before the control denial, so
 a home under a writable temp/workspace root cannot re-expose it. Linux
 bubblewrap binds `/` writable for the same EffectAuto shape and mounts an empty
-tmpfs over that directory; the server additionally refuses a peer whose mount
+tmpfs over those directories; the server additionally refuses a peer whose mount
 namespace differs from its own, closing the `/proc/<pid>/root` path escape.
 File tools refuse reads of the same namespace even when an external-path
 resource grant is presented. FullAccess keeps its documented authority and is

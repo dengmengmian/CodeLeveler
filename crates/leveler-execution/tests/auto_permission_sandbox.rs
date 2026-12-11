@@ -523,6 +523,41 @@ async fn agent_commands_cannot_read_the_runtime_access_token() {
     let (token, secret) = plant_runtime_token(fixture._home.path());
     let token = std::fs::canonicalize(&token).expect("canonical token");
 
+    // A host-generated credential lives beside the control plane and is just
+    // as unreadable to an Agent command: `secrets/` is the delivered-credential
+    // store, not workspace data.
+    let secrets = fixture._home.path().join("secrets/session");
+    std::fs::create_dir_all(&secrets).expect("secrets dir");
+    let generated = secrets.join("PROD_KEY");
+    std::fs::write(&generated, "generated-credential").expect("generated secret");
+    let generated = std::fs::canonicalize(&generated).expect("canonical secret");
+    let generated_read = fixture
+        .run_agent(
+            "cat",
+            &[generated.to_str().unwrap()],
+            WriteScope::Unrestricted,
+            false,
+        )
+        .await;
+    assert!(
+        !generated_read.success() && !generated_read.stdout.contains("generated-credential"),
+        "an Agent command must not read a host-generated credential: {}",
+        detail(&generated_read)
+    );
+    let generated_full = fixture
+        .run_agent(
+            "cat",
+            &[generated.to_str().unwrap()],
+            WriteScope::Unrestricted,
+            true,
+        )
+        .await;
+    assert!(
+        generated_full.success() && generated_full.stdout.contains("generated-credential"),
+        "Full keeps its documented authority over the same path: {}",
+        detail(&generated_full)
+    );
+
     let effect = fixture
         .run_agent(
             "cat",

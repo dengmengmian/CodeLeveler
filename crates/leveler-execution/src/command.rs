@@ -1909,11 +1909,19 @@ impl CommandRunner {
             || (request.agent_execution
                 && runtime_control_read_fence_available_in(&self.environment))
         {
-            let sockets = leveler_core::LevelerHome::resolve(&self.environment).sockets_dir();
+            let home = leveler_core::LevelerHome::resolve(&self.environment);
             // Seatbelt matches the resolved vnode path (`/var` is
             // `/private/var` on macOS); bwrap mounts the spelling it is given.
             // Resolve once so both backends name the real directory.
-            vec![std::fs::canonicalize(&sockets).unwrap_or(sockets)]
+            //
+            // Two roots: the runtime control plane (socket, lock, access token)
+            // and the host-generated credential store (`secrets/`). Neither is
+            // workspace data; an Agent command that can read either can turn a
+            // file read into privilege or a credential leak.
+            [home.sockets_dir(), home.secrets_dir()]
+                .into_iter()
+                .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+                .collect()
         } else {
             Vec::new()
         };
