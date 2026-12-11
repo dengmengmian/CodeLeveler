@@ -775,15 +775,27 @@ def main():
                     new_turn,
                     "turns_before=%s" % turns_before_resume,
                 )
-                resumed_inputs = rows(
+                # The TUI's own submission is durable as the new turn's
+                # initiating message; session_inputs is the client-admitted
+                # journal (Desktop/steer), not the transcript's turn store.
+                resumed_turns = rows(
                     db,
-                    "select content from session_inputs where content like '请总结本会话%'",
+                    "select ordinal, payload from turns where ordinal > ? order by ordinal",
+                    (turns_before_resume,),
                 )
+                matches = [
+                    row["ordinal"]
+                    for row in resumed_turns
+                    if "请总结本会话" in (row["payload"] or "")
+                ]
                 report.check(
                     "resume",
                     "the resumed user message is durable exactly once",
-                    len(resumed_inputs) == 1,
-                    json.dumps(resumed_inputs, ensure_ascii=False)[:800],
+                    len(matches) == 1,
+                    json.dumps(
+                        {"new_turns": [r["ordinal"] for r in resumed_turns], "matches": matches},
+                        ensure_ascii=False,
+                    ),
                 )
                 resumed.wait_stable(3.0, 240)
                 requests_after_resume = rows(
