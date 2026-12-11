@@ -396,16 +396,20 @@ def main():
                 skill_discovered,
                 "skill_delivery_events=%d" % len(skill_events),
             )
+            # The product's skill surface loads instructions through the
+            # `load_skill` tool; a direct file read is the fallback. Either is
+            # the model actually consuming the skill, not just its index.
             skill_read = rows(
                 db,
                 "select count(*) as n from events where type='tool_call_started' "
-                "and payload like '%skills/release-notes/SKILL.md%'",
+                "and (payload like '%skills/release-notes/SKILL.md%' "
+                "or (payload like '%load_skill%' and payload like '%release-notes%'))",
             )[0]["n"]
             report.check(
                 "skill",
-                "the model opened the release-notes skill instructions",
+                "the model loaded the release-notes skill instructions",
                 skill_read > 0,
-                "skill_read_calls=%s" % skill_read,
+                "skill_load_calls=%s" % skill_read,
             )
             mcp_calls = rows(
                 db,
