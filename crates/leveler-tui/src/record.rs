@@ -66,6 +66,13 @@ impl Recorder {
     /// Append one event. Serialization failures are ignored (recording is
     /// best-effort; it must never disturb the session).
     pub fn record(&mut self, event: &RuntimeEvent) {
+        // Raw terminal bytes are the person's live screen, not conversation
+        // data. They can carry echoed interactive input and have no safe
+        // replay meaning after the PTY is gone; a recording must not become a
+        // second persistence path for them.
+        if matches!(event, RuntimeEvent::UserShellTerminalOutput { .. }) {
+            return;
+        }
         let row = RecordedEvent {
             seq: self.seq,
             offset_us: self.start.elapsed().as_micros() as u64,
@@ -140,6 +147,32 @@ mod tests {
         write_stream(&path, &events).unwrap();
         let read = read_stream(&path).unwrap();
         assert_eq!(read, events);
+    }
+
+    #[test]
+    fn terminal_bytes_are_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream.jsonl");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut recorder = Recorder {
+            writer: std::io::BufWriter::new(file),
+            start: std::time::Instant::now(),
+            seq: 0,
+        };
+        recorder.record(&RuntimeEvent::UserShellTerminalOutput {
+            execution_id: leveler_core::UserShellId::new("ush-1"),
+            data_base64: "c2VjcmV0".into(),
+        });
+        recorder.record(&RuntimeEvent::AssistantMessageStarted {
+            message_id: MessageId::new("m1"),
+        });
+        drop(recorder);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("c2VjcmV0"),
+            "terminal bytes must not be recorded"
+        );
+        assert_eq!(text.lines().count(), 1, "other events are still recorded");
     }
 
     #[test]
