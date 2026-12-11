@@ -75,7 +75,8 @@ IMAGE_TEXT = "D14E-IMAGE 这是参考图；不需要按图片修改实现。"
 SECOND_TASK = (
     "先用 run_command 前台运行 `sleep 20` 作为环境检查"
     "（program=sleep, args=[\"20\"], timeout_seconds 60）；它结束后，"
-    "创建 second.txt，内容正好一行 SECOND-OK。只做这两步，然后结束。"
+    "用 run_command 运行 `printf 'SECOND-OK\\n' >> second.txt`"
+    "（只运行一次，不要用 write_file）。只做这两步，然后结束。"
 )
 CONTINUE = (
     "如果 second.txt 已经是正确内容，不要重复写入；然后创建 third.txt，"
