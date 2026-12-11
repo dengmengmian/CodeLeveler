@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -192,7 +193,9 @@ def setup():
     python = python_bin()
     if python is None:
         return None
-    root = tempfile.mkdtemp(prefix="leveler-d10-")
+    # The daemon's Unix socket must stay below SUN_LEN on macOS. A /tmp root
+    # keeps the same isolated home usable by both transports.
+    root = tempfile.mkdtemp(prefix="lv-", dir="/tmp")
     home = Path(root) / "home"
     repo = Path(root) / "repo"
     for path in (home, repo / "tests", repo / ".leveler/skills/release-notes", repo / "scripts"):
@@ -225,6 +228,9 @@ def setup():
 
     mcp = home / "release_mcp.py"
     mcp.write_text(MCP_SERVER)
+    # The fixture owns its MCP surface: keep the person's provider/model
+    # config but replace any configured servers with the one under test.
+    config = config.split("[[mcp_servers]]", 1)[0].rstrip() + "\n"
     (home / "config.toml").write_text(
         config
         + "\n[[mcp_servers]]\n"
@@ -307,7 +313,8 @@ def main():
             wait(pt, "输入消息", 60)
             task = (
                 "/goal 为这个 Python 项目准备 0.2.0 发布：新增 multiply 函数和对应单元测试，"
-                "更新 README 的功能列表与 CHANGELOG 的 0.2.0 小节。发布说明必须使用发布服务器给出的通道名称。"
+                "更新 README 的功能列表与 CHANGELOG 的 0.2.0 小节。发布说明必须使用 "
+                "release-service MCP 服务器返回的通道名称。"
                 "用一个后台任务运行完整测试，同时继续完成文档；完成后给出真实测试结果和改动摘要。"
             )
             submit(pt, task)
@@ -358,6 +365,74 @@ def main():
                 "the final Goal turn settled on screen",
                 "回答结束" in view or "任务已完成" in view or "目标" in view,
                 view[-800:],
+            )
+
+            # The release skill and the MCP server are context/capability
+            # facts, not prose. Delivery of the skill index and the model's
+            # actual MCP invocation are checked separately from the business
+            # result so an outcome that bypassed a capability cannot count as
+            # exercising it.
+            skill_events = rows(
+                db,
+                "select payload from events where type='skill_delivery'",
+            )
+            skill_discovered = False
+            for event in skill_events:
+                try:
+                    audit = json.loads(event["payload"]).get("payload", {}).get("audit", {})
+                except (json.JSONDecodeError, AttributeError):
+                    audit = {}
+                if int(audit.get("discovered") or 0) > 0:
+                    skill_discovered = True
+            report.check(
+                "skill",
+                "the project skill index was delivered to the session",
+                skill_discovered,
+                "skill_delivery_events=%d" % len(skill_events),
+            )
+            skill_read = rows(
+                db,
+                "select count(*) as n from events where type='tool_call_started' "
+                "and payload like '%skills/release-notes/SKILL.md%'",
+            )[0]["n"]
+            report.check(
+                "skill",
+                "the model opened the release-notes skill instructions",
+                skill_read > 0,
+                "skill_read_calls=%s" % skill_read,
+            )
+            mcp_calls = rows(
+                db,
+                "select count(*) as n from events where type='tool_call_started' "
+                "and payload like '%mcp__release-service__%'",
+            )[0]["n"]
+            report.check(
+                "mcp",
+                "the model used the release-service MCP tool",
+                mcp_calls > 0,
+                "mcp_call_started=%s (0 means the model read the server script "
+                "instead; that is not MCP)" % mcp_calls,
+            )
+            plan_calls = rows(
+                db,
+                "select count(*) as n from events where type='tool_call_started' "
+                "and payload like '%update_plan%'",
+            )[0]["n"]
+            report.check(
+                "plan",
+                "the goal was tracked with a durable plan",
+                plan_calls > 0,
+                "update_plan calls=%s" % plan_calls,
+            )
+            background = rows(
+                db,
+                "select count(*) as n from events where type='background_task_started'",
+            )[0]["n"]
+            report.check(
+                "background",
+                "the requested test run was executed as a background task",
+                background > 0,
+                "background_task_started=%s" % background,
             )
 
             # Ask for a subagent as an ordinary next task. The harness exposes
@@ -582,6 +657,16 @@ def main():
                 compact_state in ("compacted", "too-short"),
                 compact_state,
             )
+            if compact_state != "compacted":
+                report.results.append(
+                    {
+                        "scenario": "compaction",
+                        "check": "a real compaction was performed",
+                        "ok": None,
+                        "not_exercised": True,
+                        "detail": compact_state,
+                    }
+                )
             report.dump("compact", pt)
 
             session = main_session or latest_session(db)
@@ -726,6 +811,14 @@ def main():
             except Exception:
                 pass
     finally:
+        # The daemon and its execution host are this sample's own processes;
+        # a server that outlives the sample would keep its isolated home busy.
+        for token in ("serve", "execution-host"):
+            try:
+                for pid in dog.repo_processes(str(repo), token, binary):
+                    os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
         report.check(
             "workspace",
             "the fixture workspace is preserved as evidence",

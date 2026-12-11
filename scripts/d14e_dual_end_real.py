@@ -71,7 +71,11 @@ TASK = (
 APPEND = "补充：README 的功能列表必须包含 multiply；不要修改 add 和 subtract 的行为。"
 ACK_LOST = "补充：测试必须覆盖 multiply(6, 7) == 42。"
 IMAGE_TEXT = "D14E-IMAGE 这是参考图；不需要按图片修改实现。"
-SECOND_TASK = "创建 second.txt，内容正好一行 SECOND-OK。只创建这个文件，然后结束。"
+SECOND_TASK = (
+    "先用 run_command 前台运行 `sleep 20` 作为环境检查"
+    "（program=sleep, args=[\"20\"], timeout_seconds 60）；它结束后，"
+    "创建 second.txt，内容正好一行 SECOND-OK。只做这两步，然后结束。"
+)
 CONTINUE = (
     "如果 second.txt 已经是正确内容，不要重复写入；然后创建 third.txt，"
     "内容正好一行 THIRD-OK，完成后给我最终回答。"
@@ -151,7 +155,14 @@ def submit_without_ack(home: Path, session: str, content: str) -> None:
     try:
         sock.settimeout(10)
         sock.connect(str(path))
-        write_frame(sock, {"token": token})
+        write_frame(
+            sock,
+            {
+                "protocol": {"major": 1, "minor": 0},
+                "capabilities": [],
+                "body": {"token": token},
+            },
+        )
         read_frame(sock)  # handshake acknowledgement
         write_frame(
             sock,
@@ -174,18 +185,22 @@ def submit_without_ack(home: Path, session: str, content: str) -> None:
         sock.close()
 
 
-def kill_runtime(home: Path) -> int | None:
-    path = runtime_socket(home)
-    try:
-        listed = subprocess.run(
-            ["lsof", "-t", "-U", str(path)],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        pids = [int(line) for line in listed.stdout.split() if line.strip().isdigit()]
-    except Exception:
-        pids = []
+def kill_runtime(home: Path, repo: Path) -> int | None:
+    # The socket may also be held by clients; only the `serve` process is the
+    # runtime whose loss this check is about.
+    pids = dog.daemon_pids(str(repo), binary)
+    if not pids:
+        path = runtime_socket(home)
+        try:
+            listed = subprocess.run(
+                ["lsof", "-t", "-U", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            pids = [int(line) for line in listed.stdout.split() if line.strip().isdigit()]
+        except Exception:
+            pids = []
     if not pids:
         return None
     pid = pids[0]
@@ -311,10 +326,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
         return
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        self._forward(body=True)
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        self._forward(body=False)
+
+    def _forward(self, body: bool) -> None:
         proxy: RecordingProxy = self.server
         length = int(self.headers.get("Content-Length", "0") or 0)
-        body = self.rfile.read(length)
-        proxy.record(body)
+        payload = self.rfile.read(length) if body else None
+        if payload is not None:
+            proxy.record(payload)
         headers = {
             key: value
             for key, value in self.headers.items()
@@ -327,7 +349,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             http.client.HTTPSConnection if proxy.https else http.client.HTTPConnection
         )
         conn = conn_cls(proxy.upstream_host, proxy.upstream_port, timeout=600)
-        conn.request("POST", path, body=body, headers=headers)
+        conn.request(self.command, path, body=payload, headers=headers)
         upstream = conn.getresponse()
         self.send_response(upstream.status)
         for key, value in upstream.getheaders():
@@ -350,7 +372,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             conn.close()
 
 
-def copy_provider_config(home: Path, proxy_url: str | None) -> None:
+def copy_provider_config(home: Path, proxy_url: str | None) -> tuple[str, str]:
+    """Copy the real config; return (provider_key, upstream_model)."""
     source = Path.home() / ".leveler" / "config.toml"
     text = source.read_text(encoding="utf-8")
     override = os.environ.get("LEVELER_DOGFOOD_MODEL")
@@ -363,31 +386,46 @@ def copy_provider_config(home: Path, proxy_url: str | None) -> None:
         )
         if count != 1:
             text = 'default_model = "%s"\n' % override + text
+    default = re.search(r'(?m)^default_model\s*=\s*"([^"]+)"', text)
+    if default is None:
+        raise AssertionError("default_model is missing from the copied config")
+    model = override or default.group(1)
+    provider_key = model.split("/", 1)[0]
     if proxy_url:
-        # Only the DeepSeek provider is rewritten; a GLM run keeps its own
-        # endpoint unless its base_url is the same gateway.
+        # Rewrite the provider the run actually uses, not always DeepSeek: a
+        # GLM sample must produce the same provider-wire evidence.
         text, replaced = re.subn(
-            r'(\[providers\.deepseek\][^\[]*?base_url\s*=\s*")[^"]+(")',
+            r'(\[providers\.%s\][^\[]*?base_url\s*=\s*")[^"]+(")'
+            % re.escape(provider_key),
             r"\g<1>%s\g<2>" % proxy_url,
             text,
             count=1,
             flags=re.S,
         )
         if replaced != 1:
-            raise AssertionError("could not point providers.deepseek at the recording proxy")
+            raise AssertionError(
+                "could not point providers.%s at the recording proxy" % provider_key
+            )
     (home / "config.toml").write_text(text, encoding="utf-8")
     os.chmod(home / "config.toml", 0o600)
+    return provider_key, model
 
 
 def main() -> int:
     source = Path.home() / ".leveler" / "config.toml"
+    source_text = source.read_text(encoding="utf-8")
+    default = re.search(r'(?m)^default_model\s*=\s*"([^"]+)"', source_text)
+    if default is None:
+        raise AssertionError("default_model is missing")
+    model = os.environ.get("LEVELER_DOGFOOD_MODEL") or default.group(1)
+    provider_key = model.split("/", 1)[0]
     upstream = re.search(
-        r'\[providers\.deepseek\][^\[]*?base_url\s*=\s*"([^"]+)"',
-        source.read_text(encoding="utf-8"),
+        r'\[providers\.%s\][^\[]*?base_url\s*=\s*"([^"]+)"' % re.escape(provider_key),
+        source_text,
         re.S,
     )
     if upstream is None:
-        raise AssertionError("providers.deepseek base_url is missing")
+        raise AssertionError("providers.%s base_url is missing" % provider_key)
     proxy = RecordingProxy(upstream.group(1))
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     proxy_url = f"http://127.0.0.1:{proxy.port}"
@@ -604,8 +642,9 @@ def main() -> int:
                 ),
             )
             key_match = re.search(
-                r'\[providers\.deepseek\][^\[]*?api_key\s*=\s*"([^"]+)"',
-                source.read_text(encoding="utf-8"),
+                r'\[providers\.%s\][^\[]*?api_key\s*=\s*"([^"]+)"'
+                % re.escape(provider_key),
+                source_text,
                 re.S,
             )
             if key_match:
@@ -617,7 +656,9 @@ def main() -> int:
 
             # Runtime interruption with a real SIGKILL, then resume.
             tool_calls_before = rows(
-                db, "select count(*) as n from events where type='tool_call_started'"
+                db,
+                "select count(*) as n from events where type='tool_call_started' "
+                "and payload like '%sleep 20%'",
             )[0]["n"]
             pt.write(SECOND_TASK)
             time.sleep(0.3)
@@ -625,13 +666,14 @@ def main() -> int:
             started = wait_until(
                 lambda: rows(
                     db,
-                    "select count(*) as n from events where type='tool_call_started'",
+                    "select count(*) as n from events where type='tool_call_started' "
+                    "and payload like '%sleep 20%'",
                 )[0]["n"]
                 > tool_calls_before,
                 180,
             )
             time.sleep(1)
-            killed = kill_runtime(home)
+            killed = kill_runtime(home, repo)
             report.check(
                 "runtime_loss",
                 "the runtime process was really killed",
@@ -647,6 +689,12 @@ def main() -> int:
                 if not gate:
                     resumed.wait_stable(2.0, 60)
                 report.dump("resume", resumed)
+                report.check(
+                    "runtime_loss",
+                    "the killed in-flight call produces a recovery gate",
+                    bool(gate),
+                    resumed.screen.text()[-900:],
+                )
                 if gate:
                     # The cursor starts on cancel; one step down confirms the
                     # unknown outcome, then the user continues the same task.

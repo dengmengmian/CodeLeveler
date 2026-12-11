@@ -184,7 +184,10 @@ def config_provider(path: str) -> tuple[str, str]:
     default = re.search(r'^\s*default_model\s*=\s*"([^"]+)"', text, re.M)
     if not default:
         raise SystemExit("BLOCKED: ~/.leveler/config.toml has no default_model")
-    provider = default.group(1).split("/", 1)[0]
+    # The isolated run may switch models without editing the person's config.
+    # Point the recording proxy at whichever provider that model uses.
+    model = os.environ.get("LEVELER_DOGFOOD_MODEL") or default.group(1)
+    provider = model.split("/", 1)[0]
     section = re.search(
         r"^\s*\[providers\.\"?%s\"?\]\s*$(.*?)(?=^\s*\[|\Z)"
         % re.escape(provider),
