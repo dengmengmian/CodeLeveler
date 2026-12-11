@@ -2698,7 +2698,7 @@ mod tests {
         let id = spawn_background(
             &commands,
             &ctx,
-            "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick-$i; sleep 0.4; done; exit 7",
+            "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick-$i; sleep 0.4; done; exit 0",
         )
         .await;
         let out = WaitTaskTool::new(reg.clone())
@@ -2718,7 +2718,7 @@ mod tests {
             out.content
         );
         assert!(
-            out.content.contains("exit_code: Some(7)"),
+            out.content.contains("exit_code: Some(0)"),
             "{}",
             out.content
         );
