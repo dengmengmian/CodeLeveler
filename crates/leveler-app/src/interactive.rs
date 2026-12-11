@@ -331,7 +331,7 @@ fn contract_from_code(value: i64) -> leveler_execution::PermissionContract {
 use crate::event_bridge::{EventBridge, turn_runtime_event};
 use crate::prompt_assist::{self, AssistKind};
 use crate::prompt_bridge::{
-    ChannelApprover, ChannelClarifier, PendingApprovals, PendingClarifications, resolve_approval,
+    ChannelApprover, ChannelClarifier, PendingApprovals, PendingClarifications,
     resolve_clarification, supersede_pending_approvals, validate_pending_session,
 };
 use crate::session::{MAX_GOAL_RECOVERY_ATTEMPTS, MAX_GOAL_WINDOWS_WITHOUT_WORK};
@@ -4044,18 +4044,38 @@ impl InProcessRuntimeClient {
                     &id,
                 );
                 let run_tee = tee_directory.clone();
+                // The guard is established before the child can do work and
+                // survives a SIGKILL of this runtime. It is disarmed only once
+                // the foreground outcome is known (or the process was handed
+                // to the background registry, which owns it from then on).
+                let orphan_guard = std::sync::Arc::new(std::sync::Mutex::new(
+                    None::<crate::user_shell::OrphanGuard>,
+                ));
+                let guard_slot = orphan_guard.clone();
                 let (tx, mut rx) = tokio::sync::mpsc::channel(64);
                 let mut run = tokio::spawn({
                     let cancel = cancel.clone();
                     let handoff = handoff.clone();
                     async move {
                         runner
-                            .run_streaming_handoff_tee(
+                            .run_streaming_handoff_tee_guarded(
                                 request,
                                 cancel,
                                 tx,
                                 handoff,
                                 Some(leveler_execution::OutputTee { directory: run_tee }),
+                                Some(Box::new(move |identity| {
+                                    #[cfg(unix)]
+                                    let pgid = identity.pgid();
+                                    #[cfg(not(unix))]
+                                    let pgid = {
+                                        let _ = identity;
+                                        0
+                                    };
+                                    let guard = crate::user_shell::spawn_orphan_guard(pgid)?;
+                                    *guard_slot.lock().unwrap() = Some(guard);
+                                    Ok(())
+                                })),
                             )
                             .await
                     }
@@ -4088,6 +4108,9 @@ impl InProcessRuntimeClient {
                         }))
                     }
                 };
+                if let Some(guard) = orphan_guard.lock().unwrap().take() {
+                    guard.disarm();
+                }
                 let result = if let StreamOutcome::HandedOff(parts) = outcome {
                     let parts = *parts;
                     if cancel.is_cancelled() {
@@ -4561,10 +4584,31 @@ impl InProcessRuntimeClient {
                 )
                 .await;
 
+            let orphan_guard = std::sync::Arc::new(std::sync::Mutex::new(
+                None::<crate::user_shell::OrphanGuard>,
+            ));
+            let guard_slot = orphan_guard.clone();
             let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::channel(64);
             let mut run = tokio::spawn(async move {
                 runner
-                    .run_pty_streaming(request, cancel, chunks_tx, input_rx)
+                    .run_pty_streaming_guarded(
+                        request,
+                        cancel,
+                        chunks_tx,
+                        input_rx,
+                        Some(Box::new(move |identity| {
+                            #[cfg(unix)]
+                            let pgid = identity.pgid();
+                            #[cfg(not(unix))]
+                            let pgid = {
+                                let _ = identity;
+                                0
+                            };
+                            let guard = crate::user_shell::spawn_orphan_guard(pgid)?;
+                            *guard_slot.lock().unwrap() = Some(guard);
+                            Ok(())
+                        })),
+                    )
                     .await
             });
             let terminal = |bytes: &[u8]| {
@@ -4598,6 +4642,9 @@ impl InProcessRuntimeClient {
             // Drain bytes the child wrote before the channel closed.
             while let Some(bytes) = chunks_rx.recv().await {
                 terminal(&bytes);
+            }
+            if let Some(guard) = orphan_guard.lock().unwrap().take() {
+                guard.disarm();
             }
             if let Err(error) = &result
                 && !matches!(
@@ -9780,7 +9827,13 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             ClientCommand::ApprovalDecision {
                 request_id,
                 decision,
-            } => resolve_approval(&self.pending, &request_id, execution_decision(decision)),
+                session_id,
+            } => crate::prompt_bridge::resolve_approval_for_session(
+                &self.pending,
+                &request_id,
+                execution_decision(decision),
+                &session_id,
+            ),
             ClientCommand::DefinitionTrustDecision {
                 request_id,
                 decision,

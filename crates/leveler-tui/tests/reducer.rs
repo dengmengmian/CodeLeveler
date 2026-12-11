@@ -3451,6 +3451,7 @@ fn page_up_scrolls_while_approval_is_open() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::ApproveOnce,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );
@@ -3547,6 +3548,7 @@ fn arrows_still_choose_while_approval_is_open() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::ApproveSession,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );
@@ -3674,6 +3676,7 @@ fn second_approval_queues_and_advances_after_first_resolved() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::ApproveOnce,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );
@@ -3723,6 +3726,7 @@ fn clarification_queues_behind_open_approval_and_both_get_answered() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::ApproveOnce,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );
@@ -3772,6 +3776,7 @@ fn approval_enter_allows_once_by_default() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::ApproveOnce,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );
@@ -3793,6 +3798,7 @@ fn approval_y_approves_once() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::ApproveOnce,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );
@@ -3813,6 +3819,7 @@ fn approval_ctrl_c_denies_safely() {
         ClientCommand::ApprovalDecision {
             request_id: ApprovalId::new("r1"),
             decision: ApprovalDecision::Deny,
+            session_id: SessionId::new("s1"),
         },
         PendingInteraction::Approval(approval_req()),
     );

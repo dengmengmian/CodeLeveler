@@ -103,9 +103,12 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - **Effect Preservation**：已经成功执行的一次性操作不因后续无关变化被重新执行；Effect 的完成证据是执行事实本身。
 - **First-Pass Contract Quality**：完成契约同时评价正确接受、正确拒绝、首次成功率、可避免摩擦和恢复成本；不能只以 schema 测试通过认定效率成立。
 - **User Direct Execution**：用户直接执行（`!command`、集成终端）与 Agent 工具执行具有不同授权语义；用户自己的命令不以 Agent 权限围栏为前提，但仍保留 provider 凭据清理、所有权和生命周期。
+- **Zero Model Execution**：用户命令、交互式终端和系统认证不产生模型请求。普通命令直接执行并显示真实输出与退出状态；需要终端的命令进入 Runtime 持有的 PTY。客户端不能把命令改写成消息、工具调用或自然语言计划来“代执行”。
+- **Approval Integrity**：一次审批绑定请求 ID、所属 Session、实际 tool call、动作指纹和仍有效的生命周期；一次消费后不可重放，跨 Session 不得答复，已取消、已结算或 Runtime 重启后的请求不得重新激活。审批凭据不得由模型、客户端名称或描述文本创造。
 - **Authorization Isolation**：Runtime 连接权限不等于用户直接执行授权。Runtime token 是控制面凭据，Agent 命令在非 Full 模式下不得读取；TCP 对端不得提交直接执行或终端操作，不得创建/切换 FullAccess，也不得退役 Runtime；非 Full 的文件工具与 Agent 命令不得写全局 hooks / permissions，文件工具不得读 `secrets/`；无法可靠证明授权的平台必须 fail closed，而不是依赖客户端名称、`origin` 或 JSON 字段。
 - **Native Terminal Interaction**：用户应能在 CodeLeveler 内完成系统允许的真实终端交互和认证。交互式 stdin、密码无回显和全屏程序需要真实 PTY，不能用命令名猜测或非 PTY 进程冒充。TUI 的 `!command` 由 Runtime 创建并持有 PTY，前台客户端只转发按键与终端字节；交互输入和终端输出不进入 Session DB、日志、Memory 或 Provider 请求，只持久化命令、cwd、退出状态等执行事实；退出后客户端必须恢复界面，前台命令同时只允许一个。
 - **Sensitive Input Protection**：交互终端输入不得进入模型、普通 Session DB、日志、Memory 或 Provider 请求；无法可靠辨别敏感内容的交互输出应限制自动持久化与共享。
+- **Recovery Integrity**：Runtime 崩溃或重启后，没有终态事实的前台执行必须投影为 `unknown`，不得显示为 Running；不得自动重放未知外部副作用。macOS 上非 PTY 用户命令由 Runtime 建立的孤儿清理守卫在 Runtime 被 SIGKILL 时终止其进程组；无法建立守卫时命令不得开始。
 - **End-to-End Efficiency**：保留 BCT、SCT、VCT、Closeout、Provider 区间、缓存、直接与诱发开销；没有真实基线、样本数和口径的收益标记为估计或 `UNKNOWN`。
 - **Model Native**：不通过增加重复控制面、重复状态或自然语言生命周期分类器解决上述问题。
 

@@ -2,6 +2,7 @@ import {
   connectionDetails, connectionProblem, connectionUsable, runtimeOf,
 } from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
+import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
 import {
@@ -4939,13 +4940,41 @@ function renderBtw() {
 function userShellNode(shell) {
   const row = el('div', 'user-shell-row');
   row.dataset.key = `shell:${shell.id}`;
+  row.dataset.status = shell.status ?? 'unknown';
+  // The durable row carries the exact command and cwd; a hover keeps the
+  // working directory inspectable without widening the header.
+  row.title = [shell.command, shell.cwd].filter(Boolean).join('\n');
+  const running = ['running', 'background'].includes(shell.status);
   const head = el('div', 'user-shell-head');
-  head.append(iconNode('terminal', { size: 14 }), el('code', 'user-shell-command', shell.command || '（空命令）'), el('span', 'user-shell-status', shell.status ?? 'unknown'));
+  head.append(iconNode('terminal', { size: 14 }),
+    el('span', 'user-shell-label', 'Ran (user)'),
+    el('code', 'user-shell-command', shell.command || '（空命令）'));
+  const labels = { running: '运行中', background: '后台运行', success: '成功', failed: '失败', cancelled: '已取消', unknown: '未知' };
+  head.append(el('span', 'user-shell-status', labels[shell.status] ?? shell.status ?? 'unknown'));
   if (shell.exit_code !== null && shell.exit_code !== undefined) head.append(el('span', 'user-shell-exit', `exit ${shell.exit_code}`));
+  if (running) {
+    const stop = el('button', 'user-shell-action', '停止');
+    stop.type = 'button';
+    stop.addEventListener('click', () => {
+      stop.disabled = true;
+      Promise.resolve(api.cancelUserShell({ session_id: current.session.id, execution_id: shell.id }))
+        .catch(error => toast(error.message, { tone: 'warning', holdMs: 4200 }));
+    });
+    head.append(stop);
+  } else if (shell.command) {
+    // A pipe-run command that turned out to need a terminal is recoverable
+    // without the model and without guessing from its output.
+    const again = el('button', 'user-shell-action', '在终端中运行');
+    again.type = 'button';
+    again.addEventListener('click', () => rerunUserShellInTerminal(shell.command));
+    head.append(again);
+  }
   row.append(head);
-  if (shell.output_tail) {
+  const output = sanitizeOutputText(shell.output_tail ?? '');
+  if (output) {
     const details = el('details', 'user-shell-output');
-    details.append(el('summary', undefined, '输出'), el('pre', undefined, shell.output_tail));
+    details.open = true;
+    details.append(el('summary', undefined, '输出'), el('pre', undefined, output));
     if (shell.output_truncated) details.append(el('p', 'user-shell-truncated', '较早输出已丢弃'));
     row.append(details);
   }
@@ -5728,7 +5757,7 @@ function renderInteractions() {
       button.disabled = loading;
       button.addEventListener('click', () => action(async () => {
         for (const item of actions.querySelectorAll('button')) item.disabled = true;
-        await deliver({ type: 'approval_decision', request_id: request.id, decision });
+        await deliver({ type: 'approval_decision', request_id: request.id, decision, session_id: current.session.id });
         await refreshMetadata();
       }));
       actions.append(button);
@@ -6118,6 +6147,141 @@ function applySecretCaptureEvent(event) {
   pending.status.textContent = event.error || '接管失败';
   pending.submit.disabled = false;
   pending.input.disabled = false;
+}
+
+/* ------------------------------------------------------- user direct shell */
+
+/** `!command` is the person's own execution. It never becomes a model
+ * message, never waits behind message delivery, and its command text is only
+ * ever sent to the Runtime that owns the session's host execution. */
+async function submitUserShellCommand(draftText, command) {
+  if (composerSubmitting) return;
+  if (!connectionUsable(connectionState)) { composerError('Runtime 连接不可用，命令未发送；请重试连接'); return; }
+  if (!current) { composerError('请先打开或新建会话，再执行用户命令'); return; }
+  if (uncertain) { composerError('上一个操作结果未知，请先刷新确认'); return; }
+  composerError('');
+  composerSubmitting = true;
+  controls();
+  try {
+    if (classifyUserShell(command) === 'interactive') {
+      openUserShellTerminal(draftText, command, current.session.id);
+    } else {
+      await startPlainUserShell(draftText, command);
+    }
+  } catch (error) {
+    composerError(error.message);
+  } finally {
+    composerSubmitting = false;
+    controls();
+  }
+}
+
+async function startPlainUserShell(draftText, command) {
+  const sessionId = current.session.id;
+  const envelope = commandEnvelope(sessionId, { type: 'run_user_shell', session_id: sessionId, command }, null);
+  let result;
+  try { result = await api.deliver(envelope); }
+  catch (error) { throw new Error(error.message); }
+  if (!result.ok) {
+    if (['outcome_unknown', 'transport'].includes(result.error.kind)) {
+      // The command may be running. This client never replays it; the draft
+      // leaves so a retry is not one keystroke away.
+      uncertain = envelope;
+      clearSubmittedUserShell(draftText);
+      renderInteractions();
+      throw new Error(`${result.error.message}（命令可能已开始，请先刷新确认）`);
+    }
+    throw new Error(result.error.message);
+  }
+  if (uncertain?.command_id === envelope.command_id) uncertain = null;
+  clearSubmittedUserShell(draftText);
+}
+
+function openUserShellTerminal(draftText, command, sessionId) {
+  const tab = openRightbarTab('terminal', {
+    mode: 'user-shell',
+    command,
+    commandId: crypto.randomUUID(),
+    draftText,
+    title: `! ${command.length > 26 ? `${command.slice(0, 26)}…` : command}`,
+  });
+  if (!tab) return;
+  tab.sessionId = sessionId;
+  persistRightbar();
+}
+
+/** Called by the mounted terminal view once it has real dimensions. The
+ * envelope identity is the correlation the Runtime echoes as
+ * `origin_command_id`; command text is never the key. */
+async function startUserShellTerminalExecution(tab, cols, rows) {
+  const sessionId = tab.sessionId ?? current?.session.id;
+  if (!sessionId) throw new Error('会话已关闭，命令未发送');
+  const envelope = {
+    command_id: tab.commandId,
+    session_id: sessionId,
+    expected_version: null,
+    issued_at: new Date().toISOString(),
+    command: { type: 'run_interactive_shell', session_id: sessionId, command: tab.command, cols, rows },
+  };
+  let result;
+  try { result = await api.deliver(envelope); }
+  catch (error) { throw new Error(error.message); }
+  if (!result.ok) {
+    if (['outcome_unknown', 'transport'].includes(result.error.kind)) {
+      uncertain = envelope;
+      clearSubmittedUserShell(tab.draftText);
+      renderInteractions();
+    }
+    throw new Error(result.error.message);
+  }
+  if (uncertain?.command_id === envelope.command_id) uncertain = null;
+  clearSubmittedUserShell(tab.draftText);
+}
+
+function clearSubmittedUserShell(draftText) {
+  if (!draftText || $('message').value.trim() !== draftText) return;
+  $('message').value = '';
+  clearDraft();
+  resizeComposer();
+}
+
+/** Keep every execution tab aligned with the Runtime's own snapshot and live
+ * events. A missing execution after a reconnect is UNKNOWN, never a re-run. */
+function reconcileUserShellTabs() {
+  if (!current) return;
+  const shells = current.session?.user_shells ?? [];
+  for (const tab of Object.values(rightbarTabs)) {
+    if (tab.mode !== 'user-shell') continue;
+    const shell = shells.find(item => (tab.executionId && item.id === tab.executionId)
+      || (!tab.executionId && item.origin_command_id && item.origin_command_id === tab.commandId));
+    if (!shell) {
+      if (tab.executionId && !tab.finished) terminals.markExecutionUnknown(tab, '执行状态未知');
+      continue;
+    }
+    if (!tab.executionId) tab.executionId = shell.id;
+    if (['running', 'background'].includes(shell.status)) {
+      if (tab.finished) { tab.finished = false; delete tab.finishedStatus; delete tab.finishedDetail; }
+      tab.running = true;
+      terminals.bindExecution(tab.commandId, shell.id);
+      continue;
+    }
+    tab.running = false;
+    const status = shell.status === 'cancelled' ? 'killed' : shell.status === 'unknown' ? 'unknown' : 'exited';
+    const detail = shell.status === 'unknown' ? '结果未知'
+      : shell.status === 'cancelled' ? '已停止'
+        : Number.isInteger(shell.exit_code) ? `退出码 ${shell.exit_code}` : '已结束';
+    tab.finished = true;
+    tab.finishedStatus = status;
+    tab.finishedDetail = detail;
+    terminals.applyFinished(tab, status, detail);
+  }
+}
+
+function rerunUserShellInTerminal(command) {
+  action(async () => {
+    if (!current) throw new Error('请先打开或新建会话');
+    openUserShellTerminal(`!${command}`, command, current.session.id);
+  }, { onError: composerError, clearGlobal: false });
 }
 
 /* --------------------------------------------------------------- composer */
@@ -7171,6 +7335,7 @@ async function refreshMetadata() {
   // A command-time confirmation cannot clear a plan or diff the event stream
   // already produced.
   current = attachExtras(applySessionMetadata(current, snapshot, { liveProjection: false }), snapshot);
+  reconcileUserShellTabs();
   renderHeader();
   renderConversationPlan();
   renderComposerMeta();
@@ -7215,6 +7380,7 @@ async function refreshSnapshot() {
   current.settledBackgroundTasks = reconciled.settledBackgroundTasks;
   current.diffQuery = diffQuery;
   if (!snapshot.diff) current.diffError = diffError;
+  reconcileUserShellTabs();
   render();
   return receivedHistory !== null;
 }
@@ -8326,6 +8492,10 @@ function loadRightbar(sessionKey) {
   // A layout saved before a surface was removed must not resurrect it.
   for (const [id, tab] of Object.entries(rightbarTabs)) {
     if (!TAB_TITLES[tab.kind]) delete rightbarTabs[id];
+    // A composer terminal that never bound an execution id may or may not
+    // have been admitted before the app closed. It is never re-delivered from
+    // a restored layout: without an id there is no process to attach to.
+    if (tab.kind === 'terminal' && tab.mode === 'user-shell' && !tab.executionId) delete rightbarTabs[id];
   }
   rightbarFloats = rightbarFloats.filter(float => rightbarTabs[float.tabId]);
   const seen = new Set();
@@ -9149,7 +9319,16 @@ function filesView() {
   return view;
 }
 
-const terminals = new DesktopTerminals(api, () => { persistRightbar(); renderRightbar(); });
+const terminals = new DesktopTerminals(api, () => { persistRightbar(); renderRightbar(); }, {
+  startExecution: (tab, cols, rows) => startUserShellTerminalExecution(tab, cols, rows),
+  // A finished interactive command returns the person to the composer, but
+  // only when the terminal was where their focus actually was.
+  onExecutionExit: entry => {
+    persistRightbar();
+    const active = document.activeElement;
+    if (active && (entry.view.contains(active) || active.closest?.('.terminal-view'))) $('message').focus();
+  },
+});
 function terminalView(tab) {
   const view = terminals.view(tab, current?.session);
   persistRightbar();
@@ -14846,6 +15025,7 @@ api.onEvent(frame => {
     trajectoryViewport = null;
     $('message').value = drafts.get(session.id) ?? $('message').value;
     queueDraftScan(session.id, $('message').value);
+    reconcileUserShellTabs();
     render();
     applyConnection({ event: 'connection', state: 'connected', resumed: true });
     if (embeddedHistory(session) === null) reloadHistory();
@@ -14914,6 +15094,7 @@ api.onEvent(frame => {
     current.contextUsage = priorContext;
     current.diffQuery = diffQuery;
     if (!frame.data.diff) current.diffError = diffError;
+    reconcileUserShellTabs();
     render();
     return;
   }
@@ -14985,6 +15166,7 @@ api.onEvent(frame => {
     liveTrajectory = [];
     liveTurnStartAt = null;
     liveTurnClosed = false;
+    reconcileUserShellTabs();
     render();
     if (embeddedHistory(event.session) === null) reloadHistory();
     refreshRunTelemetry();
@@ -15001,6 +15183,7 @@ api.onEvent(frame => {
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
     const planBefore = current.plan;
     current = attachExtras(applySessionMetadata(current, event.session), event.session);
+    reconcileUserShellTabs();
     renderHeader();
     renderComposerMeta();
     renderComposerDocks();
@@ -15082,10 +15265,21 @@ api.onEvent(frame => {
     return;
   }
   if (event.type === 'agents_loaded') return;
+  // Terminal bytes belong to the attached emulator and to nothing else. They
+  // are never persisted, replayed, or folded into the transcript.
+  if (event.type === 'user_shell_terminal_output') {
+    terminals.executionOutput(event.execution_id, event.data_base64);
+    return;
+  }
   const pendingDiff = current.diffQuery?.status === 'pending' && event.query_id === current.diffQuery.id;
   const statusBefore = current.status;
   const activityBefore = current.activity;
   current = applyEvent(current, event);
+  if (typeof event.type === 'string' && event.type.startsWith('user_shell_')) {
+    if (event.type === 'user_shell_exited') terminals.executionExited(event);
+    reconcileUserShellTabs();
+    persistRightbar();
+  }
   if (event.type === 'assistant_message_started' || event.type === 'reasoning_started') {
     current.streamTiming ??= { first: null, last: null };
   }
@@ -15585,7 +15779,7 @@ function boot() {
     if (approvalKey && event.key === 'Enter') {
       event.preventDefault(); event.stopImmediatePropagation();
       action(async () => {
-        await deliver({ type: 'approval_decision', request_id: approval.id, decision: 'approve_once' });
+        await deliver({ type: 'approval_decision', request_id: approval.id, decision: 'approve_once', session_id: current.session.id });
         await refreshMetadata();
       });
       return;
@@ -15593,7 +15787,7 @@ function boot() {
     if (approvalKey && event.key === 'Escape') {
       event.preventDefault(); event.stopImmediatePropagation();
       action(async () => {
-        await deliver({ type: 'approval_decision', request_id: approval.id, decision: 'deny' });
+        await deliver({ type: 'approval_decision', request_id: approval.id, decision: 'deny', session_id: current.session.id });
         await refreshMetadata();
       });
       return;
@@ -15734,6 +15928,15 @@ function paintComposerCommand() {
 async function submitComposer(complement = false) {
   if (composerSubmitting) return;
   const content = $('message').value.trim();
+  // `!command` is direct user execution, never a model message. It is routed
+  // before slash intent, so a command that happens to look like `/x` stays a
+  // shell command.
+  if (content.startsWith('!')) {
+    const command = parseUserShellInput(content);
+    if (!command) { composerError('在 ! 后输入要执行的命令'); return; }
+    await submitUserShellCommand(content, command);
+    return;
+  }
   const intent = slashIntent(content, commandCatalog());
   if (intent.kind === 'action') { executeCommand(intent.id, intent.argument ?? ''); return; }
   if (intent.kind === 'goal') { executeCommand('goal', intent.content); return; }

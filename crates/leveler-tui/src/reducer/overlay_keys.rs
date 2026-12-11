@@ -47,6 +47,7 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                             _ => unreachable!(),
                         },
                         decision,
+                        session_id: state.session_id.clone(),
                     },
                     restore,
                     command_id,

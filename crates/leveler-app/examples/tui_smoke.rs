@@ -243,6 +243,11 @@ async fn drive_turn(
 ) -> TurnReport {
     let started = Instant::now();
     let mut rx = client.subscribe();
+    // Every driven turn names its session; an approval answer is scoped to it.
+    let session_id = command
+        .session_id()
+        .cloned()
+        .expect("the driven turn names a session");
     if let Err(e) = client.send(command.clone()).await {
         return TurnReport {
             kind: format!("send_error:{e}"),
@@ -412,6 +417,7 @@ async fn drive_turn(
                         .send(ClientCommand::ApprovalDecision {
                             request_id: request.id,
                             decision: leveler_client_protocol::ApprovalDecision::Deny,
+                            session_id: session_id.clone(),
                         })
                         .await;
                 } else {
@@ -420,6 +426,7 @@ async fn drive_turn(
                         .send(ClientCommand::ApprovalDecision {
                             request_id: request.id,
                             decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+                            session_id: session_id.clone(),
                         })
                         .await;
                 }

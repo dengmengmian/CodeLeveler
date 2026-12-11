@@ -259,6 +259,7 @@ async fn a_session_grant_is_persisted_then_revocation_makes_the_next_call_ask_ag
         .send(ClientCommand::ApprovalDecision {
             request_id: request.id.clone(),
             decision: ApprovalDecision::ApproveSession,
+            session_id: session.clone(),
         })
         .await
         .unwrap();
@@ -307,6 +308,7 @@ async fn a_session_grant_is_persisted_then_revocation_makes_the_next_call_ask_ag
         .send(ClientCommand::ApprovalDecision {
             request_id: request.id,
             decision: ApprovalDecision::Deny,
+            session_id: session.clone(),
         })
         .await
         .unwrap();

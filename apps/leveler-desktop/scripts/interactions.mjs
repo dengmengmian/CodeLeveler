@@ -122,7 +122,7 @@ const reopenedRead=page.locator('.tool-row[data-tool-id="fixture-read"]');if(!(a
   await page.getByRole('button',{name:'拒绝',exact:true}).waitFor();await rememberRuntime();
   const id=await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id');ownedSessions.add(id);const snapshot=await page.evaluate(id=>window.desktop.snapshot(id),id);const waiter=snapshot.pending_interactions.find(interaction=>interaction.type==='approval');assert.ok(waiter);return {id,request_id:waiter.request.id};
  }
- async function staleReply(id,request_id){return page.evaluate(({id,request_id})=>window.desktop.deliver({command_id:crypto.randomUUID(),session_id:id,expected_version:null,issued_at:new Date().toISOString(),command:{type:'approval_decision',request_id,decision:'approve_once'}}),{id,request_id});}
+ async function staleReply(id,request_id){return page.evaluate(({id,request_id})=>window.desktop.deliver({command_id:crypto.randomUUID(),session_id:id,expected_version:null,issued_at:new Date().toISOString(),command:{type:'approval_decision',request_id,decision:'approve_once',session_id:id}}),{id,request_id});}
  const expired=await workspaceApproval();assert.equal((await deliver(expired.id,'cancel_current_turn')).ok,true);await waitStatus(expired.id,'interrupted');
  await page.waitForFunction(()=>document.querySelector('#conversation-status').textContent==='已中断'&&document.querySelector('#takeover').children.length===0);
  const expiredReply=await staleReply(expired.id,expired.request_id);assert.equal(expiredReply.ok,false);assert.match(expiredReply.error.message,/pending|expired|active|待处理|失效/);

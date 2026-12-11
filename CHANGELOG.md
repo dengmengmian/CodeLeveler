@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+- **Desktop user shell.** The composer accepts `!command`. A plain command runs directly and shows its real output, exit status and a stop action; a command that needs a terminal opens the existing integrated terminal on a runtime-owned PTY and returns focus to the composer on exit. Neither path makes a model request. Terminal input and bytes are not persisted; another client sees only the command, cwd, status and exit code. One foreground user shell runs per session.
+- **Approval integrity.** An approval decision now names the session that owns the pending waiter; the runtime checks the owner and removes the waiter under one lock, so a cross-session answer, an old id and a replayed decision are refused instead of reaching another session. Protocol minor is 1.23; a 1.22 client cannot answer approvals until it upgrades.
+- **Foreground recovery.** A macOS runtime that is SIGKILLed no longer leaves a non-PTY foreground child reparented to launchd: a runtime-owned orphan guard ends the child's process group. A restart projects an unfinished foreground execution as `unknown`, never Running, and never re-runs it. The client protocol schema was regenerated.
+- **Known limits.** Real `sudo` authentication still requires the user; real-model C1/C2 A/B and the D16 business task were not run without a budget; Windows has no PTY and the orphan guard there is not implemented; installation was not authorized.
+
 ## [1.0.30] - 2026-12-04
 
 - **The desktop client is a complete local surface (source build).** Chat, live plan, Goal facts and budget, context occupancy, provider onboarding and settings, model picker, images, cross-session memory, skills with trust decisions, MCP settings, manual review and scheduled tasks read the runtime's own records. Sessions can be pinned, renamed and deleted; workspaces can be renamed or hidden without deleting files. The Desktop attaches to a protocol-compatible runtime from another revision without retiring or replacing it; the terminal remains strict and performs the atomic handover. Packaged macOS and Windows RC builds and installers exist in the source tree, but this release archive is the command-line program: the desktop client is not distributed here, is not signed or notarized, and has no auto-update or rollback.

@@ -307,6 +307,75 @@ async function handle(command) {
           };
         }),
       };
+    case 'user-shells':
+      return {
+        ok: true,
+        shells: await page.evaluate(() => [...document.querySelectorAll('.user-shell-row')].map(node => ({
+          key: node.dataset.key,
+          status: node.dataset.status,
+          command: node.querySelector('.user-shell-command')?.textContent ?? '',
+          state: node.querySelector('.user-shell-status')?.textContent ?? '',
+          output: node.querySelector('.user-shell-output pre')?.textContent ?? '',
+        }))),
+      };
+    case 'wait-user-shell': {
+      const deadline = Date.now() + (command.timeout_ms ?? 60000);
+      for (;;) {
+        const shells = await page.evaluate(() => [...document.querySelectorAll('.user-shell-row')].map(node => ({
+          key: node.dataset.key,
+          status: node.dataset.status,
+          command: node.querySelector('.user-shell-command')?.textContent ?? '',
+          state: node.querySelector('.user-shell-status')?.textContent ?? '',
+          output: node.querySelector('.user-shell-output pre')?.textContent ?? '',
+        })));
+        const found = shells.find(shell => (!command.command || shell.command === command.command)
+          && (!command.status || shell.status === command.status));
+        if (found) return { ok: true, shell: found };
+        if (Date.now() >= deadline) return { ok: false, error: `user shell never matched ${JSON.stringify(command)}`, shells };
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+    case 'terminal-status':
+      return { ok: true, status: await page.evaluate(() => document.querySelector('.terminal-view.user-shell-view')?.dataset.status ?? null) };
+    case 'terminal-text':
+      return { ok: true, text: await page.evaluate(() => document.querySelector('.terminal-view.user-shell-view .xterm-rows')?.textContent ?? '') };
+    case 'wait-terminal-text': {
+      const deadline = Date.now() + (command.timeout_ms ?? 60000);
+      for (;;) {
+        const text = await page.evaluate(() => document.querySelector('.terminal-view.user-shell-view .xterm-rows')?.textContent ?? '');
+        if (text.includes(command.needle)) return { ok: true, text };
+        if (Date.now() >= deadline) return { ok: false, error: `terminal never showed ${command.needle}`, text };
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+    }
+    case 'terminal-type': {
+      await page.locator('.terminal-view.user-shell-view .xterm-screen').click();
+      await page.waitForTimeout(200);
+      await page.keyboard.type(command.text ?? '', { delay: command.delay ?? 30 });
+      if (command.enter !== false) await page.keyboard.press('Enter');
+      return { ok: true };
+    }
+    case 'terminal-key':
+      await page.locator('.terminal-view.user-shell-view .xterm-screen').click();
+      await page.waitForTimeout(150);
+      await page.keyboard.press(command.key);
+      return { ok: true };
+    case 'reload': {
+      await page.reload();
+      page.setDefaultTimeout(30000);
+      await page.waitForFunction(() => window.desktop && document.querySelector('#message'), null, { timeout: 120000 });
+      if (command.session) await openSession(command.session);
+      // The saved tab layout is restored with the session, but the dock's
+      // open/closed state is a live UI state. A person reopening the window
+      // uses the visible control; do the same so an attached terminal is
+      // actually mounted.
+      const expanded = await page.evaluate(() => document.querySelector('#header-right-toggle')?.getAttribute('aria-expanded'));
+      if (expanded !== 'true') {
+        await page.locator('#header-right-toggle').click();
+        await page.waitForTimeout(300);
+      }
+      return { ok: true };
+    }
     case 'sessions':
       return {
         ok: true,

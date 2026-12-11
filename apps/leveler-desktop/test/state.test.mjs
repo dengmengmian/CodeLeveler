@@ -496,3 +496,18 @@ test('skill delivery is a runtime notice, deduplicated by sequence, and never a 
   assert.equal(refused.messages.at(-1).text, '技能 /off 未加载：技能已禁用');
   assert.equal(conversationItems(refused).some(item => item.role === 'assistant'), false);
 });
+test('user shell events become transcript rows, never messages or tools', () => {
+  const base = projectSnapshot({ ...snapshot, user_shells: [] });
+  let state = applyEvent(base, { type:'user_shell_started', execution_id:'ush-1', command:'git status', cwd:'/repo' });
+  state = applyEvent(state, { type:'user_shell_output', execution_id:'ush-1', stream:'stdout', chunk:'clean\n' });
+  assert.equal(state.messages.length, base.messages.length);
+  assert.equal(state.tools.length, 0);
+  assert.deepEqual(state.session.user_shells.map(shell => [shell.id, shell.status, shell.output_tail]), [['ush-1','running','clean\n']]);
+  state = applyEvent(state, { type:'user_shell_exited', execution_id:'ush-1', exit_code:0, duration_ms:20, status:'success' });
+  assert.equal(state.session.user_shells[0].status, 'success');
+  assert.equal(state.session.user_shells[0].exit_code, 0);
+  // Terminal bytes are for the attached emulator only; they never create a
+  // durable row or enter the conversation projection.
+  const next = applyEvent(state, { type:'user_shell_terminal_output', execution_id:'ush-1', data_base64:'aGk=' });
+  assert.equal(next, state);
+});

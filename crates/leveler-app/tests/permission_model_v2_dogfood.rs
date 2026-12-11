@@ -303,6 +303,7 @@ async fn run_turn(
                     .send(ClientCommand::ApprovalDecision {
                         request_id: request.id.clone(),
                         decision: ApprovalDecision::Deny,
+                        session_id: session.clone(),
                     })
                     .await;
             }

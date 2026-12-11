@@ -291,6 +291,18 @@ already receives ordinary user-shell output; echo-off input is not among them,
 because the terminal never echoes it. The same-UID non-sandbox boundary above
 still applies: a process outside the Agent sandbox can read the control token.
 
+The Desktop composer uses the same direct-execution path. A plain `!command`
+runs without a PTY and shows its real output and exit status; a command that
+needs a terminal binds to the runtime-owned PTY in the existing integrated
+terminal. Both are zero-model operations. Only the client that started an
+interactive execution attaches to it; another client subscribed to the session
+receives the durable start/terminal facts, not the terminal bytes. On a runtime
+restart, a foreground execution without a terminal fact is projected `unknown`
+and is never re-run. On macOS, a non-PTY user command is accompanied by a
+runtime-owned orphan guard: if the runtime is SIGKILLed, the guard closes the
+child's process group instead of leaving it reparented to launchd. The guard
+carries no environment and sends no signal when the command ends normally.
+
 The token is not a promise against an unconfined same-user process: such a
 process has the user's own file authority. It is a boundary against the
 sandboxed agent and against a confusing socket path. This build has no
@@ -405,11 +417,14 @@ resource boundary the call was admitted under.
   express a loopback-only boundary deny all network rather than widening to the
   Internet.
 - An approval id is one-time and the pending request is removed before the
-  decision is delivered; a replayed or older id is refused. The runtime access
+  decision is delivered; a replayed or older id is refused. A decision now
+  names the session that owns the waiter, and the runtime refuses a
+  cross-session answer even when the request id is known. The runtime access
   token is the control-plane credential, so any client that presents it can
   answer approvals for the sessions it can reach. There is no separate
-  per-device or per-session approval credential; a future paired-device model
-  must add that binding rather than treating the transport token as consent.
+  per-device approval credential; a future paired-device model must add that
+  binding rather than treating the transport token as consent. Cancelled,
+  settled or post-restart requests are refused rather than reactivated.
 
 ## Credential custody
 

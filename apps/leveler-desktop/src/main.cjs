@@ -15,7 +15,9 @@ const { copyText }=require('./clipboard-write.cjs');
 const { settingsMenuItem }=require('./settings-menu.cjs');
 const { WorkspaceFiles }=require('./workspace-files.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
+const { installUserShellIpc }=require('./user-shell-ipc.cjs');
 let closeTerminals=async()=>{};
+let userShellIpc=null;
 protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 // The source run uses the repository's brand asset for the Dock/window icon;
 // a packaged app carries its own icon in the bundle and must ignore this path.
@@ -146,7 +148,7 @@ async function restoreSession(){
   }finally{restoring=false;}
 }
 async function createWindow(){
-  bridge=new Bridge(runtimeBinary(),{onEvent:frame=>{if(frame.session_id===attachments.selected?.sessionId){if(frame.event==='snapshot')attachmentSession(frame.data);if(frame.event==='runtime'&&frame.data?.type==='session_updated')attachmentSession(frame.data.session);}if(frame.event==='snapshot')rememberTask(frame.data);attachments.observe(frame);sendFrame(frame);},onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();}});
+  bridge=new Bridge(runtimeBinary(),{onEvent:frame=>{userShellIpc?.observe(frame);if(frame.session_id===attachments.selected?.sessionId){if(frame.event==='snapshot')attachmentSession(frame.data);if(frame.event==='runtime'&&frame.data?.type==='session_updated')attachmentSession(frame.data.session);}if(frame.event==='snapshot')rememberTask(frame.data);attachments.observe(frame);sendFrame(frame);},onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();}});
   window=new BrowserWindow({width:1280,height:820,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
   browser=new ManualBrowser({window,WebContentsView,session,shell,onState:state=>{if(window&&!window.isDestroyed())window.webContents.send('desktop:browser-event',state);}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
@@ -159,12 +161,13 @@ async function createWindow(){
 }
 app.whenReady().then(async()=>{
   if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
-  const assets=new Set(['index.html','terminal.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs']);
+  const assets=new Set(['index.html','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs']);
   protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,'../../../packages/conversation-presentation/conversation.mjs')).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
   session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
   session.defaultSession.setPermissionCheckHandler(()=>false);
   handle('desktop:list',options=>{const params=taskListOptions(options);const generation=++indexReadGeneration;return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived,generation);return index;});});
   closeTerminals=installTerminalIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
+  userShellIpc=installUserShellIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
   handle('desktop:info',()=>bridge.request('runtime_info'));
   // The badge matches the TUI: the serving binary's CARGO_PKG_VERSION, not the
   // Electron package version. A missing binary falls back so the badge still
@@ -421,7 +424,7 @@ app.whenReady().then(async()=>{
   handle('desktop:reconnect',()=>bridge.reconnect());
   handle('desktop:open-in-app-apps',async()=>{const apps=installedCatalog();return Promise.all(apps.map(async app=>({...app,icon:await appIcon(app.path)})));});
   handle('desktop:open-in-app',async value=>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid open request');const keys=Object.keys(value);if(keys.some(key=>!['path','appId','action'].includes(key)))throw new Error('Invalid open request');const action=value.action;if(!['open','reveal','default'].includes(action))throw new Error('Invalid open action');const target=resolveTarget(value.path,[...allowedRoots]);if(action==='default'){const error=await shell.openPath(target);if(error)throw new Error(error);return {ok:true};}if(action==='reveal'){if(statSync(target).isDirectory()){const error=await shell.openPath(target);if(error)throw new Error(error);}else shell.showItemInFolder(target);return {ok:true};}const appId=text(value.appId,'application');const catalog=installedCatalog();const selected=catalog.find(candidate=>candidate.id===appId);if(!selected)throw new Error('应用不可用');if(selected.id==='finder'){const error=await shell.openPath(target);if(error)throw new Error(error);return {ok:true};}const child=spawn('/usr/bin/open',['-a',selected.path,target],{detached:true,stdio:'ignore'});child.unref();return {ok:true};});
-  handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>({ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}}));});
+  handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}};});});
   // Read-only credential review: the host runs the same detector the runtime
   // admission uses and returns masks, names and spans — never the value.
   handle('desktop:secret-scan',content=>{if(typeof content!=='string'||content.length>200000)throw new Error('Invalid secret scan request');return bridge.request('secret_scan',{content});});
@@ -440,5 +443,5 @@ app.on('window-all-closed',()=>app.quit());
 let quitting=false;
 app.on('before-quit',event=>{
   if(!quitApproved){event.preventDefault();requestQuit();return;}
-  if(bridge&&!quitting){event.preventDefault();quitting=true;closeTerminals().finally(()=>bridge.close()).finally(()=>app.quit());}
+  if(bridge&&!quitting){event.preventDefault();quitting=true;Promise.allSettled([closeTerminals(),userShellIpc?.shutdown()??Promise.resolve()]).finally(()=>bridge.close()).finally(()=>app.quit());}
 });

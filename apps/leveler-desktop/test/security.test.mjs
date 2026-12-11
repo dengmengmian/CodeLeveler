@@ -15,7 +15,9 @@ test('desktop permission menu accepts only three exact current-session modes',()
 test('desktop rejects cross-session submission but accepts scoped text and live approvals',()=>{
  assert.throws(()=>security.validateEnvelope(envelope({type:'submit_message',session_id:'s2',content:'hi'})));
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'submit_message',session_id:'s1',content:'hi'})));
- assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'approval_decision',request_id:'a1',decision:'approve_once'})));
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'approval_decision',request_id:'a1',decision:'approve_once',session_id:'s1'})));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'approval_decision',request_id:'a1',decision:'approve_once'})));
+ assert.throws(()=>security.validateEnvelope(envelope({type:'approval_decision',request_id:'a1',decision:'approve_once',session_id:'s2'})));
 });
 test('secret submissions validate captures, acknowledgement and session',()=>{
  const capture=(over={})=>({placeholder:'{{s}}',value:'sk-test-value',...over});
@@ -356,4 +358,26 @@ test('clarification answers and goals may carry registered pictures',()=>{
  assert.throws(()=>security.validateEnvelope(envelope({type:'answer_clarification',request_id:'c1',answer:'x',attachments:[image],session_id:'s1'}),()=>false));
  assert.doesNotThrow(()=>security.validateEnvelope(envelope({type:'run_goal',session_id:'s1',content:'fix layout',attachments:[image],require_new_turn:false}),()=>true));
  assert.throws(()=>security.validateEnvelope(envelope({type:'run_goal',session_id:'s1',content:'fix layout',attachments:[image],require_new_turn:false}),()=>false));
+});
+test('desktop user shell commands are exact, bounded and session-bound',()=>{
+ const shell={type:'run_user_shell',session_id:'s1',command:'git status'};
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope(shell)));
+ for(const bad of [
+   {type:'run_user_shell',session_id:'s1',command:''},
+   {type:'run_user_shell',session_id:'s1',command:'   '},
+   {type:'run_user_shell',session_id:'s1',command:'x'.repeat(65537)},
+   {type:'run_user_shell',session_id:'s1',command:'pwd',extra:1},
+   {type:'run_user_shell',session_id:'s2',command:'pwd'},
+   {type:'run_user_shell',command:'pwd'},
+ ])assert.throws(()=>security.validateEnvelope(envelope(bad)),undefined,JSON.stringify(bad).slice(0,120));
+ const interactive={type:'run_interactive_shell',session_id:'s1',command:'vim README.md',cols:100,rows:30};
+ assert.doesNotThrow(()=>security.validateEnvelope(envelope(interactive)));
+ for(const bad of [
+   {type:'run_interactive_shell',session_id:'s1',command:'vim',cols:0,rows:30},
+   {type:'run_interactive_shell',session_id:'s1',command:'vim',cols:100,rows:1001},
+   {type:'run_interactive_shell',session_id:'s1',command:'vim',cols:100.5,rows:30},
+   {type:'run_interactive_shell',session_id:'s1',command:'vim',cols:100},
+   {type:'run_interactive_shell',session_id:'s1',command:'vim',cols:100,rows:30,extra:1},
+   {type:'run_interactive_shell',session_id:'s2',command:'vim',cols:100,rows:30},
+ ])assert.throws(()=>security.validateEnvelope(envelope(bad)),undefined,JSON.stringify(bad));
 });

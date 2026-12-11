@@ -4,6 +4,7 @@ import {
   reconcileReviewHistory,
 } from './review.mjs';
 import {skillDeliveryNotice} from './skills-settings.mjs';
+import {applyUserShellEvent} from './user-shell.mjs';
 // Presentation only: snapshots and events come from the Rust client protocol.
 //
 // Execution semantics live in `presentation.mjs` (Contract v1); this module
@@ -290,6 +291,11 @@ export function applyEvent(state,event) {
   // durable review id. They are not turns, messages or tools, so they take
   // their own branch before the transcript mapping below.
   if(typeof event?.type==='string'&&event.type.startsWith('review_'))return event.type==='review_history_loaded'?reconcileReviewHistory(state,event):(applyReviewEvent(state,event)??state);
+  // A user shell is the person's direct execution, not a turn or a tool call.
+  // Its durable started/exited facts and transient output fold into the
+  // snapshot's own `user_shells` rows; terminal bytes are handled by the
+  // attached terminal view, never by the transcript projection.
+  if(typeof event?.type==='string'&&event.type.startsWith('user_shell_'))return applyUserShellEvent(state,event);
   if(['diff_updated','diff_failed'].includes(event.type)&&event.query_id&&(state.diffQuery?.id!==event.query_id||!['pending','unknown'].includes(state.diffQuery.status)))return state;
   let next=applyToolEvent(state,event);
   if(event.type==='turn_usage') next.pendingTurnUsage=event.usage;

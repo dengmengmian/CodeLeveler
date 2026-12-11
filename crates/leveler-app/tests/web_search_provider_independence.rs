@@ -235,7 +235,7 @@ async fn run_on_session(
     let mut events = client.subscribe_session(&session_id);
     client
         .send(ClientCommand::SubmitMessage {
-            session_id,
+            session_id: session_id.clone(),
             content: message.to_string(),
             attachments: vec![],
         })
@@ -263,6 +263,7 @@ async fn run_on_session(
                     .send(ClientCommand::ApprovalDecision {
                         request_id: request.id,
                         decision: ApprovalDecision::Deny,
+                        session_id: session_id.clone(),
                     })
                     .await;
             }

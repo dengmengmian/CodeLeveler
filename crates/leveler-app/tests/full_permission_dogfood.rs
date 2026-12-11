@@ -729,6 +729,7 @@ async fn run_case(path: Path, op: &Op, workroot: &std::path::Path) -> (Case, Vec
             .send(ClientCommand::ApprovalDecision {
                 request_id: approval.id.clone(),
                 decision: ApprovalDecision::Deny,
+                session_id: session_id.clone(),
             })
             .await;
         if stale.is_ok() {
@@ -1393,6 +1394,7 @@ async fn run_auto_operation(
             .send(ClientCommand::ApprovalDecision {
                 request_id: approval.id,
                 decision: ApprovalDecision::Deny,
+                session_id: session_id.clone(),
             })
             .await;
         pump_until(

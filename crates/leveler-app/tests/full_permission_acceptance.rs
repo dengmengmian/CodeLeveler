@@ -196,6 +196,7 @@ async fn run_case(
                     .send(ClientCommand::ApprovalDecision {
                         request_id: observed.approval.as_ref().unwrap().id.clone(),
                         decision: ApprovalDecision::Deny,
+                        session_id: session_id.clone(),
                     })
                     .await;
             }

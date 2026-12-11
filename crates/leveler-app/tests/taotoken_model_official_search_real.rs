@@ -107,7 +107,7 @@ async fn taotoken_model_uses_official_deepseek_search() {
     let mut events = client.subscribe_session(&session);
     client
         .send(ClientCommand::SubmitMessage {
-            session_id: session,
+            session_id: session.clone(),
             content: "Use the web_search tool to search for \"DeepSeek V4 release\". \
                       Then answer with the title and URL of the first result. \
                       Do not answer from memory."
@@ -132,6 +132,7 @@ async fn taotoken_model_uses_official_deepseek_search() {
                     .send(ClientCommand::ApprovalDecision {
                         request_id: request.id,
                         decision: ApprovalDecision::Deny,
+                        session_id: session.clone(),
                     })
                     .await;
             }

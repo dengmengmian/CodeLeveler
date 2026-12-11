@@ -24,6 +24,95 @@ use leveler_core::{SessionId, UserShellId};
 use leveler_engine::EngineEvent;
 use leveler_execution::{OutputStream, ProcessError, ProcessOutput, PtyInput};
 
+/// Cleanup that outlives this runtime process.
+///
+/// macOS has no `PDEATHSIG`; a plain (`RunUserShell`) child is in its own
+/// process group and would be reparented to launchd if the runtime were
+/// SIGKILLed. The guard is a tiny `/bin/sh` process holding the read end of a
+/// pipe whose write end this runtime owns. A normal completion writes one
+/// byte and closes the pipe (disarm). EOF without that byte is a crashed
+/// runtime, so the guard kills the child's process group.
+pub(crate) struct OrphanGuard {
+    #[cfg(unix)]
+    child: std::process::Child,
+    #[cfg(unix)]
+    disarmed: bool,
+    #[cfg(not(unix))]
+    _unsupported: (),
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_orphan_guard(pgid: i32) -> Result<OrphanGuard, String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    if pgid <= 0 {
+        return Err("invalid process group for orphan cleanup".to_string());
+    }
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        // `read` succeeds only when the disarming byte arrived before EOF.
+        .arg("if read -r _; then exit 0; fi; /bin/kill -KILL -- \"$1\" 2>/dev/null; exit 0")
+        .arg("leveler-orphan-guard")
+        .arg(format!("-{pgid}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // The guard needs no environment; clearing it keeps provider keys and
+        // other host secrets out of a process that only forwards a signal.
+        .env_clear();
+    // The guard must not die with a signal sent to the runtime's own process
+    // group; its whole purpose is to survive that group.
+    command.process_group(0);
+    let child = command
+        .spawn()
+        .map_err(|error| format!("无法建立命令的孤儿进程清理守卫: {error}"))?;
+    Ok(OrphanGuard {
+        child,
+        disarmed: false,
+    })
+}
+
+#[cfg(not(unix))]
+pub(crate) fn spawn_orphan_guard(_pgid: i32) -> Result<OrphanGuard, String> {
+    // Windows has no PTY support and no equivalent guard in this change. The
+    // foreground execution keeps its existing behavior; this is recorded as a
+    // platform gap rather than silently claimed.
+    Ok(OrphanGuard { _unsupported: () })
+}
+
+impl OrphanGuard {
+    /// Normal completion: tell the guard the child is already gone, then reap
+    /// it. No signal is sent on the way out.
+    pub(crate) fn disarm(mut self) {
+        #[cfg(unix)]
+        {
+            if let Some(mut stdin) = self.child.stdin.take() {
+                use std::io::Write as _;
+                let _ = stdin.write_all(b"D\n");
+            }
+            let _ = self.child.wait();
+            self.disarmed = true;
+        }
+    }
+}
+
+impl Drop for OrphanGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            if self.disarmed {
+                return;
+            }
+            // Closing the pipe is the fail-safe: a panicking/aborted worker
+            // still ends the process group it started.
+            drop(self.child.stdin.take());
+            let _ = self.child.wait();
+        }
+    }
+}
+
 /// Bounded live/completed output tail per execution. Large enough for a real
 /// test run; the explicit truncation marker handles the rest, and 16 retained
 /// executions keep the session store bounded.
@@ -1127,5 +1216,49 @@ mod tests {
                 .exists(),
             "another session's captures are untouched"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_orphan_guard_kills_the_group_only_when_the_runtime_disappears() {
+        use std::os::unix::process::CommandExt;
+
+        let spawn = || {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .expect("spawn the guarded child")
+        };
+
+        // A normal completion disarms: the guard must not signal a group that
+        // finished on its own.
+        let mut finished = spawn();
+        let guard = spawn_orphan_guard(finished.id() as i32).unwrap();
+        guard.disarm();
+        assert!(
+            finished.try_wait().unwrap().is_none(),
+            "disarm must not kill a finished command's group"
+        );
+        let _ = finished.kill();
+        let _ = finished.wait();
+
+        // A runtime crash closes the pipe without the disarming byte. The
+        // guard's one job is to end the child's process group.
+        let mut orphaned = spawn();
+        let mut guard = spawn_orphan_guard(orphaned.id() as i32).unwrap();
+        drop(guard.child.stdin.take());
+        let _ = guard.child.wait();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if orphaned.try_wait().unwrap().is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the guard did not terminate the orphaned process group"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

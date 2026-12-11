@@ -373,6 +373,7 @@ async fn switching_to_full_supersedes_the_pending_and_re_admits_under_full() {
         .send(ClientCommand::ApprovalDecision {
             request_id: stale_id,
             decision: ApprovalDecision::Deny,
+            session_id: session_id.clone(),
         })
         .await;
     assert!(
@@ -419,6 +420,7 @@ async fn a_stale_deny_after_the_switch_cannot_reach_the_runtime() {
             .send(ClientCommand::ApprovalDecision {
                 request_id: approval.id.clone(),
                 decision,
+                session_id: session_id.clone(),
             })
             .await;
         assert!(outcome.is_err(), "stale {decision:?} must be refused");
@@ -626,6 +628,7 @@ async fn legacy_auto_still_asks_for_privilege_escalation() {
         .send(ClientCommand::ApprovalDecision {
             request_id: approval.id,
             decision: ApprovalDecision::Deny,
+            session_id: session_id.clone(),
         })
         .await
         .unwrap();
@@ -665,6 +668,7 @@ async fn effect_auto_asks_for_sudo_alone() {
         .send(ClientCommand::ApprovalDecision {
             request_id: approval.id,
             decision: ApprovalDecision::Deny,
+            session_id: session_id.clone(),
         })
         .await
         .unwrap();
@@ -700,6 +704,7 @@ async fn effect_auto_asks_for_a_real_deletion_even_when_wrapped() {
         .send(ClientCommand::ApprovalDecision {
             request_id: approval.id,
             decision: ApprovalDecision::Deny,
+            session_id: session_id.clone(),
         })
         .await
         .unwrap();

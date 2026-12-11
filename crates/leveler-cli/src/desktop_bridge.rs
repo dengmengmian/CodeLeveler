@@ -314,6 +314,22 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
         | ClientCommand::ForkSession { .. }
         | ClientCommand::CompactContext { .. }
         | ClientCommand::ApprovalDecision { .. } => {}
+        // USER-ORIGINATED DIRECT EXECUTION from the Desktop composer. The
+        // Runtime owns admission, cwd, host safety and the one foreground
+        // slot; the adapter only refuses a command that is empty, oversized,
+        // or bound to another session. `RunInteractiveShell` additionally
+        // requires a real window so the PTY is never created at 0x0.
+        ClientCommand::RunUserShell { command, .. }
+            if !command.trim().is_empty() && command.len() <= MAX_DESKTOP_USER_SHELL_BYTES => {}
+        ClientCommand::RunInteractiveShell {
+            command,
+            cols,
+            rows,
+            ..
+        } if !command.trim().is_empty()
+            && command.len() <= MAX_DESKTOP_USER_SHELL_BYTES
+            && (1..=1000).contains(cols)
+            && (1..=1000).contains(rows) => {}
         _ => anyhow::bail!("command is outside supported desktop scope"),
     }
     if command.session_id().is_some_and(|id| id != session) {
@@ -324,6 +340,117 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
 
 fn valid_desktop_query_id(id: &Option<leveler_core::CommandId>) -> bool {
     id.as_ref().is_some_and(valid_desktop_command_id)
+}
+
+/// A user shell execution id is the Runtime's own `ush-<uuid>` identity. The
+/// adapter never invents one; it only refuses a shape the Runtime could not
+/// have issued.
+fn valid_desktop_user_shell_execution(value: &str) -> bool {
+    value.starts_with("ush-")
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn desktop_user_shell_identity(
+    params: &Value,
+) -> anyhow::Result<(SessionId, leveler_core::UserShellId)> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("user shell request must be an object"))?;
+    anyhow::ensure!(
+        object.len() == 2
+            && object.contains_key("session_id")
+            && object.contains_key("execution_id"),
+        "invalid user shell request fields"
+    );
+    let session = SessionId::new(required_string(params, "session_id")?);
+    let execution = required_string(params, "execution_id")?;
+    anyhow::ensure!(
+        valid_desktop_user_shell_execution(execution),
+        "invalid user shell execution id"
+    );
+    Ok((session, leveler_core::UserShellId::new(execution)))
+}
+
+/// Parse one interactive terminal input step. Bytes are validated for the
+/// wire bound and forwarding shape only; they are never inspected as text,
+/// logged, or persisted.
+fn parse_user_shell_input(
+    params: &Value,
+) -> anyhow::Result<(
+    SessionId,
+    leveler_core::UserShellId,
+    leveler_client_protocol::UserShellPtyInput,
+)> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("user shell input must be an object"))?;
+    anyhow::ensure!(
+        object.len() == 3
+            && object.contains_key("session_id")
+            && object.contains_key("execution_id")
+            && object.contains_key("input"),
+        "invalid user shell input fields"
+    );
+    let (session, execution) = {
+        let identity = json!({
+            "session_id": object["session_id"].clone(),
+            "execution_id": object["execution_id"].clone(),
+        });
+        desktop_user_shell_identity(&identity)?
+    };
+    let input = object["input"]
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("user shell input must be an object"))?;
+    let operation = input
+        .get("operation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("user shell input operation is required"))?;
+    let typed = match operation {
+        "write" => {
+            use base64::Engine as _;
+            anyhow::ensure!(
+                input.len() == 2 && input.contains_key("data_base64"),
+                "invalid user shell write fields"
+            );
+            let encoded = input["data_base64"]
+                .as_str()
+                .filter(|value| !value.is_empty() && value.len() <= 90 * 1024)
+                .ok_or_else(|| anyhow::anyhow!("invalid user shell input bytes"))?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded.as_bytes())
+                .map_err(|_| anyhow::anyhow!("invalid user shell input encoding"))?;
+            anyhow::ensure!(
+                (1..=MAX_DESKTOP_USER_SHELL_INPUT_BYTES).contains(&bytes.len()),
+                "user shell input must be 1..65536 bytes"
+            );
+            leveler_client_protocol::UserShellPtyInput::Write {
+                data_base64: encoded.to_string(),
+            }
+        }
+        "resize" => {
+            anyhow::ensure!(
+                input.len() == 3 && input.contains_key("cols") && input.contains_key("rows"),
+                "invalid user shell resize fields"
+            );
+            let dimension = |key: &str| -> anyhow::Result<u16> {
+                input
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|value| (1..=1000).contains(value))
+                    .ok_or_else(|| anyhow::anyhow!("{key} must be an integer in 1..=1000"))
+            };
+            leveler_client_protocol::UserShellPtyInput::Resize {
+                cols: dimension("cols")?,
+                rows: dimension("rows")?,
+            }
+        }
+        _ => anyhow::bail!("unknown user shell input operation"),
+    };
+    Ok((session, execution, typed))
 }
 
 /// The loose shape a discovered skill directory must have to be addressable.
@@ -357,6 +484,13 @@ fn valid_desktop_command_id(id: &leveler_core::CommandId) -> bool {
 /// The memory store's own accept budget for one `/remember` note. The store
 /// refuses a larger observation; refusing here names the field earlier.
 const MAX_DESKTOP_MEMORY_NOTE_BYTES: usize = 64 * 1024;
+
+/// One user shell command, in bytes. The composer already bounds its own
+/// input; this is the adapter's own refusal at the trust boundary.
+const MAX_DESKTOP_USER_SHELL_BYTES: usize = 64 * 1024;
+/// One interactive input step. The Runtime accepts at most 64 KiB of decoded
+/// terminal bytes; base64 of that is at most 87384 bytes.
+const MAX_DESKTOP_USER_SHELL_INPUT_BYTES: usize = 64 * 1024;
 
 /// The two scope names the runtime projects. Anything else is not a memory
 /// scope rather than a path the store might resolve.
@@ -1563,6 +1697,38 @@ impl Bridge {
                     }
                 }
             }
+            // Interactive user shell input. Unlike the session commands this
+            // travels as a raw `send`: it is one terminal step, not a durable
+            // request, so it gets no command receipt and is never replayed.
+            "user_shell_input" => {
+                let (session_id, execution_id, input) = parse_user_shell_input(&params)?;
+                anyhow::ensure!(
+                    self.selected.as_ref() == Some(&session_id),
+                    "session is not selected"
+                );
+                self.client()?
+                    .send(ClientCommand::UserShellInput {
+                        session_id,
+                        execution_id,
+                        input,
+                    })
+                    .await?;
+                Ok(json!({"ok": true}))
+            }
+            "cancel_user_shell" => {
+                let (session_id, execution_id) = desktop_user_shell_identity(&params)?;
+                anyhow::ensure!(
+                    self.selected.as_ref() == Some(&session_id),
+                    "session is not selected"
+                );
+                self.client()?
+                    .send(ClientCommand::CancelUserShell {
+                        session_id,
+                        execution_id,
+                    })
+                    .await?;
+                Ok(json!({"ok": true}))
+            }
             "runtime_info" => Ok(serde_json::to_value(
                 LocalRuntimeService::runtime_info(self.client()?.as_ref()).await?,
             )?),
@@ -2000,6 +2166,94 @@ mod tests {
             *session_id = SessionId::new("another");
         }
         assert!(validate_command(&session, &other_session).is_err());
+    }
+
+    #[test]
+    fn desktop_user_shell_commands_are_exact_bounded_and_selected_session_only() {
+        let session = SessionId::new("desktop-shell");
+        let plain = |command: &str| ClientCommand::RunUserShell {
+            session_id: session.clone(),
+            command: command.to_string(),
+        };
+        assert!(validate_command(&session, &plain("git status")).is_ok());
+        assert!(validate_command(&session, &plain("sudo -v")).is_ok());
+        for bad in [
+            plain(""),
+            plain("   "),
+            plain(&"x".repeat(64 * 1024 + 1)),
+            ClientCommand::RunUserShell {
+                session_id: SessionId::new("another"),
+                command: "pwd".into(),
+            },
+        ] {
+            assert!(validate_command(&session, &bad).is_err(), "{bad:?}");
+        }
+        let interactive =
+            |command: &str, cols: u16, rows: u16| ClientCommand::RunInteractiveShell {
+                session_id: session.clone(),
+                command: command.to_string(),
+                cols,
+                rows,
+            };
+        assert!(validate_command(&session, &interactive("vim README.md", 100, 30)).is_ok());
+        for bad in [
+            interactive("", 100, 30),
+            interactive("vim", 0, 30),
+            interactive("vim", 100, 0),
+            interactive("vim", 1001, 30),
+            interactive("vim", 100, 1001),
+            ClientCommand::RunInteractiveShell {
+                session_id: SessionId::new("another"),
+                command: "vim".into(),
+                cols: 100,
+                rows: 30,
+            },
+        ] {
+            assert!(validate_command(&session, &bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn desktop_user_shell_input_is_typed_bounded_and_exact() {
+        let execution = "ush-3f1a2b3c-4d5e-6f70-8192-a3b4c5d6e7f8";
+        let write = json!({
+            "session_id": "s1",
+            "execution_id": execution,
+            "input": {"operation": "write", "data_base64": "cMOkCg=="}
+        });
+        let (session, id, input) = parse_user_shell_input(&write).unwrap();
+        assert_eq!(session.as_str(), "s1");
+        assert_eq!(id.as_str(), execution);
+        assert!(matches!(
+            input,
+            leveler_client_protocol::UserShellPtyInput::Write { .. }
+        ));
+        let resize = json!({
+            "session_id": "s1",
+            "execution_id": execution,
+            "input": {"operation": "resize", "cols": 120, "rows": 40}
+        });
+        assert!(matches!(
+            parse_user_shell_input(&resize).unwrap().2,
+            leveler_client_protocol::UserShellPtyInput::Resize {
+                cols: 120,
+                rows: 40
+            }
+        ));
+        for bad in [
+            json!({}),
+            json!({"session_id": "", "execution_id": execution, "input": {"operation":"write","data_base64":"YQ=="}}),
+            json!({"session_id": "s1", "execution_id": "not-a-shell", "input": {"operation":"write","data_base64":"YQ=="}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"write","data_base64":"not base64"}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"write","data_base64":""}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"write","data_base64":"YQ==","extra":1}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"resize","cols":0,"rows":40}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"resize","cols":120,"rows":1001}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"signal"}}),
+            json!({"session_id": "s1", "execution_id": execution, "input": {"operation":"write","data_base64":"YQ=="},"extra":1}),
+        ] {
+            assert!(parse_user_shell_input(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

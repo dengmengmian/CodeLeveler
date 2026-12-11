@@ -1798,10 +1798,38 @@ impl CommandRunner {
         handoff: CancellationToken,
         tee: Option<OutputTee>,
     ) -> StreamOutcome {
+        self.run_streaming_handoff_tee_guarded(request, cancellation, chunks, handoff, tee, None)
+            .await
+    }
+
+    /// Like [`Self::run_streaming_handoff_tee`], with one host-owned watchdog
+    /// installed immediately after the child is spawned.
+    ///
+    /// The guard receives the process identity while the child is alive. A
+    /// foreground execution uses it to establish cleanup that survives a
+    /// SIGKILL of this runtime (macOS has no `PDEATHSIG`). If the guard cannot
+    /// be established the child is killed before it can do work and the call
+    /// returns a policy refusal; an execution without its cleanup boundary is
+    /// not started.
+    pub async fn run_streaming_handoff_tee_guarded(
+        &self,
+        request: ProcessRequest,
+        cancellation: CancellationToken,
+        chunks: tokio::sync::mpsc::Sender<OutputChunk>,
+        handoff: CancellationToken,
+        tee: Option<OutputTee>,
+        guard: Option<Box<dyn FnOnce(ProcessIdentity) -> Result<(), String> + Send>>,
+    ) -> StreamOutcome {
         let process = match self.spawn(&request).await {
             Ok(process) => process,
             Err(error) => return StreamOutcome::Completed(Err(error)),
         };
+        if let Some(guard) = guard
+            && let Err(message) = guard(process.identity())
+        {
+            process.identity().kill_tree();
+            return StreamOutcome::Completed(Err(ProcessError::SandboxPolicy(message)));
+        }
         let started = std::time::Instant::now();
         drive_to_completion_inner(
             process,
@@ -1839,7 +1867,24 @@ impl CommandRunner {
         request: ProcessRequest,
         cancellation: CancellationToken,
         chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+        input: tokio::sync::mpsc::Receiver<PtyInput>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        self.run_pty_streaming_guarded(request, cancellation, chunks, input, None)
+            .await
+    }
+
+    /// [`Self::run_pty_streaming`] with the same post-spawn guard contract as
+    /// [`Self::run_streaming_handoff_tee_guarded`]. The PTY's SIGHUP still
+    /// handles the common crash; the guard is the backstop for a child that
+    /// ignores it.
+    #[cfg(unix)]
+    pub async fn run_pty_streaming_guarded(
+        &self,
+        request: ProcessRequest,
+        cancellation: CancellationToken,
+        chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
         mut input: tokio::sync::mpsc::Receiver<PtyInput>,
+        guard: Option<Box<dyn FnOnce(ProcessIdentity) -> Result<(), String> + Send>>,
     ) -> Result<ProcessOutput, ProcessError> {
         if request.pty.is_none() {
             return Err(ProcessError::SandboxPolicy(
@@ -1848,6 +1893,12 @@ impl CommandRunner {
         }
         let started = std::time::Instant::now();
         let mut process = self.spawn(&request).await?;
+        if let Some(guard) = guard
+            && let Err(message) = guard(process.identity())
+        {
+            process.identity().kill_tree();
+            return Err(ProcessError::SandboxPolicy(message));
+        }
         let master = process.take_pty().ok_or_else(|| ProcessError::Io {
             program: request.program.clone(),
             source: std::io::Error::other("PTY master was not created"),
@@ -1968,6 +2019,20 @@ impl CommandRunner {
         _cancellation: CancellationToken,
         _chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
         _input: tokio::sync::mpsc::Receiver<PtyInput>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        Err(ProcessError::SandboxPolicy(
+            "Unsupported: interactive PTY execution on this platform".into(),
+        ))
+    }
+
+    #[cfg(not(unix))]
+    pub async fn run_pty_streaming_guarded(
+        &self,
+        _request: ProcessRequest,
+        _cancellation: CancellationToken,
+        _chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+        _input: tokio::sync::mpsc::Receiver<PtyInput>,
+        _guard: Option<Box<dyn FnOnce(ProcessIdentity) -> Result<(), String> + Send>>,
     ) -> Result<ProcessOutput, ProcessError> {
         Err(ProcessError::SandboxPolicy(
             "Unsupported: interactive PTY execution on this platform".into(),

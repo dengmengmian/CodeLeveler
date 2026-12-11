@@ -131,14 +131,37 @@ impl Drop for PendingWaiterGuard {
     }
 }
 
-pub(crate) fn resolve_approval(
+/// Resolve an approval only from the session that owns the waiter.
+///
+/// The request id alone is not authority: it is an identity that many
+/// clients of one runtime can observe. The binding check and the removal
+/// happen under one lock, so a concurrent decision for another session
+/// cannot inspect a waiter this call is about to consume.
+pub(crate) fn resolve_approval_for_session(
     pending: &PendingApprovals,
     request_id: &ApprovalId,
     decision: ApprovalDecision,
+    session_id: &SessionId,
 ) -> Result<(), ClientError> {
-    let request = pending.lock().unwrap().remove(request_id).ok_or_else(|| {
-        ClientError::Runtime("pending approval not found or already resolved".to_string())
-    })?;
+    let request = {
+        let mut map = pending.lock().unwrap();
+        match map.get(request_id) {
+            Some(entry) if &entry.binding.session_id == session_id => {}
+            Some(_) => {
+                // Do not name the owner: a caller that guessed a request id
+                // from another session learns only that it is not theirs.
+                return Err(ClientError::Runtime(
+                    "approval does not belong to this session".to_string(),
+                ));
+            }
+            None => {
+                return Err(ClientError::Runtime(
+                    "pending approval not found or already resolved".to_string(),
+                ));
+            }
+        }
+        map.remove(request_id).expect("checked above")
+    };
     request
         .reply
         .send(PendingReply::Decided(decision))
@@ -825,13 +848,90 @@ mod tests {
             },
         );
 
-        resolve_approval(&pending, &request.id, ApprovalDecision::ApproveOnce).unwrap();
+        resolve_approval_for_session(
+            &pending,
+            &request.id,
+            ApprovalDecision::ApproveOnce,
+            &SessionId::new("session-a"),
+        )
+        .unwrap();
         assert_eq!(
             answer.await.unwrap(),
             PendingReply::Decided(ApprovalDecision::ApproveOnce)
         );
-        let second = resolve_approval(&pending, &request.id, ApprovalDecision::Deny).unwrap_err();
+        let second = resolve_approval_for_session(
+            &pending,
+            &request.id,
+            ApprovalDecision::Deny,
+            &SessionId::new("session-a"),
+        )
+        .unwrap_err();
         assert!(second.to_string().contains("already resolved"));
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_only_answerable_by_the_session_that_owns_it() {
+        let pending: PendingApprovals = Arc::new(Mutex::new(HashMap::new()));
+        let request = approval_request();
+        let (reply, answer) = oneshot::channel();
+        pending.lock().unwrap().insert(
+            request.id.clone(),
+            PendingApproval {
+                binding: PendingBinding::for_approval(SessionId::new("session-a"), &request),
+                request: UiApprovalRequest {
+                    grant: None,
+                    requires_human_consent: false,
+                    id: request.id.clone(),
+                    tool: request.tool.clone(),
+                    summary: request.description.clone(),
+                    command: request.command.clone(),
+                    reason_code: request.reason_code.clone(),
+                    risks: vec![],
+                    call_id: Some(request.call_id.clone()),
+                    always_persists: true,
+                },
+                reply,
+            },
+        );
+
+        // Another session cannot answer by knowing the request id. The waiter
+        // must survive the refusal so the owning session can still decide.
+        let wrong_session = resolve_approval_for_session(
+            &pending,
+            &request.id,
+            ApprovalDecision::ApproveOnce,
+            &SessionId::new("session-b"),
+        )
+        .unwrap_err();
+        assert!(
+            wrong_session
+                .to_string()
+                .contains("does not belong to this session")
+        );
+        assert!(pending.lock().unwrap().contains_key(&request.id));
+
+        resolve_approval_for_session(
+            &pending,
+            &request.id,
+            ApprovalDecision::Deny,
+            &SessionId::new("session-a"),
+        )
+        .unwrap();
+        assert_eq!(
+            answer.await.unwrap(),
+            PendingReply::Decided(ApprovalDecision::Deny)
+        );
+
+        // The id is one-shot: a replay by the right session is not a second
+        // decision and does not resurrect the waiter.
+        let replay = resolve_approval_for_session(
+            &pending,
+            &request.id,
+            ApprovalDecision::ApproveOnce,
+            &SessionId::new("session-a"),
+        )
+        .unwrap_err();
+        assert!(replay.to_string().contains("already resolved"));
     }
 
     #[tokio::test]
@@ -1003,7 +1103,13 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         assert!(!decide.is_finished(), "a watched approval waits");
 
-        resolve_approval(&pending, &id, ApprovalDecision::ApproveOnce).unwrap();
+        resolve_approval_for_session(
+            &pending,
+            &id,
+            ApprovalDecision::ApproveOnce,
+            &SessionId::new("session-a"),
+        )
+        .unwrap();
         let decision = tokio::time::timeout(std::time::Duration::from_millis(200), decide)
             .await
             .expect("an answered approval resolves")

@@ -381,6 +381,11 @@ pub enum ClientCommand {
     ApprovalDecision {
         request_id: ApprovalId,
         decision: ApprovalDecision,
+        /// The session that owns the pending waiter. An approval is a
+        /// session-scoped authority decision; a bare request id is not enough
+        /// to answer another session's question. The runtime refuses a
+        /// mismatch before resolving the waiter.
+        session_id: SessionId,
     },
     /// Resolve a pending definition-trust request raised by a running tool.
     ///
@@ -1003,12 +1008,12 @@ impl ClientCommand {
     }
 
     /// The session this command targets, if any. Session-less commands
-    /// (`ApprovalDecision`/`AnswerClarification` key off a request id;
-    /// `RequestSessionList`/`Quit` are global) return `None`.
+    /// (`RequestSessionList`/`Quit`) return `None`.
     pub fn session_id(&self) -> Option<&SessionId> {
         match self {
             ClientCommand::RequestPromptSuggestion { session_id }
             | ClientCommand::RequestAwaySummary { session_id }
+            | ClientCommand::ApprovalDecision { session_id, .. }
             | ClientCommand::SubmitMessage { session_id, .. }
             | ClientCommand::SubmitUserInput { session_id, .. }
             | ClientCommand::SteerCurrentTurn { session_id, .. }
@@ -1119,8 +1124,7 @@ impl ClientCommand {
                 ..
             } => Some(requester_session_id),
             ClientCommand::DefinitionTrustDecision { session_id, .. } => session_id.as_ref(),
-            ClientCommand::ApprovalDecision { .. }
-            | ClientCommand::AnswerClarification { .. }
+            ClientCommand::AnswerClarification { .. }
             | ClientCommand::ReloadConfig { .. }
             | ClientCommand::RequestSessionList
             // Retiring the runtime is a process-lifecycle request: it belongs
@@ -1466,6 +1470,7 @@ mod tests {
                 ClientCommand::ApprovalDecision {
                     request_id: ApprovalId::new("a1"),
                     decision,
+                    session_id: SessionId::new("s1"),
                 },
                 "approval_decision",
             );

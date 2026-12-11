@@ -3543,6 +3543,17 @@
             "execution_id": {
               "$ref": "#/definitions/UserShellId"
             },
+            "origin_command_id": {
+              "description": "The delivery identity of the command that started this execution. A client that sent an envelope can find its own execution instead of matching command text. Absent for a raw `send` and on rows written before the field existed.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/CommandId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "type": "string",
               "enum": [
@@ -3597,6 +3608,29 @@
               "type": "string",
               "enum": [
                 "user_shell_output"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Raw terminal bytes from a running [`ClientCommand::RunInteractiveShell`] execution. Base64 on the wire because the bytes are terminal control data, not text. Transient: the runtime never persists them, and the client that renders them is the person's own terminal.",
+          "type": "object",
+          "required": [
+            "data_base64",
+            "execution_id",
+            "type"
+          ],
+          "properties": {
+            "data_base64": {
+              "type": "string"
+            },
+            "execution_id": {
+              "$ref": "#/definitions/UserShellId"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "user_shell_terminal_output"
               ]
             }
           }

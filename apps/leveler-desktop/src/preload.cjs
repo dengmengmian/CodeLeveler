@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('desktop',Object.freeze({
   resizeTerminal:request=>invoke('desktop:terminal-resize',request),
   closeTerminal:request=>invoke('desktop:terminal-close',request),
   observeTerminal:request=>invoke('desktop:terminal-observe',request),
+  userShellInput:request=>invoke('desktop:user-shell-input',request),
+  cancelUserShell:request=>invoke('desktop:cancel-user-shell',request),
   filesList:request=>invoke('desktop:files-list',request),
   filesRead:request=>invoke('desktop:files-read',request),
   filesImage:request=>invoke('desktop:files-image',request),

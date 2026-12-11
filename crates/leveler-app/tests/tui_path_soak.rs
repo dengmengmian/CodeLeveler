@@ -234,6 +234,11 @@ async fn drive_turn_to_terminal(
 ) -> TurnReport {
     let mut rx = client.subscribe();
     let started = Instant::now();
+    // Every driven turn names its session; an approval answer is scoped to it.
+    let session_id = command
+        .session_id()
+        .cloned()
+        .expect("the driven turn names a session");
     client.send(command).await.expect("send command");
 
     let mut tool_starts = 0usize;
@@ -328,6 +333,7 @@ async fn drive_turn_to_terminal(
                     .send(ClientCommand::ApprovalDecision {
                         request_id: request.id,
                         decision: leveler_client_protocol::ApprovalDecision::ApproveOnce,
+                        session_id: session_id.clone(),
                     })
                     .await;
             }

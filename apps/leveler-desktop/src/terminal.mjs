@@ -4,12 +4,20 @@ import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 // Each tab owns one emulator; DOM redraws only move this node. Processes and
 // their lifecycle remain exclusively owned by the existing ExecutionHost.
 export class DesktopTerminals {
-  constructor(api, onTitle) {
+  constructor(api, onTitle, options = {}) {
     this.api = api; this.onTitle = onTitle; this.entries = new Map();
+    // One delivery callback owns the transition from "tab mounted" to "user
+    // shell admitted". The Runtime still owns the PTY; this class only binds
+    // an existing execution id to a view, or asks the renderer to start one.
+    this.startExecution = options.startExecution ?? null;
+    this.onExecutionExit = options.onExecutionExit ?? (() => {});
     this.themeObserver = new MutationObserver(() => this.refresh());
     this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
   }
   view(tab, session) {
+    // A composer `!command` that needs a terminal is an execution, not a
+    // second terminal shell: the Runtime's user-shell PTY is the process.
+    if (tab.mode === 'user-shell') return this.executionView(tab, session);
     if (!session?.id || !session.repository) {
       const node = document.createElement('div'); node.className = 'terminal-offline';
       node.textContent = '请先打开有工作区的会话，再新建终端'; return node;
@@ -146,6 +154,206 @@ export class DesktopTerminals {
       });
     }
   }
+  /* ------------------------------------------------ interactive user shell */
+
+  executionView(tab, session) {
+    if (!session?.id) {
+      const node = document.createElement('div'); node.className = 'terminal-offline';
+      node.textContent = '请先打开有工作区的会话，再运行命令'; return node;
+    }
+    tab.terminalId ??= crypto.randomUUID();
+    const key = `${session.id}:exec:${tab.terminalId}`;
+    let entry = this.entries.get(key);
+    if (!entry) { entry = this.createExecution(tab, session); this.entries.set(key, entry); }
+    requestAnimationFrame(() => {
+      if (entry.closed) return;
+      this.fit(entry);
+      if (entry.status === 'running') entry.term.focus();
+      // A freshly opened tab starts its command only after the emulator has
+      // real dimensions. An attached tab (reload, another pane) never starts
+      // a second execution.
+      if (!entry.executionId && !entry.startRequested) this.requestStart(entry);
+    });
+    return entry.view;
+  }
+
+  createExecution(tab, session) {
+    const view = document.createElement('div'); view.className = 'terminal-view user-shell-view'; view.dataset.terminalId = tab.terminalId;
+    const screen = document.createElement('div'); screen.className = 'terminal-screen';
+    const status = document.createElement('div'); status.className = 'terminal-status'; status.setAttribute('role', 'status');
+    const detail = document.createElement('span'); detail.className = 'terminal-status-detail';
+    const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '关闭'; retry.hidden = false;
+    const errorBox = document.createElement('details'); errorBox.className = 'terminal-error'; errorBox.hidden = true;
+    const errorSummary = document.createElement('summary'); errorSummary.textContent = '技术详情';
+    const errorPre = document.createElement('pre'); errorPre.className = 'terminal-error-text';
+    const errorCopy = document.createElement('button'); errorCopy.type = 'button'; errorCopy.className = 'terminal-error-copy'; errorCopy.textContent = '复制错误信息';
+    errorBox.append(errorSummary, errorPre, errorCopy);
+    status.append(detail, retry); view.append(screen, status, errorBox);
+    const term = new Terminal({ cursorBlink: true, scrollback: 5000, allowProposedApi: false, allowTransparency: false });
+    const fit = new FitAddon(); term.loadAddon(fit);
+    const entry = {
+      tab, view, screen, detail, retry, errorBox, errorPre, term, fit,
+      status: 'starting',
+      cursor: 0, closed: false, shell: '', created: true, mode: 'user-shell',
+      commandId: tab.commandId, command: tab.command, executionId: tab.executionId ?? null,
+      startRequested: false, finished: tab.finished === true, startRejected: false,
+      params: { session_id: session.id }, writes: Promise.resolve(),
+    };
+    // A restored tab proves nothing about the process until the Runtime
+    // snapshot says so. Only a tab the current renderer just started may
+    // claim to be running, and no tab is ever restarted by mounting.
+    const initial = tab.finished ? (tab.finishedStatus ?? 'unknown')
+      : (tab.running ? 'running' : 'starting');
+    this.setExecutionStatus(entry, initial, tab.finishedDetail ?? '');
+    term.open(screen); this.style(entry);
+    screen.addEventListener('keydown', event => event.stopPropagation());
+    screen.addEventListener('pointerdown', () => term.focus());
+    term.onData(data => this.executionWrite(entry, new TextEncoder().encode(data)));
+    term.onBinary(data => this.executionWrite(entry, Uint8Array.from(data, char => char.charCodeAt(0))));
+    term.onResize(({ cols, rows }) => {
+      if (entry.status !== 'running' || !entry.executionId) return;
+      this.api.userShellInput({ session_id: entry.params.session_id, execution_id: entry.executionId, input: { operation: 'resize', cols, rows } })
+        .catch(() => { /* resize is idempotent; the next size change retries */ });
+    });
+    entry.observer = new ResizeObserver(() => this.fit(entry)); entry.observer.observe(screen);
+    retry.addEventListener('click', () => this.close(entry.tab, entry.params.session_id).catch(() => {}));
+    errorCopy.addEventListener('click', () => {
+      const text = entry.errorPre.textContent ?? '';
+      Promise.resolve(this.api.copyText?.(text)).then(() => {
+        errorCopy.textContent = '已复制';
+        setTimeout(() => { errorCopy.textContent = '复制错误信息'; }, 1200);
+      }).catch(() => { errorCopy.textContent = '复制失败'; });
+    });
+    return entry;
+  }
+
+  requestStart(entry) {
+    if (entry.closed || entry.startRequested) return;
+    entry.startRequested = true;
+    if (!this.startExecution) { this.executionError(entry, new Error('当前窗口无法启动用户终端')); return; }
+    Promise.resolve()
+      .then(() => this.startExecution(entry.tab, entry.term.cols, entry.term.rows))
+      .catch(error => {
+        // A definitive refusal leaves no process; an unknown delivery may
+        // have started one. Neither is retried: the tab shows what happened.
+        entry.startRejected = /^runtime error:/.test(String(error?.message ?? error));
+        this.executionError(entry, error);
+      });
+  }
+
+  setExecutionStatus(entry, status, message = '') {
+    entry.status = status; entry.view.dataset.status = status;
+    entry.term.options.disableStdin = status !== 'running';
+    const labels = { starting: '正在启动…', running: '终端运行中', killing: '正在停止…', exited: '已退出', killed: '已停止', unknown: '状态未知' };
+    entry.detail.textContent = `${labels[status] ?? status}${message ? ` · ${message}` : ''}`;
+    if (status !== 'unknown') { entry.errorBox.hidden = true; entry.errorPre.textContent = ''; }
+  }
+
+  executionError(entry, error) {
+    const raw = String(error?.message ?? error ?? '未知错误');
+    this.setExecutionStatus(entry, 'unknown', '启动失败');
+    entry.errorPre.textContent = raw;
+    entry.errorBox.hidden = false;
+  }
+
+  /** Bind the Runtime's execution id to the tab that requested it, or mark a
+   * restored tab running once the Runtime's snapshot says that is true. */
+  bindExecution(originCommandId, executionId) {
+    if (!executionId) return;
+    for (const entry of this.entries.values()) {
+      if (entry.mode !== 'user-shell') continue;
+      if (entry.commandId !== originCommandId && entry.executionId !== executionId) continue;
+      entry.executionId = executionId;
+      entry.tab.executionId = executionId;
+      entry.tab.running = true;
+      delete entry.tab.finished;
+      delete entry.tab.finishedStatus;
+      delete entry.tab.finishedDetail;
+      entry.finished = false;
+      this.setExecutionStatus(entry, 'running');
+      requestAnimationFrame(() => { this.fit(entry); entry.term.focus(); });
+    }
+  }
+
+  executionOutput(executionId, dataBase64) {
+    if (typeof dataBase64 !== 'string' || !dataBase64) return;
+    const bytes = Uint8Array.from(atob(dataBase64), char => char.charCodeAt(0));
+    for (const entry of this.entries.values()) {
+      if (entry.mode === 'user-shell' && entry.executionId === executionId) { entry.term.write(bytes); return; }
+    }
+  }
+
+  executionExited(event) {
+    for (const entry of this.entries.values()) {
+      if (entry.mode !== 'user-shell' || entry.executionId !== event.execution_id) continue;
+      const cancelled = event.status === 'cancelled';
+      const status = cancelled ? 'killed' : 'exited';
+      const detail = cancelled ? '已停止' : (Number.isInteger(event.exit_code) ? `退出码 ${event.exit_code}` : '已结束');
+      entry.finished = true;
+      entry.tab.running = false;
+      entry.tab.finished = true; entry.tab.finishedStatus = status; entry.tab.finishedDetail = detail;
+      this.setExecutionStatus(entry, status, detail);
+      this.onExecutionExit(entry, event);
+    }
+  }
+
+  /** Apply the Runtime's snapshot verdict to a tab that may or may not be
+   * mounted right now. The tab record is the durable view of the execution. */
+  applyFinished(tab, status, detail) {
+    for (const entry of this.entries.values()) {
+      if (entry.mode !== 'user-shell' || entry.tab !== tab) continue;
+      entry.finished = true;
+      this.setExecutionStatus(entry, status, detail);
+    }
+  }
+
+  markExecutionUnknown(tab, message) {
+    for (const entry of this.entries.values()) {
+      if (entry.mode !== 'user-shell' || entry.tab !== tab) continue;
+      this.setExecutionStatus(entry, 'unknown', message);
+    }
+  }
+
+  executionWrite(entry, bytes) {
+    if (entry.status !== 'running' || !entry.executionId || entry.finished) return;
+    // One terminal step is never replayed. A failed write marks the input as
+    // unknown and stops accepting more bytes; the process may still be alive.
+    for (let offset = 0; offset < bytes.length; offset += 16384) {
+      const data_base64 = btoa(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
+      entry.writes = entry.writes.then(async () => {
+        if (entry.status !== 'running') return;
+        try {
+          await this.api.userShellInput({ session_id: entry.params.session_id, execution_id: entry.executionId, input: { operation: 'write', data_base64 } });
+        } catch (error) {
+          this.executionError(entry, error);
+        }
+      });
+    }
+  }
+
+  async closeExecution(tab, sessionId) {
+    const entry = this.entries.get(`${sessionId}:exec:${tab.terminalId}`);
+    if (!entry) return;
+    if (entry.closing) return entry.closing;
+    entry.closing = (async () => {
+      clearTimeout(entry.timer);
+      if (entry.executionId && !entry.finished) {
+        this.setExecutionStatus(entry, 'killing');
+        try { await this.api.cancelUserShell({ session_id: entry.params.session_id, execution_id: entry.executionId }); }
+        catch { /* the exit event is the authority; the tab still closes */ }
+      }
+      this.disposeExecution(entry);
+    })().finally(() => { entry.closing = null; });
+    return entry.closing;
+  }
+
+  disposeExecution(entry) {
+    entry.closed = true;
+    entry.observer?.disconnect();
+    entry.term.dispose();
+    this.entries.delete(`${entry.params.session_id}:exec:${entry.tab.terminalId}`);
+  }
+
   style(entry) {
     const css = getComputedStyle(document.documentElement);
     entry.term.options.fontFamily = css.getPropertyValue('--terminal-font').trim();
@@ -158,6 +366,7 @@ export class DesktopTerminals {
   }
   refresh() { for (const entry of this.entries.values()) { this.style(entry); this.fit(entry); } }
   async close(tab, sessionId) {
+    if (tab.mode === 'user-shell') return this.closeExecution(tab, sessionId);
     const entry = this.entries.get(`${sessionId}:${tab.terminalId}`);
     if (!entry) return;
     if (entry.closing) return entry.closing;

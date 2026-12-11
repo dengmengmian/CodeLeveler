@@ -18,15 +18,22 @@ pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     // 1.21: structured startup recovery on the session snapshot (additive field).
     // 1.22: runtime link failures + the runtime's own protocol/capabilities in
     //       RuntimeInfo (additive event and fields).
+    // 1.23: ApprovalDecision names its owning session. This is a required
+    //       field on one existing command, so a 1.22 client is refused when it
+    //       tries to answer an approval (it can still use every other command).
+    //       The envelope major stays 1 so an idle or draining older runtime
+    //       remains discoverable for a handover.
     //
-    // Minor bumps are additive per-message changes, not envelope changes: a
-    // peer that does not know an event variant skips it. The envelope major is
+    // Minor bumps are normally additive per-message changes, not envelope
+    // changes: a peer that does not know an event variant skips it. 1.23 is
+    // the documented exception (one command gained a required field). The
+    // envelope major is
     // what the runtime handover uses to recognise a peer at all, so it stays 1:
     // a major bump here would make every older runtime undiscoverable, and the
     // lifecycle contract (an idle previous generation may be atomically
     // retired, a busy one is deferred) could never be applied across the
     // upgrade it exists for.
-    minor: 22,
+    minor: 23,
 };
 
 /// Features this build announces on every envelope it writes.
@@ -156,7 +163,7 @@ mod tests {
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(
             json,
-            r#"{"protocol":{"major":1,"minor":22},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
+            r#"{"protocol":{"major":1,"minor":23},"body":{"type":"quit"},"capabilities":["optional_workspace","tool_execution_timing"]}"#
         );
         // And it round-trips.
         let back: ProtocolEnvelope<ClientCommand> = serde_json::from_str(&json).unwrap();

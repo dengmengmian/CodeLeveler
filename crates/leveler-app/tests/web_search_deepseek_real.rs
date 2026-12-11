@@ -155,7 +155,7 @@ async fn real_deepseek_search_enters_a_non_deepseek_agent_turn() {
     let mut events = client.subscribe_session(&session);
     client
         .send(ClientCommand::SubmitMessage {
-            session_id: session,
+            session_id: session.clone(),
             content: "search the real web".to_string(),
             attachments: vec![],
         })
@@ -175,6 +175,7 @@ async fn real_deepseek_search_enters_a_non_deepseek_agent_turn() {
                     .send(ClientCommand::ApprovalDecision {
                         request_id: request.id,
                         decision: ApprovalDecision::Deny,
+                        session_id: session.clone(),
                     })
                     .await;
             }

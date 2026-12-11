@@ -2630,6 +2630,10 @@ body.blank-session .view-tabs, body.home .view-tabs { display: none; }
 .user-shell-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; color: var(--text-secondary); font-size: 12px; line-height: 18px; }
 .user-shell-command { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-code); }
 .user-shell-status { color: var(--text-caption); }
+.user-shell-label { color: var(--text-caption); font-weight: 600; white-space: nowrap; }
+.user-shell-action { border: .5px solid var(--border-l2); border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 11px; padding: 1px 7px; cursor: pointer; }
+.user-shell-action:hover { background: var(--bg-layer-2); }
+.user-shell-action:disabled { opacity: .55; cursor: default; }
 .user-shell-exit { color: var(--text-caption); font-family: var(--font-code); }
 .user-shell-output { border-top: .5px solid var(--border-l1); padding: 6px 10px; color: var(--text-secondary); font-size: 12px; }
 .user-shell-output pre { margin: 6px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; font-family: var(--font-code); font-size: 11px; line-height: 16px; }

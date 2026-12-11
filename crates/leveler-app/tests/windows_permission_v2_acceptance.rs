@@ -487,6 +487,7 @@ where
                     .send(ClientCommand::ApprovalDecision {
                         request_id: request.id.clone(),
                         decision,
+                        session_id: session.clone(),
                     })
                     .await;
             }
