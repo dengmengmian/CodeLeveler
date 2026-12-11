@@ -1186,3 +1186,81 @@ fn status_reports_a_dead_owner_lease_as_expired_and_allows_maintenance() {
         "a dead Dream holder must not block retention"
     );
 }
+
+/// The archive cutoff is inclusive and uses unix seconds: a file archived
+/// exactly `days * 86400` seconds ago is removed, one second younger is kept.
+/// This pins the time boundary the contract states, not an accidental
+/// behavior of a particular clock.
+#[test]
+fn retention_cutoff_is_inclusive_at_the_exact_day_boundary() {
+    let (_temporary, global, workspace) = fixture();
+    let relative = capture_one(&workspace);
+    let dream =
+        ConsolidationStore::open(&workspace, MemoryScope::Workspace, &global, &workspace).unwrap();
+    let lease = dream
+        .claim(&DreamClaimRequest {
+            owner: "dreamer".to_owned(),
+            now: 20,
+            duration: Duration::from_secs(60),
+        })
+        .unwrap()
+        .unwrap();
+    dream
+        .commit(
+            &lease,
+            &[TopicOperation::Create {
+                path: PathBuf::from("topics/build.md"),
+                content: "# Build\n\nDeterministic fixtures.".to_owned(),
+                evidence: vec![relative],
+            }],
+            30,
+        )
+        .unwrap();
+
+    let maintenance = MaintenanceStore::open_with_clock(
+        &workspace,
+        MemoryScope::Workspace,
+        &global,
+        &workspace,
+        fixed_clock(100),
+    )
+    .unwrap();
+    let state_path = workspace.join("memory_state.sqlite");
+    let state = maintenance.open_state().unwrap();
+    let archive_path: String = state
+        .query_row(
+            "SELECT archive_path FROM consolidation_archives",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    state
+        .execute("UPDATE v2_archive_retention SET archived_at = 100", [])
+        .unwrap();
+    drop(state);
+
+    let policy = RetentionPolicy {
+        archived_observation_days: 30,
+        terminal_job_days: 3650,
+    };
+    let one_second_early = maintenance.gc(100 + 30 * 86_400 - 1, policy).unwrap();
+    assert_eq!(one_second_early.archived_observations_removed, 0);
+    assert!(
+        workspace.join(&archive_path).is_file(),
+        "archived_at is younger than the cutoff; the file must stay"
+    );
+    assert!(
+        JournalMode::for_db_path(&state_path)
+            .open_readonly(&state_path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM consolidation_archives", [], |row| {
+                row.get::<_, u64>(0)
+            })
+            .unwrap()
+            == 1
+    );
+
+    let exactly_due = maintenance.gc(100 + 30 * 86_400, policy).unwrap();
+    assert_eq!(exactly_due.archived_observations_removed, 1);
+    assert!(!workspace.join(&archive_path).exists());
+}

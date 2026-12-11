@@ -530,8 +530,18 @@ async fn identical_text_from_two_clients_and_a_schedule_keeps_three_identities()
     );
 
     let summary = dispatcher.dispatch_due(10).await.unwrap();
-    assert_eq!(summary.claimed, 0, "a settled occurrence was claimed again");
-    assert_eq!(provider.request_count(), 0);
+    let occurrences = store.occurrences(&definition.id, 10).await.unwrap();
+    assert_eq!(
+        summary.claimed, 0,
+        "a settled occurrence was claimed again: {summary:?} occurrences={occurrences:?}"
+    );
+    let heads = provider.request_heads().await;
+    let bodies = provider.request_bodies().await;
+    assert!(
+        heads.is_empty() && bodies.is_empty(),
+        "provider requests during a shell schedule: heads={heads:?} bodies={bodies:?}"
+    );
+    assert_eq!(provider.request_count(), 0, "a shell schedule reached the model");
 
     shutdown.cancel();
     let _ = serve.await;

@@ -219,7 +219,7 @@ def setup():
     (repo / "README.md").write_text("# Fixture calculator\n\nFeatures: add, subtract.\n")
     (repo / ".leveler/skills/release-notes/SKILL.md").write_text(SKILL_BODY)
     (repo / "scripts/verify.sh").write_text(
-        "#!/bin/sh\nsleep 8\npython3 -m unittest discover -s tests -v\necho VERIFY-OK\n"
+        "#!/bin/sh\nset -e\nsleep 8\npython3 -m unittest discover -s tests -v\necho VERIFY-OK\n"
     )
     os.chmod(repo / "scripts/verify.sh", 0o755)
 
@@ -662,8 +662,51 @@ def main():
                     resumed.key("\x1b")
                     time.sleep(0.3)
                 wait(resumed, "输入消息", 60)
-                submit(resumed, "请总结本会话已经完成的改动、测试结果和发布通道；不要重新执行测试。")
+                turns_before_resume = rows(db, "select count(*) as n from turns")[0]["n"]
+                requests_before_resume = rows(
+                    db, "select count(*) as n from model_requests"
+                )[0]["n"]
+                resume_prompt = (
+                    "请总结本会话已经完成的改动、测试结果和发布通道；不要重新执行测试。"
+                )
+                submit(resumed, resume_prompt)
+                deadline = time.time() + 240
+                new_turn = False
+                while time.time() < deadline:
+                    try:
+                        now_turns = rows(db, "select count(*) as n from turns")[0]["n"]
+                    except Exception:
+                        now_turns = turns_before_resume
+                    if now_turns > turns_before_resume:
+                        new_turn = True
+                        break
+                    time.sleep(0.5)
+                report.check(
+                    "resume",
+                    "the reopened session accepts a new user turn",
+                    new_turn,
+                    "turns_before=%s" % turns_before_resume,
+                )
+                resumed_inputs = rows(
+                    db,
+                    "select content from session_inputs where content like '请总结本会话%'",
+                )
+                report.check(
+                    "resume",
+                    "the resumed user message is durable exactly once",
+                    len(resumed_inputs) == 1,
+                    json.dumps(resumed_inputs, ensure_ascii=False)[:800],
+                )
                 resumed.wait_stable(3.0, 240)
+                requests_after_resume = rows(
+                    db, "select count(*) as n from model_requests"
+                )[0]["n"]
+                report.check(
+                    "resume",
+                    "the resumed turn really reached the model",
+                    requests_after_resume > requests_before_resume,
+                    "requests %s -> %s" % (requests_before_resume, requests_after_resume),
+                )
                 resumed_view = resumed.screen.text()
                 report.check(
                     "resume",

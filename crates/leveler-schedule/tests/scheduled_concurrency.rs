@@ -1203,6 +1203,18 @@ sleep 5; \
 ts=$(perl -MTime::HiRes=time -e 'printf \"%.3f\", time'); \
 printf 'finish pid=%s at=%s\\n' \"$$\" \"$ts\" >> \"$f\"";
 
+/// The same timed shell, but it stays alive until the test releases
+/// `markers/gate`. The overlap decision under test must observe a running
+/// shell; a fixed sleep makes that observation a function of machine load
+/// (the natural slot can fall due after the sleep ended). The test decides
+/// when the active shell may finish, so the assertion is deterministic.
+const GATED_SHELL: &str = "mkdir -p markers; f=\"markers/shell-$$.log\"; \
+ts=$(perl -MTime::HiRes=time -e 'printf \"%.3f\", time'); \
+printf 'start pid=%s at=%s\\n' \"$$\" \"$ts\" > \"$f\"; \
+while [ ! -f markers/gate ]; do sleep 0.05; done; \
+ts=$(perl -MTime::HiRes=time -e 'printf \"%.3f\", time'); \
+printf 'finish pid=%s at=%s\\n' \"$$\" \"$ts\" >> \"$f\"";
+
 struct Live {
     tmp: tempfile::TempDir,
     workspace: PathBuf,
@@ -1272,13 +1284,23 @@ async fn every_shell(
     overlap: OverlapPolicy,
     session_policy: SessionPolicy,
 ) -> leveler_schedule::ScheduleDefinition {
+    every_shell_with(live, name, overlap, session_policy, TIMED_SLEEP).await
+}
+
+async fn every_shell_with(
+    live: &Live,
+    name: &str,
+    overlap: OverlapPolicy,
+    session_policy: SessionPolicy,
+    command: &str,
+) -> leveler_schedule::ScheduleDefinition {
     let anchor = leveler_core::now() - chrono::Duration::milliseconds(200);
     live.store
         .create_definition(NewScheduleDefinition {
             name: name.into(),
             workspace: live.workspace.clone(),
             action: ScheduleAction::Shell {
-                command: TIMED_SLEEP.into(),
+                command: command.into(),
             },
             trigger: ScheduleTrigger::Every {
                 anchor,
@@ -1405,11 +1427,12 @@ async fn natural_interval_allow_concurrent_overlaps_without_run_now() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn natural_interval_skip_if_running_records_the_skipped_slot() {
     let live = Live::start().await;
-    let definition = every_shell(
+    let definition = every_shell_with(
         &live,
         "natural skip",
         OverlapPolicy::SkipIfRunning,
         SessionPolicy::Continue,
+        GATED_SHELL,
     )
     .await;
     let dispatcher = live.dispatcher();
@@ -1423,6 +1446,9 @@ async fn natural_interval_skip_if_running_records_the_skipped_slot() {
     let summary = dispatcher.dispatch_due(1).await.unwrap();
     assert_eq!(summary.claimed, 0, "{summary:?}");
     assert!(summary.skipped >= 1, "{summary:?}");
+    // The active shell is still parked on the gate. Let it finish now that
+    // the overlap decision has been observed.
+    std::fs::write(live.workspace.join("markers/gate"), b"").unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
     let started = wait_for_marker_count(&markers, 1, Duration::from_secs(2)).await;
     assert_eq!(
@@ -1464,11 +1490,12 @@ async fn natural_interval_skip_if_running_records_the_skipped_slot() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn natural_interval_queue_one_runs_the_single_waiting_slot_after_the_active_run() {
     let live = Live::start().await;
-    let definition = every_shell(
+    let definition = every_shell_with(
         &live,
         "natural queue",
         OverlapPolicy::QueueOne,
         SessionPolicy::Continue,
+        GATED_SHELL,
     )
     .await;
     let dispatcher = live.dispatcher();
@@ -1506,6 +1533,10 @@ async fn natural_interval_queue_one_runs_the_single_waiting_slot_after_the_activ
         1,
         "queue-one started a second shell while the first was active"
     );
+    // Release the active shell only after the queue decision was observed.
+    // The queued run starts after this shell settles and passes the gate
+    // immediately because the marker already exists.
+    std::fs::write(live.workspace.join("markers/gate"), b"").unwrap();
     wait_for_finish(&marker_a).await;
     // One pass both settles the finished shell and claims the waiting slot.
     // The claim must not be stamped with the clock captured before that settle.
