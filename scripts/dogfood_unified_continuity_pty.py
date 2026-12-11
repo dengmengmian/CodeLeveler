@@ -311,8 +311,14 @@ def main():
         pt = dog.spawn(env, str(repo), 120, 48, [], binary)
         try:
             wait(pt, "输入消息", 60)
+            skill_hint = (
+                "请使用项目里的 release-notes skill 完成以下发布任务。"
+                if os.environ.get("LEVELER_RQ04_SKILL")
+                else ""
+            )
             task = (
-                "/goal 为这个 Python 项目准备 0.2.0 发布：新增 multiply 函数和对应单元测试，"
+                skill_hint
+                + "/goal 为这个 Python 项目准备 0.2.0 发布：新增 multiply 函数和对应单元测试，"
                 "更新 README 的功能列表与 CHANGELOG 的 0.2.0 小节。发布说明必须使用 "
                 "release-service MCP 服务器返回的通道名称。"
                 "用一个后台任务运行完整测试，同时继续完成文档；完成后给出真实测试结果和改动摘要。"
