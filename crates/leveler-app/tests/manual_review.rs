@@ -1512,17 +1512,21 @@ async fn a_commit_review_cannot_read_a_later_commit_as_evidence() {
     assert_eq!(finished.status, UiReviewStatus::Completed);
 
     let bodies = server.request_bodies().await;
-    let second = &bodies[1];
-    // Windows reads the same object database through the local reader, so
-    // the scope rule is identical on every host: the later commit is refused
-    // by ancestry, not by an unavailable network-deny backend.
+    // The provider may record an empty connection (a readiness probe or a
+    // connection reused without a body) between the two model requests. The
+    // reviewed scope property is about whether the later commit's content
+    // reached any model request, not about the index of the follow-up.
+    let refused = bodies
+        .iter()
+        .any(|body| body.contains("outside the reviewed object's ancestry"));
     assert!(
-        second.contains("outside the reviewed object's ancestry"),
-        "a later commit must be refused: {second}"
+        refused,
+        "a later commit must be refused; bodies={bodies:#?}"
     );
+    let leaked = bodies.iter().find(|body| body.contains("pub fn receipt"));
     assert!(
-        !second.contains("pub fn receipt"),
-        "the later commit's content must not become evidence: {second}"
+        leaked.is_none(),
+        "the later commit's content must not become evidence: {leaked:#?}"
     );
 }
 

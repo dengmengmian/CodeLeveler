@@ -183,7 +183,10 @@ impl Harness {
             .find_map(|line| line.strip_prefix("task_id: "))
             .expect("spawn must provide task id")
             .to_string();
-        let pids = tokio::time::timeout(Duration::from_secs(5), async {
+        // Readiness bound, not a latency assertion: a hosted Linux runner can
+        // be slow to schedule the three nested shells. The authority checks
+        // below still fail if the tree never starts.
+        let pids = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let pids: Option<Vec<u32>> = ["parent.pid", "child.pid", "grandchild.pid"]
                     .into_iter()

@@ -122,13 +122,21 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
             // Keep the path private to this process and independent of the
             // workspace: the command is the tool's real side effect.
             let side_arg = side_path.to_string_lossy().to_string();
+            let gate_path = side_path.with_extension("gate");
+            let release_path = side_path.with_extension("release");
+            let _ = std::fs::remove_file(&gate_path);
+            let _ = std::fs::remove_file(&release_path);
             let server = MockServer::start(vec![
                 tool_call_response(
                     "call-locked",
                     "run_command",
                     serde_json::json!({
                         "program": "sh",
-                        "args": ["-c", format!("echo once >> {side_arg}")],
+                        "args": ["-c", format!(
+                            "echo once >> {side_arg}; : > {}; while [ ! -e {} ]; do sleep 0.02; done",
+                            gate_path.display(),
+                            release_path.display()
+                        )],
                     }),
                 ),
                 text_response("recovered answer"),
@@ -185,6 +193,19 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
                     _ => {}
                 }
             }
+            // The command writes its side effect and then waits here. This
+            // makes "tool has run, its result is not yet persisted" a
+            // deterministic state instead of a race with an instantaneous
+            // `echo`: the lock is taken before the tool is released, so the
+            // runtime's completion write is the write that must fail.
+            let gate_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !gate_path.exists() {
+                assert!(
+                    tokio::time::Instant::now() < gate_deadline,
+                    "the tool never reached its side-effect gate"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             let db_path = app.layout.database_path();
             let mut locker = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
                 .await
@@ -193,6 +214,7 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
                 .execute(&mut locker)
                 .await
                 .expect("the write lock is taken");
+            std::fs::write(&release_path, b"release").expect("release the tool");
 
             // The turn must fail honestly while the lock is held; a normal
             // completion here would be a fake success for work whose result
