@@ -66,7 +66,8 @@ PNG_1X1 = base64.b64decode(
 TASK = (
     "/goal 为这个 Python 项目增加 multiply(a, b) 函数并补充 tests/test_calculator.py "
     "的测试，README 的功能列表加入 multiply。开始实现前，先用 run_command 前台运行 "
-    "`sleep 20` 作为环境检查（program=sleep, args=[\"20\"]，timeout_seconds 60），"
+    "`sleep 20` 作为等待窗口（program=sleep, args=[\"20\"]，timeout_seconds 60）；"
+    "它只是等待，不作为任何需求的验证证据，不要把它登记进 declare_scope 的 verification。"
     "等它结束后再改文件。最后运行 python3 -m unittest discover -s tests 并通过。"
 )
 APPEND = "补充：README 的功能列表必须包含 multiply；不要修改 add 和 subtract 的行为。"
@@ -616,20 +617,29 @@ def main() -> int:
                 json.dumps(inputs_after, ensure_ascii=False),
             )
 
-            # Wait for the Goal to settle without requiring a phrase.
+            # The goal's completion is its own durable fact. The session can
+            # still be running while the model finishes queued appends; waiting
+            # for sessions.status would charge that work to the acceptance.
             settled = wait_until(
                 lambda: rows(
                     db,
-                    "select status from sessions where id = ? and status != 'running'",
-                    (session,),
-                ),
+                    "select count(*) as n from events where type='tool_call_finished' "
+                    "and payload like '%Goal completed.%' "
+                    "and payload like '%\"is_error\":false%'",
+                )[0]["n"],
                 900,
             )
             report.check(
                 "business",
-                "the Goal session reached a non-running terminal",
+                "the Goal completion was recorded by the runtime",
                 settled is not None,
-                json.dumps(rows(db, "select status, outcome from sessions where id = ?", (session,))),
+                json.dumps(
+                    {
+                        "status": rows(db, "select status, outcome from sessions where id = ?", (session,)),
+                        "goal_done_events": settled,
+                    },
+                    ensure_ascii=False,
+                ),
             )
             pt.wait_stable(2.0, 60)
             report.dump("goal-final", pt)
@@ -746,6 +756,12 @@ def main() -> int:
 
             resumed = dog.spawn(env, str(repo), 120, 44, ["--session", session], binary)
             try:
+                # The crash-recovery gate is user-invoked: `/recover` opens
+                # the interrupted-call review. The gate never pops itself.
+                resumed.wait_for("输入消息", 60)
+                resumed.write("/recover")
+                time.sleep(0.2)
+                resumed.key("\r")
                 gate = resumed.wait_for("恢复确认", 40)
                 if not gate:
                     resumed.wait_stable(2.0, 60)
