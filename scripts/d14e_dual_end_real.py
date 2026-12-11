@@ -617,26 +617,31 @@ def main() -> int:
                 json.dumps(inputs_after, ensure_ascii=False),
             )
 
-            # The goal's completion is its own durable fact. The session can
-            # still be running while the model finishes queued appends; waiting
-            # for sessions.status would charge that work to the acceptance.
+            # The first task is terminal only when the turn is quiet AND the
+            # runtime accepted the goal completion. Queued appends keep the
+            # turn running, so both facts are needed before the next task.
             settled = wait_until(
                 lambda: rows(
                     db,
-                    "select count(*) as n from events where type='tool_call_finished' "
-                    "and payload like '%Goal completed.%' "
-                    "and payload like '%\"is_error\":false%'",
-                )[0]["n"],
+                    "select status from sessions where id = ? and status != 'running'",
+                    (session,),
+                ),
                 900,
             )
+            goal_done = rows(
+                db,
+                "select count(*) as n from events where type='tool_call_finished' "
+                "and payload like '%Goal completed.%' "
+                "and payload like '%\"is_error\":false%'",
+            )[0]["n"]
             report.check(
                 "business",
-                "the Goal completion was recorded by the runtime",
-                settled is not None,
+                "the Goal session reached a non-running terminal",
+                settled is not None and goal_done > 0,
                 json.dumps(
                     {
                         "status": rows(db, "select status, outcome from sessions where id = ?", (session,)),
-                        "goal_done_events": settled,
+                        "goal_done_events": goal_done,
                     },
                     ensure_ascii=False,
                 ),
