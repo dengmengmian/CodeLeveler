@@ -719,6 +719,12 @@ pub enum RuntimeEvent {
     /// block and never feed it to the model conversation.
     UserShellStarted {
         execution_id: leveler_core::UserShellId,
+        /// The delivery identity of the command that started this execution.
+        /// A client that sent an envelope can find its own execution instead
+        /// of matching command text. Absent for a raw `send` and on rows
+        /// written before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_command_id: Option<CommandId>,
         command: String,
         cwd: String,
     },
@@ -737,6 +743,14 @@ pub enum RuntimeEvent {
         execution_id: leveler_core::UserShellId,
         stream: String,
         chunk: String,
+    },
+    /// Raw terminal bytes from a running [`ClientCommand::RunInteractiveShell`]
+    /// execution. Base64 on the wire because the bytes are terminal control
+    /// data, not text. Transient: the runtime never persists them, and the
+    /// client that renders them is the person's own terminal.
+    UserShellTerminalOutput {
+        execution_id: leveler_core::UserShellId,
+        data_base64: String,
     },
     /// The runtime's authoritative retained view of a user shell's output.
     /// It REPLACES the client's accumulated live chunks: the bounded live
@@ -2044,10 +2058,18 @@ mod tests {
         roundtrip(
             RuntimeEvent::UserShellStarted {
                 execution_id: leveler_core::UserShellId::new("ush-1"),
+                origin_command_id: None,
                 command: "cargo test".into(),
                 cwd: "/repo".into(),
             },
             "user_shell_started",
+        );
+        roundtrip(
+            RuntimeEvent::UserShellTerminalOutput {
+                execution_id: leveler_core::UserShellId::new("ush-1"),
+                data_base64: "G1sxOzVh".into(),
+            },
+            "user_shell_terminal_output",
         );
         roundtrip(
             RuntimeEvent::UserShellOutput {

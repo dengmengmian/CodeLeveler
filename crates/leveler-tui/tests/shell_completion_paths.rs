@@ -356,7 +356,7 @@ fn esc_closes_the_menu_and_keeps_the_draft_executable() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })] if command == "cat docs/"
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })] if command == "cat docs/"
         ),
         "Enter executes once the menu is gone: {effects:?}"
     );
@@ -395,7 +395,7 @@ fn enter_accepts_the_open_menu_and_never_executes() {
     assert!(
         !effects
             .iter()
-            .any(|e| matches!(e, Effect::Send(ClientCommand::RunUserShell { .. }))),
+            .any(|e| matches!(e, Effect::Send(ClientCommand::RunInteractiveShell { .. }))),
         "Enter on an open menu only confirms: {effects:?}"
     );
     settle(&mut s, effects);

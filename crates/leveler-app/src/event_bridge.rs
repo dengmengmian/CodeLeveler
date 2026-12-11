@@ -1288,12 +1288,13 @@ impl EventBridge {
             }
             EngineEvent::UserShellStarted {
                 execution_id,
+                origin_command_id,
                 command,
                 cwd,
-                ..
             } => {
                 let _ = self.events.send(RuntimeEvent::UserShellStarted {
                     execution_id,
+                    origin_command_id: origin_command_id.map(leveler_core::CommandId::new),
                     command,
                     cwd,
                 });
@@ -3305,6 +3306,7 @@ mod projection_equivalence {
                 execution_id,
                 command,
                 cwd,
+                ..
             } => format!("ush_start:{}:{command}:{cwd}", execution_id.as_str()),
             RuntimeEvent::UserShellOutput {
                 execution_id,

@@ -238,23 +238,55 @@ credential, not workspace data, so the read boundary belongs to **every**
 Agent-initiated command in **every** non-Full profile — including V2 Auto's
 `EffectAuto`, whose write scope is `Unrestricted` and which therefore runs
 under a lightweight `(allow default)` Seatbelt profile whose only extra rules
-are the read and write denials for `<home>/run/sockets` and
-`<home>/secrets/`. A workspace-fenced
+are the read and write denials for `<home>/run/sockets`,
+`<home>/secrets/`, the host-authored `<home>/hooks.yaml` and
+`<home>/permissions.yaml`, and `<home>/state/projects/` (the per-project rule
+files and session database). A workspace-fenced
 profile additionally re-allows its writable roots before the control denial, so
 a home under a writable temp/workspace root cannot re-expose it. Linux
 bubblewrap binds `/` writable for the same EffectAuto shape and mounts an empty
-tmpfs over those directories; the server additionally refuses a peer whose mount
+tmpfs over those directories (a control file is hidden behind a read-only
+`/dev/null` bind); the server additionally refuses a peer whose mount
 namespace differs from its own, closing the `/proc/<pid>/root` path escape.
-File tools refuse reads of the same namespace even when an external-path
-resource grant is presented. FullAccess keeps its documented authority and is
-outside this restricted-execution threat model.
+File tools refuse reads of the runtime control namespace and the credential
+store, and refuse writes to the definition trust store, the runtime control
+namespace, the credential store and the host security configuration, even when
+an external-path resource grant is presented. FullAccess keeps its documented
+authority and is outside this restricted-execution threat model.
+
+A hook file and a permission rule file are authority, not configuration data:
+`pre_tool_use` hooks run with the user's authority outside the command sandbox,
+and an `Allow` rule short-circuits admission. An Agent that could author either
+would approve itself on the next engine build. The global files and the
+per-project rule file are therefore fenced exactly like the trust store; the
+guard applies to both file tools and Agent shell commands.
 
 Direct execution is separate from the runtime connection. A TCP peer that
 presents the shared daemon token can reach ordinary session operations, but it
-cannot submit `RunUserShell`, `BackgroundUserShell` or `CancelUserShell`, and
-it cannot open an integrated terminal: those require the trusted-local
-transport. A local socket peer still needs the token, which the agent sandbox
-hides as described above.
+cannot submit `RunUserShell`, `RunInteractiveShell`, `UserShellInput`,
+`BackgroundUserShell` or `CancelUserShell`, and it cannot open an integrated
+terminal: those require the trusted-local transport. FullAccess is direct
+execution by another name (no sandbox, no approvals, and the Agent may read the
+control plane), so a TCP peer also cannot create a FullAccess session or switch
+an existing one to it. The runtime-retirement controls (`ShutdownWhenIdle`,
+`ForceRetire`, `TryRetireIfIdle`) are owner actions: `Quit` was already
+refused to a remote peer, and the retirement doors now match it. A local socket
+peer still needs the token, which the agent sandbox hides as described above.
+
+The user's interactive shell is the person's own process, not an Agent tool
+call. The runtime owns the PTY and the session ownership lock; the attached
+client only forwards the person's key bytes and renders the child's terminal
+bytes. Those input bytes are written to the live PTY exactly once: they are
+never journaled, replayed, logged, or written to the session database. Terminal
+output is transient and never persisted; the durable start/terminal rows record
+the command, cwd, exit status and duration, with an empty output tail. A
+password typed at an echo-off prompt is therefore absent from the ordinary
+session store, provider requests, memory and logs by construction, not by
+keyword detection. The client keeps raw mode for the duration so Ctrl+C is the
+byte 0x03 delivered to the child rather than a signal to the TUI. This
+capability is trusted-local only, and a second session cannot address another
+execution's input channel. The same-UID non-sandbox boundary above still
+applies: a process outside the Agent sandbox can read the control token.
 
 The token is not a promise against an unconfined same-user process: such a
 process has the user's own file authority. It is a boundary against the
@@ -369,6 +401,12 @@ resource boundary the call was admitted under.
 - `Loopback` is enforced as loopback by seatbelt (macOS). Backends that cannot
   express a loopback-only boundary deny all network rather than widening to the
   Internet.
+- An approval id is one-time and the pending request is removed before the
+  decision is delivered; a replayed or older id is refused. The runtime access
+  token is the control-plane credential, so any client that presents it can
+  answer approvals for the sessions it can reach. There is no separate
+  per-device or per-session approval credential; a future paired-device model
+  must add that binding rather than treating the transport token as consent.
 
 ## Credential custody
 

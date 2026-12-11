@@ -41,6 +41,7 @@ pub mod history_search;
 pub mod i18n;
 mod image_preview;
 mod input_guard;
+mod interactive_terminal;
 mod issue;
 pub mod layout;
 pub mod markdown;

@@ -22,6 +22,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use leveler_client_protocol::{
     ClientCommand, ClientError, CommandEnvelope, CommandId, InteractiveRuntimeClient,
     NotificationLevel, ProtocolEnvelope, RuntimeEvent, SessionId, UiSessionSnapshot,
+    UserShellPtyInput,
 };
 
 use crate::action::{Action, CleanHost, Effect, EffectCompletion, UrlOpener};
@@ -32,6 +33,17 @@ use crate::screen::Screen;
 use crate::state::{AppState, Boot, Notification, PendingInteraction};
 use crate::terminal::TerminalGuard;
 use crate::theme::Theme;
+
+/// An effect the event loop must carry out itself because it owns the
+/// terminal: the workbench is suspended while an interactive user shell runs.
+enum DeferredEffect {
+    AttachInteractiveShell {
+        session_id: SessionId,
+        command: String,
+        cols: u16,
+        rows: u16,
+    },
+}
 
 enum DeliveryJob {
     Quit {
@@ -503,7 +515,7 @@ pub async fn run(
             }
         }
 
-        dispatch_effects(
+        let deferred = dispatch_effects(
             &mut state,
             effects,
             &client,
@@ -514,6 +526,40 @@ pub async fn run(
             &mut alt,
             &mut stdout,
         );
+        for effect in deferred {
+            match effect {
+                DeferredEffect::AttachInteractiveShell {
+                    session_id,
+                    command,
+                    cols,
+                    rows,
+                } => {
+                    let outcome = attach_interactive_shell(
+                        &client,
+                        &mut term_events,
+                        &mut alt,
+                        &mut stdout,
+                        session_id,
+                        command,
+                        cols,
+                        rows,
+                    )
+                    .await;
+                    if let Err(message) = outcome {
+                        state.notification = Some(Notification {
+                            level: NotificationLevel::Error,
+                            message,
+                        });
+                    }
+                    // The child's start/exit facts were consumed by the
+                    // attach subscription; this receiver has its own copies
+                    // and applies them on the next iterations. Repaint the
+                    // workbench now, because the alternate screen was left.
+                    paint_now = true;
+                    pending_immediate_paint = true;
+                }
+            }
+        }
 
         // Busy spinner + elapsed clock.
         state.tick = state.tick.wrapping_add(1);
@@ -1134,7 +1180,8 @@ fn dispatch_effects(
     // handle (dropped for the duration) and stdout to restore modes on.
     alt: &mut Option<Terminal<CrosstermBackend<Stdout>>>,
     stdout: &mut Stdout,
-) {
+) -> Vec<DeferredEffect> {
+    let mut deferred = Vec::new();
     for effect in effects {
         match effect {
             command_effect @ (Effect::Send(_) | Effect::SendThen { .. }) => {
@@ -1143,6 +1190,24 @@ fn dispatch_effects(
                     Effect::SendThen { command, then } => (command, Some(then)),
                     _ => unreachable!(),
                 };
+                // An interactive shell is executed by the event loop, not the
+                // delivery queue: it must subscribe before the command is
+                // admitted, and it owns the terminal until the child exits.
+                if let ClientCommand::RunInteractiveShell {
+                    session_id,
+                    command,
+                    cols,
+                    rows,
+                } = &command
+                {
+                    deferred.push(DeferredEffect::AttachInteractiveShell {
+                        session_id: session_id.clone(),
+                        command: command.clone(),
+                        cols: *cols,
+                        rows: *rows,
+                    });
+                    continue;
+                }
                 if !state.runtime_connected {
                     note_disconnected(state);
                     continue;
@@ -1508,6 +1573,220 @@ fn dispatch_effects(
             }
         }
     }
+    deferred
+}
+
+/// Hand the workbench's terminal to a runtime-owned PTY and take it back.
+///
+/// The child is not this process's child: the runtime owns the PTY, the input
+/// journal, cancellation and the terminal facts. This client suspends every
+/// mode the workbench turned on, sends the person's keys as the bytes a
+/// terminal would have sent, writes the child's bytes straight to the real
+/// terminal, and restores the workbench when the execution reports its end.
+async fn attach_interactive_shell(
+    client: &Arc<dyn InteractiveRuntimeClient>,
+    term_events: &mut TerminalInput,
+    alt: &mut Option<Terminal<CrosstermBackend<Stdout>>>,
+    stdout: &mut Stdout,
+    session_id: SessionId,
+    command: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    // Subscribe before the command is delivered: the start event carries the
+    // execution id this client must address, and a fast command may finish
+    // before the delivery answer arrives.
+    let mut events = client.subscribe_session(&session_id);
+    *alt = None;
+    crate::interactive_terminal::suspend_workbench(stdout)
+        .map_err(|e| format!("无法让出终端：{e}"))?;
+    let outcome = attach_interactive_loop(
+        client,
+        term_events,
+        stdout,
+        &session_id,
+        command,
+        cols,
+        rows,
+        &mut events,
+    )
+    .await;
+    // Restore even when the attach failed: the alternative is a terminal left
+    // in cooked mode while the workbench believes it owns raw input.
+    let restored = crate::interactive_terminal::resume_workbench(stdout);
+    match (outcome, restored) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(error)) => Err(format!("终端未能恢复：{error}")),
+        (Err(error), _) => Err(error),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn attach_interactive_loop(
+    client: &Arc<dyn InteractiveRuntimeClient>,
+    term_events: &mut TerminalInput,
+    stdout: &mut Stdout,
+    session_id: &SessionId,
+    command: String,
+    cols: u16,
+    rows: u16,
+    events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
+) -> Result<(), String> {
+    let command_id = CommandId::generate();
+    let envelope = CommandEnvelope {
+        command_id: command_id.clone(),
+        session_id: session_id.clone(),
+        expected_version: None,
+        issued_at: leveler_core::now().to_rfc3339(),
+        command: ClientCommand::RunInteractiveShell {
+            session_id: session_id.clone(),
+            command,
+            cols,
+            rows,
+        },
+    };
+    match tokio::time::timeout(DELIVERY_TIMEOUT, client.deliver(envelope)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(format!("运行时拒绝了交互式命令：{error}")),
+        Err(_) => return Err("运行时未在期限内接受交互式命令".to_string()),
+    }
+
+    // Find THIS execution by its delivery identity, never by command text.
+    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let execution_id = loop {
+        let remaining = start_deadline.saturating_duration_since(tokio::time::Instant::now());
+        let event = tokio::time::timeout(remaining, events.recv())
+            .await
+            .map_err(|_| "交互式命令没有报告启动".to_string())?;
+        match event {
+            Ok(RuntimeEvent::UserShellStarted {
+                execution_id,
+                origin_command_id,
+                ..
+            }) if origin_command_id.as_ref() == Some(&command_id) => break execution_id,
+            Ok(RuntimeEvent::Notification {
+                level: NotificationLevel::Error,
+                message,
+            }) => return Err(message),
+            Ok(_) => {}
+            // A lagged start event cannot be recovered from this receiver;
+            // falling through would attach to a guess. Refuse explicitly.
+            Err(RecvError::Lagged(_)) => {
+                return Err("交互式命令的启动事件已丢失".to_string());
+            }
+            Err(RecvError::Closed) => return Err("运行时连接已断开".to_string()),
+        }
+    };
+
+    // The frame may have been resized between the reducer's snapshot and the
+    // actual handoff.
+    let mut size = crossterm::terminal::size().unwrap_or((cols, rows));
+    if size != (cols, rows) {
+        send_terminal_resize(client, session_id, &execution_id, size).await?;
+    }
+    let mut resize_tick = tokio::time::interval(Duration::from_millis(250));
+    resize_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            biased;
+            input = term_events.next() => match input {
+                Some(Ok(Action::Key(key))) => {
+                    let bytes = crate::interactive_terminal::key_bytes(&key);
+                    if !bytes.is_empty() {
+                        send_terminal_write(client, session_id, &execution_id, &bytes).await?;
+                    }
+                }
+                Some(Ok(Action::Paste(text))) => {
+                    let bytes = crate::interactive_terminal::paste_bytes(&text);
+                    if !bytes.is_empty() {
+                        send_terminal_write(client, session_id, &execution_id, &bytes).await?;
+                    }
+                }
+                Some(Ok(Action::Resize(cols, rows))) => {
+                    size = (cols.max(1), rows.max(1));
+                    send_terminal_resize(client, session_id, &execution_id, size).await?;
+                }
+                // Mouse reports are the workbench's; the attached child may
+                // have its own mouse protocol, but this client cannot know
+                // which one, so it does not invent events.
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return Err(format!("终端输入读取失败：{error}")),
+                None => return Err("终端输入已关闭".to_string()),
+            },
+            event = events.recv() => match event {
+                Ok(RuntimeEvent::UserShellTerminalOutput {
+                    execution_id: id,
+                    data_base64,
+                }) if id == execution_id => {
+                    use base64::Engine as _;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(data_base64.as_bytes())
+                        .map_err(|_| "运行时终端输出编码无效".to_string())?;
+                    stdout
+                        .write_all(&bytes)
+                        .map_err(|error| format!("终端输出写入失败：{error}"))?;
+                    stdout
+                        .flush()
+                        .map_err(|error| format!("终端输出刷新失败：{error}"))?;
+                }
+                Ok(RuntimeEvent::UserShellExited {
+                    execution_id: id, ..
+                }) if id == execution_id => return Ok(()),
+                Ok(_) => {}
+                // Terminal bytes have no replay buffer: the attached screen
+                // may miss the dropped window, but the execution itself is
+                // unaffected and the next child repaint corrects the view.
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return Err("运行时连接已断开".to_string()),
+            },
+            _ = resize_tick.tick() => {
+                let now = crossterm::terminal::size().unwrap_or(size);
+                if now != size && now.0 > 0 && now.1 > 0 {
+                    size = now;
+                    send_terminal_resize(client, session_id, &execution_id, size).await?;
+                }
+            }
+        }
+    }
+}
+
+async fn send_terminal_write(
+    client: &Arc<dyn InteractiveRuntimeClient>,
+    session_id: &SessionId,
+    execution_id: &leveler_core::UserShellId,
+    bytes: &[u8],
+) -> Result<(), String> {
+    use base64::Engine as _;
+    client
+        .send(ClientCommand::UserShellInput {
+            session_id: session_id.clone(),
+            execution_id: execution_id.clone(),
+            input: UserShellPtyInput::Write {
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            },
+        })
+        .await
+        .map_err(|error| format!("终端输入未能送达：{error}"))
+}
+
+async fn send_terminal_resize(
+    client: &Arc<dyn InteractiveRuntimeClient>,
+    session_id: &SessionId,
+    execution_id: &leveler_core::UserShellId,
+    (cols, rows): (u16, u16),
+) -> Result<(), String> {
+    client
+        .send(ClientCommand::UserShellInput {
+            session_id: session_id.clone(),
+            execution_id: execution_id.clone(),
+            input: UserShellPtyInput::Resize {
+                cols: cols.clamp(1, 1000),
+                rows: rows.clamp(1, 1000),
+            },
+        })
+        .await
+        .map_err(|error| format!("终端尺寸未能送达：{error}"))
 }
 
 /// Hand the terminal to `$EDITOR` and take it back.

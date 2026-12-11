@@ -653,12 +653,18 @@ impl ToolContext {
         let home = leveler_core::LevelerHome::resolve(&self.execution.environment)
             .root()
             .to_path_buf();
-        let workspace = self.execution_workspace().ok()?;
         let raw = std::path::Path::new(path);
+        // A control path is checked even when the workspace cannot be
+        // resolved: a relative spelling is resolved against the process cwd
+        // rather than skipping the guard (fail closed).
         let absolute = if raw.is_absolute() {
             raw.to_path_buf()
-        } else {
+        } else if let Ok(workspace) = self.execution_workspace() {
             workspace.root().join(raw)
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(raw))
+                .unwrap_or_else(|_| raw.to_path_buf())
         };
         if leveler_definition_trust::is_trust_store_path(&home, &absolute) {
             return Some(format!(
@@ -670,6 +676,19 @@ impl ToolContext {
             return Some(format!(
                 "`{path}` is or contains the runtime control namespace, a security control. \
                  File tools cannot write or replace its socket, lock or credential."
+            ));
+        }
+        if leveler_definition_trust::is_host_security_config_path(&home, &absolute) {
+            return Some(format!(
+                "`{path}` is a host-authored security control (hooks or permission rules). \
+                 A file tool cannot author authority that is applied to later work; \
+                 edit it as the user with `leveler hooks`/`leveler permissions`."
+            ));
+        }
+        if leveler_definition_trust::is_host_credential_store_path(&home, &absolute) {
+            return Some(format!(
+                "`{path}` is the host credential store, a security control. \
+                 File tools cannot write delivered credentials."
             ));
         }
         if same_path(&absolute, &leveler_execution::trust_store_path(&home)) {
@@ -698,17 +717,24 @@ impl ToolContext {
         let raw = std::path::Path::new(path);
         let absolute = if raw.is_absolute() {
             raw.to_path_buf()
-        } else {
-            let Ok(workspace) = self.execution_workspace() else {
-                return None;
-            };
+        } else if let Ok(workspace) = self.execution_workspace() {
             workspace.root().join(raw)
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(raw))
+                .unwrap_or_else(|_| raw.to_path_buf())
         };
         if leveler_definition_trust::is_runtime_control_path(&home, &absolute) {
             return Some(format!(
                 "`{path}` is or contains the runtime control namespace. \
                  Reading it recursively could expose the trusted-local daemon credential; \
                  file tools cannot read this path."
+            ));
+        }
+        if leveler_definition_trust::is_host_credential_store_path(&home, &absolute) {
+            return Some(format!(
+                "`{path}` is the host credential store. Values there were delivered to a \
+                 specific session; file tools cannot read them across sessions."
             ));
         }
         None

@@ -117,6 +117,7 @@ fn start(s: &mut AppState, id: &str, command: &str) {
     reduce(
         s,
         Action::Runtime(RuntimeEvent::UserShellStarted {
+            origin_command_id: None,
             execution_id: leveler_core::UserShellId::new(id),
             command: command.into(),
             cwd: "/repo".into(),

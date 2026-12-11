@@ -3959,6 +3959,8 @@ impl InProcessRuntimeClient {
             origin.clone(),
             cancel.clone(),
             handoff.clone(),
+            false,
+            None,
         );
 
         let app = self.app.clone();
@@ -4424,6 +4426,292 @@ impl InProcessRuntimeClient {
             });
         });
         Ok(())
+    }
+
+    /// Run one explicit user shell command with a real PTY (`!command` from a
+    /// client that can hand over its terminal).
+    ///
+    /// This is the same user-originated direct execution as
+    /// [`Self::handle_run_user_shell`], with three deliberate differences:
+    /// the child owns a terminal, the person's input bytes are written to it
+    /// exactly once, and neither the input nor the terminal output is
+    /// persisted. The start and terminal facts remain durable audit rows.
+    async fn handle_run_interactive_shell(
+        &self,
+        session_id: SessionId,
+        command: String,
+        cols: u16,
+        rows: u16,
+        origin: Option<CommandId>,
+    ) -> Result<(), ClientError> {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return self.reject_user_shell(
+                &session_id,
+                &origin,
+                "在 ! 后输入要执行的命令".to_string(),
+            );
+        }
+        if !(1..=1000).contains(&cols) || !(1..=1000).contains(&rows) {
+            return self.reject_user_shell(
+                &session_id,
+                &origin,
+                "终端尺寸必须在 1..1000 之间".to_string(),
+            );
+        }
+        if let Some(reason) = leveler_tools::tools::refuse_shell_script(trimmed) {
+            return self.reject_user_shell(&session_id, &origin, format!("命令被拒绝: {reason}"));
+        }
+        self.runtime_config(&session_id).await?;
+        let admission = match self.active.admit(&session_id) {
+            Ok(admission) => admission,
+            Err(crate::active_turns::TurnAdmissionError::Busy(_)) => {
+                return self.reject_user_shell(
+                    &session_id,
+                    &origin,
+                    "Agent 正在运行 · 等待完成或先取消当前任务".to_string(),
+                );
+            }
+            Err(error) => {
+                return self.reject_user_shell(&session_id, &origin, error.to_string());
+            }
+        };
+        let cancel = admission.cancellation();
+        let (runner, mut request, cwd) = match self.app.user_shell_execution(trimmed) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.active.finish(&admission);
+                return self.reject_user_shell(
+                    &session_id,
+                    &origin,
+                    format!("无法构造执行环境: {error}"),
+                );
+            }
+        };
+        request.pty = Some(leveler_execution::command::PtySize { cols, rows });
+        let id = leveler_core::UserShellId::new(format!("ush-{}", leveler_core::new_uuid_string()));
+        let cwd_display = cwd.display().to_string();
+        // Input is memory-only: the sender dies with the active execution, so
+        // a client that keeps typing after exit gets "already ended" instead
+        // of silently queued bytes. Nothing here is replayed or persisted.
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel(64);
+        self.user_shells.begin(
+            &session_id,
+            id.clone(),
+            trimmed.to_string(),
+            cwd_display.clone(),
+            origin.clone(),
+            cancel.clone(),
+            CancellationToken::new(),
+            true,
+            Some(input_tx),
+        );
+
+        let app = self.app.clone();
+        let events = self.events_for(&session_id);
+        let store = self.user_shells.clone();
+        let active = self.active.clone();
+        let command_text = trimmed.to_string();
+        tokio::spawn(async move {
+            let db = match app.open_database().await {
+                Ok(db) => db,
+                Err(error) => {
+                    store.finish(&session_id, &id, None, "failed", Some(""), None);
+                    active.finish(&admission);
+                    let _ = events.send(RuntimeEvent::Notification {
+                        level: NotificationLevel::Error,
+                        message: format!("无法打开会话数据库: {error}"),
+                    });
+                    return;
+                }
+            };
+            let fenced = async {
+                let engine = app.task_engine(&db)?;
+                engine
+                    .acquire_ownership(&session_id)
+                    .await
+                    .map_err(crate::session::app_error_from_engine)
+            }
+            .await;
+            let token = match fenced {
+                Ok(token) => token,
+                Err(error) => {
+                    store.finish(&session_id, &id, None, "failed", Some(""), None);
+                    active.finish(&admission);
+                    let _ = events.send(RuntimeEvent::Notification {
+                        level: NotificationLevel::Error,
+                        message: format!("无法获得会话执行所有权: {error}"),
+                    });
+                    return;
+                }
+            };
+            let log = leveler_engine::EventLog::new_owned(&db, session_id.clone(), token.clone());
+            let mut bridge = crate::event_bridge::EventBridge::new(events.clone());
+            let mut forward = |event: leveler_engine::EngineEvent| bridge.forward(event);
+            let _ = log
+                .append(
+                    None,
+                    crate::user_shell::started_event(
+                        &id,
+                        &command_text,
+                        &cwd_display,
+                        origin.as_ref(),
+                    ),
+                    &mut forward,
+                )
+                .await;
+
+            let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::channel(64);
+            let mut run = tokio::spawn(async move {
+                runner
+                    .run_pty_streaming(request, cancel, chunks_tx, input_rx)
+                    .await
+            });
+            let terminal = |bytes: &[u8]| {
+                use base64::Engine as _;
+                let _ = events.send(RuntimeEvent::UserShellTerminalOutput {
+                    execution_id: id.clone(),
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                });
+            };
+            let result = loop {
+                tokio::select! {
+                    joined = &mut run => break match joined {
+                        Ok(result) => result,
+                        Err(join_error) => Err(leveler_execution::ProcessError::Io {
+                            program: "user-shell".into(),
+                            source: std::io::Error::other(join_error.to_string()),
+                        }),
+                    },
+                    chunk = chunks_rx.recv() => match chunk {
+                        Some(bytes) => terminal(&bytes),
+                        None => break match run.await {
+                            Ok(result) => result,
+                            Err(join_error) => Err(leveler_execution::ProcessError::Io {
+                                program: "user-shell".into(),
+                                source: std::io::Error::other(join_error.to_string()),
+                            }),
+                        },
+                    },
+                }
+            };
+            // Drain bytes the child wrote before the channel closed.
+            while let Some(bytes) = chunks_rx.recv().await {
+                terminal(&bytes);
+            }
+            if let Err(error) = &result
+                && !matches!(
+                    error,
+                    leveler_execution::ProcessError::Cancelled
+                        | leveler_execution::ProcessError::CancelUnconfirmed
+                )
+            {
+                // The attached terminal is where the person is looking; a
+                // spawn or sandbox refusal must be legible there.
+                terminal(format!("{error}\r\n").as_bytes());
+            }
+            let status = crate::user_shell::terminal_status(&result);
+            let exit_code = match &result {
+                Ok(output) => output.exit_code,
+                Err(_) => None,
+            };
+            // Interactive terminal bytes are not retained. The durable
+            // terminal row records the execution and its status, never the
+            // screen: input may have been a password and echo-off is not a
+            // persistence policy.
+            let duration_ms = store
+                .finish(&session_id, &id, exit_code, status, Some(""), None)
+                .unwrap_or(0);
+            active.finish(&admission);
+            let mut terminal_event = None;
+            {
+                let mut persist_only = |event: leveler_engine::EngineEvent| {
+                    terminal_event = Some(event);
+                };
+                let _ = log
+                    .append(
+                        None,
+                        leveler_engine::EngineEvent::UserShellFinished {
+                            execution_id: id.clone(),
+                            exit_code,
+                            duration_ms,
+                            status: status.to_string(),
+                            output_tail: String::new(),
+                            output_truncated: false,
+                            full_output: None,
+                        },
+                        &mut persist_only,
+                    )
+                    .await;
+            }
+            let released = async {
+                app.task_engine(&db)?
+                    .release_ownership(&token)
+                    .await
+                    .map_err(crate::session::app_error_from_engine)
+            }
+            .await;
+            if let Err(error) = released {
+                tracing::warn!(
+                    %error,
+                    session = session_id.as_str(),
+                    "interactive user shell could not release the session"
+                );
+            }
+            if let Some(event) = terminal_event {
+                bridge.forward(event);
+            }
+        });
+        Ok(())
+    }
+
+    /// Write one interactive input step to a live user shell PTY.
+    ///
+    /// This command is an input event, not a durable request: it is validated,
+    /// handed to the running execution exactly once, and never journaled.
+    async fn handle_user_shell_input(
+        &self,
+        session_id: SessionId,
+        execution_id: leveler_core::UserShellId,
+        input: leveler_client_protocol::UserShellPtyInput,
+    ) -> Result<(), ClientError> {
+        use base64::Engine as _;
+        use leveler_client_protocol::UserShellPtyInput;
+        let input = match input {
+            UserShellPtyInput::Write { data_base64 } => {
+                // Reject an oversized payload before allocating its decoded
+                // form; 64 KiB of input is at most ~88 KiB in base64.
+                if data_base64.len() > 90 * 1024 {
+                    return Err(ClientError::Runtime(
+                        "终端输入必须为 1..65536 字节".to_string(),
+                    ));
+                }
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(data_base64.as_bytes())
+                    .map_err(|_| ClientError::Runtime("终端输入编码无效".to_string()))?;
+                if data.is_empty() || data.len() > 64 * 1024 {
+                    return Err(ClientError::Runtime(
+                        "终端输入必须为 1..65536 字节".to_string(),
+                    ));
+                }
+                leveler_execution::PtyInput::Write(data)
+            }
+            UserShellPtyInput::Resize { cols, rows } => {
+                if !(1..=1000).contains(&cols) || !(1..=1000).contains(&rows) {
+                    return Err(ClientError::Runtime(
+                        "终端尺寸必须在 1..1000 之间".to_string(),
+                    ));
+                }
+                leveler_execution::PtyInput::Resize(leveler_execution::command::PtySize {
+                    cols,
+                    rows,
+                })
+            }
+        };
+        self.user_shells
+            .send_input(&session_id, &execution_id, input)
+            .await
+            .map_err(ClientError::Runtime)
     }
 
     /// Answer a clarification from a client.
@@ -5942,6 +6230,16 @@ impl InProcessRuntimeClient {
         session_id: SessionId,
         execution_id: leveler_core::UserShellId,
     ) -> Result<(), ClientError> {
+        if self.user_shells.is_interactive(&session_id, &execution_id) {
+            // An interactive terminal stays in the foreground by design: its
+            // input channel is bound to the person's attached client, and a
+            // background task has no terminal to write to.
+            self.notify_error(
+                &session_id,
+                "交互式终端不能转入后台 · 请退出终端或按 Ctrl+C".to_string(),
+            );
+            return Ok(());
+        }
         match self
             .user_shells
             .request_background(&session_id, &execution_id)
@@ -8658,6 +8956,21 @@ impl InProcessRuntimeClient {
                 self.handle_run_user_shell(session_id, command, Some(origin.clone()))
                     .await
             }
+            ClientCommand::RunInteractiveShell {
+                session_id,
+                command,
+                cols,
+                rows,
+            } => {
+                self.handle_run_interactive_shell(
+                    session_id,
+                    command,
+                    cols,
+                    rows,
+                    Some(origin.clone()),
+                )
+                .await
+            }
 
             command => self.send(command).await,
         }
@@ -10160,6 +10473,23 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 command,
             } => self.handle_run_user_shell(session_id, command, None).await,
+            ClientCommand::RunInteractiveShell {
+                session_id,
+                command,
+                cols,
+                rows,
+            } => {
+                self.handle_run_interactive_shell(session_id, command, cols, rows, None)
+                    .await
+            }
+            ClientCommand::UserShellInput {
+                session_id,
+                execution_id,
+                input,
+            } => {
+                self.handle_user_shell_input(session_id, execution_id, input)
+                    .await
+            }
             ClientCommand::BackgroundUserShell {
                 session_id,
                 execution_id,
@@ -14880,6 +15210,8 @@ mod session_stream_tests {
             None,
             shell_cancel.clone(),
             CancellationToken::new(),
+            false,
+            None,
         );
         let sender = runtime.events_for(&id);
         let mut receiver = sender.subscribe();

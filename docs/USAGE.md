@@ -60,6 +60,7 @@ configuration guidance, not a claim of live compatibility verification.
 - Invoke a skill with `/name`. CodeLeveler loads its procedure and lists approved references. It sends reference text to the model as needed during the turn.
 - At the end of a completed reply, `[Copy Markdown]` copies the full original Markdown and `[Copy Text]` copies a plain-text version. Click either action, or press Tab from the conversation and Enter on the focused action.
 - Type `!` in an empty input to enter Shell Mode; Tab completes commands and paths.
+- A shell command runs in a real PTY owned by the runtime. Interactive programs (`sudo`, `less`, `top`, `vim`, a script that reads input) work: the workbench hands the keyboard to the foreground process and restores it on exit. Typed input is never stored or sent to the model, and the session keeps only the command and its exit status, not the terminal screen. One foreground shell runs per session; while an agent turn owns the session, `!command` is refused.
 - `/output` opens full local command output; `/copy output` copies it.
 - An edit paints its complete applied diff by default; click its head row or press `Ctrl+O` to fold it to one `+A/-R` row. Dragging over the diff copies the selected source lines (no gutter, no `+`/`-` marker); `/copy diff` copies the complete applied patch instead.
 - `Ctrl+B` moves a running local command to the background; `Ctrl+C` stops that execution.

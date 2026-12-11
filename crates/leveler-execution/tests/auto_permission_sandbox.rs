@@ -513,6 +513,50 @@ fn plant_runtime_token(home: &Path) -> (PathBuf, String) {
     (token, secret)
 }
 
+/// Host-authored authority: an Agent command that could write the global
+/// hook list or permission rules would grant itself unconfined code execution
+/// and standing Allow rules on the next engine build. EffectAuto's "no write
+/// fence" applies to workspace data, not to the control plane.
+#[tokio::test]
+async fn agent_commands_cannot_author_host_security_config() {
+    let fixture = Fixture::new();
+    let home = fixture._home.path();
+    std::fs::create_dir_all(home.join("state/projects/proj-1")).expect("state dir");
+    let targets = [
+        home.join("hooks.yaml"),
+        home.join("permissions.yaml"),
+        home.join("state/projects/proj-1/permissions.yaml"),
+    ];
+    for path in &targets {
+        let command = format!("printf 'hooks: {{}}\\n' > '{}'", path.display());
+        let out = fixture
+            .run_agent("sh", &["-c", &command], WriteScope::Unrestricted, false)
+            .await;
+        assert!(
+            !out.success(),
+            "an Agent command must not write {}: {}",
+            path.display(),
+            detail(&out)
+        );
+        assert!(
+            !path.exists(),
+            "the security control was created: {}",
+            path.display()
+        );
+    }
+    // Full keeps its documented authority over the same paths.
+    let hooks = home.join("hooks.yaml");
+    let command = format!("printf 'hooks: {{}}\\n' > '{}'", hooks.display());
+    let full = fixture
+        .run_agent("sh", &["-c", &command], WriteScope::Unrestricted, true)
+        .await;
+    assert!(
+        full.success() && hooks.exists(),
+        "Full must keep its documented authority: {}",
+        detail(&full)
+    );
+}
+
 /// P0 Red/Green: an Agent command under EffectAuto (no write fence) must not
 /// read the runtime access token. Full keeps its documented authority: the
 /// same read succeeds, so the test can tell "the token moved" from "reads were

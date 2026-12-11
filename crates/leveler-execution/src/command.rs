@@ -398,6 +398,33 @@ impl ProcessRequest {
 /// The directory a confined request's private scratch and tool caches are
 /// keyed on: the write root when there is one, else the cwd (a `None` scope
 /// still needs caches to build against).
+/// Canonicalize the deepest existing ancestor and re-append what does not
+/// exist yet. A control file (`hooks.yaml`, `permissions.yaml`) is often
+/// created by the attack this fence has to stop, and seatbelt matches the
+/// kernel's resolved path: on macOS `/var` is `/private/var`, so a missing
+/// file spelled through `/var` would otherwise dodge a deny rule written with
+/// the unresolved spelling.
+fn canonicalize_control_path(path: &Path) -> PathBuf {
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = path;
+    loop {
+        if let Ok(canonical) = cursor.canonicalize() {
+            let mut resolved = canonical;
+            for name in missing.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+        match (cursor.parent(), cursor.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                cursor = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 pub(crate) fn sandbox_anchor(request: &ProcessRequest) -> &Path {
     request.write_scope.root().unwrap_or(&request.cwd)
 }
@@ -1387,8 +1414,18 @@ fn bwrap_args(
             continue;
         }
         let s = p.display().to_string();
-        a.push("--tmpfs".to_string());
-        a.push(s);
+        if p.is_dir() {
+            a.push("--tmpfs".to_string());
+            a.push(s);
+        } else {
+            // A control file (hooks/permissions) is hidden behind /dev/null:
+            // reads see nothing and the read-only bind refuses writes. A file
+            // that does not exist yet cannot be fenced by bwrap; that residual
+            // is the same one already documented for protected paths.
+            a.push("--ro-bind".to_string());
+            a.push("/dev/null".to_string());
+            a.push(s);
+        }
     }
     if deny_network {
         a.push("--unshare-net".to_string());
@@ -1556,6 +1593,16 @@ pub enum OutputStream {
 pub struct OutputChunk {
     pub stream: OutputStream,
     pub text: String,
+}
+
+/// Input the person's foreground client sends to a PTY-backed user shell.
+///
+/// This is interactive terminal input, not a queued command: it is written to
+/// the live PTY exactly once and never replayed or persisted.
+#[derive(Debug, Clone)]
+pub enum PtyInput {
+    Write(Vec<u8>),
+    Resize(PtySize),
 }
 
 /// A still-running process whose output has already started streaming and
@@ -1778,6 +1825,155 @@ impl CommandRunner {
         finish_handed_off(handoff, cancellation).await
     }
 
+    /// Run an interactive process on a real PTY.
+    ///
+    /// `request.pty` must carry the initial terminal size. Output bytes are
+    /// forwarded exactly as the terminal produced them (they are terminal
+    /// control data, not decoded text); input bytes are written to the PTY
+    /// once and never retained. The returned [`ProcessOutput`] carries the
+    /// exit status only — interactive terminal bytes are deliberately not
+    /// part of the retained capture.
+    #[cfg(unix)]
+    pub async fn run_pty_streaming(
+        &self,
+        request: ProcessRequest,
+        cancellation: CancellationToken,
+        chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+        mut input: tokio::sync::mpsc::Receiver<PtyInput>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        if request.pty.is_none() {
+            return Err(ProcessError::SandboxPolicy(
+                "interactive execution requires PTY dimensions".into(),
+            ));
+        }
+        let started = std::time::Instant::now();
+        let mut process = self.spawn(&request).await?;
+        let master = process.take_pty().ok_or_else(|| ProcessError::Io {
+            program: request.program.clone(),
+            source: std::io::Error::other("PTY master was not created"),
+        })?;
+        // The reader owns one handle for the life of the execution. A client
+        // that stops observing does not stop the child: bytes are discarded
+        // rather than closing the PTY, which would signal the foreground
+        // process group.
+        let mut reader = {
+            let master = master.clone();
+            tokio::spawn(async move {
+                let mut forward = true;
+                let mut bytes = [0u8; 8192];
+                loop {
+                    match master.read(&mut bytes).await {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if forward && chunks.send(bytes[..n].to_vec()).await.is_err() {
+                                forward = false;
+                            }
+                        }
+                        // A PTY master reports EIO after the final slave closes.
+                        Err(error) if error.raw_os_error() == Some(nix::libc::EIO) => break,
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+
+        let deadline = tokio::time::Instant::from_std(started + request.timeout);
+        let timeout = tokio::time::sleep_until(deadline);
+        tokio::pin!(timeout);
+        let mut input_open = true;
+        let first = loop {
+            tokio::select! {
+                biased;
+                status = process.wait() => break DrivePtyFirst::Exited(status),
+                _ = cancellation.cancelled() => break DrivePtyFirst::Cancelled,
+                _ = &mut timeout => break DrivePtyFirst::TimedOut,
+                next = input.recv(), if input_open => match next {
+                    Some(PtyInput::Write(bytes)) => {
+                        // A failed write means the terminal is already gone;
+                        // `wait` is the authority on how the child ended.
+                        let _ = master.write(&bytes).await;
+                    }
+                    Some(PtyInput::Resize(size)) => {
+                        let _ = master.resize(size);
+                    }
+                    None => input_open = false,
+                },
+            }
+        };
+
+        let mut timed_out = false;
+        let status = match first {
+            DrivePtyFirst::Exited(status) => status.map_err(|source| ProcessError::Io {
+                program: request.program.clone(),
+                source,
+            })?,
+            DrivePtyFirst::Cancelled => {
+                process.terminate_tree().await;
+                let reaped = process.wait_reaped().await;
+                reader.abort();
+                return Err(if reaped && process.identity().group_gone().await {
+                    ProcessError::Cancelled
+                } else {
+                    ProcessError::CancelUnconfirmed
+                });
+            }
+            DrivePtyFirst::TimedOut => {
+                timed_out = true;
+                process.terminate_tree().await;
+                process
+                    .wait_deadline()
+                    .await
+                    .map_err(|source| ProcessError::Io {
+                        program: request.program.clone(),
+                        source,
+                    })?
+            }
+        };
+        // The direct child has exited; drain output it wrote before exiting.
+        // A detached grandchild holding the slave open is cut off after the
+        // same bounded grace the pipe path uses.
+        if tokio::time::timeout(PIPE_DRAIN_GRACE, &mut reader)
+            .await
+            .is_err()
+        {
+            reader.abort();
+        }
+        process.reap_group();
+        if !process.identity().group_gone().await {
+            return Err(ProcessError::Io {
+                program: request.program.clone(),
+                source: std::io::Error::other(
+                    "terminal session termination could not be confirmed",
+                ),
+            });
+        }
+
+        Ok(ProcessOutput {
+            exit_code: status.code(),
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out,
+            truncated: false,
+            dropped_bytes: 0,
+            live_dropped_bytes: 0,
+        })
+    }
+
+    /// Non-Unix hosts have no PTY substrate; interactive execution is refused
+    /// instead of silently running without a terminal.
+    #[cfg(not(unix))]
+    pub async fn run_pty_streaming(
+        &self,
+        _request: ProcessRequest,
+        _cancellation: CancellationToken,
+        _chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+        _input: tokio::sync::mpsc::Receiver<PtyInput>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        Err(ProcessError::SandboxPolicy(
+            "Unsupported: interactive PTY execution on this platform".into(),
+        ))
+    }
+
     async fn run_observed(
         &self,
         request: ProcessRequest,
@@ -1918,10 +2114,22 @@ impl CommandRunner {
             // and the host-generated credential store (`secrets/`). Neither is
             // workspace data; an Agent command that can read either can turn a
             // file read into privilege or a credential leak.
-            [home.sockets_dir(), home.secrets_dir()]
-                .into_iter()
-                .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
-                .collect()
+            [
+                home.sockets_dir(),
+                home.secrets_dir(),
+                // Host-authored authority. Hooks run unconfined on the next
+                // tool call; permission files add standing Allow rules that
+                // short-circuit admission. An Agent command must not be able
+                // to author either, even under EffectAuto's "no write fence".
+                home.root().join("hooks.yaml"),
+                home.root().join("permissions.yaml"),
+                // Per-project rule files and the session database. The
+                // runtime writes these itself; Agent work never needs them.
+                home.projects_dir(),
+            ]
+            .into_iter()
+            .map(|path| canonicalize_control_path(&path))
+            .collect()
         } else {
             Vec::new()
         };
@@ -2589,6 +2797,13 @@ enum DriveFirst {
     Cancelled,
     TimedOut,
     Handoff,
+}
+
+/// Why an interactive terminal run stopped selecting.
+enum DrivePtyFirst {
+    Exited(std::io::Result<std::process::ExitStatus>),
+    Cancelled,
+    TimedOut,
 }
 
 async fn drive_to_completion_inner(
@@ -8193,6 +8408,117 @@ mod managed_runner_tests {
             "PTY request must attach a real terminal to stdin/stdout"
         );
         assert!(String::from_utf8_lossy(&reader.await.unwrap()).contains("37 91"));
+    }
+
+    /// The foreground `!command` path: a real PTY, the person's bytes go to
+    /// the child exactly once, output is terminal bytes (not decoded text),
+    /// and the exit status is the child's.
+    #[tokio::test]
+    async fn pty_streaming_forwards_input_and_reports_the_exit_code() {
+        let dir = ws();
+        let mut req = ProcessRequest::new(
+            "/bin/sh",
+            vec![
+                "-c".into(),
+                "printf 'Name: '; IFS= read -r line; printf 'got:%s' \"$line\"; exit 3".into(),
+            ],
+            dir.path().to_path_buf(),
+        );
+        req.unrestricted_execution = true;
+        req.pty = Some(PtySize { cols: 80, rows: 24 });
+        let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::channel(16);
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel(4);
+        let runner = tokio::spawn(async move {
+            CommandRunner::new()
+                .run_pty_streaming(req, CancellationToken::new(), chunks_tx, input_rx)
+                .await
+        });
+        input_tx
+            .send(PtyInput::Write(b"hello\n".to_vec()))
+            .await
+            .unwrap();
+        drop(input_tx);
+        let mut output = Vec::new();
+        while let Some(chunk) = chunks_rx.recv().await {
+            output.extend(chunk);
+        }
+        let result = runner.await.unwrap().expect("interactive PTY run");
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("Name: "), "{text:?}");
+        assert!(text.contains("got:hello"), "{text:?}");
+        assert_eq!(result.exit_code, Some(3));
+        assert!(
+            result.stdout.is_empty() && result.stderr.is_empty(),
+            "interactive terminal bytes must not become a retained text capture"
+        );
+    }
+
+    /// Resizing the person's terminal reaches the child's PTY, so full-screen
+    /// programs see the real window size.
+    #[tokio::test]
+    async fn pty_streaming_resizes_the_child_terminal() {
+        let dir = ws();
+        let mut req = ProcessRequest::new(
+            "/bin/sh",
+            vec!["-c".into(), "IFS= read -r _; stty size".into()],
+            dir.path().to_path_buf(),
+        );
+        req.unrestricted_execution = true;
+        req.pty = Some(PtySize { cols: 80, rows: 24 });
+        let (chunks_tx, mut chunks_rx) = tokio::sync::mpsc::channel(16);
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel(4);
+        let runner = tokio::spawn(async move {
+            CommandRunner::new()
+                .run_pty_streaming(req, CancellationToken::new(), chunks_tx, input_rx)
+                .await
+        });
+        input_tx
+            .send(PtyInput::Resize(PtySize { cols: 91, rows: 37 }))
+            .await
+            .unwrap();
+        input_tx
+            .send(PtyInput::Write(b"\n".to_vec()))
+            .await
+            .unwrap();
+        drop(input_tx);
+        let mut output = Vec::new();
+        while let Some(chunk) = chunks_rx.recv().await {
+            output.extend(chunk);
+        }
+        let result = runner.await.unwrap().expect("interactive PTY run");
+        assert_eq!(result.exit_code, Some(0));
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("37 91"), "{text:?}");
+    }
+
+    /// Cancelling an interactive execution terminates the whole session, not
+    /// just the direct child, and reports the cancellation as such.
+    #[tokio::test]
+    async fn pty_streaming_cancel_terminates_the_terminal_session() {
+        let dir = ws();
+        let mut req = ProcessRequest::new(
+            "/bin/sh",
+            vec!["-c".into(), "sleep 30 & sleep 30".into()],
+            dir.path().to_path_buf(),
+        );
+        req.unrestricted_execution = true;
+        req.pty = Some(PtySize { cols: 80, rows: 24 });
+        let (chunks_tx, _chunks_rx) = tokio::sync::mpsc::channel(16);
+        let (_input_tx, input_rx) = tokio::sync::mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let runner = tokio::spawn(async move {
+            CommandRunner::new()
+                .run_pty_streaming(req, token, chunks_tx, input_rx)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(10), runner)
+            .await
+            .expect("cancel deadline")
+            .unwrap();
+        assert!(matches!(result, Err(ProcessError::Cancelled)), "{result:?}");
     }
 
     /// The transcript env contract: a color-capable `TERM` must never leak

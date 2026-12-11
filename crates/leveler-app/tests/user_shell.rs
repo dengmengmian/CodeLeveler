@@ -1906,3 +1906,178 @@ async fn a_second_runtime_does_not_claim_another_runtimes_background_process() {
         })
         .await;
 }
+
+/// The interactive `!command` contract: a real PTY, the person's bytes reach
+/// the child exactly once, the TUI receives terminal bytes (not decoded
+/// text), and neither the input nor the terminal screen enters the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interactive_user_shell_streams_raw_terminal_output_without_persisting_it() {
+    use base64::Engine as _;
+    use leveler_client_protocol::UserShellPtyInput;
+
+    let server = MockServer::start(vec![sse_text("unused")]).await;
+    let mut h = harness(&server).await;
+    h.client
+        .send(ClientCommand::RunInteractiveShell {
+            session_id: h.session_id.clone(),
+            command: "printf 'Name: '; IFS= read -r line; printf 'got:%s' \"$line\"; exit 4"
+                .to_string(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+
+    // The start fact identifies THIS execution; input goes to that id only.
+    let execution_id = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), h.events.recv())
+            .await
+            .expect("interactive shell started")
+            .expect("stream open");
+        if let RuntimeEvent::UserShellStarted { execution_id, .. } = ev {
+            break execution_id;
+        }
+    };
+    h.client
+        .send(ClientCommand::UserShellInput {
+            session_id: h.session_id.clone(),
+            execution_id: execution_id.clone(),
+            input: UserShellPtyInput::Write {
+                data_base64: base64::engine::general_purpose::STANDARD.encode(b"hello\n"),
+            },
+        })
+        .await
+        .unwrap();
+
+    let mut terminal = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let exit = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let ev = tokio::time::timeout(remaining, h.events.recv())
+            .await
+            .expect("interactive shell finished")
+            .expect("stream open");
+        match ev {
+            RuntimeEvent::UserShellTerminalOutput { data_base64, .. } => {
+                terminal.extend(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data_base64)
+                        .unwrap(),
+                );
+            }
+            RuntimeEvent::UserShellOutput { .. } => {
+                panic!("an interactive execution must not emit decoded text chunks")
+            }
+            event @ RuntimeEvent::UserShellExited { .. } => break event,
+            _ => {}
+        }
+    };
+    let text = String::from_utf8_lossy(&terminal);
+    assert!(text.contains("Name: "), "{text:?}");
+    assert!(text.contains("got:hello"), "{text:?}");
+    assert!(
+        matches!(
+            exit,
+            RuntimeEvent::UserShellExited {
+                exit_code: Some(4),
+                ref status,
+                ..
+            } if status == "failed"
+        ),
+        "{exit:?}"
+    );
+
+    // The durable record is the execution fact, never the terminal screen.
+    let snapshot = h.client.snapshot(&h.session_id).await.unwrap();
+    let shell = snapshot
+        .user_shells
+        .iter()
+        .find(|shell| shell.id == execution_id)
+        .expect("interactive execution in the snapshot");
+    assert_eq!(shell.status, "failed");
+    assert_eq!(shell.output_tail, "");
+    assert!(shell.full_output.is_none());
+    let projected = serde_json::to_string(&snapshot).unwrap();
+    assert!(
+        !projected.contains("hello"),
+        "interactive input must not reach any persisted session projection"
+    );
+    assert_eq!(
+        server.request_count(),
+        0,
+        "an interactive user shell must never reach the model"
+    );
+
+    // Input after exit is a definite refusal, not a queued write.
+    let late = h
+        .client
+        .send(ClientCommand::UserShellInput {
+            session_id: h.session_id.clone(),
+            execution_id,
+            input: UserShellPtyInput::Write {
+                data_base64: base64::engine::general_purpose::STANDARD.encode(b"late"),
+            },
+        })
+        .await;
+    assert!(late.is_err(), "a finished execution must refuse input");
+}
+
+/// Cancelling an interactive execution is a runtime-owned stop of the exact
+/// execution id: the PTY session is terminated and the terminal row says
+/// cancelled, not "unknown" and not a success.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interactive_user_shell_cancels_through_the_runtime() {
+    let server = MockServer::start(vec![sse_text("unused")]).await;
+    let mut h = harness(&server).await;
+    h.client
+        .send(ClientCommand::RunInteractiveShell {
+            session_id: h.session_id.clone(),
+            command: "sleep 30".to_string(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let execution_id = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), h.events.recv())
+            .await
+            .expect("interactive shell started")
+            .expect("stream open");
+        if let RuntimeEvent::UserShellStarted { execution_id, .. } = ev {
+            break execution_id;
+        }
+    };
+    h.client
+        .send(ClientCommand::CancelUserShell {
+            session_id: h.session_id.clone(),
+            execution_id: execution_id.clone(),
+        })
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let exit = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let ev = tokio::time::timeout(remaining, h.events.recv())
+            .await
+            .expect("interactive shell cancelled before the deadline")
+            .expect("stream open");
+        if matches!(
+            &ev,
+            RuntimeEvent::UserShellExited { execution_id: id, .. } if id == &execution_id
+        ) {
+            break ev;
+        }
+    };
+    assert!(
+        matches!(
+            exit,
+            RuntimeEvent::UserShellExited {
+                ref status,
+                exit_code: None,
+                ..
+            } if status == "cancelled"
+        ),
+        "{exit:?}"
+    );
+    assert_eq!(server.request_count(), 0);
+}

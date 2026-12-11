@@ -784,4 +784,66 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&home).ok();
     }
+
+    /// Host-generated credentials are session-scoped: a value written for one
+    /// session's dotenv is not readable by another session's Agent. The shell
+    /// path is already fenced; this locks the file-tool path too.
+    #[tokio::test]
+    async fn a_restricted_tool_cannot_read_the_host_credential_store() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-read-secrets-workspace-{}",
+            super::super::test_ordinal()
+        ));
+        let home = std::env::temp_dir().join(format!(
+            "leveler-read-secrets-home-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(home.join("secrets/other-session")).unwrap();
+        let secret = home.join("secrets/other-session/dotenv");
+        std::fs::write(&secret, "SECRET-CANARY").unwrap();
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+        vars.retain(|(key, _)| key != "LEVELER_HOME");
+        vars.push((
+            std::ffi::OsString::from("LEVELER_HOME"),
+            home.as_os_str().to_os_string(),
+        ));
+        let environment = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
+            vars,
+            dir.clone(),
+            std::env::temp_dir(),
+        ));
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let restricted = ToolContext::with_environment(
+            ws.clone(),
+            leveler_execution::PermissionProfile::RequestApproval,
+            environment,
+        );
+        let out = ReadFileTool
+            .execute(
+                serde_json::json!({"path": secret.display().to_string()}),
+                restricted,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.contains("credential store"), "{}", out.content);
+        assert!(!out.content.contains("SECRET-CANARY"), "{}", out.content);
+
+        let full = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess);
+        let allowed = ReadFileTool
+            .execute(
+                serde_json::json!({"path": secret.display().to_string()}),
+                full,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!allowed.is_error, "{allowed:?}");
+        assert!(allowed.content.contains("SECRET-CANARY"));
+
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&home).ok();
+    }
 }

@@ -1236,8 +1236,27 @@ mod transport {
         matches!(
             command,
             leveler_client_protocol::ClientCommand::RunUserShell { .. }
+                | leveler_client_protocol::ClientCommand::RunInteractiveShell { .. }
+                | leveler_client_protocol::ClientCommand::UserShellInput { .. }
                 | leveler_client_protocol::ClientCommand::BackgroundUserShell { .. }
                 | leveler_client_protocol::ClientCommand::CancelUserShell { .. }
+        )
+    }
+
+    /// Commands that change who may execute, or that end the runtime itself.
+    ///
+    /// A TCP peer holding the runtime-connection token proves reachability,
+    /// not that a person at this machine chose FullAccess or asked the daemon
+    /// to retire. FullAccess is equivalent to direct execution (no sandbox, no
+    /// approvals), and the retirement controls belong to the runtime owner.
+    fn requires_trusted_local_control(command: &leveler_client_protocol::ClientCommand) -> bool {
+        matches!(
+            command,
+            leveler_client_protocol::ClientCommand::SetPermissionProfile {
+                mode: PermissionProfile::FullAccess,
+                ..
+            } | leveler_client_protocol::ClientCommand::ShutdownWhenIdle { .. }
+                | leveler_client_protocol::ClientCommand::ForceRetire { .. }
         )
     }
 
@@ -1311,6 +1330,16 @@ mod transport {
                     )
                     .await;
                 }
+                if !transport_trusted && requires_trusted_local_control(&command) {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "permission escalation and runtime retirement require trusted local access"
+                                .into(),
+                        )),
+                    )
+                    .await;
+                }
                 if !transport_trusted
                     && matches!(
                         &command,
@@ -1367,6 +1396,16 @@ mod transport {
                         &mut stream,
                         Err(ClientError::Runtime(
                             "direct execution requires trusted local access".into(),
+                        )),
+                    )
+                    .await;
+                }
+                if !transport_trusted && requires_trusted_local_control(&envelope.body.command) {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "permission escalation and runtime retirement require trusted local access"
+                                .into(),
                         )),
                     )
                     .await;
@@ -1464,6 +1503,20 @@ mod transport {
                     )
                     .await;
                 }
+                // FullAccess is direct execution by another name: no sandbox,
+                // no approvals, and the Agent may read the control plane.
+                // The local socket's file permission is the human boundary;
+                // a TCP token is not.
+                if !transport_trusted && request.mode == PermissionProfile::FullAccess {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "full-access may only be requested from the trusted local transport"
+                                .to_string(),
+                        )),
+                    )
+                    .await;
+                }
                 // Defence in depth: never let a non-trusted origin carry an
                 // AutoApprove policy further into the runtime.
                 if effective_kind == ClientKind::Remote {
@@ -1535,6 +1588,15 @@ mod transport {
                 .await
             }
             WireRequest::TryRetireIfIdle { request } => {
+                if !transport_trusted {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "runtime retirement requires trusted local access".into(),
+                        )),
+                    )
+                    .await;
+                }
                 send_result(
                     &mut stream,
                     runtime
@@ -2435,6 +2497,8 @@ mod transport {
                         | ClientCommand::ListSkills { .. }
                         | ClientCommand::GetSkill { .. }
                         | ClientCommand::RunUserShell { .. }
+                        | ClientCommand::RunInteractiveShell { .. }
+                        | ClientCommand::UserShellInput { .. }
                         | ClientCommand::BackgroundUserShell { .. }
                         | ClientCommand::CancelUserShell { .. }
                 )
@@ -2474,6 +2538,8 @@ mod transport {
                         | ClientCommand::ListSkills { .. }
                         | ClientCommand::GetSkill { .. }
                         | ClientCommand::RunUserShell { .. }
+                        | ClientCommand::RunInteractiveShell { .. }
+                        | ClientCommand::UserShellInput { .. }
                         | ClientCommand::BackgroundUserShell { .. }
                         | ClientCommand::CancelUserShell { .. }
                 )
@@ -7403,6 +7469,146 @@ mod tests {
                 [ClientCommand::RunUserShell { command, .. }] if command == "pwd"
             ),
             "the trusted local transport must still deliver direct execution"
+        );
+        local_shutdown.cancel();
+        shutdown.cancel();
+    }
+
+    /// FullAccess is direct execution by another name: no sandbox, no
+    /// approvals, and the Agent may read the trusted-local credential. A TCP
+    /// peer holding the runtime-connection token proves reachability, not that
+    /// a person at this machine chose it. The same holds for the retirement
+    /// controls, which `Quit` already treats as owner-only.
+    #[tokio::test]
+    async fn a_tcp_peer_cannot_escalate_authority_or_retire_the_runtime() {
+        let (addr, runtime, shutdown) = tcp_server("authority-token").await;
+        let sid = SessionId::new("s1");
+        for command in [
+            ClientCommand::SetPermissionProfile {
+                session_id: sid.clone(),
+                mode: PermissionProfile::FullAccess,
+                contract: None,
+            },
+            ClientCommand::ShutdownWhenIdle {
+                reason: leveler_client_protocol::RestartReason::RestartRequested,
+            },
+            ClientCommand::ForceRetire {
+                reason: leveler_client_protocol::RestartReason::RestartRequested,
+            },
+        ] {
+            let response = tcp_request(addr, "authority-token", WireRequest::Send(command))
+                .await
+                .unwrap();
+            assert!(
+                matches!(response, WireResponse::Error(_)),
+                "a TCP peer must be refused authority changes: {response:?}"
+            );
+        }
+        assert!(
+            runtime.commands.lock().unwrap().is_empty(),
+            "refused authority changes must never reach the runtime"
+        );
+
+        // The versioned delivery path is the other door to the same command.
+        let envelope = leveler_client_protocol::CommandEnvelope {
+            command_id: leveler_client_protocol::CommandId::generate(),
+            session_id: sid.clone(),
+            expected_version: Some(0),
+            issued_at: "now".to_string(),
+            command: ClientCommand::SetPermissionProfile {
+                session_id: sid.clone(),
+                mode: PermissionProfile::FullAccess,
+                contract: None,
+            },
+        };
+        let response = tcp_request(
+            addr,
+            "authority-token",
+            WireRequest::DeliverVersionedSettings(ProtocolEnvelope::wrap(envelope)),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(response, WireResponse::Error(_)),
+            "a TCP peer must not escalate through a versioned delivery: {response:?}"
+        );
+        assert!(runtime.commands.lock().unwrap().is_empty());
+
+        // The trusted local socket still delivers the same command.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.sock");
+        let local_runtime = Arc::new(TestRuntime::new());
+        let server = LocalSocketServer::bind(&path, local_runtime.clone())
+            .await
+            .unwrap();
+        let local_shutdown = CancellationToken::new();
+        tokio::spawn(server.serve(local_shutdown.clone()));
+        let client = LocalSocketRuntimeClient::connect(&path).await.unwrap();
+        client
+            .send(ClientCommand::SetPermissionProfile {
+                session_id: sid,
+                mode: PermissionProfile::FullAccess,
+                contract: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                local_runtime.commands.lock().unwrap().as_slice(),
+                [ClientCommand::SetPermissionProfile {
+                    mode: PermissionProfile::FullAccess,
+                    ..
+                }]
+            ),
+            "the trusted local transport must still deliver the escalation"
+        );
+        local_shutdown.cancel();
+        shutdown.cancel();
+    }
+
+    /// A remote-created session must not start in FullAccess. The mode is
+    /// durable and applies to the very next turn, so refusing it later at
+    /// command time is not enough.
+    #[tokio::test]
+    async fn a_tcp_peer_cannot_create_a_full_access_session() {
+        let (addr, runtime, shutdown) = tcp_server("create-mode-token").await;
+        let mut request = create_req(ApprovalPolicy::Interactive);
+        request.mode = PermissionProfile::FullAccess;
+        let response = tcp_request(
+            addr,
+            "create-mode-token",
+            WireRequest::CreateSession {
+                request: request.clone(),
+                client_kind: ClientKind::Remote,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(response, WireResponse::Error(_)),
+            "a TCP peer must not create a FullAccess session: {response:?}"
+        );
+        assert_eq!(runtime.creates.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // The trusted local transport may: the file permission is the human
+        // boundary there.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.sock");
+        let local_runtime = Arc::new(TestRuntime::new());
+        let server = LocalSocketServer::bind(&path, local_runtime.clone())
+            .await
+            .unwrap();
+        let local_shutdown = CancellationToken::new();
+        tokio::spawn(server.serve(local_shutdown.clone()));
+        let client = LocalSocketRuntimeClient::connect(&path).await.unwrap();
+        let mut local_request = create_req(ApprovalPolicy::Interactive);
+        local_request.mode = PermissionProfile::FullAccess;
+        client.create_session(local_request).await.unwrap();
+        assert_eq!(
+            local_runtime
+                .creates
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
         );
         local_shutdown.cancel();
         shutdown.cancel();

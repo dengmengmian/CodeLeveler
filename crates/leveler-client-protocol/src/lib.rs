@@ -97,7 +97,7 @@ pub use approval::{
     UiPendingInteraction,
 };
 pub use client::{ClientError, InteractiveRuntimeClient, SteerConflict};
-pub use command::{ClientCommand, RestartReason};
+pub use command::{ClientCommand, RestartReason, UserShellPtyInput};
 pub use command_envelope::{CommandEnvelope, CommandReceipts, Receipt};
 pub use contribution::{CONTRIBUTION_FINDINGS_MAX, UiChildContribution, UiFinding};
 pub use definition_trust::{

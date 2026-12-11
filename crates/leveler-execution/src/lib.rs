@@ -74,7 +74,7 @@ pub use clarify::{
 };
 pub use command::{
     CommandRunner, CommandStop, ManagedProcess, OutputChunk, OutputStream, OutputTee, ProcessError,
-    ProcessHandoff, ProcessIdentity, ProcessOutput, ProcessRequest, StreamOutcome,
+    ProcessHandoff, ProcessIdentity, ProcessOutput, ProcessRequest, PtyInput, StreamOutcome,
     ToolExecutionStatus, VerifyNetworkPolicy, credential_env_names, is_credential_env_name,
     looks_like_absolute_path_arg, process_request_for_verify_check, seal_read_denials,
     shell_invocation,

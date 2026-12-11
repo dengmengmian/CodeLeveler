@@ -1382,6 +1382,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             execution_id,
             command,
             cwd,
+            ..
         } => {
             state.transcript.push_user_shell_started(
                 execution_id.clone(),
@@ -1391,6 +1392,13 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             );
             // The block is in the conversation now; its output and terminal
             // event update the same row in place.
+        }
+        RuntimeEvent::UserShellTerminalOutput { .. } => {
+            // Raw terminal bytes are rendered by the client attached to the
+            // PTY (see run.rs); they are control data, not text, and must
+            // never enter the transcript. A client that was not attached
+            // (a second client, or this one after a reconnect) has no screen
+            // to apply them to and correctly shows only the execution facts.
         }
         RuntimeEvent::UserShellBackgrounded {
             execution_id,

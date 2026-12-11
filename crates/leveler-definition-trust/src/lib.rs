@@ -647,6 +647,41 @@ pub fn is_runtime_control_path(home_root: &std::path::Path, candidate: &std::pat
     path_is_under(&control, &candidate) || path_is_under(&candidate, &control)
 }
 
+/// Whether `candidate` names a host-authored security configuration file:
+/// the global hook list, the global permission rules, or the per-project
+/// rule file the runtime maintains under its own state directory.
+///
+/// These files grant code execution (hooks) and standing Allow rules
+/// (permissions) on the next engine build. A restricted Agent that could
+/// write them would author its own approval, so file tools and Agent command
+/// sandboxes treat them as controls, exactly like the trust store.
+pub fn is_host_security_config_path(
+    home_root: &std::path::Path,
+    candidate: &std::path::Path,
+) -> bool {
+    let home = resolve_for_compare(home_root);
+    let candidate = resolve_for_compare(candidate);
+    if paths_equal(&candidate, &home.join("hooks.yaml"))
+        || paths_equal(&candidate, &home.join("permissions.yaml"))
+    {
+        return true;
+    }
+    path_is_under(&home.join("state").join("projects"), &candidate)
+}
+
+/// Whether `candidate` names the host-generated credential store
+/// (`<home>/secrets`). Values there were delivered to one session's
+/// environment; another session's Agent reading them would be a credential
+/// leak that its own scrub does not cover.
+pub fn is_host_credential_store_path(
+    home_root: &std::path::Path,
+    candidate: &std::path::Path,
+) -> bool {
+    let store = resolve_for_compare(home_root).join("secrets");
+    let candidate = resolve_for_compare(candidate);
+    path_is_under(&store, &candidate) || path_is_under(&candidate, &store)
+}
+
 fn paths_equal(left: &std::path::Path, right: &std::path::Path) -> bool {
     if cfg!(windows) {
         compare_absolute(left) == compare_absolute(right)

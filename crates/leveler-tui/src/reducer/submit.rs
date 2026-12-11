@@ -2584,10 +2584,16 @@ fn submit_user_shell(state: &mut AppState, cmd: String) -> Vec<Effect> {
     // The command and its result are transcript rows now. A reader who had
     // scrolled into history must see the row it just created and its output.
     crate::conversation::interaction::jump_to_live_edge(state);
+    // The TUI owns a real terminal, so every `!command` is admitted with a
+    // PTY and the person keeps their input: the run.rs edge suspends the
+    // workbench, attaches to the execution id, and restores the UI on exit.
+    let (cols, rows) = state.size;
     vec![Effect::Send(
-        leveler_client_protocol::ClientCommand::RunUserShell {
+        leveler_client_protocol::ClientCommand::RunInteractiveShell {
             session_id: state.session_id.clone(),
             command: cmd.trim().to_string(),
+            cols: cols.clamp(1, 1000),
+            rows: rows.clamp(1, 1000),
         },
     )]
 }

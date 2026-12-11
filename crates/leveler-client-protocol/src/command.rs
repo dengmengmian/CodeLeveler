@@ -51,6 +51,19 @@ fn default_start_next() -> bool {
     true
 }
 
+/// One interactive input step for a PTY-backed user shell.
+///
+/// Bytes are the terminal's own input (key sequences, paste, control bytes),
+/// base64-encoded only for the JSON wire. They are not text the runtime
+/// decodes, and they are never stored in a journal, session row, or log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum UserShellPtyInput {
+    Write { data_base64: String },
+    Resize { cols: u16, rows: u16 },
+}
+
 /// A command from a UI client to the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -544,6 +557,28 @@ pub enum ClientCommand {
         session_id: SessionId,
         command: String,
     },
+    /// Run an explicit user shell command with a real terminal, so interactive
+    /// programs (`sudo`, pagers, editors, full-screen tools) can read the
+    /// person's input. USER-ORIGINATED DIRECT EXECUTION with the same trust
+    /// rules as [`Self::RunUserShell`]. `cols`/`rows` are the client's
+    /// initial window; input and resize arrive through [`Self::UserShellInput`].
+    RunInteractiveShell {
+        session_id: SessionId,
+        command: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// One interactive terminal input step for a running
+    /// [`Self::RunInteractiveShell`].
+    ///
+    /// Input is delivered exactly once and is never journaled, replayed, or
+    /// persisted: it goes straight to the live PTY. A lost write is an input
+    /// the child never saw, not a command to retry.
+    UserShellInput {
+        session_id: SessionId,
+        execution_id: leveler_core::UserShellId,
+        input: UserShellPtyInput,
+    },
     /// Move exactly one running foreground user shell to the background.
     /// This is an ownership transfer, not a re-run: the runtime keeps the
     /// same process and execution identity. Idempotent; it never spawns a
@@ -1009,6 +1044,8 @@ impl ClientCommand {
             | ClientCommand::ForkSession { session_id }
             | ClientCommand::RestoreCheckpoint { session_id, .. }
             | ClientCommand::RunUserShell { session_id, .. }
+            | ClientCommand::RunInteractiveShell { session_id, .. }
+            | ClientCommand::UserShellInput { session_id, .. }
             | ClientCommand::BackgroundUserShell { session_id, .. }
             | ClientCommand::CancelUserShell { session_id, .. }
             | ClientCommand::CancelBackgroundTask { session_id, .. }
@@ -1121,6 +1158,37 @@ mod tests {
         );
         let back: ClientCommand = serde_json::from_str(&json).unwrap();
         assert_eq!(back, cmd);
+    }
+
+    #[test]
+    fn interactive_user_shell_commands_roundtrip_through_serde() {
+        roundtrip(
+            ClientCommand::RunInteractiveShell {
+                session_id: SessionId::new("s1"),
+                command: "vim /tmp/x".to_string(),
+                cols: 120,
+                rows: 40,
+            },
+            "run_interactive_shell",
+        );
+        roundtrip(
+            ClientCommand::UserShellInput {
+                session_id: SessionId::new("s1"),
+                execution_id: leveler_core::UserShellId::new("ush-1"),
+                input: UserShellPtyInput::Write {
+                    data_base64: "aGVsbG8K".to_string(),
+                },
+            },
+            "user_shell_input",
+        );
+        roundtrip(
+            ClientCommand::UserShellInput {
+                session_id: SessionId::new("s1"),
+                execution_id: leveler_core::UserShellId::new("ush-1"),
+                input: UserShellPtyInput::Resize { cols: 91, rows: 37 },
+            },
+            "user_shell_input",
+        );
     }
 
     #[test]

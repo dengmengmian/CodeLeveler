@@ -114,8 +114,9 @@ Harness 对确定性事实负责，模型对业务语义负责：
 - **Host-Known Facts**：执行结果、cwd、Requirement identity、evidence 状态和 Effect 是否发生由宿主记录；不要求模型重复声明或计算。宿主可以投影已有状态、缺失证据和结构化修复路径，但不得自动改变用户目标、Requirement 实质类型或 target，不得接受未执行操作。
 - **Effect Preservation**：一次性操作的成功证据是执行事实本身；后续无关改动不得要求重新执行，也不得把未完成 Effect 自动改成更容易通过的类型。
 - **First-Pass Contract Quality**：完成契约评价包括正确接受、正确拒绝、首次成功率、可避免摩擦与恢复成本；schema 通过不等于效率或正确性成立。
-- **User Direct Execution**：用户直接执行（`!command`、集成终端）是用户自己的进程，不是 Agent 工具调用；它有独立的授权语义、生命周期和凭据清理，不进入模型上下文。
-- **Authorization Isolation**：Runtime 连接权限不等于直接执行授权。Runtime token 是控制面凭据；非 Full 的 Agent 命令不得读取控制目录，TCP 对端不得提交直接执行或终端操作。无法可靠证明授权的平台必须 fail closed，不能依赖客户端名称、`origin` 或 JSON 字段。同 UID、非 Agent 沙箱进程的残余边界必须如实披露。
+- **User Direct Execution**：用户直接执行（`!command`、集成终端）是用户自己的进程，不是 Agent 工具调用；它有独立的授权语义、生命周期和凭据清理，不进入模型上下文。交互式命令运行在 Runtime 持有的 PTY 上，模型请求为 0；输入与终端字节不持久化，只有执行事实（命令、cwd、退出状态）进入会话。
+- **Authorization Isolation**：Runtime 连接权限不等于直接执行授权。Runtime token 是控制面凭据；非 Full 的 Agent 命令不得读取控制目录，TCP 对端不得提交直接执行或终端操作。TCP 也不得创建或切换到 FullAccess（它等价于直接执行），不得自行退役 Runtime。非 Full 的 Agent 命令与文件工具不得写全局 hooks / permissions，文件工具不得读已交付凭据库。无法可靠证明授权的平台必须 fail closed，不能依赖客户端名称、`origin` 或 JSON 字段。同 UID、非 Agent 沙箱进程的残余边界必须如实披露。
+- **Conversation Continuity**：追加输入、运行中追加、前台用户执行与 Resume 保持同一 Session 身份。用户自己的命令不得取消在途请求、重建 Goal 或清空 Plan；无法共享会话时必须明确拒绝或排队，不能静默替换原工作。
 - **Native Terminal Interaction**：用户应能在 CodeLeveler 内完成系统允许的真实终端交互和认证；交互式 stdin、密码无回显和全屏程序需要真实 PTY，不能用命令名猜测或非 PTY 进程冒充。
 - **Sensitive Input Protection**：交互输入不得进入模型、普通 Session DB、日志、Memory 或 Provider 请求；无法可靠辨别敏感内容的交互输出应限制自动持久化和共享。
 - **End-to-End Efficiency**：保留 BCT、SCT、VCT、Closeout、Provider 区间、缓存、直接与诱发开销；没有真实基线、样本数和口径的收益标记为估计或 `UNKNOWN`。

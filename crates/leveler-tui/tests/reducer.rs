@@ -3313,7 +3313,7 @@ fn at_in_a_shell_escape_is_not_a_file_mention() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })]
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })]
                 if command == "echo @src/main.rs"
         ),
         "Enter must run the shell command, not complete a file mention: {effects:?}"
@@ -9254,7 +9254,7 @@ fn dollar_in_a_shell_escape_is_not_a_skill_mention() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })] if command == "echo $"
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })] if command == "echo $"
         ),
         "{effects:?}"
     );
@@ -10072,6 +10072,7 @@ fn shell_started(s: &mut AppState, id: &str, command: &str) {
     reduce(
         s,
         Action::Runtime(RuntimeEvent::UserShellStarted {
+            origin_command_id: None,
             execution_id: leveler_core::UserShellId::new(id),
             command: command.into(),
             cwd: "/repo".into(),
@@ -10087,7 +10088,7 @@ fn bang_routes_to_user_shell_and_never_the_model() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })] if command == "echo hi"
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })] if command == "echo hi"
         ),
         "{effects:?}"
     );
@@ -10124,7 +10125,7 @@ fn submitting_a_local_command_returns_to_the_live_edge() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { .. })]
+            [Effect::Send(ClientCommand::RunInteractiveShell { .. })]
         ),
         "{effects:?}"
     );
@@ -10934,7 +10935,7 @@ fn bang_shell_expands_large_paste_to_canonical_content() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })] if command == BIG_PASTE
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })] if command == BIG_PASTE
         ),
         "! shell must run the pasted command text: {effects:?}"
     );
@@ -14068,7 +14069,7 @@ fn bang_enters_shell_mode_and_the_marker_never_reaches_the_command() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })] if command == "git status"
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })] if command == "git status"
         ),
         "{effects:?}"
     );
@@ -14626,7 +14627,7 @@ fn alt_enter_keeps_a_multiline_shell_command() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::RunUserShell { command, .. })]
+            [Effect::Send(ClientCommand::RunInteractiveShell { command, .. })]
                 if command == "echo one\necho two\necho three"
         ),
         "{effects:?}"

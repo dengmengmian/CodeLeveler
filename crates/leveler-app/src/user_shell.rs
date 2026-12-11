@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 use leveler_client_protocol::UiUserShell;
 use leveler_core::{SessionId, UserShellId};
 use leveler_engine::EngineEvent;
-use leveler_execution::{OutputStream, ProcessError, ProcessOutput};
+use leveler_execution::{OutputStream, ProcessError, ProcessOutput, PtyInput};
 
 /// Bounded live/completed output tail per execution. Large enough for a real
 /// test run; the explicit truncation marker handles the rest, and 16 retained
@@ -230,6 +230,12 @@ struct ActiveShell {
     handoff: CancellationToken,
     /// The one in-flight move-to-background request, if any.
     background_request: Option<oneshot::Sender<Result<String, String>>>,
+    /// A PTY-backed execution accepts terminal input; a pipe-backed one has
+    /// no input channel and never will.
+    interactive: bool,
+    /// Live input sink. `None` for a pipe-backed execution. The channel is
+    /// memory only: nothing here is journaled, replayed, or persisted.
+    input: Option<tokio::sync::mpsc::Sender<PtyInput>>,
     tail: OutputTail,
 }
 
@@ -308,6 +314,8 @@ impl UserShellStore {
         origin_command_id: Option<leveler_core::CommandId>,
         cancel: CancellationToken,
         handoff: CancellationToken,
+        interactive: bool,
+        input: Option<tokio::sync::mpsc::Sender<PtyInput>>,
     ) {
         let mut inner = self.inner.lock().unwrap();
         let shells = inner.entry(session_id.clone()).or_default();
@@ -320,6 +328,8 @@ impl UserShellStore {
             cancel,
             handoff,
             background_request: None,
+            interactive,
+            input,
             tail: OutputTail::default(),
         });
     }
@@ -583,6 +593,45 @@ impl UserShellStore {
         None
     }
 
+    /// Whether the active execution is receiving interactive terminal input.
+    pub fn is_interactive(&self, session_id: &SessionId, id: &UserShellId) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .and_then(|shells| shells.active.as_ref())
+            .filter(|active| &active.id == id)
+            .is_some_and(|active| active.interactive)
+    }
+
+    /// Send one input step to the live terminal of exactly this execution.
+    ///
+    /// The sender is cloned under the lock and awaited after it is released:
+    /// a slow terminal applies backpressure to the person's input instead of
+    /// dropping keystrokes. A closed channel means the execution ended.
+    pub async fn send_input(
+        &self,
+        session_id: &SessionId,
+        id: &UserShellId,
+        input: PtyInput,
+    ) -> Result<(), String> {
+        let sender = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .get(session_id)
+                .and_then(|shells| shells.active.as_ref())
+                .filter(|active| &active.id == id)
+                .and_then(|active| active.input.clone())
+        };
+        let Some(sender) = sender else {
+            return Err("该命令已结束或不是交互式终端".into());
+        };
+        sender
+            .send(input)
+            .await
+            .map_err(|_| "该命令已结束".to_string())
+    }
+
     /// The cancel token for exactly this execution — a stale id never cancels
     /// a newer one.
     pub fn cancel_token(
@@ -841,6 +890,8 @@ mod tests {
             None,
             CancellationToken::new(),
             CancellationToken::new(),
+            false,
+            None,
         );
         // Only the head of the stream made it through before chunks were lost.
         store.append_output(&session, &id, "1\n2\n");
@@ -878,6 +929,8 @@ mod tests {
             None,
             CancellationToken::new(),
             CancellationToken::new(),
+            false,
+            None,
         );
         store.append_output(&session, &id, "out\nerr\n");
         store.finish(&session, &id, Some(0), "success", None, None);
@@ -899,6 +952,8 @@ mod tests {
             None,
             CancellationToken::new(),
             CancellationToken::new(),
+            false,
+            None,
         );
         store.finish(&session, &old, Some(0), "success", None, None);
         store.begin(
@@ -909,6 +964,8 @@ mod tests {
             None,
             CancellationToken::new(),
             CancellationToken::new(),
+            false,
+            None,
         );
         assert!(store.cancel_token(&session, &old).is_none());
         assert!(store.cancel_token(&session, &new).is_some());
@@ -927,6 +984,8 @@ mod tests {
             None,
             CancellationToken::new(),
             CancellationToken::new(),
+            false,
+            None,
         );
         store.append_output(&session, &a, "one\n");
         store.finish(&session, &a, Some(0), "success", None, None);
@@ -939,6 +998,8 @@ mod tests {
             None,
             CancellationToken::new(),
             CancellationToken::new(),
+            false,
+            None,
         );
         let snap = store.snapshot(&session);
         assert_eq!(snap.len(), 2);
