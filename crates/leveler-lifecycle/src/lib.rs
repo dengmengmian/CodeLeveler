@@ -78,8 +78,8 @@ pub use requirement::{
     RequirementSeed, RequirementState, RequirementVerification, SCOPE_OPERATIONS_MAX,
     SCOPE_REQUIREMENTS_MAX, SCOPE_SOURCE_QUOTE_MAX_CHARS, ScopeDeclaration, ScopeError,
     ScopeOperation, ScopeOperationKind, ScopeProjection, apply_scope_declaration,
-    fold_scope_events, initial_scope, next_requirement_id, validate_declaration,
-    validate_operation_shape,
+    apply_scope_declaration_with_evidence, fold_scope_events, initial_scope, next_requirement_id,
+    normalized_cwd, validate_declaration, validate_operation_shape,
 };
 pub use user_intent::{
     INTENT_OPERATIONS_MAX, INTENT_SOURCE_QUOTE_MAX_CHARS, IntentError, IntentProjection,

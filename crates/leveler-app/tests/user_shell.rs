@@ -100,8 +100,15 @@ struct Harness {
 }
 
 async fn harness(server: &MockServer) -> Harness {
+    harness_with(server, shell_profile(), false).await
+}
+
+async fn harness_with(
+    server: &MockServer,
+    mode: leveler_execution::PermissionProfile,
+    sandbox: bool,
+) -> Harness {
     let (tmp, app) = app_with_repo(server).await;
-    let mode = shell_profile();
     let session_id = app
         .create_session_with_mode(&ModelRef::new("mock", "m"), "user shell test", mode)
         .await
@@ -110,7 +117,7 @@ async fn harness(server: &MockServer) -> Harness {
         std::sync::Arc::new(app),
         ModelRef::new("mock", "m"),
         mode,
-        /* sandbox */ false,
+        sandbox,
         /* auto_approve */ true,
     );
     let events = client.subscribe_session(&session_id);
@@ -126,9 +133,10 @@ async fn harness(server: &MockServer) -> Harness {
 ///
 /// On a host with a write backend this is the product default, Assisted. A
 /// Windows host without `leveler-confine.exe` reports `write=unsupported`; the
-/// runtime then refuses a confined spawn instead of downgrading it, so these
-/// non-permission scenarios ask for FullAccess explicitly. The separate
-/// refusal test in `execution_ownership` owns the Assisted contract.
+/// runtime then refuses a confined Agent spawn instead of downgrading it, so
+/// these non-permission scenarios ask for FullAccess explicitly. The
+/// user-shell contract test in `execution_ownership` proves `!command` does
+/// not depend on this backend.
 fn shell_profile() -> leveler_execution::PermissionProfile {
     if matches!(
         leveler_execution::probe_sandbox_capabilities().write,
@@ -308,6 +316,57 @@ async fn shell_runs_in_the_repository_root() {
         .expect("pwd printed a real path");
     assert_eq!(printed, repo, "user shell cwd is the repository root");
     assert_eq!(server.request_count(), 0);
+}
+
+/// The reported defect: under a confined Agent profile, `!sudo ...` died in
+/// the shell with `Operation not permitted` (exit 126) before sudo could ask
+/// for a password. The user's direct command must run as the user, not inside
+/// the Agent's write fence. `sudo -n` is safe here: it never prompts, never
+/// elevates, and changes nothing. A cached ticket exits 0; no ticket exits 1
+/// with "a password is required". The EPERM exit 126 is the failure.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_shell_reaches_sudo_outside_the_agent_sandbox() {
+    if !std::path::Path::new("/usr/bin/sudo").exists() {
+        return;
+    }
+    let server = MockServer::start(Vec::new()).await;
+    let mut h = harness_with(
+        &server,
+        leveler_execution::PermissionProfile::RequestApproval,
+        /* sandbox */ false,
+    )
+    .await;
+    h.client
+        .send(run_shell(&h, "/usr/bin/sudo -n true"))
+        .await
+        .unwrap();
+    let events = wait_for_exit(&mut h).await;
+    let output: String = events
+        .iter()
+        .filter_map(|e| match e {
+            RuntimeEvent::UserShellOutput { chunk, .. } => Some(chunk.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !output.contains("Operation not permitted"),
+        "the user shell inherited the Agent sandbox: {output}"
+    );
+    let exit = events.iter().rev().find_map(|event| match event {
+        RuntimeEvent::UserShellExited { exit_code, .. } => Some(*exit_code),
+        _ => None,
+    });
+    assert_ne!(
+        exit.flatten(),
+        Some(126),
+        "the shell could not exec sudo at all: {output}"
+    );
+    assert_eq!(
+        server.request_count(),
+        0,
+        "a user shell never calls the model"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -112,6 +112,15 @@ pub struct ProcessRequest {
     /// input; only [`process_request_for_verify_check`] sets it.
     #[serde(default)]
     pub verify_check: bool,
+    /// This command is Agent-initiated work. The runtime control directory
+    /// (socket, lock, access token) is read-denied to it in every non-Full
+    /// profile, including `WriteScope::Unrestricted`: the local access token
+    /// authorizes a connection that can submit direct execution, so it is a
+    /// control-plane credential, not ordinary user data. Host authority; never
+    /// model input. A user's own shell (`!command`, the integrated terminal)
+    /// leaves this false.
+    #[serde(default)]
+    pub agent_execution: bool,
 }
 
 /// Default per-stream output cap (1 MiB).
@@ -361,6 +370,7 @@ impl ProcessRequest {
             authority_env: Vec::new(),
             sandbox_write_roots: Vec::new(),
             verify_check: false,
+            agent_execution: false,
         }
     }
 }
@@ -467,6 +477,7 @@ pub fn process_request_for_verify_check(
     };
     req.deny_network = matches!(network, VerifyNetworkPolicy::ForceDeny);
     req.verify_check = true;
+    req.agent_execution = true;
     req
 }
 
@@ -538,6 +549,49 @@ pub(crate) fn configured_read_denials() -> Vec<PathBuf> {
     parse_read_denials(std::env::var("LEVELER_SANDBOX_READ_DENY").ok().as_deref())
 }
 
+/// Whether this host can deny an Agent-initiated command read access to the
+/// runtime control directory.
+///
+/// The local runtime access token lives there. Direct execution (`!command`,
+/// the integrated terminal) is a user capability, and the command sandbox is
+/// what keeps an Agent command from reading the credential that authorizes it.
+/// A backend that cannot enforce that denial must not leave direct execution
+/// reachable and forgeable: callers refuse the capability instead.
+pub fn runtime_control_read_fence_available() -> bool {
+    runtime_control_read_fence_available_in(&leveler_core::environment())
+}
+
+/// [`runtime_control_read_fence_available`] against an explicit snapshot.
+/// Tests and embedded hosts never read the live process environment here.
+pub fn runtime_control_read_fence_available_in(environment: &leveler_core::EnvSnapshot) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = environment;
+        Path::new("/usr/bin/sandbox-exec").is_file()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Some(path) = environment.var_os_case_insensitive("PATH") else {
+            return false;
+        };
+        std::env::split_paths(&path).any(|directory| {
+            let candidate = if directory.as_os_str().is_empty() {
+                PathBuf::from("bwrap")
+            } else {
+                directory.join("bwrap")
+            };
+            std::fs::metadata(candidate).is_ok_and(|metadata| metadata.is_file())
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        // Windows has no per-process read boundary for a same-user child. The
+        // capability is refused rather than claimed unenforced.
+        let _ = environment;
+        false
+    }
+}
+
 pub(crate) fn sandbox_command(
     program: &str,
     args: &[String],
@@ -576,7 +630,11 @@ pub(crate) fn sandbox_command_with_read_denials(
     // the command bare — but once a harness has sealed host roots, "no
     // confinement" must not mean "no denials". An approval bug upstream should
     // cost us the write boundary, not the answer key.
-    if !deny_network && !scope.confines() && read_denied_roots.is_empty() {
+    if !deny_network
+        && !scope.confines()
+        && read_denied_roots.is_empty()
+        && runtime_control_roots.is_empty()
+    {
         return (program.to_string(), args.to_vec());
     }
     #[cfg(target_os = "macos")]
@@ -673,17 +731,35 @@ fn macos_sandbox_command(
     cache_write_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
     if !scope.confines() {
-        // No write confinement (full-access dropping only the network): keep the
-        // long-standing open profile so that path is unchanged.
-        let mut profile = String::from("(version 1)(allow default)(deny network*)");
+        // No write confinement (EffectAuto, or Full dropping only the network).
+        // `allow default` keeps ordinary development behavior, but the read
+        // denials and the runtime control plane are still kernel-enforced: a
+        // command the model wrote must not be able to read the credential that
+        // authorizes the user's own execution path.
+        let mut profile = if deny_network {
+            String::from("(version 1)(allow default)(deny network*)")
+        } else {
+            String::from("(version 1)(allow default)")
+        };
         for i in 0..read_denied_roots.len() {
             profile.push_str(&format!(
                 "(deny file-read* (subpath (param \"READ_DENIED_{i}\")) (literal (param \"READ_DENIED_{i}\")))"
             ));
         }
+        for i in 0..runtime_control_roots.len() {
+            profile.push_str(&format!(
+                "(deny file-read* (subpath (param \"CONTROL_ROOT_{i}\")) (literal (param \"CONTROL_ROOT_{i}\")))"
+            ));
+            profile.push_str(&format!(
+                "(deny file-write* (subpath (param \"CONTROL_ROOT_{i}\")) (literal (param \"CONTROL_ROOT_{i}\")))"
+            ));
+        }
         let mut wrapped = vec!["-p".to_string(), profile];
         for (i, r) in read_denied_roots.iter().enumerate() {
             wrapped.push(format!("-DREAD_DENIED_{i}={}", r.display()));
+        }
+        for (i, r) in runtime_control_roots.iter().enumerate() {
+            wrapped.push(format!("-DCONTROL_ROOT_{i}={}", r.display()));
         }
         wrapped.push("--".to_string());
         wrapped.push(program.to_string());
@@ -1203,8 +1279,29 @@ fn linux_sandbox_command(
     runtime_control_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
     if !scope.confines() {
-        // No write confinement (full-access): only optionally drop the network,
-        // via a fresh network namespace.
+        // No write confinement (EffectAuto): the control plane still has to be
+        // hidden from an Agent command. That needs a mount namespace, so the
+        // request is wrapped in bwrap with `/` bound read-write and a tmpfs over
+        // the control directory. Without bwrap `runtime_control_roots` is empty
+        // by construction (see `runtime_control_read_fence_available_in`), and
+        // the direct-execution capability is refused instead, so no unenforced
+        // claim is made. Full never reaches this function.
+        if !runtime_control_roots.is_empty() {
+            let roots = [PathBuf::from("/")];
+            return (
+                "bwrap".to_string(),
+                bwrap_args(
+                    program,
+                    args,
+                    deny_network,
+                    &roots,
+                    &[],
+                    runtime_control_roots,
+                ),
+            );
+        }
+        // No write confinement (full-access or an unenforceable control fence):
+        // only optionally drop the network, via a fresh network namespace.
         if deny_network {
             let mut wrapped = vec![
                 "--user".to_string(),
@@ -1801,7 +1898,17 @@ impl CommandRunner {
                     "label the authorized Windows write roots and protected paths: {source}"
                 ))
             })?;
-        let runtime_control_roots: Vec<PathBuf> = if request.write_scope.confines() {
+        // The trusted-local credential and socket are hidden from Agent work
+        // even when the write scope is Unrestricted. EffectAuto's whole point is
+        // "no write fence", but the access token is authority over the control
+        // plane, not workspace data: a command that can read it can connect to
+        // the runtime and submit direct execution, bypassing its own admission.
+        // Full (`unrestricted_execution`) never reaches this wrapper at all and
+        // keeps its documented authority.
+        let runtime_control_roots: Vec<PathBuf> = if request.write_scope.confines()
+            || (request.agent_execution
+                && runtime_control_read_fence_available_in(&self.environment))
+        {
             let sockets = leveler_core::LevelerHome::resolve(&self.environment).sockets_dir();
             // Seatbelt matches the resolved vnode path (`/var` is
             // `/private/var` on macOS); bwrap mounts the spelling it is given.

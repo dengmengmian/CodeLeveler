@@ -21,8 +21,8 @@ use leveler_core::{GoalId, OwnershipToken, TaskId, Timestamp, TurnId};
 use leveler_lifecycle::{
     AppliedRequirementEvent, IntentProjection, PauseBoundary, RequirementItem, RequirementKind,
     RequirementSeed, RequirementVerification, ScopeDeclaration, ScopeError, ScopeOperationKind,
-    ScopeProjection, UserIntentDeclaration, UserIntentOperation, apply_scope_declaration,
-    fold_scope_events, initial_scope,
+    ScopeProjection, UserIntentDeclaration, UserIntentOperation,
+    apply_scope_declaration_with_evidence, fold_scope_events, initial_scope,
 };
 
 use crate::{Database, OwnershipError, StorageError};
@@ -275,14 +275,17 @@ pub trait GoalStore: Send + Sync {
     /// events in order.
     ///
     /// The caller has already validated that each operation's `source_quote`
-    /// occurs in the user input that authorized it. This method owns identity,
-    /// ownership, settled-state refusal, transition legality and atomicity.
+    /// occurs in the user input that authorized it. `evidenced` names the
+    /// requirements the host has already observed evidence for; `None` keeps
+    /// the conservative in-place rules. This method owns identity, ownership,
+    /// settled-state refusal, transition legality and atomicity.
     async fn record_scope(
         &self,
         token: &OwnershipToken,
         goal_id: &GoalId,
         turn_id: &TurnId,
         declaration: &ScopeDeclaration,
+        evidenced: Option<&[String]>,
         now: Timestamp,
     ) -> Result<ScopeProjection, ScopeWriteError>;
 
@@ -722,6 +725,7 @@ impl GoalStore for Database {
         goal_id: &GoalId,
         turn_id: &TurnId,
         declaration: &ScopeDeclaration,
+        evidenced: Option<&[String]>,
         now: Timestamp,
     ) -> Result<ScopeProjection, ScopeWriteError> {
         let mut tx = self
@@ -763,7 +767,7 @@ impl GoalStore for Database {
         let history: Vec<AppliedRequirementEvent> =
             records.iter().map(|record| record.event.clone()).collect();
         let current = fold_scope_events(&history)?;
-        let projection = apply_scope_declaration(&current, declaration)?;
+        let projection = apply_scope_declaration_with_evidence(&current, declaration, evidenced)?;
         let mut seq = records.last().map(|record| record.seq).unwrap_or(0) as i64;
         for event in &projection.events {
             seq += 1;
@@ -971,6 +975,7 @@ async fn insert_requirement_event(
         .transpose()?;
     let text = sanitize_goal_field(event.text.as_deref(), session)?;
     let target = sanitize_goal_field(event.target.as_deref(), session)?;
+    let cwd = sanitize_goal_field(event.cwd.as_deref(), session)?;
     let source_quote =
         sanitize_goal_field(Some(event.source_quote.as_str()), session)?.unwrap_or_default();
     let check = sanitize_goal_field(event.check.as_deref(), session)?;
@@ -978,8 +983,8 @@ async fn insert_requirement_event(
     sqlx::query(
         "INSERT INTO goal_requirement_events \
          (goal_id, seq, turn_id, operation, requirement_id, supersedes, kind, text, target, \
-          source_quote, check_text, verification, reason, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+          cwd, source_quote, check_text, verification, reason, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )
     .bind(goal_id)
     .bind(seq)
@@ -990,6 +995,7 @@ async fn insert_requirement_event(
     .bind(event.kind.map(|kind| kind.as_str()))
     .bind(text.as_deref())
     .bind(target.as_deref())
+    .bind(cwd.as_deref())
     .bind(&source_quote)
     .bind(check.as_deref())
     .bind(verification.as_deref())
@@ -1028,6 +1034,7 @@ async fn requirement_rows(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
         String,
         Option<String>,
         Option<String>,
@@ -1036,7 +1043,7 @@ async fn requirement_rows(
     );
     let rows: Vec<RequirementRow> = sqlx::query_as(
         "SELECT seq, turn_id, operation, requirement_id, supersedes, kind, text, target, \
-         source_quote, check_text, verification, reason, created_at \
+         cwd, source_quote, check_text, verification, reason, created_at \
          FROM goal_requirement_events WHERE goal_id = ?1 ORDER BY seq",
     )
     .bind(goal_id)
@@ -1054,6 +1061,7 @@ async fn requirement_rows(
                 kind,
                 text,
                 target,
+                cwd,
                 source_quote,
                 check,
                 verification,
@@ -1094,6 +1102,7 @@ async fn requirement_rows(
                         kind,
                         text,
                         target,
+                        cwd,
                         source_quote,
                         check,
                         verification,
@@ -1500,6 +1509,7 @@ impl GoalStore for MemoryGoalStore {
         goal_id: &GoalId,
         turn_id: &TurnId,
         declaration: &ScopeDeclaration,
+        evidenced: Option<&[String]>,
         now: Timestamp,
     ) -> Result<ScopeProjection, ScopeWriteError> {
         let Some(ownership) = self.ownership.get() else {
@@ -1534,7 +1544,8 @@ impl GoalStore for MemoryGoalStore {
                     .collect()
             };
             let current = fold_scope_events(&history)?;
-            let projection = apply_scope_declaration(&current, declaration)?;
+            let projection =
+                apply_scope_declaration_with_evidence(&current, declaration, evidenced)?;
             let mut records = self.requirements.lock().unwrap();
             let mut seq = records
                 .iter()
@@ -2097,6 +2108,7 @@ mod tests {
                     kind: RequirementKind::Effect,
                     text: "append the proof line once".into(),
                     target: Some("printf 'proof\\n' >> evidence.log".into()),
+                    cwd: None,
                     source_quote: "append the proof line once".into(),
                     check: None,
                     verification: None,
@@ -2139,6 +2151,64 @@ mod tests {
         let db = Database::connect_in_memory().await.unwrap();
         let (_, token) = seeded_task(&db).await;
         assert_effect_requirement_round_trip(&db, &token).await;
+    }
+
+    /// A command requirement's working directory is durable execution
+    /// identity, not display text: a resumed window must match the same run,
+    /// and the SQL store must carry the column through the event log.
+    async fn assert_command_cwd_round_trip(store: &dyn GoalStore, token: &OwnershipToken) {
+        use leveler_lifecycle::{RequirementKind, RequirementSeed};
+
+        let goal = store
+            .open_scoped(
+                token,
+                "run the Rust tests",
+                &[],
+                &[RequirementSeed {
+                    kind: RequirementKind::Tests,
+                    text: "the Rust tests pass".into(),
+                    target: Some("cargo test --lib".into()),
+                    cwd: Some("src-tauri".into()),
+                    source_quote: "run the Rust tests".into(),
+                    check: None,
+                    verification: None,
+                }],
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        let items = store.requirements(&goal).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].cwd.as_deref(), Some("src-tauri"));
+        let log = store.requirement_log(&goal).await.unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].event.cwd.as_deref(), Some("src-tauri"));
+    }
+
+    #[tokio::test]
+    async fn memory_store_persists_a_command_working_directory() {
+        let state = std::sync::Arc::new(MemoryOwnershipState::new());
+        let task = TaskId::new("t1");
+        state.register_task(&task);
+        let ownership = MemoryOwnershipStore::new(state.clone());
+        let token = ownership
+            .acquire(
+                &task,
+                &RuntimeId::new("rt"),
+                &leveler_core::BootId::new("test-boot"),
+                OwnerEpoch::UNOWNED,
+            )
+            .await
+            .unwrap();
+        let store = MemoryGoalStore::new().with_ownership(state);
+        assert_command_cwd_round_trip(&store, &token).await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_store_persists_a_command_working_directory() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let (_, token) = seeded_task(&db).await;
+        assert_command_cwd_round_trip(&db, &token).await;
     }
 
     #[tokio::test]
@@ -2187,6 +2257,7 @@ mod tests {
                     kind: RequirementKind::Named,
                     text: "R1".into(),
                     target: None,
+                    cwd: None,
                     source_quote: format!("key:{canary}"),
                     check: None,
                     verification: None,
@@ -2230,6 +2301,7 @@ mod tests {
                     kind: RequirementKind::Content,
                     text: "Verified.".into(),
                     target: None,
+                    cwd: None,
                     source_quote: "append Verified.".into(),
                     check: None,
                     verification: None,
@@ -2261,6 +2333,7 @@ mod tests {
                         kind: RequirementKind::Named,
                         text: "stage one shipped".into(),
                         target: None,
+                        cwd: None,
                         source_quote: "ship stage one".into(),
                         check: None,
                         verification: Some(original_check.clone()),
@@ -2269,6 +2342,7 @@ mod tests {
                         kind: RequirementKind::Constraint,
                         text: "do not touch the legacy module".into(),
                         target: None,
+                        cwd: None,
                         source_quote: "do not touch the legacy module".into(),
                         check: None,
                         verification: None,
@@ -2299,6 +2373,7 @@ mod tests {
                     kind: RequirementKind::Named,
                     text: "stage one shipped with tests".into(),
                     target: None,
+                    cwd: None,
                     source_quote: "stage one must also have tests".into(),
                     check: None,
                     verification: Some(replacement_check.clone()),
@@ -2308,6 +2383,7 @@ mod tests {
                     kind: RequirementKind::Named,
                     text: "stage two shipped".into(),
                     target: None,
+                    cwd: None,
                     source_quote: "and stage two".into(),
                     check: None,
                     verification: None,
@@ -2316,7 +2392,7 @@ mod tests {
             ],
         };
         let projection = store
-            .record_scope(token, &goal, &turn, &declaration, leveler_core::now())
+            .record_scope(token, &goal, &turn, &declaration, None, leveler_core::now())
             .await
             .unwrap();
         assert_eq!(
@@ -2358,6 +2434,7 @@ mod tests {
                         reason: None,
                     }],
                 },
+                None,
                 leveler_core::now(),
             )
             .await;

@@ -3919,7 +3919,10 @@ impl InProcessRuntimeClient {
         if let Some(reason) = leveler_tools::tools::refuse_shell_script(trimmed) {
             return self.reject_user_shell(&session_id, &origin, format!("命令被拒绝: {reason}"));
         }
-        let config = self.runtime_config(&session_id).await?;
+        // Hydrate/validate the session before taking the foreground slot. The
+        // user shell does not read the Agent profile from it: `!command` is
+        // the person's own execution, not an Agent tool call.
+        self.runtime_config(&session_id).await?;
         let admission = match self.active.admit(&session_id) {
             Ok(admission) => admission,
             Err(crate::active_turns::TurnAdmissionError::Busy(_)) => {
@@ -3934,21 +3937,17 @@ impl InProcessRuntimeClient {
             }
         };
         let cancel = admission.cancellation();
-        let (runner, request, cwd) =
-            match self
-                .app
-                .user_shell_execution(config.mode, config.sandbox, trimmed)
-            {
-                Ok(parts) => parts,
-                Err(error) => {
-                    self.active.finish(&admission);
-                    return self.reject_user_shell(
-                        &session_id,
-                        &origin,
-                        format!("无法构造执行环境: {error}"),
-                    );
-                }
-            };
+        let (runner, request, cwd) = match self.app.user_shell_execution(trimmed) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.active.finish(&admission);
+                return self.reject_user_shell(
+                    &session_id,
+                    &origin,
+                    format!("无法构造执行环境: {error}"),
+                );
+            }
+        };
         let id = leveler_core::UserShellId::new(format!("ush-{}", leveler_core::new_uuid_string()));
         let cwd_display = cwd.display().to_string();
         let handoff = CancellationToken::new();

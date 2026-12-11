@@ -2695,16 +2695,18 @@ fn top_level_limits_from_config(
 /// The env var names holding credentials for the configured providers (plus
 /// the built-in search key). Scrubbed from every `run_command` child.
 impl Application {
-    /// The runner + request for one user shell execution (`!command`),
-    /// mapped from the SAME policy inputs as agent shell execution: the
-    /// session's permission profile decides write confinement, `sandbox`
-    /// decides network denial, provider secrets are scrubbed, and cwd is the
-    /// repository root. No default timeout — the user cancels explicitly;
-    /// a 7-day backstop guards a forgotten process.
+    /// Build the request for one user shell execution (`!command`).
+    ///
+    /// This is USER-ORIGINATED DIRECT EXECUTION: the person typed the command
+    /// and is its author. The Agent's Permission Mode write fence, the
+    /// session's network denial and the OS confinement wrappers therefore do
+    /// not apply — under them a setuid binary such as `sudo` cannot even be
+    /// exec'd (`Operation not permitted`), which is not a permission decision
+    /// but a broken user terminal. The same contract the interactive terminal
+    /// already states. Session ownership, provider-credential scrubbing, the
+    /// workspace cwd and the 7-day backstop still apply.
     pub(crate) fn user_shell_execution(
         &self,
-        mode: leveler_execution::PermissionProfile,
-        sandbox: bool,
         command: &str,
     ) -> Result<
         (
@@ -2723,12 +2725,12 @@ impl Application {
         let snapshot = self.config.snapshot();
         let mut request = leveler_execution::ProcessRequest::new(program, args, cwd.clone());
         request.timeout = std::time::Duration::from_secs(7 * 24 * 3600);
-        request.deny_network = sandbox;
+        request.deny_network = false;
         request.deny_env = provider_secret_env_names(
             &snapshot.loaded.providers,
             snapshot.loaded.web_search.as_ref(),
         );
-        request.write_scope = mode.write_scope(&cwd);
+        request.write_scope = leveler_execution::WriteScope::Unrestricted;
         let runner = leveler_execution::CommandRunner::with_environment(self.environment.clone());
         Ok((runner, request, cwd))
     }
@@ -3191,6 +3193,52 @@ mod model_step_ceiling_tests {
             model_step_ceiling_from_flag(None),
             Some(leveler_agent::DEFAULT_MODEL_STEP_CEILING),
             "a run with no flag must still get the mechanical breaker"
+        );
+    }
+}
+
+#[cfg(test)]
+mod user_shell_execution_tests {
+    use super::Application;
+    use leveler_execution::WriteScope;
+    use leveler_project::Layout;
+
+    /// `!command` is the person's own execution, not an Agent tool call. The
+    /// Permission Mode's write fence and the session's network denial apply to
+    /// the Agent; inheriting them here made `!sudo ...` die with
+    /// `Operation not permitted` before sudo could even authenticate. The
+    /// signature carries no profile/sandbox input: confinement cannot be
+    /// reintroduced by a caller.
+    #[test]
+    fn the_user_shell_is_not_agent_confined() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Application::assemble(Layout::from_parts(
+            directory.path().to_path_buf(),
+            directory.path().join("configs"),
+            directory.path().join("state"),
+        ))
+        .unwrap();
+        let (_, request, cwd) = app.user_shell_execution("echo hi").unwrap();
+        assert_eq!(
+            request.write_scope,
+            WriteScope::Unrestricted,
+            "the user shell must not inherit the Agent write fence"
+        );
+        assert!(
+            !request.deny_network,
+            "the user shell must not inherit the Agent network denial"
+        );
+        assert_eq!(cwd.as_path(), directory.path());
+        assert!(
+            !request.unrestricted_execution,
+            "the user shell must still lose provider credentials"
+        );
+        assert!(
+            request
+                .deny_env
+                .iter()
+                .any(|name| name == "LEVELER_SEARCH_API_KEY"),
+            "the user shell must keep the provider-credential scrub"
         );
     }
 }

@@ -142,11 +142,14 @@ pub trait GoalBinder: Send + Sync {
     /// Apply one model scope declaration to the bound goal.
     ///
     /// The caller has already validated that every operation's `source_quote`
-    /// occurs in the user input that authorized it. The store owns identity,
-    /// ownership, transition legality and atomicity.
+    /// occurs in the user input that authorized it. `evidenced` names the
+    /// requirements the host has already observed evidence for; `None` means
+    /// the host cannot say, and the conservative rules apply. The store owns
+    /// identity, ownership, transition legality and atomicity.
     async fn record_scope(
         &self,
         declaration: &leveler_lifecycle::ScopeDeclaration,
+        evidenced: Option<&[String]>,
     ) -> Result<leveler_lifecycle::ScopeProjection, PortError>;
 
     /// The durable scope of the goal this turn serves, once it has one.

@@ -281,6 +281,10 @@ impl CommandExecution {
         req.network_scope = context.policy.network_scope().enforced_on_this_backend();
         req.deny_network = matches!(req.network_scope, leveler_execution::NetworkScope::None);
         req.unrestricted_execution = context.policy.full_execution();
+        // This is Agent-initiated work, so the runtime control credential is
+        // not its to read — not even under EffectAuto's unrestricted write
+        // scope. Full keeps its documented authority.
+        req.agent_execution = !req.unrestricted_execution;
         req.deny_env = context.policy.deny_env.as_ref().clone();
         req.deny_env.extend(isolation_deny);
         req.authority_env = authority_env;
@@ -389,6 +393,7 @@ impl CommandExecution {
         request.deny_network =
             matches!(request.network_scope, leveler_execution::NetworkScope::None);
         request.unrestricted_execution = context.policy.full_execution();
+        request.agent_execution = !request.unrestricted_execution;
         request.deny_env = context.policy.deny_env.as_ref().clone();
         request.deny_env.extend(isolation_deny);
         request.authority_env = authority_env;

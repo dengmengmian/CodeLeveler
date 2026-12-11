@@ -1662,6 +1662,93 @@ async fn a_restarted_runtime_resumes_the_goal_and_accepts_its_earlier_check() {
     );
 }
 
+/// C1b: a requirement the host has not observed anything for may correct its
+/// kind/target in place; the same change after the workspace holds evidence is
+/// a contract rewrite and is refused with `replace` as the repair. The host's
+/// evidence view is durable execution/workspace fact, never the model's claim.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unevidenced_requirement_is_correctable_until_the_host_sees_evidence() {
+    let add = tool_call_with_id(
+        "call-add",
+        "declare_scope",
+        serde_json::json!({
+            "operations": [{
+                "op": "add",
+                "kind": "content",
+                "text": "proof line",
+                "target": "proof.txt",
+                "source_quote": OBJECTIVE
+            }]
+        }),
+    );
+    let correct = tool_call_with_id(
+        "call-correct",
+        "declare_scope",
+        serde_json::json!({
+            "operations": [{
+                "op": "amend",
+                "requirement_id": "R1",
+                "kind": "artifact",
+                "target": "proof.txt",
+                "source_quote": OBJECTIVE
+            }]
+        }),
+    );
+    let create = tool_call(
+        "run_command",
+        serde_json::json!({
+            "program": "sh",
+            "args": ["-c", "echo ok > proof.txt"],
+            "reason": "create the artifact the user asked for"
+        }),
+    );
+    let retarget = tool_call_with_id(
+        "call-retarget",
+        "declare_scope",
+        serde_json::json!({
+            "operations": [{
+                "op": "amend",
+                "requirement_id": "R1",
+                "target": "other.txt",
+                "source_quote": OBJECTIVE
+            }]
+        }),
+    );
+    let f = fixture(
+        vec![
+            add,
+            correct,
+            create,
+            retarget,
+            tool_call(
+                "update_goal",
+                serde_json::json!({"status": "blocked", "summary": "checking the contract"}),
+            ),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+    let mut rx = f.client.subscribe_session(&f.session);
+    submit(&f, OBJECTIVE).await;
+    wait_for(&mut rx, |event| is_turn_terminal(event).then_some(())).await;
+
+    let bodies = f.server.request_bodies().await;
+    let all = bodies.join("\n");
+    assert!(
+        all.contains("Metadata correction accepted for R1"),
+        "the model must learn that the unevidenced identity was corrected: {all}"
+    );
+    assert!(
+        all.contains("cannot change its `target` through `amend`"),
+        "once the host holds evidence the identity is frozen: {all}"
+    );
+    assert!(
+        !all.contains("Metadata correction accepted for R1\nMetadata correction"),
+        "the correction is reported once, not per field: {all}"
+    );
+}
+
 /// U13 (compaction): a check that really ran is still citable after the
 /// explicit `/compact` rewrite. The rewrite replaces the transcript; the
 /// goal's durable execution record is untouched.

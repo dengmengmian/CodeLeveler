@@ -457,13 +457,12 @@ async fn two_windows() -> Windows {
     windows_with(PermissionProfile::Assisted).await
 }
 
-/// Whether this host can actually confine a non-FullAccess write scope.
-///
-/// A Windows host without the installed `leveler-confine.exe` launcher reports
-/// `write=unsupported`; the runtime then refuses a confined spawn instead of
-/// silently running it unconfined. The product never upgrades the profile on
-/// its own — a test that needs a shell there must ask for FullAccess exactly
-/// as the user does.
+/// Whether this host can actually confine a non-FullAccess **Agent** write
+/// scope. A Windows host without the installed `leveler-confine.exe` launcher
+/// reports `write=unsupported`; the runtime then refuses a confined Agent
+/// spawn instead of silently running it unconfined. A user shell is the
+/// person's own execution and does not depend on this backend (see
+/// `a_user_shell_does_not_depend_on_the_agent_write_backend`).
 fn sandbox_write_available() -> bool {
     matches!(
         leveler_execution::probe_sandbox_capabilities().write,
@@ -473,10 +472,10 @@ fn sandbox_write_available() -> bool {
 
 /// The profile a user-shell ownership scenario can run under on this host.
 ///
-/// On a host with the write backend this is the product default, Assisted.
-/// Where the backend is absent, the scenario explicitly requests FullAccess;
-/// `an_assisted_user_shell_matches_the_write_backend_capability` separately
-/// proves Assisted is refused rather than upgraded.
+/// On a host with the Agent write backend this is the product default,
+/// Assisted. Where the backend is absent, these ownership scenarios ask for
+/// FullAccess explicitly; the separate user-shell contract test proves the
+/// direct `!command` path does not depend on that backend at all.
 fn user_shell_profile() -> PermissionProfile {
     if sandbox_write_available() {
         PermissionProfile::Assisted
@@ -972,12 +971,13 @@ async fn a_finished_user_shell_releases_the_session() {
     assert_eq!(owner.epoch.get(), 3);
 }
 
-/// Assisted follows the host's real write capability: it runs when the
-/// launcher can confine the write root, and refuses (never downgrades) when it
-/// cannot. Both branches keep the session's profile and its lease honest.
+/// A user shell is the person's own execution, not an Agent tool call: it
+/// does not depend on the Agent's write backend. Assisted runs it whether or
+/// not the host can confine an Agent write root, and the session's profile
+/// and lease stay honest.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_assisted_user_shell_matches_the_write_backend_capability() {
+async fn a_user_shell_does_not_depend_on_the_agent_write_backend() {
     let w = two_windows().await;
     let mut events = w.a.client.subscribe_session(&w.session);
     let marker = w._tmp.path().join("assisted-shell-marker.txt");
@@ -985,29 +985,12 @@ async fn an_assisted_user_shell_matches_the_write_backend_capability() {
     w.a.shell(&w.session, &command).await;
 
     let (status, exit_code, reason) = shell_terminal(&mut events).await;
-
-    if sandbox_write_available() {
-        assert_eq!(status, "success", "{reason}");
-        assert!(
-            marker.exists(),
-            "a supported backend really runs the Assisted command"
-        );
-    } else {
-        assert_eq!(status, "failed", "{reason}");
-        assert_eq!(exit_code, None, "nothing was spawned");
-        assert!(
-            reason.contains("Windows FS sandbox is not available"),
-            "the refusal names the missing capability: {reason}"
-        );
-        assert!(
-            reason.contains("FullAccess"),
-            "the refusal tells the user the explicit way forward: {reason}"
-        );
-        assert!(
-            !marker.exists(),
-            "a refused profile must not start a child that can touch the workspace"
-        );
-    }
+    assert_eq!(status, "success", "{reason}");
+    assert_eq!(exit_code, Some(0));
+    assert!(
+        marker.exists(),
+        "a user shell runs as the person, independent of the Agent write backend"
+    );
 
     let db = w.a.app.open_database().await.unwrap();
     let (mode, ..) = SessionRepository::new(&db)
@@ -1026,27 +1009,23 @@ async fn an_assisted_user_shell_matches_the_write_backend_capability() {
     );
 }
 
-/// The explicit user switch is the recovery path: after an Assisted refusal,
-/// choosing FullAccess must make the next invocation real, without restarting
-/// the session or rewriting history.
+/// Switching the session to FullAccess must not be a prerequisite for a user
+/// shell. The direct command runs under the current profile; the switch still
+/// applies to the Agent's own executions and is persisted honestly.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_to_full_access_makes_a_refused_shell_runnable() {
+async fn a_user_shell_runs_under_assisted_and_after_a_full_access_switch() {
     let w = two_windows().await;
     let mut events = w.a.client.subscribe_session(&w.session);
     let first_marker = w._tmp.path().join("assisted-first-marker.txt");
     let first = format!("echo first > \"{}\"", first_marker.display());
     w.a.shell(&w.session, &first).await;
     let (first_status, _, first_reason) = shell_terminal(&mut events).await;
-    if sandbox_write_available() {
-        assert_eq!(first_status, "success", "{first_reason}");
-    } else {
-        assert_eq!(first_status, "failed", "{first_reason}");
-        assert!(
-            first_reason.contains("FullAccess"),
-            "the refusal names the recovery: {first_reason}"
-        );
-    }
+    assert_eq!(first_status, "success", "{first_reason}");
+    assert!(
+        first_marker.exists(),
+        "an Assisted user shell runs without a write backend"
+    );
 
     // The profile switch is an observed setting: it carries the snapshot
     // version the client saw. A refused version is retried against a fresh

@@ -768,6 +768,7 @@ impl crate::ports::GoalBinder for TurnGoalBinder {
     async fn record_scope(
         &self,
         declaration: &leveler_lifecycle::ScopeDeclaration,
+        evidenced: Option<&[String]>,
     ) -> Result<leveler_lifecycle::ScopeProjection, PortError> {
         let Some(goal_id) = self.bound() else {
             return Err(PortError::Persistence(
@@ -781,6 +782,7 @@ impl crate::ports::GoalBinder for TurnGoalBinder {
                 &goal_id,
                 &self.turn_id,
                 declaration,
+                evidenced,
                 leveler_core::now(),
             )
             .await

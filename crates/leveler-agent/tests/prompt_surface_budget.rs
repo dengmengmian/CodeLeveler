@@ -1117,10 +1117,17 @@ async fn progressive_initial_surface_inventory() {
     // keeps, deliver it to the person as an owner-only file, and use it
     // through the existing broker without ever receiving the value. The 54-
     // token headroom keeps the next field-sized addition a budget decision.
+    // 10050 (was 9900): one `cwd` property on the requirement declaration
+    // (measured 9980) makes a command's working directory part of its
+    // execution identity, so a Test that passed in `src-tauri` is evidence
+    // instead of a forced 29s rerun from the root. The kind-decision sentence
+    // that prevents the effect/tests mischoice is shared by the same two
+    // tools. 70 tokens of headroom keeps the next field-sized addition a
+    // decision.
     let tools_report = report("progressive_initial", &initial);
     eprintln!("{tools_report}");
     assert!(
-        schema_tokens <= 9900,
+        schema_tokens <= 10050,
         "initial schema grew beyond its fixed budget: {schema_tokens}\n{tools_report}"
     );
     assert!(initial.tools.len() < full.tools.len());

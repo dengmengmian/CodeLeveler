@@ -597,7 +597,7 @@ fn check_mechanical<'a>(
                     item.id
                 ));
             };
-            match successful_run(facts, target) {
+            match successful_run(facts, item) {
                 RunCheck::Found(run) => Mechanical::Satisfied(Some(run)),
                 RunCheck::Pending(started) => {
                     Mechanical::Failed(pending_refusal(item, target, started))
@@ -699,7 +699,7 @@ fn check_mechanical<'a>(
                     None,
                 );
             };
-            match successful_run(facts, target) {
+            match successful_run(facts, item) {
                 // The runtime recorded the declared command and it exited 0.
                 // That execution is this requirement's evidence contract; the
                 // requirement's target is the exact command the model declared,
@@ -806,14 +806,15 @@ fn version_unknown_message(
     )
 }
 
-/// The execution ran in a subdirectory. Its exit status is real, but it did
-/// not observe the workspace root the requirement names.
+/// The execution ran in a different directory than the requirement declares.
+/// Its exit status is real, but it observed another workspace location.
 fn wrong_directory_message(item: &RequirementItem, command: &str, run: &VerificationRun) -> String {
-    let dir = run.cwd.as_deref().unwrap_or("");
+    let dir = run.cwd.as_deref().unwrap_or("(workspace root)");
+    let expected = item.cwd.as_deref().unwrap_or("(workspace root)");
     format!(
-        "`{}` [{}] `{command}` ran with working directory `{dir}`, not the workspace root. A \
-         command requirement is a workspace-root check; run the declared command from the \
-         workspace root (no cwd override) before marking it complete.",
+        "`{}` [{}] `{command}` ran with working directory `{dir}`, not the declared `{expected}`. \
+         The working directory is part of the check's execution identity; run the declared \
+         command in the declared directory before marking it complete.",
         item.id,
         item.kind.label()
     )
@@ -884,13 +885,53 @@ enum RunCheck<'a> {
     Missing,
 }
 
+/// The execution's working directory, normalized for comparison. `None`,
+/// empty, `"."` and a trailing slash all mean the workspace root, matching the
+/// spelling the execution record uses. Redundant separators and `.` components
+/// collapse; the identity always uses `/`, like the declaration side.
+fn normalized_directory(dir: Option<&str>) -> Option<String> {
+    let raw = dir?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_absolute() {
+        return Some(raw.to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                parts.push(part.to_string_lossy().into_owned());
+            }
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return Some(raw.to_string()),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn cwd_matches(required: Option<&str>, recorded: Option<&str>) -> bool {
+    normalized_directory(required) == normalized_directory(recorded)
+}
+
 /// The current state of the command the requirement names.
 ///
 /// The newest exact execution or structurally proven member is the command's
 /// current state: citing an older pass cannot hide a later failure of the same
 /// command, and a later passing rerun is the repair. A different line that
-/// merely contains the command is not its record.
-fn successful_run<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
+/// merely contains the command is not its record. The working directory is
+/// part of that identity: a run from `src-tauri` is not the same check as the
+/// same command from the workspace root.
+fn successful_run<'a>(facts: &ScopeFacts<'a>, item: &RequirementItem) -> RunCheck<'a> {
+    let command = item.target.as_deref().unwrap_or("");
+    let mut wrong_directory = None;
     for run in facts.runs.iter().rev() {
         let exact = crate::executor::goal_verification::run_matches_command(
             &run.label,
@@ -901,14 +942,24 @@ fn successful_run<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
         if !exact && member.is_none() {
             continue;
         }
+        if !cwd_matches(item.cwd.as_deref(), run.cwd.as_deref()) {
+            // The command ran, but not where the requirement says it must.
+            // Keep looking for a run in the declared directory; remember the
+            // newest wrong-directory run to explain the refusal.
+            wrong_directory.get_or_insert(run);
+            continue;
+        }
         return classify_run(run, member, facts.mutation_ops);
+    }
+    if let Some(run) = wrong_directory {
+        return RunCheck::WrongDirectory(run);
     }
     // A start is not evidence. The exact command identity is what the model
     // declared; a segment of a still-running compound line has not been
     // proven to start, so it must not be reported as running. A start in
-    // another directory cannot become the workspace check either.
+    // another directory cannot become this requirement's check either.
     let matching = |started: &PendingCommand| {
-        started.cwd.is_none()
+        cwd_matches(item.cwd.as_deref(), started.cwd.as_deref())
             && crate::executor::goal_verification::run_matches_command(
                 &started.label,
                 started.argv.as_deref(),
@@ -929,9 +980,6 @@ fn classify_run(
     use crate::executor::goal_verification::VersionApplicability;
     if !run.ok {
         return RunCheck::Failed(run);
-    }
-    if run.cwd.is_some() {
-        return RunCheck::WrongDirectory(run);
     }
     if let Some(proof) = member
         && crate::executor::goal_verification::member_may_precede_own_write(run, proof)
@@ -989,16 +1037,106 @@ fn effect_execution<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
     RunCheck::Missing
 }
 
+/// Whether the host already holds evidence for this requirement's CURRENT
+/// identity.
+///
+/// This is the input to C1b's metadata-repair rule: an unevidenced mechanical
+/// requirement may correct its kind/target/cwd through `amend`; once the host
+/// has observed the identity, the same change is a contract rewrite and must
+/// retire the requirement through `replace`. Deliberately coarse:
+///
+/// - a matching successful run counts even if a later edit made it stale — the
+///   identity was observed, and re-pointing it would erase that fact;
+/// - a failed run does NOT count: fixing a mistyped command after a failure is
+///   exactly the metadata repair this rule exists for;
+/// - a pending matching start DOES count, so the identity cannot move under a
+///   live command;
+/// - artifact/content evidence is the current workspace state.
+pub(crate) fn requirement_has_evidence(
+    item: &RequirementItem,
+    runs: &[VerificationRun],
+    pending: &[PendingCommand],
+    artifact: &dyn Fn(&str, ArtifactCheck) -> ArtifactState,
+    literal: &dyn Fn(&str, &str) -> LiteralState,
+) -> bool {
+    let Some(target) = item.target.as_deref() else {
+        return false;
+    };
+    let command_evidence = |run: &VerificationRun| {
+        run.ok
+            && cwd_matches(item.cwd.as_deref(), run.cwd.as_deref())
+            && (crate::executor::goal_verification::run_matches_command(
+                &run.label,
+                run.argv.as_deref(),
+                target,
+            ) || crate::executor::goal_verification::member_proof(run, target).is_some())
+    };
+    let start_evidence = |started: &PendingCommand| {
+        cwd_matches(item.cwd.as_deref(), started.cwd.as_deref())
+            && crate::executor::goal_verification::run_matches_command(
+                &started.label,
+                started.argv.as_deref(),
+                target,
+            )
+    };
+    match item.kind {
+        RequirementKind::Command | RequirementKind::Tests => {
+            runs.iter().any(command_evidence) || pending.iter().any(start_evidence)
+        }
+        RequirementKind::Effect => {
+            if pending.iter().any(|started| {
+                crate::executor::goal_verification::run_matches_command(
+                    &started.label,
+                    started.argv.as_deref(),
+                    target,
+                ) || crate::executor::goal_verification::effect_pending_member_proof(
+                    &started.label,
+                    target,
+                )
+            }) {
+                return true;
+            }
+            runs.iter().any(|run| {
+                run.ok
+                    && (crate::executor::goal_verification::run_matches_command(
+                        &run.label,
+                        run.argv.as_deref(),
+                        target,
+                    ) || crate::executor::goal_verification::member_proof(run, target)
+                        .is_some()
+                        || crate::executor::goal_verification::effect_member_proof(run, target))
+            })
+        }
+        RequirementKind::Artifact => {
+            artifact(target, ArtifactCheck::Present) == ArtifactState::Present
+        }
+        RequirementKind::ArtifactAbsent => {
+            artifact(target, ArtifactCheck::Absent) == ArtifactState::Absent
+        }
+        RequirementKind::Content => literal(target, &item.text) == LiteralState::Present,
+        RequirementKind::Named => false,
+        RequirementKind::Forbidden
+        | RequirementKind::Baseline
+        | RequirementKind::Preparation
+        | RequirementKind::Constraint => false,
+    }
+}
+
 /// The newest recorded execution of a command requirement, whatever its exit
 /// status or workspace version. Used only to preserve a real historical fact
 /// when the model explicitly accounts the requirement as `unverifiable`.
-fn observed_execution<'a>(facts: &ScopeFacts<'a>, command: &str) -> Option<&'a VerificationRun> {
+fn observed_execution<'a>(
+    facts: &ScopeFacts<'a>,
+    item: &RequirementItem,
+) -> Option<&'a VerificationRun> {
+    let command = item.target.as_deref()?;
     facts.runs.iter().rev().find(|run| {
-        crate::executor::goal_verification::run_matches_command(
-            &run.label,
-            run.argv.as_deref(),
-            command,
-        ) || crate::executor::goal_verification::member_proof(run, command).is_some()
+        cwd_matches(item.cwd.as_deref(), run.cwd.as_deref())
+            && (crate::executor::goal_verification::run_matches_command(
+                &run.label,
+                run.argv.as_deref(),
+                command,
+            ) || crate::executor::goal_verification::member_proof(run, command).is_some())
     })
 }
 
@@ -1025,7 +1163,7 @@ fn unverifiable_execution<'a>(
 ) -> Option<&'a VerificationRun> {
     let target = item.target.as_deref()?;
     match item.kind {
-        RequirementKind::Command | RequirementKind::Tests => observed_execution(facts, target),
+        RequirementKind::Command | RequirementKind::Tests => observed_execution(facts, item),
         RequirementKind::Effect => observed_effect_execution(facts, target),
         _ => None,
     }
@@ -1074,6 +1212,7 @@ mod tests {
             kind,
             text: text.to_string(),
             target: target.map(str::to_string),
+            cwd: None,
             source_quote: text.to_string(),
             check: None,
             verification: None,
@@ -1797,6 +1936,154 @@ mod tests {
                 "`{label}` must not prove `go build ./...`"
             );
         }
+    }
+
+    /// A requirement may declare the directory its command must run in. The
+    /// same command from another directory is a different execution identity:
+    /// it neither proves the declared check nor is erased by it.
+    #[test]
+    fn a_declared_working_directory_is_part_of_the_execution_identity() {
+        let mut requirement = item(
+            "R6",
+            RequirementKind::Tests,
+            "the Rust tests pass",
+            Some("cargo test --lib"),
+        );
+        requirement.cwd = Some("src-tauri".into());
+        let accounts = [account("R6", AccountStatus::Done, "cargo test --lib")];
+
+        let mut declared_dir = [shell_run("cargo test --lib", true, 3, "call-in-dir")];
+        declared_dir[0].cwd = Some("src-tauri".into());
+        let decision = accept_with(
+            &[requirement.clone()],
+            &accounts,
+            &declared_dir,
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        let accepted = matches!(&decision, ScopeDecision::Accept { .. });
+        assert!(
+            accepted,
+            "a pass in the declared directory is this requirement's evidence: {decision:?}"
+        );
+
+        let root_run = [shell_run("cargo test --lib", true, 3, "call-at-root")];
+        let decision = accept_with(
+            &[requirement],
+            &accounts,
+            &root_run,
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        let wrong_directory = matches!(
+            &decision,
+            ScopeDecision::Refuse(message) if message.contains("not the declared `src-tauri`")
+        );
+        assert!(
+            wrong_directory,
+            "a workspace-root run is not the declared subdirectory check: {decision:?}"
+        );
+    }
+
+    /// C1b's evidence view. A failed run is a real attempt but not evidence:
+    /// the model may still correct a mistyped command. A successful run or a
+    /// live start freezes the identity; so does current workspace evidence for
+    /// artifact/content requirements.
+    #[test]
+    fn the_evidence_view_freezes_only_identities_the_host_actually_observed() {
+        let requirement = item(
+            "R1",
+            RequirementKind::Tests,
+            "the tests pass",
+            Some("cargo test"),
+        );
+        let absent_literal = |_: &str, _: &str| LiteralState::Absent;
+        assert!(
+            !requirement_has_evidence(
+                &requirement,
+                &[shell_run("cargo test", false, 1, "call-failed")],
+                &[],
+                &absent,
+                &absent_literal,
+            ),
+            "a failed run does not prove the declared check"
+        );
+        assert!(
+            requirement_has_evidence(
+                &requirement,
+                &[shell_run("cargo test", true, 1, "call-passed")],
+                &[],
+                &absent,
+                &absent_literal,
+            ),
+            "a successful run of the exact identity is evidence"
+        );
+        assert!(
+            requirement_has_evidence(
+                &requirement,
+                &[],
+                &[PendingCommand {
+                    label: "cargo test".into(),
+                    argv: None,
+                    shell: None,
+                    cwd: None,
+                    task_id: None,
+                    call_id: None,
+                    started_mutation_ops: None,
+                    check_start: None,
+                }],
+                &absent,
+                &absent_literal,
+            ),
+            "a live start freezes the identity it was launched with"
+        );
+
+        let mut in_dir = requirement.clone();
+        in_dir.cwd = Some("src-tauri".into());
+        let mut wrong_dir = shell_run("cargo test", true, 1, "call-root");
+        wrong_dir.cwd = None;
+        assert!(
+            !requirement_has_evidence(&in_dir, &[wrong_dir], &[], &absent, &absent_literal),
+            "the same command in another directory is a different identity"
+        );
+        let mut right_dir = shell_run("cargo test", true, 1, "call-dir");
+        right_dir.cwd = Some("./src-tauri/".into());
+        assert!(requirement_has_evidence(
+            &in_dir,
+            &[right_dir],
+            &[],
+            &absent,
+            &absent_literal
+        ));
+        assert!(cwd_matches(Some("src-tauri"), Some("./src-tauri/")));
+        assert!(cwd_matches(Some("src//tauri"), Some("src/tauri")));
+        assert!(!cwd_matches(Some("src-tauri"), Some("src")));
+
+        let artifact = item(
+            "R2",
+            RequirementKind::Artifact,
+            "report.md exists",
+            Some("report.md"),
+        );
+        let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
+        assert!(requirement_has_evidence(
+            &artifact,
+            &[],
+            &[],
+            &present,
+            &absent_literal
+        ));
+        let content = item("R3", RequirementKind::Content, "done", Some("README.md"));
+        let literal_present = |_: &str, _: &str| LiteralState::Present;
+        assert!(requirement_has_evidence(
+            &content,
+            &[],
+            &[],
+            &absent,
+            &literal_present
+        ));
     }
 
     /// A run from a subdirectory and a member that may have preceded its own

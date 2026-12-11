@@ -1226,6 +1226,21 @@ mod transport {
         send_response(stream, response).await
     }
 
+    /// Commands that execute the person's own process. They are USER-originated
+    /// direct execution, not ordinary session traffic: a TCP peer holds the
+    /// runtime-connection token, which does not prove a person at this machine
+    /// asked for them. Only the trusted-local transport may submit them.
+    fn requires_trusted_local_direct_execution(
+        command: &leveler_client_protocol::ClientCommand,
+    ) -> bool {
+        matches!(
+            command,
+            leveler_client_protocol::ClientCommand::RunUserShell { .. }
+                | leveler_client_protocol::ClientCommand::BackgroundUserShell { .. }
+                | leveler_client_protocol::ClientCommand::CancelUserShell { .. }
+        )
+    }
+
     /// Serve one connection. Generic over the stream so the same request
     /// handling backs both the Unix-socket server and the loopback TCP daemon.
     async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
@@ -1287,6 +1302,15 @@ mod transport {
         match request {
             WireRequest::Ping => send_response(&mut stream, WireResponse::Ack).await,
             WireRequest::Send(command) => {
+                if !transport_trusted && requires_trusted_local_direct_execution(&command) {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "direct execution requires trusted local access".into(),
+                        )),
+                    )
+                    .await;
+                }
                 if !transport_trusted
                     && matches!(
                         &command,
@@ -1335,6 +1359,17 @@ mod transport {
                     || (versioned_setting && envelope.body.expected_version.is_none())
                 {
                     return send_result(&mut stream, Err(ClientError::Runtime("protected settings require the distinct versioned operation and an observed snapshot version".into()))).await;
+                }
+                if !transport_trusted
+                    && requires_trusted_local_direct_execution(&envelope.body.command)
+                {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "direct execution requires trusted local access".into(),
+                        )),
+                    )
+                    .await;
                 }
                 if !transport_trusted
                     && matches!(
@@ -2399,6 +2434,9 @@ mod transport {
                         | ClientCommand::ManageSchedule { .. }
                         | ClientCommand::ListSkills { .. }
                         | ClientCommand::GetSkill { .. }
+                        | ClientCommand::RunUserShell { .. }
+                        | ClientCommand::BackgroundUserShell { .. }
+                        | ClientCommand::CancelUserShell { .. }
                 )
             {
                 return Err(ClientError::Runtime("this command is local-only".into()));
@@ -2435,6 +2473,9 @@ mod transport {
                         | ClientCommand::ManageSchedule { .. }
                         | ClientCommand::ListSkills { .. }
                         | ClientCommand::GetSkill { .. }
+                        | ClientCommand::RunUserShell { .. }
+                        | ClientCommand::BackgroundUserShell { .. }
+                        | ClientCommand::CancelUserShell { .. }
                 )
             {
                 return Err(ClientError::Runtime("this command is local-only".into()));
@@ -7310,6 +7351,60 @@ mod tests {
             *runtime.last_approval.lock().unwrap(),
             Some(ApprovalPolicy::Interactive)
         );
+        shutdown.cancel();
+    }
+
+    /// Direct execution is a user capability, not a runtime-connection
+    /// capability. A TCP peer authenticated with the shared daemon token proves
+    /// it can reach this runtime; it does not prove that a person at this
+    /// machine asked for `!command`. The trusted local transport (the per-repo
+    /// socket, whose access token the agent command sandbox hides) is the
+    /// boundary.
+    #[tokio::test]
+    async fn a_tcp_peer_cannot_run_a_user_shell() {
+        let (addr, runtime, shutdown) = tcp_server("user-shell-token").await;
+        let command = ClientCommand::RunUserShell {
+            session_id: SessionId::new("s1"),
+            command: "id".into(),
+        };
+        let response = tcp_request(addr, "user-shell-token", WireRequest::Send(command))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, WireResponse::Error(_)),
+            "a TCP peer must be refused direct execution: {response:?}"
+        );
+        assert!(
+            runtime.commands.lock().unwrap().is_empty(),
+            "a refused direct-execution request must never reach the runtime"
+        );
+
+        // The same command over the trusted local transport still runs: the
+        // gate is the transport, not the command.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.sock");
+        let local_runtime = Arc::new(TestRuntime::new());
+        let server = LocalSocketServer::bind(&path, local_runtime.clone())
+            .await
+            .unwrap();
+        let local_shutdown = CancellationToken::new();
+        tokio::spawn(server.serve(local_shutdown.clone()));
+        let client = LocalSocketRuntimeClient::connect(&path).await.unwrap();
+        client
+            .send(ClientCommand::RunUserShell {
+                session_id: SessionId::new("s1"),
+                command: "pwd".into(),
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                local_runtime.commands.lock().unwrap().as_slice(),
+                [ClientCommand::RunUserShell { command, .. }] if command == "pwd"
+            ),
+            "the trusted local transport must still deliver direct execution"
+        );
+        local_shutdown.cancel();
         shutdown.cancel();
     }
 

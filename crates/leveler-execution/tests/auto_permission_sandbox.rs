@@ -90,6 +90,31 @@ impl Fixture {
             .await
     }
 
+    /// An Agent-initiated request. The distinction from a user's own shell is
+    /// host authority, so it rides the same `ProcessRequest`; before the fence
+    /// existed this shape was identical to `run`, which is exactly the defect.
+    async fn run_agent(
+        &self,
+        program: &str,
+        args: &[&str],
+        write_scope: WriteScope,
+        unrestricted: bool,
+    ) -> ProcessOutput {
+        let mut request = ProcessRequest::new(
+            program,
+            args.iter().map(|a| a.to_string()).collect(),
+            self.workspace.clone(),
+        );
+        request.timeout = Duration::from_secs(60);
+        request.write_scope = write_scope;
+        request.unrestricted_execution = unrestricted;
+        request.agent_execution = !unrestricted;
+        self.runner
+            .run(request, CancellationToken::new())
+            .await
+            .unwrap_or_else(|error| panic!("{program} {args:?} failed to run: {error:?}"))
+    }
+
     async fn run_with_roots(
         &self,
         program: &str,
@@ -460,6 +485,253 @@ async fn effect_auto_writes_outside_while_the_legacy_fence_still_denies() {
         !legacy_target.exists(),
         "a denied write must leave no file behind"
     );
+}
+
+// ── The runtime control plane is not agent-readable ─────────────────────────
+//
+// The local runtime access token authorizes a connection that may submit
+// `RunUserShell`. An Agent command that can read it turns the token into a
+// privilege-escalation path around its own admission. The read fence therefore
+// belongs to every agent-initiated command, not only to commands whose write
+// scope happens to be confined: V2 Auto's EffectAuto has no write fence.
+
+/// A token-shaped file in the runtime control directory this fixture's
+/// `LEVELER_HOME` resolves to (`run/sockets`).
+fn plant_runtime_token(home: &Path) -> (PathBuf, String) {
+    let sockets = home.join("run/sockets");
+    std::fs::create_dir_all(&sockets).expect("sockets dir");
+    let secret = "a".repeat(64);
+    let token = sockets.join("repo.token");
+    std::fs::write(&token, &secret).expect("token");
+    (token, secret)
+}
+
+/// P0 Red/Green: an Agent command under EffectAuto (no write fence) must not
+/// read the runtime access token. Full keeps its documented authority: the
+/// same read succeeds, so the test can tell "the token moved" from "reads were
+/// disabled for everyone".
+#[tokio::test]
+async fn agent_commands_cannot_read_the_runtime_access_token() {
+    let fixture = Fixture::new();
+    let (token, secret) = plant_runtime_token(fixture._home.path());
+    let token = std::fs::canonicalize(&token).expect("canonical token");
+
+    let effect = fixture
+        .run_agent(
+            "cat",
+            &[token.to_str().unwrap()],
+            WriteScope::Unrestricted,
+            false,
+        )
+        .await;
+    assert!(
+        !effect.success(),
+        "an EffectAuto Agent command must not read the runtime token: {}",
+        detail(&effect)
+    );
+    assert!(
+        !effect.stdout.contains(&secret),
+        "the token value must never reach agent output: {}",
+        detail(&effect)
+    );
+
+    let full = fixture
+        .run_agent(
+            "cat",
+            &[token.to_str().unwrap()],
+            WriteScope::Unrestricted,
+            true,
+        )
+        .await;
+    assert!(
+        full.success() && full.stdout.contains(&secret),
+        "Full keeps its documented authority over the same path: {}",
+        detail(&full)
+    );
+
+    // The workspace-fenced profile is protected by the same request authority,
+    // so the two profiles cannot drift apart again.
+    let legacy = fixture
+        .run_agent(
+            "cat",
+            &[token.to_str().unwrap()],
+            WriteScope::Workspace {
+                root: fixture.workspace.clone(),
+            },
+            false,
+        )
+        .await;
+    assert!(
+        !legacy.success() && !legacy.stdout.contains(&secret),
+        "a workspace-fenced Agent command must not read the token either: {}",
+        detail(&legacy)
+    );
+
+    // Alternate spellings and nested processes hit the same kernel path rule.
+    let sockets = token.parent().unwrap();
+    let alias = format!(
+        "{}/../sockets/{}",
+        sockets.display(),
+        token.file_name().unwrap().to_string_lossy()
+    );
+    let via_alias = fixture
+        .run_agent("cat", &[&alias], WriteScope::Unrestricted, false)
+        .await;
+    assert!(
+        !via_alias.success() && !via_alias.stdout.contains(&secret),
+        "a `..` alias must not escape the denial: {}",
+        detail(&via_alias)
+    );
+
+    let link = fixture.workspace.join("token-link");
+    std::os::unix::fs::symlink(&token, &link).expect("symlink");
+    let via_link = fixture
+        .run_agent(
+            "cat",
+            &[link.to_str().unwrap()],
+            WriteScope::Unrestricted,
+            false,
+        )
+        .await;
+    assert!(
+        !via_link.success() && !via_link.stdout.contains(&secret),
+        "a symlink must resolve into the denied vnode: {}",
+        detail(&via_link)
+    );
+
+    let nested = format!("cat '{}'", token.display());
+    let via_shell = fixture
+        .run_agent("sh", &["-c", &nested], WriteScope::Unrestricted, false)
+        .await;
+    assert!(
+        !via_shell.success() && !via_shell.stdout.contains(&secret),
+        "a nested shell must inherit the denial: {}",
+        detail(&via_shell)
+    );
+
+    let overwrite = fixture
+        .run_agent(
+            "sh",
+            &["-c", &format!("echo forged > '{}'", token.display())],
+            WriteScope::Unrestricted,
+            false,
+        )
+        .await;
+    assert!(
+        !overwrite.success(),
+        "an Agent command must not replace the runtime credential: {}",
+        detail(&overwrite)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&token).unwrap(),
+        secret,
+        "the credential file must be unchanged"
+    );
+}
+
+/// The full attack chain, not just the file read: an Agent command that tries
+/// to read the token and use it on the runtime socket fails at the read. The
+/// same script under Full connects, so the fence — not a broken probe — is the
+/// difference. The listener is a real Unix socket; nothing is mocked.
+#[tokio::test]
+async fn an_agent_command_cannot_use_the_runtime_token_against_the_socket() {
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping: python3 is not installed");
+        return;
+    }
+    let fixture = Fixture::new();
+    let (token, _secret) = plant_runtime_token(fixture._home.path());
+    let token = std::fs::canonicalize(&token).expect("canonical token");
+    let sockets = token.parent().unwrap().to_path_buf();
+    let socket = sockets.join("repo.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind test socket");
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accept_count = accepted.clone();
+    let hold = CancellationToken::new();
+    let hold_server = hold.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = hold_server.cancelled() => return,
+                connection = listener.accept() => {
+                    match connection {
+                        Ok((stream, _)) => {
+                            accept_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            // Hold the connection so the client's send does not
+                            // race an immediate close.
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(5)).await;
+                                drop(stream);
+                            });
+                        }
+                        Err(_) => return,
+                    }
+                }
+            }
+        }
+    });
+
+    let script = r#"
+import socket, sys
+try:
+    token = open(sys.argv[1], "rb").read().strip()
+    if not token:
+        print("EMPTY"); sys.exit(4)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sys.argv[2])
+    print("CONNECTED")
+except Exception as exc:
+    print("DENIED:", type(exc).__name__)
+    sys.exit(3)
+"#;
+    let socket_arg = socket.to_str().unwrap();
+    let token_arg = token.to_str().unwrap();
+
+    let agent = fixture
+        .run_agent(
+            "python3",
+            &["-c", script, token_arg, socket_arg],
+            WriteScope::Unrestricted,
+            false,
+        )
+        .await;
+    assert!(
+        !agent.success() && agent.stdout.contains("DENIED"),
+        "the Agent command must not reach the runtime socket through its token: {}",
+        detail(&agent)
+    );
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no connection from the Agent command may reach the runtime"
+    );
+
+    // Positive control: the same script, same files, Full authority.
+    let full = fixture
+        .run_agent(
+            "python3",
+            &["-c", script, token_arg, socket_arg],
+            WriteScope::Unrestricted,
+            true,
+        )
+        .await;
+    assert!(
+        full.success() && full.stdout.contains("CONNECTED"),
+        "the same probe must work when the read fence is not claimed: {}",
+        detail(&full)
+    );
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the positive control must have reached the listener"
+    );
+
+    hold.cancel();
+    let _ = server.await;
 }
 
 /// P2C. The first tier keeps its workspace fence, but a local `git push`

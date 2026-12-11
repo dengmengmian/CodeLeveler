@@ -427,6 +427,86 @@ mod tests {
         );
     }
 
+    /// Migration 0069 adds the requirement working directory to an existing
+    /// database. Old rows must read as "workspace root" (`NULL`), never be
+    /// rewritten, and the new column must be writable afterwards.
+    #[tokio::test]
+    async fn requirement_cwd_migration_upgrades_an_existing_goal_without_rewriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let mut conn = create_legacy_database(&path, 69).await;
+            sqlx::query("INSERT INTO sessions(id,repository,goal,status,model,state,created_at,updated_at) VALUES('s','/r','legacy goal','completed','m','complete','t','t')")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO tasks(id,session_id,created_at) VALUES('t','s','t')")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO goals(id,task_id,objective,state,opened_at) VALUES('g','t','legacy goal','running','t')")
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO goal_requirement_events \
+                 (goal_id, seq, turn_id, operation, requirement_id, kind, text, target, \
+                  source_quote, created_at) \
+                 VALUES('g', 1, 'turn', 'add', 'R1', 'tests', 'the suite passes', \
+                        'cargo test', 'run the suite', 't')",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            let columns: Vec<(String,)> =
+                sqlx::query_as("SELECT name FROM pragma_table_info('goal_requirement_events')")
+                    .fetch_all(&mut conn)
+                    .await
+                    .unwrap();
+            assert!(
+                !columns.iter().any(|(name,)| name == "cwd"),
+                "the legacy schema predates migration 0069"
+            );
+        }
+
+        let db = Database::connect(&path).await.unwrap();
+        let columns: Vec<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('goal_requirement_events')")
+                .fetch_all(db.pool())
+                .await
+                .unwrap();
+        assert!(
+            columns.iter().any(|(name,)| name == "cwd"),
+            "migration 0069 must add the column"
+        );
+        let legacy: (Option<String>, String) = sqlx::query_as(
+            "SELECT cwd, target FROM goal_requirement_events WHERE goal_id='g' AND seq=1",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(legacy.0, None, "an old row is the workspace root");
+        assert_eq!(legacy.1, "cargo test", "the old row is not rewritten");
+
+        sqlx::query(
+            "INSERT INTO goal_requirement_events \
+             (goal_id, seq, turn_id, operation, requirement_id, kind, text, target, cwd, \
+              source_quote, created_at) \
+             VALUES('g', 2, 'turn', 'add', 'R2', 'tests', 'the Rust tests pass', \
+                    'cargo test --lib', 'src-tauri', 'run the Rust tests', 't')",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let added: Option<String> = sqlx::query_scalar(
+            "SELECT cwd FROM goal_requirement_events WHERE goal_id='g' AND seq=2",
+        )
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(added.as_deref(), Some("src-tauri"));
+    }
+
     #[tokio::test]
     async fn retirement_removes_memory_state_and_preserves_session_history() {
         let dir = tempfile::tempdir().unwrap();

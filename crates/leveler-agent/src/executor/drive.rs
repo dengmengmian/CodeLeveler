@@ -3374,8 +3374,77 @@ impl Drive<'_> {
                 )));
             }
         }
-        match binder.record_scope(&declaration).await {
-            Ok(projection) => Ok(scope_receipt_text(&projection)),
+        // C1b: the host's evidence view, derived from recorded execution facts
+        // and the current workspace — never from the model's prose. A read
+        // failure yields `None` (unknown), which keeps the conservative rule;
+        // `record_scope` then performs the authoritative read and surfaces any
+        // real storage error.
+        let evidenced = match binder.requirements().await {
+            Ok(items) => {
+                let workspace = self.executor.tool_context.execution.workspace.as_deref();
+                let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
+                let artifact =
+                    |path: &str, check| artifact_state(workspace, path, &recorded, check);
+                let literal = |path: &str, text: &str| literal_state(workspace, path, text);
+                Some(
+                    items
+                        .iter()
+                        .filter(|item| {
+                            scope_gate::requirement_has_evidence(
+                                item,
+                                &self.verification_runs,
+                                &self.pending_commands,
+                                &artifact,
+                                &literal,
+                            )
+                        })
+                        .map(|item| item.id.clone())
+                        .collect::<Vec<_>>(),
+                )
+            }
+            Err(_) => None,
+        };
+        match binder
+            .record_scope(&declaration, evidenced.as_deref())
+            .await
+        {
+            Ok(projection) => {
+                let mut receipt = scope_receipt_text(&projection);
+                // Tell the model when the host accepted a metadata correction
+                // rather than a contract rewrite. Silence here would leave it
+                // guessing why the same operation sometimes needs `replace`.
+                if let Some(evidenced) = &evidenced {
+                    let corrected: Vec<&str> = projection
+                        .events
+                        .iter()
+                        .filter(|event| {
+                            event.operation == leveler_lifecycle::ScopeOperationKind::Amend
+                                && (event.kind.is_some()
+                                    || event.target.is_some()
+                                    || event.cwd.is_some())
+                                && !evidenced.iter().any(|id| id == &event.requirement_id)
+                        })
+                        .map(|event| event.requirement_id.as_str())
+                        .collect();
+                    if !corrected.is_empty() {
+                        receipt.push_str(&format!(
+                            "\nMetadata correction accepted for {}: the host had recorded no \
+                             evidence for the previous identity, so the new kind/target/cwd \
+                             replaces it under the same requirement id. No user statement was \
+                             rewritten. Once evidence exists, the same change requires `replace`.\n",
+                            corrected.join(", ")
+                        ));
+                    }
+                }
+                append_single_command_hints(
+                    &mut receipt,
+                    projection
+                        .events
+                        .iter()
+                        .map(|event| (event.kind, event.target.as_deref())),
+                );
+                Ok(receipt)
+            }
             Err(leveler_engine::PortError::Invalid(message)) => Err(IntentCall::Refused(message)),
             Err(error) => Err(intent_fatal(error)),
         }
@@ -6307,21 +6376,27 @@ impl AgentHarness for Drive<'_> {
                                                      waive one.\n",
                                                 );
                                             }
-                                            (
-                                                true,
-                                                format!(
-                                                    "{header}{scope}Acceptance:\n{checks}\n\
-                                                     This turn stays running until the task is \
-                                                     resolved. A stage summary does not end it. \
-                                                     Continue the work, then call \
-                                                     update_goal(status=\"complete\", \
-                                                     verification=..., requirements=[...]) with one \
-                                                     entry per active deliverable id above, or \
-                                                     update_goal(status=\"blocked\", ...) if the \
-                                                     stated objective cannot be met. Do not narrow \
-                                                     the objective."
-                                                ),
-                                            )
+                                            let mut receipt = format!(
+                                                "{header}{scope}Acceptance:\n{checks}\n\
+                                                 This turn stays running until the task is \
+                                                 resolved. A stage summary does not end it. \
+                                                 Continue the work, then call \
+                                                 update_goal(status=\"complete\", \
+                                                 verification=..., requirements=[...]) with one \
+                                                 entry per active deliverable id above, or \
+                                                 update_goal(status=\"blocked\", ...) if the \
+                                                 stated objective cannot be met. Do not narrow \
+                                                 the objective."
+                                            );
+                                            if bound.opened {
+                                                append_single_command_hints(
+                                                    &mut receipt,
+                                                    seeds.iter().map(|seed| {
+                                                        (Some(seed.kind), seed.target.as_deref())
+                                                    }),
+                                                );
+                                            }
+                                            (true, receipt)
                                         }
                                         Err(error) => (
                                             false,
@@ -10670,6 +10745,9 @@ fn scope_receipt_text(projection: &leveler_lifecycle::ScopeProjection) -> String
         if let Some(target) = &item.target {
             line.push_str(&format!(" (target: {target})"));
         }
+        if let Some(cwd) = &item.cwd {
+            line.push_str(&format!(" (cwd: {cwd})"));
+        }
         if let Some(replaced_by) = &item.superseded_by {
             line.push_str(&format!(" [replaced by {replaced_by}]"));
         }
@@ -10687,6 +10765,38 @@ fn scope_receipt_text(projection: &leveler_lifecycle::ScopeProjection) -> String
          requirements=[{id, status, evidence}]) with one entry per active deliverable id.",
     );
     text
+}
+
+/// Non-blocking declaration-time advisory for command targets that read as
+/// prose ("cargo test and pnpm test"). The declaration is still recorded: the
+/// runtime never rewrites the model's target. The note tells the model now,
+/// not at settlement, that the gate will look for that exact line.
+fn append_single_command_hints<'a>(
+    receipt: &mut String,
+    entries: impl IntoIterator<Item = (Option<leveler_lifecycle::RequirementKind>, Option<&'a str>)>,
+) {
+    let mut seen = std::collections::HashSet::new();
+    for (kind, target) in entries {
+        if !matches!(
+            kind,
+            Some(
+                leveler_lifecycle::RequirementKind::Tests
+                    | leveler_lifecycle::RequirementKind::Command
+            )
+        ) {
+            continue;
+        }
+        let Some(target) = target else {
+            continue;
+        };
+        let Some(hint) = crate::injected_tools::descriptive_multi_command_hint(target) else {
+            continue;
+        };
+        if seen.insert(hint.clone()) {
+            receipt.push_str("\nNote: ");
+            receipt.push_str(&hint);
+        }
+    }
 }
 
 /// The recorded scope shown to the model: identity, kind, state, source span
@@ -10737,6 +10847,9 @@ fn structured_scope_text(
         );
         if let Some(target) = &item.target {
             line.push_str(&format!(" (target: {target})"));
+        }
+        if let Some(cwd) = &item.cwd {
+            line.push_str(&format!(" (cwd: {cwd})"));
         }
         if let Some(check) = &item.check {
             line.push_str(&format!(" [check: {check}]"));
@@ -11259,6 +11372,33 @@ fn parse_commit_requirements(
                 tool,
             ));
         }
+        let cwd = match object.get("cwd") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(text)) => Some(text.clone()),
+            Some(other) => {
+                return Err(format!(
+                    "`requirements[{index}].cwd` must be a workspace-relative directory string, \
+                     got {} (`{}`).",
+                    json_shape(other),
+                    json_preview(other)
+                ));
+            }
+        };
+        let cwd = leveler_lifecycle::normalized_cwd(cwd.as_deref())
+            .map_err(|error| format!("`requirements[{index}].cwd`: {error}"))?;
+        if cwd.is_some()
+            && !matches!(
+                kind,
+                leveler_lifecycle::RequirementKind::Tests
+                    | leveler_lifecycle::RequirementKind::Command
+            )
+        {
+            return Err(format!(
+                "`requirements[{index}].cwd` applies only to `tests` and `command` \
+                 requirements; `{}` has no command whose working directory it could decide.",
+                kind.as_str()
+            ));
+        }
         let check = match object.get("check") {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(text)) => Some(text.clone()),
@@ -11274,6 +11414,7 @@ fn parse_commit_requirements(
             kind,
             text: text.to_string(),
             target,
+            cwd,
             source_quote,
             check,
             verification: object
@@ -11536,6 +11677,74 @@ mod commit_declaration_tests {
             declaration.requirements[1].source_quote,
             "然后运行 `echo hi!` 验证。"
         );
+    }
+
+    /// The working directory is declared with the command, normalized once,
+    /// and must stay inside the workspace.
+    #[test]
+    fn a_commit_requirement_carries_a_workspace_relative_cwd() {
+        let declaration = parse_commit_declaration(
+            &json!({
+                "acceptance": ["the Rust tests pass"],
+                "requirements": [{
+                    "kind": "tests", "text": "run the Rust tests",
+                    "target": "cargo test --lib", "cwd": "./src-tauri/",
+                    "source_quote": "run the Rust tests"
+                }]
+            }),
+            "run the Rust tests",
+        )
+        .expect("a workspace-relative cwd is accepted");
+        assert_eq!(
+            declaration.requirements[0].cwd.as_deref(),
+            Some("src-tauri")
+        );
+
+        for outside in ["../outside", "/tmp"] {
+            let error = parse_commit_declaration(
+                &json!({
+                    "acceptance": ["the Rust tests pass"],
+                    "requirements": [{
+                        "kind": "tests", "text": "run the Rust tests",
+                        "target": "cargo test --lib", "cwd": outside,
+                        "source_quote": "run the Rust tests"
+                    }]
+                }),
+                "run the Rust tests",
+            )
+            .expect_err("cwd must not escape the workspace");
+            assert!(error.contains("cwd"), "{error}");
+        }
+    }
+
+    /// The declaration receipt carries the split hint exactly once, so the
+    /// model can correct a descriptive target before settlement instead of
+    /// paying a refused update_goal later.
+    #[test]
+    fn a_descriptive_target_is_flagged_in_the_declaration_receipt() {
+        use leveler_lifecycle::RequirementKind;
+        let entry = || {
+            (
+                Some(RequirementKind::Tests),
+                Some("cargo test and pnpm test"),
+            )
+        };
+        let mut receipt = String::new();
+        super::append_single_command_hints(&mut receipt, [entry(), entry()]);
+        assert_eq!(
+            receipt.matches("looks like two commands").count(),
+            1,
+            "{receipt}"
+        );
+        let mut clean = String::new();
+        super::append_single_command_hints(
+            &mut clean,
+            [(
+                Some(RequirementKind::Tests),
+                Some("cargo test && pnpm test"),
+            )],
+        );
+        assert!(clean.is_empty(), "{clean}");
     }
 
     /// The schema lists `source_quote` in `required` so a provider that honors

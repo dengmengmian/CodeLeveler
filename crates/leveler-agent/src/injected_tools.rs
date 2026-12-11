@@ -538,7 +538,10 @@ fn requirement_target_contract() -> String {
         .map(|kind| format!("`{}`", kind.as_str()))
         .collect::<Vec<_>>();
     format!(
-        "{} need `target` (path, file or exact command). A `command`/`tests` target must be \
+        "{} need `target` (path, file or exact command). Kind: behavior the user wants \
+         working is `tests`, with ONE exact runnable command (split suites; `cargo test and \
+         pnpm test` is a sentence, not a command); a one-time action is `effect`; a judged \
+         deliverable is `named`. A `command`/`tests` target must be \
          a FINITE command that exits 0; a resident service never exits, so prove it with a \
          finite probe (`curl -sf .../health`, an e2e suite) or a `named` registered check. \
          `wait_task(until: match)` readiness is an observation, not a terminal result. \
@@ -547,6 +550,30 @@ fn requirement_target_contract() -> String {
          `artifact`/`content` when the resulting state matters.",
         kinds.join(", ")
     )
+}
+
+/// A non-blocking advisory for a `tests`/`command` target that joins two
+/// commands with prose (`cargo test and pnpm test`).
+///
+/// The declaration is still recorded: the runtime does not re-interpret the
+/// target, and refusing a string it cannot parse as shell syntax would be a
+/// guess. But the model learns at declaration time, not at settlement, that
+/// the gate will look for THIS exact line and find no such execution.
+pub(crate) fn descriptive_multi_command_hint(target: &str) -> Option<String> {
+    let words: Vec<&str> = target.split_whitespace().collect();
+    let index = words.iter().position(|word| *word == "and")?;
+    // `echo rock and roll` is one command; require a command-like phrase on
+    // BOTH sides before calling the target descriptive. This stays a
+    // conservative string shape, not a shell parse.
+    if index < 2 || index + 2 >= words.len() {
+        return None;
+    }
+    Some(format!(
+        "`{target}` looks like two commands joined by the word \"and\". `tests`/`command` takes \
+         ONE exact command line: declare one requirement per suite, or join them with `&&` when \
+         both must pass. The completion gate matches the declared line literally, so a sentence \
+         will have no execution record."
+    ))
 }
 
 fn requirement_verification_schema() -> serde_json::Value {
@@ -683,6 +710,10 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                             "target": {
                                 "type": "string",
                                 "description": "The path, file or exact command named by `kind`. For `amend`, set it only when changing `kind` to a strictly stronger mechanical kind; an existing target is fixed in place. The `kind` description lists which kinds require it."
+                            },
+                            "cwd": {
+                                "type": "string",
+                                "description": "Workspace-relative directory the `tests`/`command` target must run in. Omit for the workspace root. Part of the check's execution identity: the same command in another directory is not this requirement's evidence. Refused for other kinds; changing it later requires `replace`."
                             },
                             "source_quote": {
                                 "type": ["string", "null"],
@@ -899,6 +930,10 @@ pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
                             "target": {
                                 "type": "string",
                                 "description": "The path, file or exact command named by `kind`."
+                            },
+                            "cwd": {
+                                "type": "string",
+                                "description": "Workspace-relative directory the `tests`/`command` target runs in; omit for the root. Part of the check identity; refused for other kinds."
                             },
                             "source_quote": {
                                 "type": ["string", "null"],
@@ -2036,6 +2071,32 @@ mod plan_sync_contract_tests {
         );
     }
 
+    /// Kind selection happens before the model knows the final command. State
+    /// the decision rule where the model chooses, and name the real B02
+    /// mistake as the counter-example.
+    #[test]
+    fn the_kind_decision_is_stated_where_the_model_declares() {
+        let serialized = super::declare_scope_tool_definition()
+            .input_schema
+            .to_string();
+        assert!(serialized.contains("Kind: behavior"), "{serialized}");
+        assert!(
+            serialized.contains("cargo test and pnpm test"),
+            "{serialized}"
+        );
+    }
+
+    /// A descriptive two-command target is warned about at declaration time,
+    /// not at settlement. The check is deliberately narrow: real shell
+    /// operators and ordinary sentences are not re-interpreted.
+    #[test]
+    fn a_descriptive_two_command_target_gets_a_split_hint() {
+        assert!(super::descriptive_multi_command_hint("cargo test and pnpm test").is_some());
+        assert!(super::descriptive_multi_command_hint("cargo test && pnpm test").is_none());
+        assert!(super::descriptive_multi_command_hint("echo rock and roll").is_none());
+        assert!(super::descriptive_multi_command_hint("cargo test --lib").is_none());
+    }
+
     /// GLM omitted the operation discriminator on the first `declare_scope`
     /// call in every real sample even though it was required. The schema now
     /// carries a complete example, so the model sees the whole operation
@@ -2461,6 +2522,13 @@ mod tests {
     /// marker plus its oneOf type restriction costs ~25 tokens. The ceiling
     /// grew by that bounded amount; it still rejects a new field-sized
     /// addition (the next smallest surface is hundreds of tokens).
+    ///
+    /// The C1/C2 fields are the next bounded addition: one `cwd` property
+    /// (part of a command's execution identity, so a subdirectory run is
+    /// matchable instead of forcing a 29s rerun) and one kind-decision
+    /// sentence (so effect/tests is chosen before the work, not repaired at
+    /// settlement). Together they cost ~80 tokens once per turn and remove
+    /// whole refused requests; the ceiling moves by less than one field.
     #[test]
     fn commit_task_surface_stays_small() {
         let tool = commit_task_tool_definition();
@@ -2468,7 +2536,7 @@ mod tests {
             + leveler_model::estimate_text(&tool.input_schema.to_string());
         let guidance = leveler_model::estimate_text(TASK_COMMIT_GUIDANCE);
         println!("commit_task schema tokens: {tokens}; guidance tokens: {guidance}");
-        assert!(tokens < 1200, "commit_task surface grew to {tokens} tokens");
+        assert!(tokens < 1300, "commit_task surface grew to {tokens} tokens");
         assert!(guidance < 300, "task guidance grew to {guidance} tokens");
     }
 

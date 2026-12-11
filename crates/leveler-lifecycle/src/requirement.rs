@@ -263,6 +263,11 @@ pub struct RequirementItem {
     /// The path for an artifact, the file a `content` literal belongs to, or
     /// the exact command a `command` requirement names.
     pub target: Option<String>,
+    /// The workspace-relative directory a `tests`/`command` target must run
+    /// in. `None` is the workspace root. This is part of the command's
+    /// execution identity: a run from `src-tauri` does not prove the same
+    /// command from the workspace root.
+    pub cwd: Option<String>,
     /// The verbatim user span this requirement is anchored to.
     pub source_quote: String,
     /// The acceptance check the model associated with it, when one exists.
@@ -291,6 +296,9 @@ pub struct AppliedRequirementEvent {
     pub kind: Option<RequirementKind>,
     pub text: Option<String>,
     pub target: Option<String>,
+    /// The directory this operation sets for a command target. `None` on an
+    /// amend means "unchanged"; use [`normalized_cwd`] to spell the root.
+    pub cwd: Option<String>,
     pub source_quote: String,
     pub check: Option<String>,
     pub verification: Option<RequirementVerification>,
@@ -339,6 +347,8 @@ pub enum ScopeOperation {
         text: String,
         #[serde(default)]
         target: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
         source_quote: String,
         #[serde(default)]
         check: Option<String>,
@@ -355,6 +365,8 @@ pub enum ScopeOperation {
         text: Option<String>,
         #[serde(default)]
         target: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
         source_quote: String,
         #[serde(default)]
         check: Option<String>,
@@ -369,6 +381,8 @@ pub enum ScopeOperation {
         text: String,
         #[serde(default)]
         target: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
         source_quote: String,
         #[serde(default)]
         check: Option<String>,
@@ -426,6 +440,9 @@ pub struct RequirementSeed {
     pub kind: RequirementKind,
     pub text: String,
     pub target: Option<String>,
+    /// Workspace-relative working directory for a `tests`/`command` target;
+    /// `None` is the workspace root.
+    pub cwd: Option<String>,
     pub source_quote: String,
     pub check: Option<String>,
     pub verification: Option<RequirementVerification>,
@@ -493,6 +510,22 @@ pub enum ScopeError {
     )]
     TargetChangeRequiresReplace { id: String },
     #[error(
+        "requirement `{id}` cannot change its `cwd` through `amend`: the working directory is \
+         part of the mechanical completion check. `replace` the requirement with a new identity \
+         anchored to the user's newest words."
+    )]
+    CwdChangeRequiresReplace { id: String },
+    #[error(
+        "`cwd` is {reason}. A requirement's working directory is workspace-relative, for \
+         example `src-tauri`; omit it for the workspace root."
+    )]
+    InvalidCwd { reason: String },
+    #[error(
+        "`cwd` applies only to `tests` and `command` requirements; `{kind}` has no command \
+         whose working directory it could decide."
+    )]
+    CwdOnNonCommand { kind: &'static str },
+    #[error(
         "requirement `{id}` cannot change its kind from `{from}` to `{to}` through `amend`: the \
          kind selects the mechanical completion check, and two mechanical kinds can verify \
          different facts. `replace` the requirement with a new identity anchored to the user's \
@@ -558,6 +591,7 @@ pub fn validate_operation_shape(operation: &ScopeOperation) -> Result<(), ScopeE
             kind,
             text,
             target,
+            cwd,
             verification,
             ..
         }
@@ -565,11 +599,13 @@ pub fn validate_operation_shape(operation: &ScopeOperation) -> Result<(), ScopeE
             kind,
             text,
             target,
+            cwd,
             verification,
             ..
         } => {
             validate_text(text)?;
             validate_target(*kind, target.as_deref())?;
+            validate_cwd(*kind, cwd.as_deref())?;
             validate_verification(*kind, verification.as_ref())?;
         }
         ScopeOperation::Amend {
@@ -577,6 +613,7 @@ pub fn validate_operation_shape(operation: &ScopeOperation) -> Result<(), ScopeE
             kind,
             text,
             target,
+            cwd,
             ..
         } => {
             if requirement_id.trim().is_empty() {
@@ -589,6 +626,9 @@ pub fn validate_operation_shape(operation: &ScopeOperation) -> Result<(), ScopeE
             }
             if let Some(kind) = kind {
                 validate_target(*kind, target.as_deref())?;
+                validate_cwd(*kind, cwd.as_deref())?;
+            } else if let Some(cwd) = cwd {
+                normalized_cwd(Some(cwd))?;
             }
         }
         ScopeOperation::Waive { requirement_id, .. }
@@ -651,6 +691,70 @@ fn validate_target(kind: RequirementKind, target: Option<&str>) -> Result<(), Sc
     Ok(())
 }
 
+/// The workspace-relative working directory a command target runs in.
+///
+/// `None`, `"."` and `"./"` are the workspace root — the same spelling the
+/// execution record uses. Absolute paths and `..` are refused: the runtime
+/// cannot bind a check to the workspace if the directory escapes it.
+pub fn normalized_cwd(cwd: Option<&str>) -> Result<Option<String>, ScopeError> {
+    let Some(raw) = cwd else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let path = std::path::Path::new(trimmed);
+    if path.is_absolute() {
+        return Err(ScopeError::InvalidCwd {
+            reason: "absolute".to_string(),
+        });
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                parts.push(part.to_string_lossy().into_owned());
+            }
+            std::path::Component::ParentDir => {
+                return Err(ScopeError::InvalidCwd {
+                    reason: "outside the workspace (`..`)".to_string(),
+                });
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(ScopeError::InvalidCwd {
+                    reason: "absolute".to_string(),
+                });
+            }
+        }
+    }
+    if parts.first().is_some_and(|part| part == "~") {
+        return Err(ScopeError::InvalidCwd {
+            reason: "outside the workspace (`~`)".to_string(),
+        });
+    }
+    // One spelling per directory: redundant separators and `.` components are
+    // collapsed, and the identity always uses `/` (Windows accepts it too).
+    // The execution record goes through the same normalization, so `src//x`
+    // and `./src/x` cannot name two different checks.
+    if parts.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(parts.join("/")))
+    }
+}
+
+fn validate_cwd(kind: RequirementKind, cwd: Option<&str>) -> Result<Option<String>, ScopeError> {
+    let cwd = normalized_cwd(cwd)?;
+    if cwd.is_some() && !matches!(kind, RequirementKind::Tests | RequirementKind::Command) {
+        return Err(ScopeError::CwdOnNonCommand {
+            kind: kind.as_str(),
+        });
+    }
+    Ok(cwd)
+}
+
 /// The next stable requirement identity. Superseded items keep their id
 /// reserved, so a later requirement never reuses one.
 pub fn next_requirement_id(current: &[RequirementItem]) -> String {
@@ -668,11 +772,29 @@ pub fn apply_scope_declaration(
     current: &[RequirementItem],
     declaration: &ScopeDeclaration,
 ) -> Result<ScopeProjection, ScopeError> {
+    apply_scope_declaration_with_evidence(current, declaration, None)
+}
+
+/// Apply a declaration with the host's current evidence view.
+///
+/// `evidenced` names the requirements the runtime has already observed
+/// evidence for. `None` means the caller does not know, and the conservative
+/// in-place-change rules apply: a mechanical identity changes only through
+/// `replace`. `Some(&[])` means the host knows nothing has evidence, so a
+/// correction of a requirement's kind/target/cwd before it was ever verified
+/// is metadata repair, not a contract rewrite. The host still never accepts,
+/// weakens or invents a business fact by itself: every operation here is the
+/// model's explicit declaration, anchored to a user quote.
+pub fn apply_scope_declaration_with_evidence(
+    current: &[RequirementItem],
+    declaration: &ScopeDeclaration,
+    evidenced: Option<&[String]>,
+) -> Result<ScopeProjection, ScopeError> {
     validate_declaration(declaration)?;
     let mut items = current.to_vec();
     let mut events = Vec::with_capacity(declaration.operations.len());
     for operation in &declaration.operations {
-        apply_operation(&mut items, operation, &mut events)?;
+        apply_operation(&mut items, operation, &mut events, evidenced)?;
     }
     Ok(ScopeProjection { items, events })
 }
@@ -681,17 +803,20 @@ fn apply_operation(
     items: &mut Vec<RequirementItem>,
     operation: &ScopeOperation,
     events: &mut Vec<AppliedRequirementEvent>,
+    evidenced: Option<&[String]>,
 ) -> Result<(), ScopeError> {
     match operation {
         ScopeOperation::Add {
             kind,
             text,
             target,
+            cwd,
             source_quote,
             check,
             verification,
             reason,
         } => {
+            let cwd = validate_cwd(*kind, cwd.as_deref())?;
             if items
                 .iter()
                 .filter(|item| item.state != RequirementState::Superseded)
@@ -708,6 +833,7 @@ fn apply_operation(
                 kind: *kind,
                 text: text.trim().to_string(),
                 target: normalized(target),
+                cwd: cwd.clone(),
                 source_quote: source_quote.trim().to_string(),
                 check: normalized(check),
                 verification: verification.clone(),
@@ -721,6 +847,7 @@ fn apply_operation(
                 kind: Some(*kind),
                 text: Some(text.trim().to_string()),
                 target: normalized(target),
+                cwd,
                 source_quote: source_quote.trim().to_string(),
                 check: normalized(check),
                 verification: verification.clone(),
@@ -732,6 +859,7 @@ fn apply_operation(
             kind,
             text,
             target,
+            cwd,
             source_quote,
             check,
             verification,
@@ -739,6 +867,11 @@ fn apply_operation(
         } => {
             let index = active_index(items, requirement_id)?;
             let next_kind = kind.unwrap_or(items[index].kind);
+            // What the host already observed for THIS requirement. `None` is
+            // "unknown" and keeps the strict rule; an explicit list is the
+            // host's evidence view, never the model's claim.
+            let has_evidence =
+                evidenced.map_or(true, |ids| ids.iter().any(|id| id == requirement_id));
             // A registered check belongs to the named judgement it was
             // registered for. A stronger mechanical kind owns its own
             // evidence, so it does not inherit that registration.
@@ -767,10 +900,13 @@ fn apply_operation(
             // kinds can share an evidence policy and still verify different
             // facts (`content` compares a literal line, `artifact` only needs
             // the file to exist), so an equal-strength switch in place would
-            // lower the contract without a new requirement identity. An owed
-            // mechanical requirement changes its kind only through `replace`.
+            // lower the contract once evidence exists. Before anything has
+            // been observed, the same switch is metadata repair: the model
+            // chose the wrong check for the same user words, and `replace`
+            // would demand a new user quote the user never gave.
             if let Some(next) = kind
                 && *next != items[index].kind
+                && has_evidence
                 && matches!(
                     items[index].kind.evidence_policy(),
                     Some(EvidencePolicy::Mechanical)
@@ -791,11 +927,30 @@ fn apply_operation(
             // `replace`, which records a new identity and a new user quote.
             let next_target = normalized(target);
             let target_changes = next_target.is_some() && next_target != items[index].target;
+            // The working directory is part of the same mechanical identity as
+            // the target. A model that ran the right command in the wrong
+            // directory must re-declare it, not silently re-point the same id.
+            let next_cwd = match cwd {
+                Some(raw) => validate_cwd(next_kind, Some(raw))?,
+                None => {
+                    if matches!(next_kind, RequirementKind::Tests | RequirementKind::Command) {
+                        items[index].cwd.clone()
+                    } else {
+                        None
+                    }
+                }
+            };
+            let cwd_changes = cwd.is_some() && next_cwd != items[index].cwd;
             let strengthens = kind.is_some_and(|_| {
                 next_kind.evidence_strength() > items[index].kind.evidence_strength()
             });
-            if target_changes && !strengthens {
+            if target_changes && !strengthens && has_evidence {
                 return Err(ScopeError::TargetChangeRequiresReplace {
+                    id: requirement_id.clone(),
+                });
+            }
+            if cwd_changes && !strengthens && has_evidence {
+                return Err(ScopeError::CwdChangeRequiresReplace {
                     id: requirement_id.clone(),
                 });
             }
@@ -822,6 +977,9 @@ fn apply_operation(
             if target.is_some() {
                 items[index].target = normalized(target);
             }
+            if cwd.is_some() {
+                items[index].cwd = next_cwd.clone();
+            }
             if check.is_some() {
                 items[index].check = normalized(check);
             }
@@ -836,6 +994,7 @@ fn apply_operation(
                 kind: *kind,
                 text: text.as_ref().map(|text| text.trim().to_string()),
                 target: normalized(target),
+                cwd: next_cwd,
                 source_quote: source_quote.trim().to_string(),
                 check: normalized(check),
                 verification: verification.clone(),
@@ -847,11 +1006,13 @@ fn apply_operation(
             kind,
             text,
             target,
+            cwd,
             source_quote,
             check,
             verification,
             reason,
         } => {
+            let cwd = validate_cwd(*kind, cwd.as_deref())?;
             let index = active_index(items, requirement_id)?;
             if items[index].verification.is_some()
                 && verification.is_none()
@@ -905,6 +1066,7 @@ fn apply_operation(
                 kind: *kind,
                 text: text.trim().to_string(),
                 target: normalized(target),
+                cwd: cwd.clone(),
                 source_quote: source_quote.trim().to_string(),
                 check: normalized(check),
                 verification: verification.clone(),
@@ -918,6 +1080,7 @@ fn apply_operation(
                 kind: Some(*kind),
                 text: Some(text.trim().to_string()),
                 target: normalized(target),
+                cwd,
                 source_quote: source_quote.trim().to_string(),
                 check: normalized(check),
                 verification: verification.clone(),
@@ -944,6 +1107,7 @@ fn apply_operation(
                 kind: None,
                 text: None,
                 target: None,
+                cwd: None,
                 source_quote: source_quote.trim().to_string(),
                 check: None,
                 verification: None,
@@ -973,6 +1137,7 @@ fn apply_operation(
                 kind: None,
                 text: None,
                 target: None,
+                cwd: None,
                 source_quote: source_quote.trim().to_string(),
                 check: None,
                 verification: None,
@@ -1035,6 +1200,7 @@ pub fn fold_scope_events(
                     kind,
                     text,
                     target: event.target.clone(),
+                    cwd: event.cwd.clone(),
                     source_quote: event.source_quote.clone(),
                     check: event.check.clone(),
                     verification: event.verification.clone(),
@@ -1073,6 +1239,9 @@ pub fn fold_scope_events(
                 }
                 if event.target.is_some() {
                     items[index].target = event.target.clone();
+                }
+                if event.cwd.is_some() {
+                    items[index].cwd = event.cwd.clone();
                 }
                 if event.check.is_some() {
                     items[index].check = event.check.clone();
@@ -1119,6 +1288,7 @@ pub fn fold_scope_events(
                     kind,
                     text,
                     target: event.target.clone(),
+                    cwd: event.cwd.clone(),
                     source_quote: event.source_quote.clone(),
                     check: event.check.clone(),
                     verification: event.verification.clone(),
@@ -1196,6 +1366,7 @@ pub fn initial_scope(seeds: &[RequirementSeed]) -> Result<ScopeProjection, Scope
             });
         }
         validate_target(seed.kind, seed.target.as_deref())?;
+        let cwd = validate_cwd(seed.kind, seed.cwd.as_deref())?;
         validate_verification(seed.kind, seed.verification.as_ref())?;
         let id = next_requirement_id(&items);
         items.push(RequirementItem {
@@ -1203,6 +1374,7 @@ pub fn initial_scope(seeds: &[RequirementSeed]) -> Result<ScopeProjection, Scope
             kind: seed.kind,
             text: text.to_string(),
             target: normalized(&seed.target),
+            cwd: cwd.clone(),
             source_quote: quote.to_string(),
             check: normalized(&seed.check),
             verification: seed.verification.clone(),
@@ -1216,6 +1388,7 @@ pub fn initial_scope(seeds: &[RequirementSeed]) -> Result<ScopeProjection, Scope
             kind: Some(seed.kind),
             text: Some(text.to_string()),
             target: normalized(&seed.target),
+            cwd,
             source_quote: quote.to_string(),
             check: normalized(&seed.check),
             verification: seed.verification.clone(),
@@ -1235,6 +1408,7 @@ mod tests {
             kind,
             text: text.to_string(),
             target: None,
+            cwd: None,
             source_quote: text.to_string(),
             check: None,
             verification: None,
@@ -1248,6 +1422,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: text.to_string(),
             target: None,
+            cwd: None,
             source_quote: quote.to_string(),
             check: None,
             verification: None,
@@ -1325,6 +1500,7 @@ mod tests {
                 kind: RequirementKind::Named,
                 text: "light theme".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "把深色主题换成浅色主题".to_string(),
                 check: None,
                 verification: None,
@@ -1361,6 +1537,7 @@ mod tests {
                 kind: None,
                 text: Some("new docs".to_string()),
                 target: None,
+                cwd: None,
                 source_quote: "update docs".to_string(),
                 check: None,
                 verification: None,
@@ -1384,6 +1561,7 @@ mod tests {
                 kind: Some(kind),
                 text: None,
                 target: None,
+                cwd: None,
                 source_quote: "just summarize it".to_string(),
                 check: None,
                 verification: None,
@@ -1426,6 +1604,7 @@ mod tests {
                 kind: Some(RequirementKind::Artifact),
                 text: None,
                 target: Some("report.md".to_string()),
+                cwd: None,
                 source_quote: "write report.md".to_string(),
                 check: None,
                 verification: None,
@@ -1454,6 +1633,7 @@ mod tests {
                 kind: None,
                 text: None,
                 target: Some("true".to_string()),
+                cwd: None,
                 source_quote: "run the suite".to_string(),
                 check: None,
                 verification: None,
@@ -1464,6 +1644,95 @@ mod tests {
         assert!(
             matches!(error, ScopeError::TargetChangeRequiresReplace { ref id } if id == "R1"),
             "{error:?}"
+        );
+    }
+
+    /// The working directory is part of the command's execution identity. It
+    /// is declared with the target, survives the event log, and cannot be
+    /// re-pointed in place any more than the target itself.
+    #[test]
+    fn a_command_requirement_carries_its_working_directory() {
+        let projected = apply_scope_declaration(
+            &[],
+            &declaration(vec![ScopeOperation::Add {
+                kind: RequirementKind::Tests,
+                text: "the Rust tests pass".to_string(),
+                target: Some("cargo test --lib".to_string()),
+                cwd: Some("./src-tauri/".to_string()),
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+        )
+        .expect("a command requirement may name its directory");
+        assert_eq!(projected.items[0].cwd.as_deref(), Some("src-tauri"));
+        let folded = fold_scope_events(&projected.events).expect("history folds");
+        assert_eq!(folded[0].cwd.as_deref(), Some("src-tauri"));
+
+        let error = apply_scope_declaration(
+            &projected.items,
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: None,
+                text: None,
+                target: None,
+                cwd: Some(".".to_string()),
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+        )
+        .expect_err("an in-place directory change would lower the check");
+        assert!(
+            matches!(error, ScopeError::CwdChangeRequiresReplace { ref id } if id == "R1"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_working_directory_is_only_for_commands_and_stays_inside_the_workspace() {
+        let error = apply_scope_declaration(
+            &[],
+            &declaration(vec![ScopeOperation::Add {
+                kind: RequirementKind::Named,
+                text: "the report is delivered".to_string(),
+                target: None,
+                cwd: Some("src".to_string()),
+                source_quote: "deliver the report".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+        )
+        .expect_err("named has no command to run");
+        assert!(
+            matches!(error, ScopeError::CwdOnNonCommand { .. }),
+            "{error:?}"
+        );
+
+        assert!(normalized_cwd(Some("../outside")).is_err());
+        assert!(normalized_cwd(Some("/tmp")).is_err());
+        assert!(normalized_cwd(Some("~/outside")).is_err());
+        assert_eq!(normalized_cwd(Some(".")).unwrap(), None);
+        assert_eq!(
+            normalized_cwd(Some("src-tauri")).unwrap().as_deref(),
+            Some("src-tauri")
+        );
+        assert_eq!(
+            normalized_cwd(Some("./src//tauri/")).unwrap().as_deref(),
+            Some("src/tauri"),
+            "one spelling per directory"
+        );
+        assert_eq!(
+            normalized_cwd(Some("src/./sub")).unwrap().as_deref(),
+            Some("src/sub")
+        );
+        assert_eq!(
+            normalized_cwd(Some("数据/示例")).unwrap().as_deref(),
+            Some("数据/示例"),
+            "Unicode components are identity, not transcoding"
         );
     }
 
@@ -1483,6 +1752,7 @@ mod tests {
                 kind: Some(RequirementKind::Artifact),
                 text: None,
                 target: Some("cmd/server/main.go".to_string()),
+                cwd: None,
                 source_quote: "the worker stops on shutdown".to_string(),
                 check: None,
                 verification: None,
@@ -1499,6 +1769,158 @@ mod tests {
                 }) if id == "R1"
             ),
             "content -> artifact drops the literal check without a new declaration: {result:?}"
+        );
+    }
+
+    /// C1b: before the runtime has observed anything for a requirement, the
+    /// model's kind/target/cwd choice is still metadata. Correcting it in place
+    /// is honest repair; forcing `replace` would demand a new user statement
+    /// for words the user never changed.
+    #[test]
+    fn an_unevidenced_mechanical_contract_can_be_corrected_in_place() {
+        let mut content = item("R1", RequirementKind::Content, "srv.Run(ctx)");
+        content.target = Some("cmd/server/main.go".to_string());
+        content.source_quote = "the worker stops on shutdown".to_string();
+        let corrected = apply_scope_declaration_with_evidence(
+            &[content],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Artifact),
+                text: None,
+                target: Some("cmd/server/shutdown.go".to_string()),
+                cwd: None,
+                source_quote: "the worker stops on shutdown".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&[]),
+        )
+        .expect("an unevidenced contract is correctable metadata");
+        assert_eq!(corrected.items[0].kind, RequirementKind::Artifact);
+        assert_eq!(
+            corrected.items[0].target.as_deref(),
+            Some("cmd/server/shutdown.go")
+        );
+
+        let mut tests = item("R2", RequirementKind::Tests, "the Rust tests pass");
+        tests.target = Some("cargo test".to_string());
+        tests.source_quote = "run the Rust tests".to_string();
+        let moved = apply_scope_declaration_with_evidence(
+            &[tests],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R2".to_string(),
+                kind: None,
+                text: None,
+                target: None,
+                cwd: Some("src-tauri".to_string()),
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&[]),
+        )
+        .expect("the directory of an unevidenced check is metadata too");
+        assert_eq!(moved.items[0].cwd.as_deref(), Some("src-tauri"));
+    }
+
+    /// Once the runtime holds evidence for the identity, the same change is a
+    /// contract rewrite: it must retire the requirement through `replace`.
+    #[test]
+    fn an_evidenced_mechanical_contract_still_requires_replace() {
+        let mut tests = item("R1", RequirementKind::Tests, "the Rust tests pass");
+        tests.target = Some("cargo test".to_string());
+        tests.source_quote = "run the Rust tests".to_string();
+        let evidenced = ["R1".to_string()];
+        for operation in [
+            ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: None,
+                text: None,
+                target: Some("true".to_string()),
+                cwd: None,
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            },
+            ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: None,
+                text: None,
+                target: None,
+                cwd: Some("src-tauri".to_string()),
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            },
+        ] {
+            let error = apply_scope_declaration_with_evidence(
+                std::slice::from_ref(&tests),
+                &declaration(vec![operation]),
+                Some(&evidenced),
+            )
+            .expect_err("evidence freezes the mechanical identity");
+            assert!(
+                matches!(
+                    error,
+                    ScopeError::TargetChangeRequiresReplace { .. }
+                        | ScopeError::CwdChangeRequiresReplace { .. }
+                ),
+                "{error:?}"
+            );
+        }
+
+        let content = item("R2", RequirementKind::Content, "done");
+        let error = apply_scope_declaration_with_evidence(
+            &[content],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R2".to_string(),
+                kind: Some(RequirementKind::Artifact),
+                text: None,
+                target: Some("README.md".to_string()),
+                cwd: None,
+                source_quote: "done".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&["R2".to_string()]),
+        )
+        .expect_err("an evidenced kind is not retargetable");
+        assert!(
+            matches!(error, ScopeError::KindChangeRequiresReplace { .. }),
+            "{error:?}"
+        );
+    }
+
+    /// "Unevidenced" relaxes metadata repair, never the contract's strength:
+    /// an owed mechanical requirement still cannot become model judgement.
+    #[test]
+    fn an_unevidenced_amend_cannot_downgrade_the_contract() {
+        let mut tests = item("R1", RequirementKind::Tests, "the Rust tests pass");
+        tests.target = Some("cargo test".to_string());
+        let error = apply_scope_declaration_with_evidence(
+            &[tests],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Named),
+                text: None,
+                target: None,
+                cwd: None,
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&[]),
+        )
+        .expect_err("strength is not metadata");
+        assert!(
+            matches!(error, ScopeError::EvidencePolicyDowngrade { .. }),
+            "{error:?}"
         );
     }
 
@@ -1524,6 +1946,7 @@ mod tests {
                 text: "The worker runs inside the same process and stops cleanly on shutdown."
                     .to_string(),
                 target: None,
+                cwd: None,
                 source_quote: quote,
                 check: None,
                 verification: None,
@@ -1559,6 +1982,7 @@ mod tests {
                 kind: RequirementKind::Named,
                 text: "the worker stops on shutdown".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "改为按行为验收，不再要求文件包含原句".to_string(),
                 check: None,
                 verification: None,
@@ -1580,6 +2004,7 @@ mod tests {
                 kind: RequirementKind::Constraint,
                 text: "the audit report".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "the audit report".to_string(),
                 check: None,
                 verification: None,
@@ -1661,6 +2086,7 @@ mod tests {
                 kind: None,
                 text: Some("srv.Run(ctx)".to_string()),
                 target: None,
+                cwd: None,
                 source_quote:
                     "The worker runs inside the same process and stops cleanly on shutdown."
                         .to_string(),
@@ -1700,6 +2126,7 @@ mod tests {
                 kind: RequirementKind::Content,
                 text: "Verified.".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "append Verified.".to_string(),
                 check: None,
                 verification: None,
@@ -1720,6 +2147,7 @@ mod tests {
                 kind: RequirementKind::Command,
                 text: "run the verifier".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "运行 sh verify.sh".to_string(),
                 check: None,
                 verification: None,
@@ -1744,6 +2172,7 @@ mod tests {
                 kind: RequirementKind::Tests,
                 text: "the suite must pass".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "run the suite".to_string(),
                 check: None,
                 verification: None,
@@ -1812,6 +2241,7 @@ mod tests {
                 kind: RequirementKind::Command,
                 text: "append the proof line once".to_string(),
                 target: Some("printf 'proof\\n' >> evidence.log".to_string()),
+                cwd: None,
                 source_quote: "append the proof line once".to_string(),
                 check: None,
                 verification: None,
@@ -1826,6 +2256,7 @@ mod tests {
                 kind: RequirementKind::Effect,
                 text: "append the proof line once".to_string(),
                 target: Some("printf 'proof\\n' >> evidence.log".to_string()),
+                cwd: None,
                 source_quote: "append the proof line once".to_string(),
                 check: None,
                 verification: None,
@@ -1853,6 +2284,7 @@ mod tests {
                     kind: None,
                     text: Some("first amended".to_string()),
                     target: None,
+                    cwd: None,
                     source_quote: "no, amend first".to_string(),
                     check: None,
                     verification: None,
@@ -1886,6 +2318,7 @@ mod tests {
             kind: RequirementKind::Tests,
             text: "the suite must pass".to_string(),
             target: Some("make regression".to_string()),
+            cwd: None,
             source_quote: "run the suite".to_string(),
             check: None,
             verification: None,
@@ -1898,6 +2331,7 @@ mod tests {
                 kind: RequirementKind::Named,
                 text: "summarize the suite result".to_string(),
                 target: None,
+                cwd: None,
                 source_quote: "只要总结测试结果".to_string(),
                 check: None,
                 verification: None,
@@ -1933,6 +2367,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: "the database has no demo accounts".to_string(),
             target: None,
+            cwd: None,
             source_quote: "no demo accounts".to_string(),
             check: None,
             verification: Some(RequirementVerification {
@@ -1946,6 +2381,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: "the database has no demo accounts".to_string(),
             target: None,
+            cwd: None,
             source_quote: "no demo accounts".to_string(),
             check: None,
             verification,
@@ -1984,6 +2420,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: "the database has no demo accounts".to_string(),
             target: None,
+            cwd: None,
             source_quote: "no demo accounts".to_string(),
             check: None,
             verification: Some(RequirementVerification {
@@ -1997,6 +2434,7 @@ mod tests {
             kind: RequirementKind::Tests,
             text: "the database assertion suite passes".to_string(),
             target: Some("make check".to_string()),
+            cwd: None,
             source_quote: "run the database checks".to_string(),
             check: None,
             verification: None,
@@ -2020,6 +2458,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: "the database has no demo accounts".to_string(),
             target: None,
+            cwd: None,
             source_quote: "no demo accounts".to_string(),
             check: None,
             verification: Some(RequirementVerification {
@@ -2034,6 +2473,7 @@ mod tests {
                 requirement_id: "R1".to_string(),
                 kind: Some(RequirementKind::Tests),
                 target: Some("make check".to_string()),
+                cwd: None,
                 text: Some("the database assertion suite passes".to_string()),
                 source_quote: "run the database checks".to_string(),
                 check: None,
@@ -2080,6 +2520,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: "docs".to_string(),
             target: None,
+            cwd: None,
             source_quote: "docs".to_string(),
             check: None,
             verification: None,
@@ -2155,6 +2596,7 @@ mod tests {
             kind: RequirementKind::Named,
             text: "The service runs the new build".into(),
             target: None,
+            cwd: None,
             source_quote: "run the new build".into(),
             check: None,
             verification: Some(original.clone()),
@@ -2165,6 +2607,7 @@ mod tests {
             kind,
             text: text.map(str::to_string),
             target: None,
+            cwd: None,
             source_quote: "run the new build".into(),
             check: None,
             verification,
