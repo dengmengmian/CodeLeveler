@@ -498,13 +498,10 @@ fn check_mechanical<'a>(
     claim: &str,
 ) -> Mechanical<'a> {
     if let Some(check) = &item.verification {
-        let result = account
-            .check_call_id
-            .as_deref()
-            .ok_or_else(|| "supply check_call_id from a run of the registered check".to_string())
-            .and_then(|id| {
-                registered_run(check, id, facts.runs, facts.pending, facts.mutation_ops)
-            });
+        let result = match account.check_call_id.as_deref() {
+            Some(id) => registered_run(check, id, facts.runs, facts.pending, facts.mutation_ops),
+            None => Err(missing_check_call_refusal(check, facts.runs, facts.pending)),
+        };
         return match result {
             Ok(run) => Mechanical::Satisfied(Some(run)),
             Err(reason) => Mechanical::Failed(format!(
@@ -1190,6 +1187,57 @@ fn refusal_message(refusals: &[String]) -> String {
          user's scope to what you already did.",
     );
     message
+}
+
+/// Why a registered check has no citation, stated with the host's own facts.
+///
+/// The model has already run the check in real samples; asking it to "supply
+/// check_call_id" made it search its own context for an id the runtime can
+/// name directly. The gate still validates the cited run: this only tells the
+/// model which execution the runtime already knows about.
+fn missing_check_call_refusal(
+    check: &leveler_lifecycle::RequirementVerification,
+    runs: &[VerificationRun],
+    pending: &[PendingCommand],
+) -> String {
+    let matches = |start: &crate::executor::goal_verification::RegisteredCheckStart| {
+        start.fingerprint == check.fingerprint && start.registrations.contains(&check.registered_by)
+    };
+    let latest = runs
+        .iter()
+        .filter_map(|run| {
+            run.check_start
+                .as_ref()
+                .filter(|start| matches(start))
+                .map(|start| (start, run))
+        })
+        .max_by_key(|(start, _)| start.order);
+    if let Some((_, run)) = latest
+        && let Some(call_id) = run.call_id.as_deref()
+    {
+        if run.ok && run.exit_code == Some(0) {
+            return format!(
+                "supply check_call_id; the latest matching run of the registered check is \
+                 `{call_id}`. Cite that run only if the workspace has not changed since it \
+                 started"
+            );
+        }
+        return format!(
+            "supply check_call_id; the latest matching run `{call_id}` did not pass. Run the \
+             registered check again"
+        );
+    }
+    if pending
+        .iter()
+        .any(|pending| pending.check_start.as_ref().is_some_and(matches))
+    {
+        return "supply check_call_id from a run of the registered check; the check is still \
+                running"
+            .to_string();
+    }
+    "supply check_call_id from a run of the registered check; no matching execution has been \
+     recorded yet"
+        .to_string()
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -2906,6 +2954,46 @@ mod tests {
             panic!("unverifiable excused a registered check: {decision:?}");
         };
         assert!(message.contains("registered check"), "{message}");
+    }
+
+    /// A real B4 completion named no `check_call_id` even though a matching
+    /// check had already passed. The host knows that run; the refusal must
+    /// name it instead of asking the model to go find the id again.
+    #[test]
+    fn a_missing_check_call_id_names_the_latest_matching_run() {
+        let mut registered = item(
+            "R1",
+            RequirementKind::Named,
+            "the database has no demo accounts",
+            None,
+        );
+        registered.verification = Some(leveler_lifecycle::RequirementVerification {
+            fingerprint: "v1:check".to_string(),
+            registered_by: "call-commit".to_string(),
+        });
+        let mut passing = run("registered", true, 0, "call-check");
+        passing.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+            fingerprint: "v1:check".to_string(),
+            registrations: vec!["call-commit".to_string()],
+            order: 7,
+            mutation_ops: 0,
+        });
+        let accounts = [account("R1", AccountStatus::Done, "ran it")];
+        let decision = accept_with(
+            &[registered],
+            &accounts,
+            &[passing],
+            0,
+            &absent,
+            &unknown_literal,
+        );
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a missing check_call_id was accepted: {decision:?}");
+        };
+        assert!(
+            message.contains("call-check"),
+            "the refusal must name the matching run: {message}"
+        );
     }
 
     /// A reported delivery never masks a requirement whose evidence is

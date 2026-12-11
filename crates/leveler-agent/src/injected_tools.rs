@@ -584,7 +584,7 @@ fn requirement_verification_schema() -> serde_json::Value {
             "tool": {"type": "string", "enum": ["run_command", "shell_command"]},
             "arguments": {
                 "type": "object",
-                "description": "Arguments for the chosen tool.",
+                "description": "`run_command` requires `program`; `shell_command` requires `cmd`.",
                 "properties": {
                     "program": {"type": "string"},
                     "args": {"type": "array", "items": {"type": "string"}},
@@ -628,8 +628,38 @@ pub(crate) fn parse_requirement_verification(
     if arguments.to_string().len() > 16_384 {
         return Err("verification arguments may not exceed 16384 bytes");
     }
-    let fingerprint = crate::executor::goal_verification::command_invocation(tool, arguments)
-        .ok_or("verification arguments must describe a command with valid program or cmd, args, and cwd")?;
+    let fingerprint = match crate::executor::goal_verification::command_invocation(tool, arguments)
+    {
+        Some(fingerprint) => fingerprint,
+        None if tool == "run_command"
+            && fields
+                .get("program")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|program| program.trim().is_empty()) =>
+        {
+            return Err(
+                "run_command verification needs a non-empty `arguments.program` (the executable \
+                 to run); put its arguments in `arguments.args`",
+            );
+        }
+        None if tool == "shell_command"
+            && fields
+                .get("cmd")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|cmd| cmd.trim().is_empty()) =>
+        {
+            return Err(
+                "shell_command verification needs a non-empty `arguments.cmd` (the shell line \
+                 to run)",
+            );
+        }
+        None => {
+            return Err(
+                "verification arguments must describe a command with valid program or cmd, args, \
+                 and cwd",
+            );
+        }
+    };
     Ok(leveler_lifecycle::RequirementVerification {
         fingerprint,
         registered_by: registered_by.to_string(),
@@ -2292,6 +2322,56 @@ mod scope_fidelity_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real B4 sample passed `{"tool":"run_command","arguments":{"args":…,
+    /// "cwd":"."}}` and received a refusal that named no field. The model then
+    /// guessed `program` on the next request. The schema is the contract the
+    /// model reads, so it must state which argument each tool requires.
+    #[test]
+    fn the_verification_schema_states_the_required_argument_for_each_tool() {
+        let schema = requirement_verification_schema();
+        let text = schema["properties"]["arguments"]["description"]
+            .as_str()
+            .expect("arguments description");
+        assert!(
+            text.contains("run_command") && text.contains("program"),
+            "run_command's required argument is not stated: {text}"
+        );
+        assert!(
+            text.contains("shell_command") && text.contains("cmd"),
+            "shell_command's required argument is not stated: {text}"
+        );
+    }
+
+    /// The refusal is the only feedback the model gets. It must name the
+    /// missing field instead of asking for "valid program or cmd".
+    #[test]
+    fn a_run_command_verification_without_program_names_the_missing_field() {
+        let error = parse_requirement_verification(
+            &serde_json::json!({
+                "tool": "run_command",
+                "arguments": {"args": ["test", "./..."], "cwd": "."}
+            }),
+            "call-commit",
+        )
+        .expect_err("a command without program is not a runnable check");
+        assert!(error.contains("run_command"), "{error}");
+        assert!(error.contains("program"), "{error}");
+    }
+
+    #[test]
+    fn a_shell_command_verification_without_cmd_names_the_missing_field() {
+        let error = parse_requirement_verification(
+            &serde_json::json!({
+                "tool": "shell_command",
+                "arguments": {"cwd": "."}
+            }),
+            "call-commit",
+        )
+        .expect_err("a shell check without cmd is not a runnable check");
+        assert!(error.contains("shell_command"), "{error}");
+        assert!(error.contains("cmd"), "{error}");
+    }
 
     #[test]
     fn registered_acceptance_input_produces_only_a_durable_identity() {
