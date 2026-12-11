@@ -272,6 +272,8 @@ def kill_runtime(home: Path, repo: Path) -> int | None:
 class Desktop:
     def __init__(self, env: dict[str, str], workspace: Path) -> None:
         driver = HERE.parent / "apps/leveler-desktop/scripts/dual-end-driver.mjs"
+        self.env = env
+        self.workspace = workspace
         driver_env = dict(env)
         driver_env.update(
             {
@@ -337,15 +339,23 @@ class Desktop:
                 self.proc.wait(timeout=5)
             except Exception:
                 pass
-            return
-        try:
-            self.must(cmd="quit")
-        except Exception:
-            pass
-        try:
-            self.proc.wait(timeout=10)
-        except Exception:
-            self.proc.kill()
+        else:
+            try:
+                self.must(cmd="quit")
+            except Exception:
+                pass
+            try:
+                self.proc.wait(timeout=10)
+            except Exception:
+                self.proc.kill()
+        # Playwright's Electron helpers can outlive the driver process. Scope
+        # the cleanup to THIS sample's profile so a stale window cannot own
+        # the single-instance lock of the next sample.
+        profile = Path(self.env.get("LEVELER_HOME", "")) / "desktop-profile"
+        if self.env.get("LEVELER_HOME"):
+            subprocess.run(
+                ["pkill", "-9", "-f", str(profile)], capture_output=True
+            )
 
 
 class RecordingProxy(ThreadingHTTPServer):
