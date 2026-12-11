@@ -85,15 +85,19 @@ pub(crate) fn spawn_orphan_guard(_pgid: i32) -> Result<OrphanGuard, String> {
 impl OrphanGuard {
     /// Normal completion: tell the guard the child is already gone, then reap
     /// it. No signal is sent on the way out.
-    pub(crate) fn disarm(mut self) {
+    pub(crate) fn disarm(self) {
         #[cfg(unix)]
         {
-            if let Some(mut stdin) = self.child.stdin.take() {
+            // Keep `mut` inside the Unix-only block: on Windows the guard has
+            // no process handle to disarm, and a `mut self` binding there is
+            // an `unused_mut` warning under `-D warnings`.
+            let mut guard = self;
+            if let Some(mut stdin) = guard.child.stdin.take() {
                 use std::io::Write as _;
                 let _ = stdin.write_all(b"D\n");
             }
-            let _ = self.child.wait();
-            self.disarmed = true;
+            let _ = guard.child.wait();
+            guard.disarmed = true;
         }
     }
 }
