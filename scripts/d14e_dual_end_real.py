@@ -100,6 +100,27 @@ def rows(db: Path, sql: str, args=()) -> list[dict]:
         conn.close()
 
 
+def sleep_run_starts(db: Path) -> int:
+    """Count started run_command calls that actually run `sleep 20`.
+
+    The event payload is a JSON string inside a JSON string; matching its
+    escaped text with SQL LIKE is brittle. Parse the two layers instead.
+    """
+    count = 0
+    for row in rows(db, "select payload from events where type='tool_call_started'"):
+        try:
+            event = json.loads(row["payload"])
+            body = event.get("payload") or {}
+            if body.get("name") != "run_command":
+                continue
+            arguments = json.loads(body.get("arguments") or "{}")
+            if arguments.get("program") == "sleep" and arguments.get("args") == ["20"]:
+                count += 1
+        except (json.JSONDecodeError, TypeError):
+            continue
+    return count
+
+
 def wait_until(predicate, timeout: float, interval: float = 0.5):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -142,16 +163,20 @@ def runtime_socket(home: Path) -> Path:
     return paths[0]
 
 
-def submit_without_ack(home: Path, session: str, content: str) -> None:
+def submit_without_ack(home: Path, session: str, content: str) -> bool:
     """Admit one real user message and close before reading its ACK.
 
     The handshake ACK is read; only the command's ACK is lost. The frame is
     the production wire shape, so this is the transport failure a client sees
-    when the connection dies after the runtime accepted the command.
+    when the connection dies after the runtime accepted the command. The
+    durable input row is the admission fact; the socket is closed without
+    reading the command response once that fact exists, so the test does not
+    confuse "closed before the runtime read the frame" with "ACK lost".
     """
     path = runtime_socket(home)
     token = path.with_suffix(".token").read_text().strip()
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    admitted = False
     try:
         sock.settimeout(10)
         sock.connect(str(path))
@@ -180,9 +205,20 @@ def submit_without_ack(home: Path, session: str, content: str) -> None:
                 },
             },
         )
+        db = session_db(home)
+        if db is not None:
+            admitted = wait_until(
+                lambda: rows(
+                    db,
+                    "select id from session_inputs where session_id = ? and content = ?",
+                    (session, content),
+                ),
+                20,
+            ) is not None
         # Deliberately no read: the runtime's ACK is never observed.
     finally:
         sock.close()
+    return admitted
 
 
 def kill_runtime(home: Path, repo: Path) -> int | None:
@@ -657,30 +693,27 @@ def main() -> int:
                 )
 
             # Runtime interruption with a real SIGKILL, then resume.
-            tool_calls_before = rows(
-                db,
-                "select count(*) as n from events where type='tool_call_started' "
-                "and payload like '%sleep 20%'",
-            )[0]["n"]
+            tool_calls_before = sleep_run_starts(db)
             pt.write(SECOND_TASK)
             time.sleep(0.3)
             pt.key("\r")
             started = wait_until(
-                lambda: rows(
-                    db,
-                    "select count(*) as n from events where type='tool_call_started' "
-                    "and payload like '%sleep 20%'",
-                )[0]["n"]
-                > tool_calls_before,
+                lambda: sleep_run_starts(db) > tool_calls_before,
                 180,
             )
             time.sleep(1)
             killed = kill_runtime(home, repo)
             report.check(
                 "runtime_loss",
+                "a new sleep call was in flight when the runtime was killed",
+                bool(started),
+                f"started={bool(started)} killed={killed}",
+            )
+            report.check(
+                "runtime_loss",
                 "the runtime process was really killed",
                 killed is not None,
-                f"pid={killed} tool_started={bool(started)}",
+                f"pid={killed}",
             )
             pt.close()
             time.sleep(1)
