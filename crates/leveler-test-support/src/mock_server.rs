@@ -167,7 +167,18 @@ impl MockServer {
                 let heads = heads.clone();
                 tokio::spawn(async move {
                     let mut stream = stream;
-                    if let Some((head, body)) = drain_request(&mut stream).await {
+                    let parsed = drain_request(&mut stream).await;
+                    // A host network proxy probes random loopback ports with
+                    // `CONNECT`. That connection is not a provider request:
+                    // dropping it without counting or taking a scripted
+                    // response keeps the mock's queue the test's own.
+                    if parsed
+                        .as_ref()
+                        .is_some_and(|(head, _)| head.starts_with("CONNECT "))
+                    {
+                        return;
+                    }
+                    if let Some((head, body)) = parsed {
                         heads.lock().await.push(head);
                         bodies.lock().await.push(body);
                     }
@@ -436,5 +447,63 @@ fn reason_phrase(code: u16) -> &'static str {
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// A host network proxy probes random loopback ports with `CONNECT`.
+    /// That is not a request to the scripted provider: it must not be counted,
+    /// recorded, or allowed to consume a queued response.
+    #[tokio::test]
+    async fn a_proxy_connect_probe_is_not_a_provider_request() {
+        let server = MockServer::start(vec![
+            MockResponse::Status {
+                code: 200,
+                body: "first".to_string(),
+            },
+            MockResponse::Status {
+                code: 200,
+                body: "second".to_string(),
+            },
+        ])
+        .await;
+        let mut probe = TcpStream::connect(server.addr).await.unwrap();
+        probe
+            .write_all(
+                b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\
+                  Proxy-Connection: keep-alive\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let _ = tokio::time::timeout(Duration::from_secs(2), probe.read(&mut byte)).await;
+        assert_eq!(
+            server.request_count(),
+            0,
+            "a CONNECT probe is not a provider request"
+        );
+        assert!(server.request_heads().await.is_empty());
+        assert!(server.request_bodies().await.is_empty());
+
+        let mut real = TcpStream::connect(server.addr).await.unwrap();
+        real.write_all(
+            b"POST /chat/completions HTTP/1.1\r\nHost: localhost\r\n\
+              Content-Length: 2\r\n\r\n{}",
+        )
+        .await
+        .unwrap();
+        let mut response = Vec::new();
+        real.read_to_end(&mut response).await.unwrap();
+        let text = String::from_utf8_lossy(&response);
+        assert!(
+            text.contains("first"),
+            "the probe must not consume the next scripted response: {text}"
+        );
+        assert_eq!(server.request_count(), 1);
     }
 }
