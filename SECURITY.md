@@ -285,8 +285,11 @@ session store, provider requests, memory and logs by construction, not by
 keyword detection. The client keeps raw mode for the duration so Ctrl+C is the
 byte 0x03 delivered to the child rather than a signal to the TUI. This
 capability is trusted-local only, and a second session cannot address another
-execution's input channel. The same-UID non-sandbox boundary above still
-applies: a process outside the Agent sandbox can read the control token.
+execution's input channel. Transient terminal bytes travel on the session event
+stream, so a client subscribed to that session receives them, exactly as it
+already receives ordinary user-shell output; echo-off input is not among them,
+because the terminal never echoes it. The same-UID non-sandbox boundary above
+still applies: a process outside the Agent sandbox can read the control token.
 
 The token is not a promise against an unconfined same-user process: such a
 process has the user's own file authority. It is a boundary against the
