@@ -43,6 +43,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -189,18 +190,33 @@ def submit_without_ack(home: Path, session: str, content: str) -> bool:
             },
         )
         read_frame(sock)  # handshake acknowledgement
+        command_id = str(uuid.uuid4())
+        issued_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        # Production clients use the idempotent envelope path (`deliver`);
+        # raw `send` is only a low-level/testing seam and does not journal the
+        # input. The inner envelope is part of WireRequest::Deliver.
         write_frame(
             sock,
             {
                 "protocol": {"major": 1, "minor": 0},
                 "capabilities": [],
                 "body": {
-                    "type": "send",
+                    "type": "deliver",
                     "body": {
-                        "type": "submit_message",
-                        "session_id": session,
-                        "content": content,
-                        "attachments": [],
+                        "protocol": {"major": 1, "minor": 0},
+                        "capabilities": [],
+                        "body": {
+                            "command_id": command_id,
+                            "session_id": session,
+                            "expected_version": None,
+                            "issued_at": issued_at,
+                            "command": {
+                                "type": "submit_message",
+                                "session_id": session,
+                                "content": content,
+                                "attachments": [],
+                            },
+                        },
                     },
                 },
             },
@@ -701,7 +717,13 @@ def main() -> int:
                 lambda: sleep_run_starts(db) > tool_calls_before,
                 180,
             )
-            time.sleep(1)
+            # Close the client BEFORE killing the runtime. An attached TUI
+            # would immediately start a replacement runtime and continue the
+            # goal; that is a client reconnect, not the runtime loss under
+            # test. The daemon owns the goal, so the turn keeps running after
+            # its last client leaves.
+            pt.close()
+            time.sleep(0.5)
             killed = kill_runtime(home, repo)
             report.check(
                 "runtime_loss",
@@ -715,7 +737,6 @@ def main() -> int:
                 killed is not None,
                 f"pid={killed}",
             )
-            pt.close()
             time.sleep(1)
 
             resumed = dog.spawn(env, str(repo), 120, 44, ["--session", session], binary)
