@@ -430,6 +430,8 @@ def main() -> int:
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     proxy_url = f"http://127.0.0.1:{proxy.port}"
     root, home, repo, env = dog.isolated_env("real", None, short=True)
+    home = Path(home)
+    repo = Path(repo)
     try:
         copy_provider_config(home, proxy_url)
         (repo / "calculator.py").write_text(
