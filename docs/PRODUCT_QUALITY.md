@@ -107,6 +107,19 @@ Recovery is Reliability and Continuity under abnormal conditions, not a separate
 - Diagnosis separates environment/resource classification, retryability and commit certainty, and names the operation that was running. Read-only work may retry on evidence; a write may retry only when it is provably uncommitted and the contract allows it; an unknown write outcome is never blindly replayed.
 - No reasonably recoverable fault may leave a session in a state the product itself cannot exit (permanent Running, permanent dispatching, a dead end with no entry point).
 
+## Host-known facts, direct execution and authorization isolation
+
+The harness owns deterministic facts; the model owns business semantics:
+
+- **Host-Known Facts**: execution results, cwd, requirement identity, evidence state and whether an effect happened are host facts. The model is not asked to restate or recompute them. The host may project existing state, missing evidence and structured repair paths, but never rewrites the user's objective, a requirement's substantive kind or its target, and never accepts an operation that did not run.
+- **Effect Preservation**: a one-time action's completion evidence is the execution fact itself. Later unrelated changes do not require it again, and an incomplete effect is not silently reclassified into an easier check.
+- **First-Pass Contract Quality**: completion contracts are judged on correct acceptance, correct refusal, first-pass success, avoidable friction and recovery cost. A passing schema test does not establish efficiency or correctness.
+- **User Direct Execution**: the user's own shell (`!command`, the integrated terminal) is the person's process, not an agent tool call. It has separate authorization semantics, lifecycle and credential scrubbing, and never enters model context.
+- **Authorization Isolation**: runtime connection permission is not direct-execution authorization. The runtime access token is a control-plane credential; non-Full agent commands must not read the control directory, and a TCP peer must not submit direct execution or terminal operations. A platform that cannot prove this fails closed; client names, `origin` and JSON fields are not authority. The residual same-UID, outside-the-agent-sandbox boundary is disclosed rather than papered over.
+- **Native Terminal Interaction**: the user can complete the real terminal interaction and authentication the OS allows. Interactive stdin, password echo-off and full-screen programs require a real PTY; command-name guessing or a non-PTY process must not stand in for it.
+- **Sensitive Input Protection**: interactive input never reaches the model, the ordinary session database, logs, memory or a provider request. Interactive output that cannot be classified is not automatically persisted or shared.
+- **End-to-End Efficiency**: keep BCT, SCT, VCT, closeout, provider intervals, cache, direct and induced overhead. A gain without a real baseline, sample count and measurement boundary stays an estimate or `UNKNOWN`.
+
 ## Model-native red lines
 
 The harness amplifies the model rather than replacing or restricting its judgment:

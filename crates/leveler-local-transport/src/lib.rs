@@ -7410,6 +7410,62 @@ mod tests {
 
     /// S3 — a TCP peer is never trusted to grant AutoApprove, whatever ClientKind
     /// it declares: the transport itself is untrusted.
+    /// P12: a token is per-runtime, not a user authorization. A restarted
+    /// runtime publishes a fresh credential; the old one must not replay
+    /// against the new listener.
+    #[tokio::test]
+    async fn a_previous_runtime_token_does_not_replay_after_restart() {
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let first = TcpRuntimeServer::bind(addr, "first-token", Arc::new(TestRuntime::new()))
+            .await
+            .unwrap();
+        let addr = first.local_addr().unwrap();
+        let first_shutdown = CancellationToken::new();
+        let first_task = tokio::spawn(first.serve(first_shutdown.clone()));
+        let ok = tcp_request(
+            addr,
+            "first-token",
+            WireRequest::Send(ClientCommand::OpenSession {
+                session_id: SessionId::new("s1"),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(ok, WireResponse::Ack), "{ok:?}");
+        first_shutdown.cancel();
+        let _ = first_task.await;
+
+        let second = TcpRuntimeServer::bind(addr, "second-token", Arc::new(TestRuntime::new()))
+            .await
+            .unwrap();
+        let second_shutdown = CancellationToken::new();
+        let second_task = tokio::spawn(second.serve(second_shutdown.clone()));
+        let replayed = tcp_request(
+            addr,
+            "first-token",
+            WireRequest::Send(ClientCommand::OpenSession {
+                session_id: SessionId::new("s1"),
+            }),
+        )
+        .await;
+        assert!(
+            replayed.is_err(),
+            "the previous runtime's token must fail against the new listener: {replayed:?}"
+        );
+        let fresh = tcp_request(
+            addr,
+            "second-token",
+            WireRequest::Send(ClientCommand::OpenSession {
+                session_id: SessionId::new("s1"),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(fresh, WireResponse::Ack), "{fresh:?}");
+        second_shutdown.cancel();
+        let _ = second_task.await;
+    }
+
     #[tokio::test]
     async fn tcp_origin_cannot_elevate_to_auto_approve() {
         let (addr, runtime, shutdown) = tcp_server("s3cret-token").await;

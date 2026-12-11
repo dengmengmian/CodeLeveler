@@ -97,6 +97,18 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - Full 优先于 NetworkScope、Resource Grant、Credential Broker、Git Effect、进程所有权、只读权限 overlay 与 capability permission。能力不存在、参数无效、OS / 程序 / 外部服务失败仍如实失败；取消、超时、日志持久化和资源回收仍归 Runtime。
 - Once / Session / Project 授权只对可重新绑定并校验的真实 resource 复用；模型声明、客户端状态和描述文本不能创造 authority。常设 Allow 与自动审批保留适用配置的资源范围，详见[安全策略](SECURITY.md#approval-rules-and-resource-boundaries)。
 
+## 契约质量与用户直接执行
+
+- **Host-Known Facts**：宿主已经可靠掌握的事实（Requirement identity、evidence 状态、cwd、执行结果、Effect 是否发生）不应要求模型重复计算或声明。可投影确定性状态、已有 Requirement、缺失证据和合法修复路径；不得自动改变用户业务目标、Requirement 实质类型或 target，不得接受未执行操作。
+- **Effect Preservation**：已经成功执行的一次性操作不因后续无关变化被重新执行；Effect 的完成证据是执行事实本身。
+- **First-Pass Contract Quality**：完成契约同时评价正确接受、正确拒绝、首次成功率、可避免摩擦和恢复成本；不能只以 schema 测试通过认定效率成立。
+- **User Direct Execution**：用户直接执行（`!command`、集成终端）与 Agent 工具执行具有不同授权语义；用户自己的命令不以 Agent 权限围栏为前提，但仍保留 provider 凭据清理、所有权和生命周期。
+- **Authorization Isolation**：Runtime 连接权限不等于用户直接执行授权。Runtime token 是控制面凭据，Agent 命令在非 Full 模式下不得读取；TCP 对端不得提交直接执行或终端操作；无法可靠证明授权的平台必须 fail closed，而不是依赖客户端名称、`origin` 或 JSON 字段。
+- **Native Terminal Interaction**：用户应能在 CodeLeveler 内完成系统允许的真实终端交互和认证。交互式 stdin、密码无回显和全屏程序需要真实 PTY，不能用命令名猜测或非 PTY 进程冒充。
+- **Sensitive Input Protection**：交互终端输入不得进入模型、普通 Session DB、日志、Memory 或 Provider 请求；无法可靠辨别敏感内容的交互输出应限制自动持久化与共享。
+- **End-to-End Efficiency**：保留 BCT、SCT、VCT、Closeout、Provider 区间、缓存、直接与诱发开销；没有真实基线、样本数和口径的收益标记为估计或 `UNKNOWN`。
+- **Model Native**：不通过增加重复控制面、重复状态或自然语言生命周期分类器解决上述问题。
+
 ## 工程与安全
 
 - 只做需求内的改动。避免顺手重构、依赖升级、无消费者配置和一次性抽象。注释解释约束与不变量，代码注释和 Rust doc comment 用英文，产品文案跟随界面语言。

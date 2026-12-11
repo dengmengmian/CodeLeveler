@@ -29,6 +29,13 @@ fn runner(home: &Path) -> CommandRunner {
         std::ffi::OsString::from("LEVELER_HOME"),
         home.as_os_str().to_os_string(),
     ));
+    // A daemon launched with an explicit TCP token exports this. The name ends
+    // in `_TOKEN`, so the credential policy must scrub it from every confined
+    // child; the environment is otherwise inherited from the snapshot.
+    values.push((
+        std::ffi::OsString::from("LEVELER_DAEMON_TOKEN"),
+        std::ffi::OsString::from("daemon-secret-token"),
+    ));
     CommandRunner::with_environment(Arc::new(leveler_core::EnvSnapshot::new(
         values,
         std::env::current_dir().unwrap_or_default(),
@@ -732,6 +739,32 @@ except Exception as exc:
 
     hold.cancel();
     let _ = server.await;
+}
+
+/// P09: a daemon token exported into the runtime's environment must not reach
+/// an Agent command. Full keeps its documented environment authority, so the
+/// positive control proves the probe can see the name when it is not scrubbed.
+#[tokio::test]
+async fn the_daemon_token_environment_variable_is_scrubbed_from_agent_commands() {
+    let fixture = Fixture::new();
+    let probe =
+        "if [ -n \"${LEVELER_DAEMON_TOKEN:-}\" ]; then echo PRESENT; else echo SCRUBBED; fi";
+    let agent = fixture
+        .run_agent("sh", &["-c", probe], WriteScope::Unrestricted, false)
+        .await;
+    assert!(
+        agent.success() && agent.stdout.contains("SCRUBBED"),
+        "the daemon token name must be scrubbed: {}",
+        detail(&agent)
+    );
+    let full = fixture
+        .run_agent("sh", &["-c", probe], WriteScope::Unrestricted, true)
+        .await;
+    assert!(
+        full.success() && full.stdout.contains("PRESENT"),
+        "Full keeps the environment by contract: {}",
+        detail(&full)
+    );
 }
 
 /// P2C. The first tier keeps its workspace fence, but a local `git push`

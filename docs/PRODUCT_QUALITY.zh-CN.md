@@ -107,6 +107,19 @@ Compaction 的验收以模型实际收到的请求和真实持久化事实为准
 - 故障诊断必须区分环境/资源分类、可重试性与提交确定性，并关联执行中的操作。只读操作可按证据有界重试；写操作只有在能证明未提交且契约允许时才重试；提交结果未知不得盲目重放。
 - 任何可合理恢复的故障都不能让 Session 永久停留在产品自身无法退出的状态（永久 Running、永久 dispatching、无入口的死锁）。
 
+## 宿主已知事实、直接执行与授权隔离
+
+Harness 对确定性事实负责，模型对业务语义负责：
+
+- **Host-Known Facts**：执行结果、cwd、Requirement identity、evidence 状态和 Effect 是否发生由宿主记录；不要求模型重复声明或计算。宿主可以投影已有状态、缺失证据和结构化修复路径，但不得自动改变用户目标、Requirement 实质类型或 target，不得接受未执行操作。
+- **Effect Preservation**：一次性操作的成功证据是执行事实本身；后续无关改动不得要求重新执行，也不得把未完成 Effect 自动改成更容易通过的类型。
+- **First-Pass Contract Quality**：完成契约评价包括正确接受、正确拒绝、首次成功率、可避免摩擦与恢复成本；schema 通过不等于效率或正确性成立。
+- **User Direct Execution**：用户直接执行（`!command`、集成终端）是用户自己的进程，不是 Agent 工具调用；它有独立的授权语义、生命周期和凭据清理，不进入模型上下文。
+- **Authorization Isolation**：Runtime 连接权限不等于直接执行授权。Runtime token 是控制面凭据；非 Full 的 Agent 命令不得读取控制目录，TCP 对端不得提交直接执行或终端操作。无法可靠证明授权的平台必须 fail closed，不能依赖客户端名称、`origin` 或 JSON 字段。同 UID、非 Agent 沙箱进程的残余边界必须如实披露。
+- **Native Terminal Interaction**：用户应能在 CodeLeveler 内完成系统允许的真实终端交互和认证；交互式 stdin、密码无回显和全屏程序需要真实 PTY，不能用命令名猜测或非 PTY 进程冒充。
+- **Sensitive Input Protection**：交互输入不得进入模型、普通 Session DB、日志、Memory 或 Provider 请求；无法可靠辨别敏感内容的交互输出应限制自动持久化和共享。
+- **End-to-End Efficiency**：保留 BCT、SCT、VCT、Closeout、Provider 区间、缓存、直接与诱发开销；没有真实基线、样本数和口径的收益标记为估计或 `UNKNOWN`。
+
 ## Model Native 红线
 
 Harness 放大模型能力，不替代或限制模型判断：

@@ -94,6 +94,101 @@ async fn collect(stream: leveler_model::ModelEventStream) -> Vec<ModelEvent> {
     stream.filter_map(|e| async move { e.ok() }).collect().await
 }
 
+/// C3 local half: the registry owns one HTTP client per provider, so two
+/// sequential streaming requests must reuse the TCP connection. A fresh
+/// connection per request is a fixed, measurable client-side cost (DNS/TCP/
+/// TLS each time) and would explain a stable per-round latency gap without
+/// involving the provider.
+#[tokio::test]
+async fn sequential_requests_reuse_the_provider_connection() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accept_count = accepts.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            accept_count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let body = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                     Connection: keep-alive\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                loop {
+                    // Read one full request (headers + Content-Length body).
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        match stream.read_exact(&mut byte).await {
+                            Ok(_) => head.push(byte[0]),
+                            Err(_) => return,
+                        }
+                        if head.len() > 64 * 1024 {
+                            return;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let length = text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body_bytes = vec![0u8; length];
+                    if stream.read_exact(&mut body_bytes).await.is_err() {
+                        return;
+                    }
+                    if stream.write_all(response.as_bytes()).await.is_err()
+                        || stream.flush().await.is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let registry = ProviderRegistry::build(RegistryInputs {
+        providers: vec![(provider_config(format!("http://{addr}/v1")), None)],
+        models: vec![model_config()],
+    })
+    .expect("build registry");
+    for _ in 0..2 {
+        let events = collect(
+            registry
+                .stream(request(), CancellationToken::new())
+                .await
+                .expect("request admitted"),
+        )
+        .await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ModelEvent::TextDelta { delta } if delta == "ok")),
+            "the first and second request must both stream: {events:?}"
+        );
+    }
+    assert_eq!(
+        accepts.load(Ordering::SeqCst),
+        1,
+        "two sequential requests must share one TCP connection; a per-request \
+         connection adds a fixed cost before the provider sees the request"
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn streaming_happy_path() {
     let server = MockServer::start_one(MockResponse::sse(&[

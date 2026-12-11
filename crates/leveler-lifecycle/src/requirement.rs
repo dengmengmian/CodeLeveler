@@ -871,7 +871,7 @@ fn apply_operation(
             // "unknown" and keeps the strict rule; an explicit list is the
             // host's evidence view, never the model's claim.
             let has_evidence =
-                evidenced.map_or(true, |ids| ids.iter().any(|id| id == requirement_id));
+                evidenced.is_none_or(|ids| ids.iter().any(|id| id == requirement_id));
             // A registered check belongs to the named judgement it was
             // registered for. A stronger mechanical kind owns its own
             // evidence, so it does not inherit that registration.

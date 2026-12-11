@@ -558,7 +558,7 @@ pub(crate) fn configured_read_denials() -> Vec<PathBuf> {
 /// A backend that cannot enforce that denial must not leave direct execution
 /// reachable and forgeable: callers refuse the capability instead.
 pub fn runtime_control_read_fence_available() -> bool {
-    runtime_control_read_fence_available_in(&leveler_core::environment())
+    runtime_control_read_fence_available_in(leveler_core::environment())
 }
 
 /// [`runtime_control_read_fence_available`] against an explicit snapshot.

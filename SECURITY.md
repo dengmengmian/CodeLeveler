@@ -233,18 +233,36 @@ peer that does not present it is refused outright; it is not downgraded to the
 remote command set, because that set still includes session steering, approvals
 and policy changes.
 
-The token is not treated as readable by the sandbox. macOS Seatbelt denies
-reads of `<home>/run/sockets` (after the writable-root re-allow, so a home under
-a writable temp/workspace root cannot re-expose it). Linux bubblewrap mounts an
-empty tmpfs over that directory, and the server additionally refuses a peer
-whose mount namespace differs from its own, closing the `/proc/<pid>/root`
-path escape. File tools refuse reads of the same namespace even when an
-external-path resource grant is presented. FullAccess keeps its documented
-authority and is outside this restricted-execution threat model.
+The token is not treated as readable by the sandbox. It is a control-plane
+credential, not workspace data, so the read boundary belongs to **every**
+Agent-initiated command in **every** non-Full profile — including V2 Auto's
+`EffectAuto`, whose write scope is `Unrestricted` and which therefore runs
+under a lightweight `(allow default)` Seatbelt profile whose only extra rules
+are the read and write denials for `<home>/run/sockets`. A workspace-fenced
+profile additionally re-allows its writable roots before the control denial, so
+a home under a writable temp/workspace root cannot re-expose it. Linux
+bubblewrap binds `/` writable for the same EffectAuto shape and mounts an empty
+tmpfs over that directory; the server additionally refuses a peer whose mount
+namespace differs from its own, closing the `/proc/<pid>/root` path escape.
+File tools refuse reads of the same namespace even when an external-path
+resource grant is presented. FullAccess keeps its documented authority and is
+outside this restricted-execution threat model.
+
+Direct execution is separate from the runtime connection. A TCP peer that
+presents the shared daemon token can reach ordinary session operations, but it
+cannot submit `RunUserShell`, `BackgroundUserShell` or `CancelUserShell`, and
+it cannot open an integrated terminal: those require the trusted-local
+transport. A local socket peer still needs the token, which the agent sandbox
+hides as described above.
 
 The token is not a promise against an unconfined same-user process: such a
 process has the user's own file authority. It is a boundary against the
-sandboxed agent and against a confusing socket path.
+sandboxed agent and against a confusing socket path. This build has no
+per-process read fence on Windows, so the same-user boundary remains open
+there and direct-execution isolation is not claimed for Windows. Host openers
+that leave the sandbox (`open`, `osascript`) are approval-gated dangerous
+actions, not silent paths; user-configured hooks and MCP servers are the user's
+own code and run with the user's authority.
 
 When `<home>/run/sockets` cannot fit `sun_path`, the endpoint moves to the
 deterministic short root `/tmp/leveler-<home-hash>/`. That path is predictable
