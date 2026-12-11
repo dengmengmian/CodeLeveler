@@ -211,7 +211,11 @@ def submit_without_ack(home: Path, session: str, content: str) -> bool:
                             "expected_version": None,
                             "issued_at": issued_at,
                             "command": {
-                                "type": "submit_message",
+                                # The message arrives while the Goal turn is
+                                # running; an ordinary SubmitMessage is refused
+                                # with "already has an active turn". A running
+                                # append is the production steer command.
+                                "type": "steer_user_input",
                                 "session_id": session,
                                 "content": content,
                                 "attachments": [],
