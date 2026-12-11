@@ -539,6 +539,7 @@ pub async fn run(
                         &mut term_events,
                         &mut alt,
                         &mut stdout,
+                        &mut pending_terminal_actions,
                         session_id,
                         command,
                         cols,
@@ -1588,6 +1589,7 @@ async fn attach_interactive_shell(
     term_events: &mut TerminalInput,
     alt: &mut Option<Terminal<CrosstermBackend<Stdout>>>,
     stdout: &mut Stdout,
+    queued: &mut VecDeque<Action>,
     session_id: SessionId,
     command: String,
     cols: u16,
@@ -1604,6 +1606,7 @@ async fn attach_interactive_shell(
         client,
         term_events,
         stdout,
+        queued,
         &session_id,
         command,
         cols,
@@ -1626,6 +1629,7 @@ async fn attach_interactive_loop(
     client: &Arc<dyn InteractiveRuntimeClient>,
     term_events: &mut TerminalInput,
     stdout: &mut Stdout,
+    queued: &mut VecDeque<Action>,
     session_id: &SessionId,
     command: String,
     cols: u16,
@@ -1683,6 +1687,31 @@ async fn attach_interactive_loop(
     let mut size = crossterm::terminal::size().unwrap_or((cols, rows));
     if size != (cols, rows) {
         send_terminal_resize(client, session_id, &execution_id, size).await?;
+    }
+    // Keys the input coalescer buffered in the same burst as the submitting
+    // Enter were typed after the command, so they belong to the child. The PTY
+    // buffers them until it is ready; dropping them would be silent input loss.
+    while let Some(action) = queued.pop_front() {
+        match action {
+            Action::Key(key) => {
+                let bytes = crate::interactive_terminal::key_bytes(&key);
+                if !bytes.is_empty() {
+                    send_terminal_write(client, session_id, &execution_id, &bytes).await?;
+                }
+            }
+            Action::Paste(text) | Action::TextInput(text) => {
+                let bytes = crate::interactive_terminal::paste_bytes(&text);
+                if !bytes.is_empty() {
+                    send_terminal_write(client, session_id, &execution_id, &bytes).await?;
+                }
+            }
+            Action::Resize(cols, rows) => {
+                size = (cols.max(1), rows.max(1));
+                send_terminal_resize(client, session_id, &execution_id, size).await?;
+            }
+            // Mouse and bookkeeping actions were never typed input.
+            _ => {}
+        }
     }
     let mut resize_tick = tokio::time::interval(Duration::from_millis(250));
     resize_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
