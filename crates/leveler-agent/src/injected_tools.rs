@@ -3492,9 +3492,8 @@ mod effect_target_tests {
             report_investigation_tool_definition(),
             request_permissions_tool_definition(),
         ] {
-            jsonschema::validator_for(&def.input_schema).unwrap_or_else(|error| {
-                panic!("{}: {error}\n{}", def.name, def.input_schema)
-            });
+            jsonschema::validator_for(&def.input_schema)
+                .unwrap_or_else(|error| panic!("{}: {error}\n{}", def.name, def.input_schema));
         }
         // The guard itself must reject the exact mistake a provider caught:
         // a `required` array nested under `properties` is not a schema.
