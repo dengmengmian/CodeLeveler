@@ -1365,9 +1365,7 @@ fn unverifiable_execution<'a>(
     facts: &ScopeFacts<'a>,
     item: &RequirementItem,
 ) -> Option<&'a VerificationRun> {
-    if item.target.is_none() {
-        return None;
-    }
+    item.target.as_ref()?;
     match item.kind {
         RequirementKind::Command | RequirementKind::Tests => observed_execution(facts, item),
         RequirementKind::Effect => observed_effect_execution(facts, item),

@@ -8280,20 +8280,21 @@ impl AgentHarness for Drive<'_> {
                                              one-time action twice.",
                                             started.label
                                         ))
-                                    } else if let Some(run) = scope_gate::effect_matching_run(
-                                        &self.verification_runs,
-                                        item,
-                                    )
-                                    .filter(|run| run.ok)
-                                    {
-                                        Some(format!(
-                                            "effect `{effect_id}` is already recorded as executed \
-                                             ({}) — nothing was executed. Do not repeat a one-time \
-                                             action; account for the requirement with update_goal.",
-                                            run.call_id.as_deref().unwrap_or("recorded run")
-                                        ))
                                     } else {
-                                        None
+                                        scope_gate::effect_matching_run(
+                                            &self.verification_runs,
+                                            item,
+                                        )
+                                        .filter(|run| run.ok)
+                                        .map(|run| {
+                                            format!(
+                                                "effect `{effect_id}` is already recorded as \
+                                                 executed ({}) — nothing was executed. Do not \
+                                                 repeat a one-time action; account for the \
+                                                 requirement with update_goal.",
+                                                run.call_id.as_deref().unwrap_or("recorded run")
+                                            )
+                                        })
                                     }
                                     }
                                 }
