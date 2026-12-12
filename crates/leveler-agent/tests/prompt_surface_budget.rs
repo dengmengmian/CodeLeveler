@@ -1127,10 +1127,10 @@ async fn progressive_initial_surface_inventory() {
     // 11000 (was 10050): `declare_scope` separates the initial declaration
     // (`requirements`, the same kind/text/target shape as `commit_task`) from
     // scope mutation (`operations`, amend/replace/waive/restore). Measured
-    // 10929. The previous 20-sample A/B had 6/10 `declare_scope` failures that
+    // 10940. The previous 20-sample A/B had 6/10 `declare_scope` failures that
     // were shape errors (missing `op`/`text`, `kind: "add"`); the split removes
     // the discriminator from the add path and makes `kind`/`text` structural.
-    // 71 tokens of headroom keeps the next field-sized addition a decision.
+    // 60 tokens of headroom keeps the next field-sized addition a decision.
     let tools_report = report("progressive_initial", &initial);
     eprintln!("{tools_report}");
     assert!(
