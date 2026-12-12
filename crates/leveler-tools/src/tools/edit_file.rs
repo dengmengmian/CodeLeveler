@@ -217,11 +217,30 @@ struct PlannedEdit {
 /// Locate every non-overlapping occurrence of `old_text` and compute the new
 /// contents. Refuses absent and ambiguous matches by name; never guesses a
 /// location.
+///
+/// A file with one uniform line ending accepts the other spelling of the same
+/// text: the model reads through a line-oriented view and may copy `\n` from a
+/// CRLF file. Only when the exact bytes do not match is the line ending
+/// adapted, and the replacement is written back in the file's ending. A file
+/// with mixed endings is matched exactly only.
 fn plan_edit(existing: &str, input: &Input, path: &str) -> Result<PlannedEdit, String> {
-    let matches: Vec<usize> = existing
-        .match_indices(&input.old_text)
-        .map(|(index, _)| index)
-        .collect();
+    let file_ending = uniform_line_ending(existing);
+    let mut old_text = input.old_text.clone();
+    let mut matches = find_matches(existing, &old_text);
+    let mut adapted = false;
+    if matches.is_empty()
+        && let Some(ending) = file_ending
+    {
+        let converted = adapt_line_endings(&old_text, ending);
+        if converted != old_text {
+            let converted_matches = find_matches(existing, &converted);
+            if !converted_matches.is_empty() {
+                old_text = converted;
+                matches = converted_matches;
+                adapted = true;
+            }
+        }
+    }
     if matches.is_empty() {
         return Err(format!(
             "`old_text` was not found in {path} — nothing was written. Read the file and copy \
@@ -242,10 +261,18 @@ fn plan_edit(existing: &str, input: &Input, path: &str) -> Result<PlannedEdit, S
             lines.join(", ")
         ));
     }
-    let updated = if input.replace_all {
-        existing.replace(&input.old_text, &input.new_text)
+    let new_text = if adapted {
+        adapt_line_endings(
+            &input.new_text,
+            file_ending.expect("adapted implies an ending"),
+        )
     } else {
-        existing.replacen(&input.old_text, &input.new_text, 1)
+        input.new_text.clone()
+    };
+    let updated = if input.replace_all {
+        existing.replace(&old_text, &new_text)
+    } else {
+        existing.replacen(&old_text, &new_text, 1)
     };
     let replacements = if updated == existing {
         0
@@ -258,6 +285,59 @@ fn plan_edit(existing: &str, input: &Input, path: &str) -> Result<PlannedEdit, S
         updated,
         replacements,
     })
+}
+
+fn find_matches(text: &str, needle: &str) -> Vec<usize> {
+    text.match_indices(needle).map(|(index, _)| index).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineEnding {
+    Lf,
+    Crlf,
+}
+
+/// The file's line ending when it uses exactly one convention. A file with no
+/// newline is LF-neutral; a mixed file is `None` and never rewritten by
+/// adaptation.
+fn uniform_line_ending(text: &str) -> Option<LineEnding> {
+    let lf = text.bytes().filter(|byte| *byte == b'\n').count();
+    let crlf = text.matches("\r\n").count();
+    if lf == 0 {
+        Some(LineEnding::Lf)
+    } else if crlf == lf {
+        Some(LineEnding::Crlf)
+    } else if crlf == 0 {
+        Some(LineEnding::Lf)
+    } else {
+        None
+    }
+}
+
+fn adapt_line_endings(text: &str, ending: LineEnding) -> String {
+    match ending {
+        LineEnding::Lf => text.replace("\r\n", "\n"),
+        LineEnding::Crlf => {
+            let mut out = String::with_capacity(text.len() + text.matches('\n').count());
+            let mut chars = text.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\r' if chars.peek() == Some(&'\n') => {
+                        out.push('\r');
+                        out.push('\n');
+                        chars.next();
+                    }
+                    '\r' => out.push('\r'),
+                    '\n' => {
+                        out.push('\r');
+                        out.push('\n');
+                    }
+                    _ => out.push(c),
+                }
+            }
+            out
+        }
+    }
 }
 
 fn line_number(text: &str, byte_index: usize) -> usize {
@@ -486,6 +566,39 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             "value = 1\n"
+        );
+    }
+
+    #[test]
+    fn line_ending_adaptation_does_not_double_carriage_returns() {
+        assert_eq!(
+            adapt_line_endings("a\r\nb\n", LineEnding::Crlf),
+            "a\r\nb\r\n"
+        );
+        assert_eq!(adapt_line_endings("a\r\nb", LineEnding::Lf), "a\nb");
+        assert_eq!(uniform_line_ending("a\nb\n"), Some(LineEnding::Lf));
+        assert_eq!(uniform_line_ending("a\r\nb\r\n"), Some(LineEnding::Crlf));
+        assert_eq!(uniform_line_ending("a\r\nb\n"), None);
+    }
+
+    #[tokio::test]
+    async fn a_crlf_file_accepts_an_lf_edit_and_keeps_crlf() {
+        let dir = workspace();
+        let original = "第一行\r\n第二行\r\n";
+        std::fs::write(dir.path().join("crlf.txt"), original).unwrap();
+        let out = run_in(
+            dir.path(),
+            serde_json::json!({
+                "path": "crlf.txt",
+                "old_text": "第二行\n",
+                "new_text": "第二行改\n"
+            }),
+        )
+        .await;
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("crlf.txt")).unwrap(),
+            "第一行\r\n第二行改\r\n"
         );
     }
 

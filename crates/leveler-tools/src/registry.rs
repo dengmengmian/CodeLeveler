@@ -48,8 +48,9 @@ pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
 ];
 
 /// Every tool name [`model_surface`] can build with every pack on and every
-/// handle present. The vocabulary a declarative agent definition may narrow
-/// its toolset to; harness controls are not in it.
+/// handle present, plus the legacy names a stored agent definition may still
+/// name. The legacy command/edit tools stay dispatchable without being
+/// advertised; `definitions()` hides them. Harness controls are not in it.
 pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "apply_patch",
     "blast_radius",

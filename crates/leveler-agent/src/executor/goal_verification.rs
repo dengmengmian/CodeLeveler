@@ -600,7 +600,9 @@ pub(crate) fn record_background_result(
         call_id,
         // A foreground call handed to the background keeps the binding it
         // started with; its terminal result is the proof of the same action.
-        bound_effect: started.as_ref().and_then(|start| start.bound_effect.clone()),
+        bound_effect: started
+            .as_ref()
+            .and_then(|start| start.bound_effect.clone()),
         check_start,
     });
     true

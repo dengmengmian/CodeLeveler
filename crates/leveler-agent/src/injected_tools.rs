@@ -132,6 +132,7 @@ fn user_input_input_schema() -> serde_json::Value {
                 "type": "array",
                 "description": "Several questions answered in one interaction, one tab each.",
                 "minItems": 1,
+                "maxItems": 16,
                 "items": {
                     "type": "object",
                     "properties": {

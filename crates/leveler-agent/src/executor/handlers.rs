@@ -42,6 +42,13 @@ fn parse_clarification_questions(arguments: &serde_json::Value) -> Result<Parsed
                 .to_string(),
         );
     }
+    if items.len() > 16 {
+        return Err(format!(
+            "request_user_input: `questions` carries {} items; at most 16 can be asked in one \
+             interaction — nothing was asked.",
+            items.len()
+        ));
+    }
     let mut parsed = ParsedQuestions::default();
     for (index, item) in items.iter().enumerate() {
         let Some(object) = item.as_object() else {

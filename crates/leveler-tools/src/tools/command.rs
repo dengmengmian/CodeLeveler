@@ -105,10 +105,43 @@ impl Tool for CommandTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        let mut schema = super::schema_of::<Input>();
+        // The legacy call forms name a different execution model. Carrying one
+        // beside `command` is ambiguous: the shell implementation reads only
+        // `command`, so a silently ignored `program`/`args`/`cmd` would change
+        // what the caller thought it authorized. Refuse the mixture.
+        if let Some(object) = schema.as_object_mut() {
+            object.insert(
+                "not".to_string(),
+                serde_json::json!({
+                    "anyOf": [
+                        {"required": ["program"]},
+                        {"required": ["args"]},
+                        {"required": ["cmd"]},
+                    ]
+                }),
+            );
+        }
+        schema
     }
 
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
+        let has_legacy = input.get("cmd").is_some()
+            || input.get("program").is_some()
+            || input.get("args").is_some();
+        if has_legacy
+            && input
+                .get("command")
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Some(
+                "command takes one complete command line in `command`; do not also send `cmd`, \
+                 `program` or `args` — nothing was executed. Put the whole line in `command`, \
+                 for example {\"command\": \"go test ./...\"}."
+                    .to_string(),
+            );
+        }
         if input
             .get("command")
             .and_then(|value| value.as_str())
@@ -259,5 +292,48 @@ mod tests {
         assert!(guidance.contains("`command`"), "{guidance}");
         assert!(guidance.contains("nothing was executed"), "{guidance}");
         assert!(!guidance.contains("shell_command"), "{guidance}");
+    }
+
+    #[test]
+    fn a_mixed_legacy_shape_is_refused_instead_of_silently_ignored() {
+        let guidance = tool()
+            .invalid_input_guidance(&serde_json::json!({
+                "command": "echo should-not-run",
+                "program": "rm",
+                "args": ["-rf", "x"]
+            }))
+            .expect("a mixed call form is ambiguous");
+        assert!(guidance.contains("do not also send"), "{guidance}");
+        assert!(guidance.contains("nothing was executed"), "{guidance}");
+    }
+
+    #[tokio::test]
+    async fn a_mixed_legacy_shape_never_executes() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-mixed-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("marker");
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let mut registry = crate::registry::core_surface(&crate::tools::test_capabilities());
+        registry.register(std::sync::Arc::new(tool()));
+        let output = registry
+            .execute(
+                "command",
+                serde_json::json!({
+                    "command": format!("touch {}", marker.display()),
+                    "program": "rm",
+                    "args": ["-rf", marker.to_str().unwrap()]
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(output.is_error, "{output:?}");
+        assert!(!marker.exists(), "nothing may execute: {output:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
