@@ -195,10 +195,10 @@ fn the_edit_description_states_the_contract_without_coaching() {
     let edit = registry
         .definitions()
         .into_iter()
-        .find(|d| d.name == "apply_patch")
-        .expect("apply_patch registered");
+        .find(|d| d.name == "edit_file")
+        .expect("edit_file is the model-visible editor");
     assert!(
-        edit.description.contains("EXACTLY"),
+        edit.description.contains("exactly once") && edit.description.contains("byte for byte"),
         "the matching contract must be stated: {}",
         edit.description
     );

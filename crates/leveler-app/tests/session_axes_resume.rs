@@ -242,7 +242,9 @@ async fn full_side_question_keeps_the_observe_only_surface_with_unrestricted_aut
     // Full access cannot add it back.
     for name in [
         "apply_patch",
+        "edit_file",
         "write_file",
+        "command",
         "run_command",
         "wait_task",
         "kill_task",

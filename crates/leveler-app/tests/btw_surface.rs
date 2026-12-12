@@ -33,6 +33,8 @@ use leveler_test_support::{MockResponse, MockServer};
 /// writes, but because it binds the side question's lifecycle to a main-task
 /// background job, which the side-question contract forbids.
 const FORBIDDEN_ON_SIDE_SURFACE: &[&str] = &[
+    "command",
+    "edit_file",
     "run_command",
     "shell_command",
     "wait_task",
@@ -292,7 +294,7 @@ async fn main_task_under_full_access_keeps_its_full_surface() {
     assert_eq!(bodies.len(), 1, "the main turn must reach the provider");
     let names = advertised_tool_names(&bodies[0]);
     assert!(
-        names.iter().any(|name| name == "run_command"),
+        names.iter().any(|name| name == "command"),
         "a main task under Full access keeps its full surface: {names:?}"
     );
 }
@@ -390,7 +392,7 @@ async fn two_consecutive_side_questions_while_a_main_turn_waits_on_a_background_
         assert!(
             !names
                 .iter()
-                .any(|name| name == "wait_task" || name == "run_command"),
+                .any(|name| name == "wait_task" || name == "command"),
             "a side question must never be able to wait on the main task: {names:?}"
         );
     }

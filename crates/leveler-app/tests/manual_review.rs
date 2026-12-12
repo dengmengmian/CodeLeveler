@@ -461,6 +461,8 @@ async fn a_manual_review_runs_persists_and_does_not_open_a_turn() {
     for forbidden in [
         "write_file",
         "apply_patch",
+        "edit_file",
+        "command",
         "run_command",
         "shell_command",
         "capability",
@@ -1650,7 +1652,9 @@ async fn a_reviewer_autonomously_investigates_and_synthesizes_structured_evidenc
     for forbidden in [
         "spawn_agent",
         "apply_patch",
+        "edit_file",
         "write_file",
+        "command",
         "run_command",
         "shell_command",
         "report_review",

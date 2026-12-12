@@ -1482,7 +1482,9 @@ async fn btw_side_surface_is_read_only_and_excludes_harness_controls() {
         }
         for forbidden in [
             "apply_patch",
+            "edit_file",
             "write_file",
+            "command",
             "run_command",
             "shell_command",
             "update_plan",
@@ -1830,6 +1832,7 @@ async fn btw_read_only_surface_stays_within_its_budget() {
         "apply_patch",
         "write_file",
         "edit_file",
+        "command",
         "run_command",
         "shell_command",
         "update_plan",
