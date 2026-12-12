@@ -534,7 +534,7 @@ pub fn control_definition() -> ToolDefinition {
             "oneOf":[
                 {"properties":{"action":{"const":"list"}}},
                 {"properties":{"action":{"const":"status"}}},
-                {"properties":{"action":{"const":"enable"},"required":["id"]}}
+                {"properties":{"action":{"const":"enable"}},"required":["id"]}
             ],
             "additionalProperties":false}),
     }

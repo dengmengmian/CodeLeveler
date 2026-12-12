@@ -51,3 +51,6 @@ leveler-provider = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 tempfile = "3"
+# Injected tools are not validated by the registry; their wire schemas must
+# still compile as JSON Schema before a provider sees them.
+jsonschema = { workspace = true }

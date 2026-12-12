@@ -3469,6 +3469,45 @@ mod tests {
 mod effect_target_tests {
     use super::*;
 
+    /// Injected tools bypass the registry's schema compilation, so a malformed
+    /// keyword reaches the provider. DeepSeek rejected a real turn with
+    /// `parameters/oneOf/2/properties/required: invalid JSON Schema` when a
+    /// `required` array was nested inside `properties`. Compile every
+    /// advertised schema here before it can reach a wire.
+    #[test]
+    fn every_injected_schema_compiles_as_json_schema() {
+        for def in [
+            request_user_input_tool_definition(),
+            update_goal_tool_definition(),
+            get_goal_scope_tool_definition(),
+            declare_scope_tool_definition(),
+            declare_intent_tool_definition(),
+            commit_task_tool_definition(),
+            spawn_agent_tool_definition(),
+            review_investigation_tool_definition(),
+            claim_write_scope_tool_definition(),
+            report_finding_tool_definition(),
+            adjudicate_finding_tool_definition(),
+            report_review_tool_definition(),
+            report_investigation_tool_definition(),
+            request_permissions_tool_definition(),
+        ] {
+            jsonschema::validator_for(&def.input_schema).unwrap_or_else(|error| {
+                panic!("{}: {error}\n{}", def.name, def.input_schema)
+            });
+        }
+        // The guard itself must reject the exact mistake a provider caught:
+        // a `required` array nested under `properties` is not a schema.
+        let broken = serde_json::json!({
+            "type": "object",
+            "properties": {"action": {"const": "enable"}, "required": ["id"]}
+        });
+        assert!(
+            jsonschema::validator_for(&broken).is_err(),
+            "the schema compiler must reject a non-schema property value"
+        );
+    }
+
     /// A file the user asked to produce is not a one-time action. The gate can
     /// only prove an `effect` from a recorded execution, so accepting this
     /// declaration would dead-end at completion — long after the model could
