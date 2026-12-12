@@ -3491,6 +3491,9 @@ mod effect_target_tests {
             report_review_tool_definition(),
             report_investigation_tool_definition(),
             request_permissions_tool_definition(),
+            // Also injected outside the registry; the real provider rejection
+            // in D11 was this definition, not the static tool registry.
+            crate::capability::control_definition(),
         ] {
             jsonschema::validator_for(&def.input_schema)
                 .unwrap_or_else(|error| panic!("{}: {error}\n{}", def.name, def.input_schema));
