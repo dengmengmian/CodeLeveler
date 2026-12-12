@@ -319,3 +319,65 @@ fn the_decision_does_not_change_with_the_route_name() {
         "a model or provider name cannot change what the decision carries"
     );
 }
+
+/// The tool protocol's conditional requirement shape (`requirements` vs
+/// `operations`, mechanical `target`, source quote/span) is one JSON Schema
+/// decision. Both wire adapters forward it verbatim; neither compiles it into
+/// a different validation language.
+#[test]
+fn a_conditional_requirement_schema_reaches_both_protocols_verbatim() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "requirements": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["artifact", "tests", "named"]},
+                        "text": {"type": "string"},
+                        "target": {"type": "string"},
+                        "source_quote": {"type": ["string", "null"]},
+                        "source_span": {"type": "object"}
+                    },
+                    "required": ["kind", "text", "source_quote"],
+                    "oneOf": [
+                        {"required": ["source_quote"], "properties": {"source_quote": {"type": "string"}}},
+                        {"required": ["source_span"]}
+                    ],
+                    "allOf": [{"oneOf": [
+                        {"required": ["kind", "text", "target"]},
+                        {"required": ["kind", "text"]}
+                    ]}]
+                }
+            },
+            "operations": {"type": "array"}
+        },
+        "anyOf": [{"required": ["requirements"]}, {"required": ["operations"]}]
+    });
+    let mut request = ModelRequest::new(
+        ModelRef::new("route", "m"),
+        vec![Message::text(Role::User, "record the user's requirements")],
+    );
+    request.tools = vec![ToolDefinition {
+        name: "declare_scope".into(),
+        description: "declare".into(),
+        input_schema: schema.clone(),
+    }];
+    let openai = OpenAiChatAdapter::new()
+        .encode_request(&request, &context("m", when_tools()), false)
+        .unwrap()
+        .body;
+    let anthropic = AnthropicMessagesAdapter::new()
+        .encode_request(&request, &context("m", ReasoningReplayContract::NONE), false)
+        .unwrap()
+        .body;
+    assert_eq!(
+        openai["tools"][0]["function"]["parameters"], schema,
+        "OpenAI Chat parameters must be the schema itself"
+    );
+    assert_eq!(
+        anthropic["tools"][0]["input_schema"], schema,
+        "Anthropic input_schema must be the schema itself"
+    );
+}
