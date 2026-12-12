@@ -2027,6 +2027,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "futures",
+ "jsonschema",
  "leveler-agent-core",
  "leveler-context",
  "leveler-core",
