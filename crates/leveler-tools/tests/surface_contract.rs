@@ -36,33 +36,44 @@ fn every_core_primitive_is_present_in_every_composition() {
     for packs in [CapabilityPacks::NONE, CapabilityPacks::ALL] {
         let got = names(&model_surface(packs, &caps()));
         for primitive in [
-            "read_file",     // read
-            "list_files",    // ls
-            "find_files",    // find
-            "grep",          // grep
-            "apply_patch",   // edit
-            "write_file",    // write
-            "run_command",   // bash
-            "shell_command", // bash
+            "read_file",  // read
+            "list_files", // ls
+            "find_files", // find
+            "grep",       // grep
+            "edit_file",  // edit
+            "write_file", // write
+            "command",    // bash
         ] {
             assert!(
                 got.iter().any(|n| n == primitive),
                 "{primitive} missing from {packs:?}"
             );
         }
+        // The legacy command/edit tools remain dispatchable for historical
+        // sessions and explicit legacy definitions, but are not advertised.
+        let registry = model_surface(packs, &caps());
+        for legacy in ["apply_patch", "run_command", "shell_command"] {
+            assert!(registry.get(legacy).is_some(), "{legacy} must dispatch");
+            assert!(
+                !got.iter().any(|n| n == legacy),
+                "{legacy} must not be advertised"
+            );
+        }
     }
 }
 
-/// `run_command` can start a background task, so the tools that observe and
-/// stop one travel with it. A task the caller cannot see or kill is an orphan.
+/// `command` can start a background task, so the tools that observe and stop
+/// one travel with it. A task the caller cannot see or kill is an orphan.
 #[test]
 fn the_background_lifecycle_travels_with_the_command_primitive() {
-    let got = names(&core_surface(&caps()));
-    assert!(got.iter().any(|n| n == "run_command"));
+    let registry = core_surface(&caps());
+    let got = names(&registry);
+    assert!(got.iter().any(|n| n == "command"));
+    assert!(registry.get("run_command").is_some());
     for lifecycle in ["get_task", "wait_task", "kill_task"] {
         assert!(
             got.iter().any(|n| n == lifecycle),
-            "{lifecycle} must accompany run_command"
+            "{lifecycle} must accompany command"
         );
     }
 }
@@ -152,7 +163,14 @@ fn a_read_only_child_still_gets_the_read_primitives() {
     for readable in ["read_file", "list_files", "find_files", "grep"] {
         assert!(subset.get(readable).is_some(), "{readable} must survive");
     }
-    for writable in ["apply_patch", "write_file", "run_command", "shell_command"] {
+    for writable in [
+        "apply_patch",
+        "edit_file",
+        "write_file",
+        "run_command",
+        "shell_command",
+        "command",
+    ] {
         assert!(subset.get(writable).is_none(), "{writable} must not");
     }
 }
