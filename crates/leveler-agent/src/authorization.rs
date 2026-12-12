@@ -8,7 +8,7 @@ pub(crate) fn collect_scoped_paths_from_call(call: &ToolCall, out: &mut Vec<Stri
     if let Some(path) = call.arguments.get("path").and_then(|v| v.as_str()) {
         push_unique_path(out, path);
     }
-    if call.name == "run_command"
+    if matches!(call.name.as_str(), "run_command" | "command")
         && let Some(cwd) = call.arguments.get("cwd").and_then(|v| v.as_str())
     {
         push_unique_path(out, cwd);
@@ -31,8 +31,12 @@ pub(crate) fn collect_scoped_paths_from_call(call: &ToolCall, out: &mut Vec<Stri
             }
         }
     }
-    if call.name == "shell_command"
-        && let Some(cmd) = call.arguments.get("cmd").and_then(|v| v.as_str())
+    if matches!(call.name.as_str(), "shell_command" | "command")
+        && let Some(cmd) = call
+            .arguments
+            .get("cmd")
+            .or_else(|| call.arguments.get("command"))
+            .and_then(|v| v.as_str())
     {
         for word in leveler_execution::literal_command_words(cmd).unwrap_or_default() {
             if leveler_execution::looks_like_absolute_path_arg(&word) {
@@ -102,7 +106,7 @@ fn write_targets(call: &ToolCall) -> Vec<String> {
                 .unwrap_or("");
             patch_paths(patch)
         }
-        "replace" | "write_file" => call
+        "replace" | "write_file" | "edit_file" => call
             .arguments
             .get("path")
             .and_then(|v| v.as_str())
@@ -203,7 +207,7 @@ pub(crate) fn extract_command(call: &ToolCall) -> (Option<String>, Vec<String>) 
             }
             (program, args)
         }
-        "shell_command" => {
+        "shell_command" | "command" => {
             let cmd = call
                 .arguments
                 .get("cmd")
@@ -246,7 +250,7 @@ pub(crate) fn command_line_for_match(
     program: Option<&str>,
     args: &[String],
 ) -> Option<String> {
-    if call.name == "shell_command" {
+    if matches!(call.name.as_str(), "shell_command" | "command") {
         return call
             .arguments
             .get("cmd")
@@ -384,6 +388,31 @@ mod tests {
             assert_eq!(program.as_deref(), Some("sh"));
             assert_eq!(args, vec!["-c".to_string(), "rm -rf x".to_string()]);
         }
+    }
+
+    #[test]
+    fn extract_command_unified_tool_uses_the_same_platform_wrapper() {
+        let call = tool_call("command", serde_json::json!({"command": "rm -rf x"}));
+        let (program, args) = extract_command(&call);
+        #[cfg(windows)]
+        {
+            assert_eq!(program.as_deref(), Some("cmd"));
+            assert_eq!(args, vec!["/C".to_string(), "rm -rf x".to_string()]);
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(program.as_deref(), Some("sh"));
+            assert_eq!(args, vec!["-c".to_string(), "rm -rf x".to_string()]);
+        }
+        assert_eq!(
+            command_line_for_match(&call, program.as_deref(), &args).as_deref(),
+            Some("rm -rf x"),
+            "permission rules must see the line the model wrote, not the wrapper"
+        );
+        assert!(call_needs_host_escape(&tool_call(
+            "command",
+            serde_json::json!({"command": "open index.html"})
+        )));
     }
 
     #[test]

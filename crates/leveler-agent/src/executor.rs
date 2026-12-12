@@ -4319,7 +4319,7 @@ mod ownership_authority_tests {
                 .unwrap(),
         ));
         let child = parent.child_for_role_on(AgentRole::Explorer, vec![], None);
-        for name in ["apply_patch", "web_fetch"] {
+        for name in ["edit_file", "web_fetch"] {
             assert!(
                 !child
                     .request_tool_definitions()
@@ -4337,8 +4337,8 @@ mod ownership_authority_tests {
             child
                 .request_tool_definitions()
                 .iter()
-                .any(|t| t.name == "apply_patch"),
-            "existing child lost the actual apply_patch handle in Full"
+                .any(|t| t.name == "edit_file"),
+            "existing child lost the actual edit handle in Full"
         );
         assert!(
             child.registry.get("web_fetch").is_some(),
@@ -4902,9 +4902,11 @@ mod ownership_authority_tests {
             .collect();
         for forbidden in [
             "apply_patch",
+            "edit_file",
             "write_file",
             "run_command",
             "shell_command",
+            "command",
             "kill_task",
             "wait_task",
             "save_agent",
@@ -4957,9 +4959,11 @@ mod ownership_authority_tests {
         for forbidden in [
             "spawn_agent",
             "apply_patch",
+            "edit_file",
             "write_file",
             "run_command",
             "shell_command",
+            "command",
             "report_review",
         ] {
             assert!(

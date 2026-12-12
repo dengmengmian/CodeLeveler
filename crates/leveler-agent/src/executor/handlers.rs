@@ -20,69 +20,123 @@ use crate::sub_agent::{AgentRole, ChildResult};
 
 /// Read the structured `questions` array of a `request_user_input` call.
 ///
-/// The tool input is model-authored, so every field is optional here and a
-/// question that names neither a prompt nor options is dropped rather than
-/// shown as an empty tab. Absent or unusable shapes yield no questions, which
-/// the caller reads as the legacy single-question request.
-fn parse_clarification_questions(arguments: &serde_json::Value) -> Vec<ClarificationQuestion> {
-    let Some(items) = arguments.get("questions").and_then(|v| v.as_array()) else {
-        return Vec::new();
+/// The tool input is model-authored. A question that names neither a prompt
+/// nor options cannot be shown; it is collected as a dropped item so the model
+/// is told, never silently discarded. A call with nothing usable at all is a
+/// refusal: opening an empty interaction would ask the person a blank tab.
+fn parse_clarification_questions(arguments: &serde_json::Value) -> Result<ParsedQuestions, String> {
+    let Some(raw) = arguments.get("questions") else {
+        return Ok(ParsedQuestions::default());
     };
-    items
-        .iter()
-        .filter_map(|item| {
-            let question = item
-                .get("question")
+    let Some(items) = raw.as_array() else {
+        return Err(
+            "request_user_input: `questions` must be an array of question objects — nothing was \
+             asked."
+                .to_string(),
+        );
+    };
+    if items.is_empty() {
+        return Err(
+            "request_user_input: `questions` was an empty array — nothing was asked. Provide at \
+             least one question, or use the top-level `question` field."
+                .to_string(),
+        );
+    }
+    let mut parsed = ParsedQuestions::default();
+    for (index, item) in items.iter().enumerate() {
+        let Some(object) = item.as_object() else {
+            parsed
+                .dropped
+                .push(format!("questions[{index}] is not an object"));
+            continue;
+        };
+        let question = object
+            .get("question")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let options: Vec<String> = object
+            .get("options")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if question.is_empty() && options.is_empty() {
+            parsed.dropped.push(format!(
+                "questions[{index}] has neither a non-empty `question` nor any `options`"
+            ));
+            continue;
+        }
+        let kind = match object.get("kind").and_then(|v| v.as_str()) {
+            Some("multi") => ClarificationQuestionKind::Multi,
+            Some("text") => ClarificationQuestionKind::Text,
+            _ => ClarificationQuestionKind::Single,
+        };
+        let min_choices = object
+            .get("min_choices")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32;
+        let max_choices = object
+            .get("max_choices")
+            .and_then(|v| v.as_u64())
+            .map(|n| n.min(u32::MAX as u64) as u32);
+        parsed.questions.push(ClarificationQuestion {
+            header: object
+                .get("header")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
-                .to_string();
-            let options: Vec<String> = item
-                .get("options")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if question.is_empty() && options.is_empty() {
-                return None;
-            }
-            let kind = match item.get("kind").and_then(|v| v.as_str()) {
-                Some("multi") => ClarificationQuestionKind::Multi,
-                Some("text") => ClarificationQuestionKind::Text,
-                _ => ClarificationQuestionKind::Single,
-            };
-            let min_choices = item
-                .get("min_choices")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                .min(u32::MAX as u64) as u32;
-            let max_choices = item
-                .get("max_choices")
-                .and_then(|v| v.as_u64())
-                .map(|n| n.min(u32::MAX as u64) as u32);
-            Some(ClarificationQuestion {
-                header: item
-                    .get("header")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string(),
-                question,
-                kind,
-                options,
-                allow_other: item
-                    .get("allow_other")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                min_choices,
-                max_choices,
-            })
-        })
-        .collect()
+                .to_string(),
+            question,
+            kind,
+            options,
+            allow_other: object
+                .get("allow_other")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            min_choices,
+            max_choices,
+        });
+    }
+    if parsed.questions.is_empty() {
+        return Err(format!(
+            "request_user_input: none of the {} question item(s) was usable — nothing was asked. {}",
+            items.len(),
+            parsed.dropped.join("; ")
+        ));
+    }
+    Ok(parsed)
+}
+
+/// What one `questions` array yielded, including the items that could not be
+/// shown. The caller reports the dropped items in the tool result so the model
+/// can correct or repeat them.
+#[derive(Debug, Default)]
+struct ParsedQuestions {
+    questions: Vec<ClarificationQuestion>,
+    dropped: Vec<String>,
+}
+
+impl ParsedQuestions {
+    /// A model-facing note naming every item that was not shown. `None` when
+    /// every item was usable.
+    fn dropped_note(&self) -> Option<String> {
+        if self.dropped.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Note: {} question item(s) were NOT shown to the user: {}. If one of them was \
+             essential, ask it again with a non-empty `question`.",
+            self.dropped.len(),
+            self.dropped.join("; ")
+        ))
+    }
 }
 
 /// Plain words for why a run ended, for a parent model rather than a log.
@@ -156,6 +210,9 @@ pub(crate) struct AskUserReply {
     /// context right after the tool result, under their own user row; the
     /// result text stays words only.
     pub images: Vec<leveler_model::ContentPart>,
+    /// The request was structurally unusable and no interaction was opened.
+    /// The content is the refusal, not a user answer.
+    pub is_error: bool,
 }
 
 impl Executor {
@@ -200,7 +257,7 @@ impl Executor {
             .unwrap_or("")
             .trim()
             .to_string();
-        let options = call
+        let options: Vec<String> = call
             .arguments
             .get("options")
             .and_then(|v| v.as_array())
@@ -210,7 +267,29 @@ impl Executor {
                     .collect()
             })
             .unwrap_or_default();
-        let questions = parse_clarification_questions(&call.arguments);
+        let questions = match parse_clarification_questions(&call.arguments) {
+            Ok(parsed) => parsed,
+            Err(message) => {
+                return Ok(AskUserReply {
+                    content: message,
+                    answer: None,
+                    images: Vec::new(),
+                    is_error: true,
+                });
+            }
+        };
+        if question.is_empty() && options.is_empty() && questions.questions.is_empty() {
+            return Ok(AskUserReply {
+                content: "request_user_input needs a non-empty `question`, `options`, or a usable \
+                          `questions` item — nothing was asked."
+                    .to_string(),
+                answer: None,
+                images: Vec::new(),
+                is_error: true,
+            });
+        }
+        let dropped_note = questions.dropped_note();
+        let questions = questions.questions;
         // A multi-question call may omit the headline. The interaction still
         // needs one: it is the transcript row's summary and the engine's
         // record of what was asked. Derive it from the tab labels rather than
@@ -304,10 +383,15 @@ impl Executor {
             ),
             crate::executor::ClarifyOutcome::Cancelled => return Err(AgentError::Cancelled),
         };
+        let content = match dropped_note {
+            Some(note) => format!("{content}\n\n{note}"),
+            None => content,
+        };
         Ok(AskUserReply {
             content,
             answer,
             images,
+            is_error: false,
         })
     }
 
@@ -1273,7 +1357,9 @@ mod clarification_question_tests {
     #[test]
     fn no_questions_key_is_the_legacy_single_question_shape() {
         let args = json!({"question": "选哪个？", "options": ["A", "B"]});
-        assert!(parse_clarification_questions(&args).is_empty());
+        let parsed = parse_clarification_questions(&args).unwrap();
+        assert!(parsed.questions.is_empty());
+        assert!(parsed.dropped.is_empty());
     }
 
     #[test]
@@ -1290,7 +1376,7 @@ mod clarification_question_tests {
             }],
         });
         assert_eq!(
-            parse_clarification_questions(&args),
+            parse_clarification_questions(&args).unwrap().questions,
             vec![ClarificationQuestion {
                 header: "验证范围".into(),
                 question: "需要跑哪些验证？".into(),
@@ -1308,8 +1394,8 @@ mod clarification_question_tests {
     #[test]
     fn a_missing_kind_reads_as_single() {
         let args = json!({"questions": [{"question": "选哪个？", "options": ["A"]}]});
-        let parsed = parse_clarification_questions(&args);
-        assert_eq!(parsed[0].kind, ClarificationQuestionKind::Single);
+        let parsed = parse_clarification_questions(&args).unwrap();
+        assert_eq!(parsed.questions[0].kind, ClarificationQuestionKind::Single);
     }
 
     #[test]
@@ -1318,24 +1404,28 @@ mod clarification_question_tests {
             "questions": [{"question": "选哪个？", "kind": "checkbox", "options": ["A"]}],
         });
         assert_eq!(
-            parse_clarification_questions(&args)[0].kind,
+            parse_clarification_questions(&args).unwrap().questions[0].kind,
             ClarificationQuestionKind::Single
         );
     }
 
-    /// A question with neither a prompt nor options is not a question. Showing
-    /// it would add an empty, unanswerable tab to the interaction.
+    /// A question with neither a prompt nor options is not shown, but the
+    /// model is told which item was dropped. Silence is the defect; an empty
+    /// tab is the other failure this avoids.
     #[test]
-    fn an_empty_question_is_dropped() {
+    fn an_empty_question_is_dropped_with_a_visible_note() {
         let args = json!({
             "questions": [
                 {"header": "空", "kind": "single"},
                 {"header": "真", "question": "有内容吗？", "kind": "text"},
             ],
         });
-        let parsed = parse_clarification_questions(&args);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].header, "真");
+        let parsed = parse_clarification_questions(&args).unwrap();
+        assert_eq!(parsed.questions.len(), 1);
+        assert_eq!(parsed.questions[0].header, "真");
+        let note = parsed.dropped_note().expect("the drop is reported");
+        assert!(note.contains("questions[0]"), "{note}");
+        assert!(note.contains("NOT shown"), "{note}");
     }
 
     /// Options are model-authored: blank entries are not choices.
@@ -1345,21 +1435,45 @@ mod clarification_question_tests {
             "questions": [{"question": "选哪个？", "options": ["  A  ", "", "   ", "B"]}],
         });
         assert_eq!(
-            parse_clarification_questions(&args)[0].options,
+            parse_clarification_questions(&args).unwrap().questions[0].options,
             vec!["A".to_string(), "B".to_string()]
         );
     }
 
-    /// `questions` that is not an array, or carries no usable entry, must not
-    /// panic and must not fabricate a question.
+    /// Nothing usable is a refusal, not an empty interaction. Each shape names
+    /// the field so the model can repair it without guessing.
     #[test]
-    fn a_malformed_questions_value_yields_nothing() {
+    fn a_questions_value_with_nothing_usable_is_refused() {
         for args in [
             json!({"questions": "two"}),
             json!({"questions": []}),
             json!({"questions": [1, 2]}),
+            json!({"questions": [{"kind": "text"}]}),
         ] {
-            assert!(parse_clarification_questions(&args).is_empty(), "{args}");
+            let error = parse_clarification_questions(&args)
+                .expect_err("an unusable questions value must be refused");
+            assert!(
+                error.contains("request_user_input"),
+                "the refusal names the tool: {error}"
+            );
+            assert!(error.contains("nothing was asked"), "{error}");
         }
+    }
+
+    /// A single malformed item among valid ones is reported, not fatal: the
+    /// user can still answer the usable questions, and the model learns what
+    /// was left out.
+    #[test]
+    fn a_partial_drop_keeps_the_usable_questions() {
+        let args = json!({
+            "questions": [
+                {"question": "保留吗？", "kind": "single", "options": ["是", "否"]},
+                {"kind": "text"},
+            ],
+        });
+        let parsed = parse_clarification_questions(&args).unwrap();
+        assert_eq!(parsed.questions.len(), 1);
+        assert_eq!(parsed.dropped.len(), 1);
+        assert!(parsed.dropped[0].contains("questions[1]"));
     }
 }

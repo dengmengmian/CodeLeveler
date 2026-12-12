@@ -814,9 +814,13 @@ async fn collect_goal_verification(
                     pending.insert(
                         call_id.clone(),
                         PendingCommand {
+                            bound_effect: arguments
+                                .get("effect_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(name == "shell_command"),
+                            shell: Some(matches!(name.as_str(), "shell_command" | "command")),
                             cwd: identity.cwd,
                             task_id: None,
                             call_id: Some(call_id),
@@ -881,7 +885,7 @@ async fn collect_goal_verification(
                     runs.push(VerificationRun {
                         label: identity.label,
                         argv: Some(identity.argv),
-                        shell: Some(name == "shell_command"),
+                        shell: Some(matches!(name.as_str(), "shell_command" | "command")),
                         cwd: identity.cwd,
                         ok: !is_error,
                         exit_code,
@@ -890,6 +894,10 @@ async fn collect_goal_verification(
                         started_mutation_ops: window.map(|(start, _)| start),
                         finished_mutation_ops: window.map(|(_, end)| end),
                         call_id: Some(call_id),
+                        bound_effect: arguments
+                            .get("effect_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string),
                         check_start,
                     });
                 } else {
@@ -907,9 +915,13 @@ async fn collect_goal_verification(
                     pending.insert(
                         call_id.clone(),
                         PendingCommand {
+                            bound_effect: arguments
+                                .get("effect_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(name == "shell_command"),
+                            shell: Some(matches!(name.as_str(), "shell_command" | "command")),
                             cwd: identity.cwd.or(existing_cwd),
                             task_id: task_by_call.get(&call_id).cloned().or(existing_task),
                             call_id: Some(call_id.clone()),
@@ -987,7 +999,7 @@ fn background_result_run(
     Some(VerificationRun {
         label: identity.label,
         argv: Some(identity.argv),
-        shell: Some(name == "shell_command"),
+        shell: Some(matches!(name.as_str(), "shell_command" | "command")),
         cwd: identity.cwd,
         ok: !is_error,
         exit_code,
@@ -998,6 +1010,10 @@ fn background_result_run(
         started_mutation_ops: None,
         finished_mutation_ops: None,
         call_id: Some(call_id.to_string()),
+        bound_effect: arguments
+            .get("effect_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
         check_start: None,
     })
 }

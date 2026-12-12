@@ -391,6 +391,13 @@ impl Tool for ApplyPatchTool {
         super::schema_of::<Input>()
     }
 
+    /// The model-visible edit interface is `edit_file`. The patch document
+    /// stays dispatchable for historical sessions and explicit legacy agent
+    /// definitions, which keep the grammar they were written against.
+    fn model_visible(&self) -> bool {
+        false
+    }
+
     /// A real session sent the patch document under `input` twice. The bare
     /// schema error named the missing property but not the document sitting
     /// under the wrong key. Name both; never move the document and execute it.

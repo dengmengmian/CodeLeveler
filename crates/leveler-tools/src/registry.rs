@@ -56,9 +56,11 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "browser_act",
     "browser_inspect",
     "browser_tab",
+    "command",
     "computer_act",
     "computer_observe",
     "diagnostics",
+    "edit_file",
     "find_files",
     "find_references",
     "find_symbol",
@@ -109,6 +111,10 @@ pub struct ToolRegistry {
     /// model request is both waste and a large synchronous frame inside a deep
     /// async turn; build once per registry and filter subsets from the cache.
     definitions_cache: std::sync::OnceLock<Vec<ToolDefinition>>,
+    /// An explicit legacy subset asked for a tool the default surface hides.
+    /// Dispatch already includes it; this only restores its definition so an
+    /// agent definition written against the old contract keeps its tools.
+    reveal_hidden: bool,
 }
 
 impl ToolRegistry {
@@ -130,6 +136,7 @@ impl ToolRegistry {
             tools: BTreeMap::new(),
             artifact_store: self.artifact_store.clone(),
             definitions_cache: std::sync::OnceLock::new(),
+            reveal_hidden: false,
         }
     }
 
@@ -143,6 +150,11 @@ impl ToolRegistry {
     /// subset contains. The subset's first `definitions()` call then filters a
     /// cached list instead of regenerating every JSON schema.
     fn inherit_definition_cache(&self, subset: &mut ToolRegistry) {
+        // A revealing subset needs definitions the default cache deliberately
+        // omitted; let it build its own list.
+        if subset.reveal_hidden {
+            return;
+        }
         let Some(all) = self.definitions_cache.get() else {
             return;
         };
@@ -235,6 +247,14 @@ impl ToolRegistry {
                 subset.register(tool.clone());
             }
         }
+        // A definition that explicitly names a hidden legacy tool keeps the
+        // contract it was written against. This is the compatibility door, not
+        // a second default surface.
+        subset.reveal_hidden = allowed.iter().any(|name| {
+            self.tools
+                .get(name)
+                .is_some_and(|tool| !tool.model_visible())
+        });
         self.inherit_definition_cache(&mut subset);
         subset
     }
@@ -308,6 +328,7 @@ impl ToolRegistry {
         let built: Vec<ToolDefinition> = self
             .tools
             .values()
+            .filter(|tool| self.reveal_hidden || tool.model_visible())
             .map(|t| ToolDefinition {
                 name: t.name().to_string(),
                 description: t.description().to_string(),
@@ -641,6 +662,9 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
     // capability flag.
     registry.register(Arc::new(tools::ReadProjectRulesTool));
     // edit / write
+    registry.register(Arc::new(tools::EditFileTool));
+    // The patch grammar stays dispatchable for historical sessions and
+    // explicit legacy definitions; the model-visible editor is `edit_file`.
     registry.register(Arc::new(tools::ApplyPatchTool));
     registry.register(Arc::new(tools::WriteFileTool));
     // Credential custody: the model can place a captured value, never read it.
@@ -650,7 +674,10 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
     // A host-generated credential: the model receives a reference and the
     // person receives an owner-only file. The value is never in the context.
     registry.register(Arc::new(tools::SecretGenerateTool));
-    // bash, and the background lifecycle it creates
+    // One model-visible command line. The two legacy forms stay registered so
+    // historical sessions and explicit legacy agent definitions dispatch; they
+    // are hidden from `definitions()` by `Tool::model_visible`.
+    registry.register(Arc::new(tools::CommandTool::new(commands.clone())));
     registry.register(Arc::new(tools::RunCommandTool::new(commands.clone())));
     registry.register(Arc::new(tools::ShellCommandTool::new(commands)));
     let tasks = &capabilities.background_tasks;
@@ -842,7 +869,7 @@ mod tests {
             // project-rule retrieval lens (section-level read of AGENTS.md et al.)
             "read_project_rules",
             // edit / write
-            "apply_patch",
+            "edit_file",
             "write_file",
             // credential custody: the model can place a captured value, never
             // read it; the host can also generate one and hand the person a
@@ -850,9 +877,8 @@ mod tests {
             "secret_apply",
             "secret_generate",
             "secret_inspect",
-            // bash, and the background lifecycle run_command can create
-            "run_command",
-            "shell_command",
+            // bash, and the background lifecycle the command primitive creates
+            "command",
             "get_task",
             "wait_task",
             "kill_task",
@@ -861,6 +887,96 @@ mod tests {
         let mut got: Vec<&str> = names.iter().map(String::as_str).collect();
         got.sort_unstable();
         assert_eq!(got, expected);
+    }
+
+    /// The model gets one command interface. The argv and shell tools still
+    /// dispatch for historical sessions, but offering all three would recreate
+    /// the selection burden this surface exists to remove.
+    #[test]
+    fn the_model_surface_advertises_one_command_tool() {
+        let names: Vec<String> = core_surface(&crate::tools::test_capabilities())
+            .definitions()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert!(
+            names.iter().any(|name| name == "command"),
+            "the unified command tool must be advertised: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "run_command"),
+            "the argv tool must stay dispatchable but not advertised: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "shell_command"),
+            "the legacy shell tool must stay dispatchable but not advertised: {names:?}"
+        );
+    }
+
+    /// The model edits through exact string replacement. `apply_patch` stays
+    /// dispatchable for historical sessions and explicit legacy definitions,
+    /// but two edit grammars on one surface is the burden this replaces.
+    #[test]
+    fn the_model_surface_advertises_edit_file_not_apply_patch() {
+        let names: Vec<String> = core_surface(&crate::tools::test_capabilities())
+            .definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        assert!(
+            names.iter().any(|name| name == "edit_file"),
+            "the replacement editor must be advertised: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "apply_patch"),
+            "the patch grammar must not be advertised beside it: {names:?}"
+        );
+    }
+
+    /// A hidden tool is still dispatchable, and an explicit legacy agent
+    /// definition that names it gets its definition back. Hiding is a default
+    /// surface decision, not a removal of the historical contract.
+    #[tokio::test]
+    async fn a_hidden_legacy_command_still_dispatches_and_can_be_revealed() {
+        let registry = core_surface(&crate::tools::test_capabilities());
+        assert!(
+            registry
+                .definitions()
+                .iter()
+                .all(|definition| definition.name != "run_command")
+        );
+        let revealed = registry.named_subset(&["run_command".to_string()]);
+        assert!(
+            revealed
+                .definitions()
+                .iter()
+                .any(|definition| definition.name == "run_command"),
+            "an explicit legacy definition must keep its tool"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-legacy-dispatch-{}",
+            crate::tools::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let workspace = leveler_execution::Workspace::new(&dir).unwrap();
+        let context = crate::tool::ToolContext::new(
+            workspace,
+            leveler_execution::PermissionProfile::Assisted,
+        );
+        let (program, args) = leveler_test_support::echo_command("legacy-dispatch-ok");
+        let output = registry
+            .execute(
+                "run_command",
+                serde_json::json!({"program": program, "args": args}),
+                context,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!output.is_error, "{output:?}");
+        assert!(output.content.contains("legacy-dispatch-ok"), "{output:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A pack is all-or-nothing and adds only its own tools.
@@ -948,8 +1064,8 @@ mod tests {
             "read_file",
             "write_file",
             "find_files",
-            "apply_patch",
-            "shell_command",
+            "edit_file",
+            "command",
             "find_symbol",
             "git_status",
             "web_fetch",
@@ -967,33 +1083,47 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == present), "missing {present}");
         }
-        // core 15 + intel 5 + vcs 2 + web 2 + media 1 + skills 1
-        // + browser 3 + computer use 2 + native actions 3 = 34. The harness
-        // controls (`update_plan` and the injected ones) are not in this
-        // count: they are not a capability the host composes, so
+        // core 14 (the one command tool replaced the two legacy forms)
+        // + intel 5 + vcs 2 + web 2 + media 1 + skills 1 + browser 3
+        // + computer use 2 + native actions 3 = 33. The harness controls
+        // (`update_plan` and the injected ones) are not in this count: they
+        // are not a capability the host composes, so
         // `leveler_agent::register_harness_controls` adds them on top.
         // The broker trio (`secret_apply` / `secret_generate` /
         // `secret_inspect`) is core because custody must exist without any
         // optional pack.
-        assert_eq!(names.len(), 34);
+        assert_eq!(names.len(), 33);
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
-    /// validated against, so it must be exactly the widest surface: a tool
-    /// added to a pack but not to the list would be refused as unknown, and a
-    /// listed name no pack builds would validate and then never exist.
+    /// validated against. It must contain every tool a pack can build, plus
+    /// the legacy command names a definition may still legitimately name (the
+    /// tools stay dispatchable but are hidden from the default surface).
     #[test]
-    fn the_known_tool_list_is_exactly_the_widest_surface() {
-        let mut built: Vec<String> =
+    fn the_known_tool_list_covers_every_built_tool_and_legacy_dispatch() {
+        let built: Vec<String> =
             model_surface(CapabilityPacks::ALL, &configured_test_capabilities())
                 .definitions()
                 .into_iter()
                 .map(|d| d.name)
                 .collect();
-        built.sort();
-        let mut known: Vec<String> = MODEL_SURFACE_TOOLS.iter().map(|s| s.to_string()).collect();
-        known.sort();
-        assert_eq!(known, built);
+        let known: Vec<String> = MODEL_SURFACE_TOOLS.iter().map(|s| s.to_string()).collect();
+        for name in &built {
+            assert!(
+                known.contains(name),
+                "built tool `{name}` is missing from MODEL_SURFACE_TOOLS: {known:?}"
+            );
+        }
+        for legacy in ["run_command", "shell_command", "apply_patch"] {
+            assert!(
+                known.iter().any(|name| name == legacy),
+                "a legacy agent definition naming `{legacy}` must still validate"
+            );
+            assert!(
+                !built.iter().any(|name| name == legacy),
+                "`{legacy}` must not be advertised on the default surface"
+            );
+        }
     }
 
     /// In-process handles plus the two a configured host would have found: a

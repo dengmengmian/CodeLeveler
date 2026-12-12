@@ -131,6 +131,7 @@ fn user_input_input_schema() -> serde_json::Value {
             "questions": {
                 "type": "array",
                 "description": "Several questions answered in one interaction, one tab each.",
+                "minItems": 1,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -652,16 +653,15 @@ fn requirement_verification_schema() -> serde_json::Value {
         "type": "object",
         "description": "Executable check for a named deliverable; exits nonzero when its outcome is absent.",
         "properties": {
-            "tool": {"type": "string", "enum": ["run_command", "shell_command"]},
+            "tool": {"type": "string", "enum": ["command"]},
             "arguments": {
                 "type": "object",
-                "description": "`run_command` requires `program`; `shell_command` requires `cmd`.",
+                "description": "`command` is the complete command line; `cwd` is optional.",
                 "properties": {
-                    "program": {"type": "string"},
-                    "args": {"type": "array", "items": {"type": "string"}},
-                    "cmd": {"type": "string"},
+                    "command": {"type": "string"},
                     "cwd": {"type": "string"}
                 },
+                "required": ["command"],
                 "additionalProperties": false
             }
         },
@@ -689,9 +689,12 @@ pub(crate) fn parse_requirement_verification(
         .as_object()
         .ok_or("verification arguments must be an object")?;
     let allowed = match tool {
+        "command" => ["command", "cwd"].as_slice(),
+        // Historical declarations keep their recorded contract; the model is
+        // only offered the unified form.
         "run_command" => ["program", "args", "cwd"].as_slice(),
         "shell_command" => ["cmd", "cwd"].as_slice(),
-        _ => return Err("verification tool must be run_command or shell_command"),
+        _ => return Err("verification tool must be command"),
     };
     if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err("verification arguments contain a field unsupported by the registered tool");
@@ -722,6 +725,17 @@ pub(crate) fn parse_requirement_verification(
             return Err(
                 "shell_command verification needs a non-empty `arguments.cmd` (the shell line \
                  to run)",
+            );
+        }
+        None if tool == "command"
+            && fields
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|command| command.trim().is_empty()) =>
+        {
+            return Err(
+                "command verification needs a non-empty `arguments.command` (the complete \
+                 command line to run)",
             );
         }
         None => {
@@ -1781,7 +1795,7 @@ pub(crate) fn parse_permission_request(
 }
 
 /// The command tools whose calls may carry an `escalate` retry.
-const ESCALATABLE_TOOLS: [&str; 2] = ["shell_command", "run_command"];
+const ESCALATABLE_TOOLS: [&str; 3] = ["command", "shell_command", "run_command"];
 
 /// Read the grant axes (`network` / `filesystem` / `full_access`) shared by
 /// `request_permissions` and a command's `escalate`. Returns the grants plus
@@ -1850,7 +1864,12 @@ pub(crate) fn parse_escalation(args: &serde_json::Value) -> Option<(String, Turn
 /// The command line an `escalate` prompt shows the user. The command IS the
 /// action here — unlike `request_permissions`, the model does not restate it.
 pub(crate) fn escalation_action(call: &ToolCall) -> String {
-    if let Some(cmd) = call.arguments.get("cmd").and_then(|v| v.as_str()) {
+    if let Some(cmd) = call
+        .arguments
+        .get("cmd")
+        .or_else(|| call.arguments.get("command"))
+        .and_then(|v| v.as_str())
+    {
         return cmd.to_string();
     }
     let program = call
@@ -1926,6 +1945,36 @@ pub(crate) fn advertise_escalation(tools: &mut [ToolDefinition]) {
             .and_then(|p| p.as_object_mut())
         {
             properties.insert("escalate".to_string(), escalation_property());
+        }
+    }
+}
+
+/// Offer the explicit effect binding on the unified command tool.
+///
+/// The binding is a Goal fact, so a plain Chat surface does not carry it. It
+/// is optional: a command that exactly matches an effect target still counts
+/// without it, and the completion gate keeps that historical rule.
+pub(crate) fn advertise_effect_binding(tools: &mut [ToolDefinition]) {
+    for tool in tools.iter_mut().filter(|tool| tool.name == "command") {
+        if let Some(properties) = tool
+            .input_schema
+            .get_mut("properties")
+            .and_then(|properties| properties.as_object_mut())
+        {
+            properties.insert(
+                "effect_id".to_string(),
+                serde_json::json!({
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Only when this execution is the evidence for a one-time \
+                        `effect` requirement in the current goal: pass that requirement's id \
+                        (for example R4). The command line must be the requirement's declared \
+                        target, either alone or as a member of a line joined only by `&&`. The \
+                        runtime binds the successful execution to the requirement. `;`, `||`, \
+                        a pipeline, a redirect, a background start or an environment assignment \
+                        cannot prove the member ran and is refused before execution."
+                }),
+            );
         }
     }
 }
@@ -2645,24 +2694,50 @@ mod scope_fidelity_tests {
 mod tests {
     use super::*;
 
-    /// A real B4 sample passed `{"tool":"run_command","arguments":{"args":…,
-    /// "cwd":"."}}` and received a refusal that named no field. The model then
-    /// guessed `program` on the next request. The schema is the contract the
-    /// model reads, so it must state which argument each tool requires.
+    /// The verification object is the executable check a `named` requirement
+    /// registers. The model gets one command contract; the legacy names stay
+    /// parseable for declarations recorded before the merge.
     #[test]
-    fn the_verification_schema_states_the_required_argument_for_each_tool() {
+    fn the_verification_schema_names_the_unified_command_tool() {
         let schema = requirement_verification_schema();
+        assert_eq!(
+            schema["properties"]["tool"]["enum"],
+            serde_json::json!(["command"])
+        );
         let text = schema["properties"]["arguments"]["description"]
             .as_str()
             .expect("arguments description");
-        assert!(
-            text.contains("run_command") && text.contains("program"),
-            "run_command's required argument is not stated: {text}"
+        assert!(text.contains("command"), "{text}");
+        assert_eq!(
+            schema["properties"]["arguments"]["required"],
+            serde_json::json!(["command"])
         );
-        assert!(
-            text.contains("shell_command") && text.contains("cmd"),
-            "shell_command's required argument is not stated: {text}"
-        );
+    }
+
+    #[test]
+    fn a_command_verification_without_command_names_the_missing_field() {
+        let error = parse_requirement_verification(
+            &serde_json::json!({
+                "tool": "command",
+                "arguments": {"cwd": "."}
+            }),
+            "call-commit",
+        )
+        .expect_err("a check without a command line is not runnable");
+        assert!(error.contains("command"), "{error}");
+    }
+
+    #[test]
+    fn a_command_verification_records_only_its_identity() {
+        let input = serde_json::json!({
+            "tool": "command",
+            "arguments": {"command": "./verify-release 'release 17'", "cwd": "backend"}
+        });
+        let check = parse_requirement_verification(&input, "call-commit").unwrap();
+        assert_eq!(check.registered_by, "call-commit");
+        let durable = serde_json::to_string(&check).unwrap();
+        assert!(!durable.contains("verify-release"));
+        assert!(!durable.contains("release 17"));
     }
 
     /// The refusal is the only feedback the model gets. It must name the
@@ -3497,6 +3572,14 @@ mod effect_target_tests {
         ] {
             jsonschema::validator_for(&def.input_schema)
                 .unwrap_or_else(|error| panic!("{}: {error}\n{}", def.name, def.input_schema));
+        }
+        // Every static tool schema reaches the same wire. Compile those too:
+        // the command and edit contracts replaced two older shapes, and a
+        // provider rejects a malformed schema for the whole request.
+        for definition in leveler_tools::default_registry().definitions() {
+            jsonschema::validator_for(&definition.input_schema).unwrap_or_else(|error| {
+                panic!("{}: {error}\n{}", definition.name, definition.input_schema)
+            });
         }
         // The guard itself must reject the exact mistake a provider caught:
         // a `required` array nested under `properties` is not a schema.

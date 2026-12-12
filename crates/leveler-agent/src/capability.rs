@@ -30,9 +30,11 @@ pub enum CapabilityId {
     Authoring,
     HostInteraction,
     ExternalTools,
+    Schedule,
+    Secrets,
 }
 impl CapabilityId {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Browser,
         Self::ComputerUse,
         Self::NativeActions,
@@ -44,6 +46,8 @@ impl CapabilityId {
         Self::Authoring,
         Self::HostInteraction,
         Self::ExternalTools,
+        Self::Schedule,
+        Self::Secrets,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,6 +62,8 @@ impl CapabilityId {
             Self::Authoring => "authoring",
             Self::HostInteraction => "host_interaction",
             Self::ExternalTools => "external_tools",
+            Self::Schedule => "schedule",
+            Self::Secrets => "secrets",
         }
     }
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -79,6 +85,8 @@ impl CapabilityId {
             Self::Authoring => "Manage agents/skills",
             Self::HostInteraction => "Ask the user",
             Self::ExternalTools => "Connected MCP tools",
+            Self::Schedule => "Manage scheduled automation",
+            Self::Secrets => "Configure credentials",
         }
     }
 }
@@ -101,6 +109,8 @@ pub fn tool_capability(name: &str) -> Option<CapabilityId> {
             Some(CapabilityId::Authoring)
         }
         "request_user_input" | "ask_user" => Some(CapabilityId::HostInteraction),
+        "secret_apply" | "secret_inspect" | "secret_generate" => Some(CapabilityId::Secrets),
+        "schedule_inspect" | "schedule_manage" => Some(CapabilityId::Schedule),
         name if name.starts_with("mcp__") => Some(CapabilityId::ExternalTools),
         _ => None,
     }
@@ -883,5 +893,44 @@ mod review_surface_tests {
         assert!(state.permits_tool_for_review("spawn_agent"));
         assert!(!state.permits_tool("find_symbol"));
         assert!(!state.permits_tool("spawn_agent"));
+    }
+}
+
+#[cfg(test)]
+mod on_demand_pack_tests {
+    use super::*;
+
+    /// Scheduling and credential tools were always in the initial surface,
+    /// where a coding task never used them. They are real capabilities, not
+    /// core primitives: hidden until the model enables the pack, and visible
+    /// on the following request.
+    #[test]
+    fn schedule_and_secrets_are_on_demand_packs() {
+        for (tool, id) in [
+            ("schedule_inspect", CapabilityId::Schedule),
+            ("schedule_manage", CapabilityId::Schedule),
+            ("secret_apply", CapabilityId::Secrets),
+            ("secret_inspect", CapabilityId::Secrets),
+            ("secret_generate", CapabilityId::Secrets),
+        ] {
+            assert_eq!(tool_capability(tool), Some(id), "{tool}");
+        }
+        let hidden = CapabilityDisclosure::new(
+            vec![CapabilityId::Schedule, CapabilityId::Secrets],
+            vec![CapabilityId::Schedule, CapabilityId::Secrets],
+            vec![],
+        )
+        .unwrap();
+        assert!(!hidden.permits_tool("schedule_manage"));
+        assert!(!hidden.permits_tool("secret_apply"));
+
+        let enabled = CapabilityDisclosure::new(
+            vec![CapabilityId::Schedule, CapabilityId::Secrets],
+            vec![CapabilityId::Schedule, CapabilityId::Secrets],
+            vec![CapabilityId::Schedule, CapabilityId::Secrets],
+        )
+        .unwrap();
+        assert!(enabled.permits_tool("schedule_manage"));
+        assert!(enabled.permits_tool("secret_apply"));
     }
 }

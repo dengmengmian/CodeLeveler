@@ -42,11 +42,12 @@ use crate::injected_tools::{
     COMMIT_TASK_TOOL, DECLARE_INTENT_TOOL, DECLARE_SCOPE_TOOL, GET_GOAL_SCOPE_TOOL, GrantScope,
     PermissionRequestOutcome, REPORT_FINDING_TOOL, REPORT_INVESTIGATION_TOOL, REPORT_REVIEW_TOOL,
     REQUEST_PERMISSIONS_TOOL, SPAWN_AGENT_TOOL, TurnPermissionGrants, UPDATE_GOAL_TOOL,
-    adjudicate_finding_tool_definition, advertise_escalation, apply_turn_grants,
-    claim_write_scope_tool_definition, commit_task_tool_definition, declare_intent_tool_definition,
-    declare_scope_tool_definition, escalation_action, escalation_missing_axis_message,
-    get_goal_scope_tool_definition, is_escalatable_tool, is_user_input_tool, parse_escalation,
-    parse_permission_request, permission_already_denied_message, report_finding_tool_definition,
+    adjudicate_finding_tool_definition, advertise_effect_binding, advertise_escalation,
+    apply_turn_grants, claim_write_scope_tool_definition, commit_task_tool_definition,
+    declare_intent_tool_definition, declare_scope_tool_definition, escalation_action,
+    escalation_missing_axis_message, get_goal_scope_tool_definition, is_escalatable_tool,
+    is_user_input_tool, parse_escalation, parse_permission_request,
+    permission_already_denied_message, report_finding_tool_definition,
     report_investigation_tool_definition, report_review_tool_definition,
     request_permissions_tool_definition, request_user_input_tool_definition,
     review_investigation_tool_definition, spawn_agent_tool_definition, update_goal_tool_definition,
@@ -900,6 +901,12 @@ impl Executor {
         // commit_task.
         if self.depth == 0 && !self.tool_context.policy.read_only && (self.goal_mode() || bound) {
             tools.push(declare_scope_tool_definition());
+        }
+        // The explicit effect binding exists only where a Goal can own an
+        // effect requirement. The field is optional; a non-goal surface does
+        // not carry a Goal concept it cannot use.
+        if self.goal_mode() || bound {
+            advertise_effect_binding(&mut tools);
         }
         tools
     }
@@ -5703,7 +5710,18 @@ impl AgentHarness for Drive<'_> {
                 }
             };
             mark_web("scheduled", "pending");
+            // Hidden is not forbidden. A tool replaced by a simpler interface
+            // stays dispatchable so a historical transcript, a resumed session
+            // or an explicit legacy agent definition keeps working; only a tool
+            // this request could never obtain (an unexposed capability or a
+            // role-hidden tool) is refused here.
+            let hidden_compatibility_tool = self
+                .executor
+                .registry
+                .get(&call.name)
+                .is_some_and(|tool| !tool.model_visible());
             if !advertised.contains(&call.name)
+                && !hidden_compatibility_tool
                 && (self.executor.capabilities.is_some()
                     || crate::injected_tools::is_lifecycle_tool(&call.name))
                 && !(call.name == "ask_user" && advertised.contains("request_user_input"))
@@ -7587,14 +7605,14 @@ impl AgentHarness for Drive<'_> {
                     // the only thing worth reading — never truncated to a
                     // preview budget meant for command output.
                     preview: reply.content.clone(),
-                    is_error: false,
+                    is_error: reply.is_error,
                     applied_diff: None,
                 });
                 results[index] = Some(ContentPart::ToolResult {
                     result: ToolResultContent {
                         call_id: call.id,
                         content: reply.content,
-                        is_error: false,
+                        is_error: reply.is_error,
                     },
                 });
                 continue;
@@ -8156,6 +8174,144 @@ impl AgentHarness for Drive<'_> {
             });
             mark_web("registered", "pending");
             collect_scoped_paths_from_call(&call, &mut self.scoped_paths);
+
+            // A one-time effect is bound only by an execution the runtime can
+            // prove. Validate the binding before admission, so the process
+            // never starts once without usable evidence and a retry cannot
+            // repeat an action the record already proves.
+            if let Some(effect_value) = call.arguments.get("effect_id") {
+                let refusal: Option<String> = match effect_value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    None => Some(
+                        "`effect_id` must be a non-empty requirement id (for example R4) — \
+                         nothing was executed. Omit it for an ordinary command."
+                            .to_string(),
+                    ),
+                    Some(effect_id) => {
+                        if call.name != "command" {
+                            Some(
+                                "`effect_id` is only valid on the `command` tool — nothing was \
+                                 executed."
+                                    .to_string(),
+                            )
+                        } else if call
+                            .arguments
+                            .get("background")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true)
+                        {
+                            Some(
+                                "an effect binding cannot be proven from a background start — \
+                                 nothing was executed. Run the one-time action in the foreground \
+                                 so its exit status is observed, then manage any server \
+                                 separately."
+                                    .to_string(),
+                            )
+                        } else if let Some(binder) = self.executor.goal_binder() {
+                            if binder.bound().is_none() {
+                                Some(
+                                    "`effect_id` requires a bound goal; this turn does not serve \
+                                     one — nothing was executed."
+                                        .to_string(),
+                                )
+                            } else {
+                                let items = binder.requirements().await?;
+                                match items.iter().find(|item| item.id == effect_id) {
+                                    None => Some(format!(
+                                        "`{effect_id}` is not a requirement of the current goal — \
+                                     nothing was executed. Read the requirement set with \
+                                     get_goal_scope and pass an `effect` requirement id."
+                                    )),
+                                    Some(item)
+                                        if item.kind
+                                            != leveler_lifecycle::RequirementKind::Effect =>
+                                    {
+                                        Some(format!(
+                                            "requirement `{effect_id}` is not an `effect` — nothing \
+                                         was executed. Only a one-time action can be bound this \
+                                         way; tests/commands are proven by their own execution."
+                                        ))
+                                    }
+                                    Some(item) if !item.is_owed() => Some(format!(
+                                        "requirement `{effect_id}` is already settled or no longer \
+                                     owed — nothing was executed. Do not repeat a one-time \
+                                     action."
+                                    )),
+                                    Some(item) => {
+                                        let target = item
+                                            .target
+                                            .as_deref()
+                                            .filter(|target| !target.trim().is_empty())
+                                            .unwrap_or("");
+                                        let command = call
+                                            .arguments
+                                            .get("command")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("");
+                                        if target.is_empty() {
+                                        Some(format!(
+                                            "requirement `{effect_id}` names no command target — \
+                                             nothing was executed. A one-time action needs an \
+                                             exact command line as its target."
+                                        ))
+                                    } else if !super::goal_verification::command_line_proves_member(
+                                        command, target,
+                                    ) {
+                                        Some(format!(
+                                            "the command line does not prove effect `{effect_id}` \
+                                             ran — nothing was executed. Its declared target is \
+                                             `{target}`; run that line alone, or as a member of a \
+                                             line joined only by `&&`. `;`, `||`, a pipeline, a \
+                                             redirect, a background start and an environment \
+                                             assignment cannot prove the member ran."
+                                        ))
+                                    } else if let Some(started) = scope_gate::effect_pending_start(
+                                        &self.pending_commands,
+                                        item,
+                                    ) {
+                                        Some(format!(
+                                            "effect `{effect_id}` has an earlier execution that is \
+                                             still running or has no observed result (`{}`) — \
+                                             nothing was executed. Wait for it with wait_task or \
+                                             check get_goal_scope before retrying; do not start a \
+                                             one-time action twice.",
+                                            started.label
+                                        ))
+                                    } else if let Some(run) = scope_gate::effect_matching_run(
+                                        &self.verification_runs,
+                                        item,
+                                    )
+                                    .filter(|run| run.ok)
+                                    {
+                                        Some(format!(
+                                            "effect `{effect_id}` is already recorded as executed \
+                                             ({}) — nothing was executed. Do not repeat a one-time \
+                                             action; account for the requirement with update_goal.",
+                                            run.call_id.as_deref().unwrap_or("recorded run")
+                                        ))
+                                    } else {
+                                        None
+                                    }
+                                    }
+                                }
+                            }
+                        } else {
+                            Some(
+                                "`effect_id` requires a bound goal; this execution has no goal \
+                                 store — nothing was executed."
+                                    .to_string(),
+                            )
+                        }
+                    }
+                };
+                if let Some(reason) = refusal {
+                    self.settle_refused_call(&call, reason, &mut results, index);
+                    continue;
+                }
+            }
 
             // A command may carry its own elevation for THIS call. Settling
             // it here — between the call event and the context — is what
@@ -8769,7 +8925,7 @@ impl AgentHarness for Drive<'_> {
                         .push(super::goal_verification::VerificationRun {
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(call.name == "shell_command"),
+                            shell: Some(matches!(call.name.as_str(), "shell_command" | "command")),
                             cwd: identity.cwd,
                             ok: !is_error,
                             exit_code: command_facts.exit_code,
@@ -8778,6 +8934,11 @@ impl AgentHarness for Drive<'_> {
                             started_mutation_ops: execution_versions.map(|(start, _)| start),
                             finished_mutation_ops: execution_versions.map(|(_, end)| end),
                             call_id: Some(call.id.as_str().to_string()),
+                            bound_effect: call
+                                .arguments
+                                .get("effect_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string),
                             check_start,
                         });
                     if self.verification_runs.len()
@@ -8795,9 +8956,14 @@ impl AgentHarness for Drive<'_> {
                     // running, and must be able to name the task to wait on.
                     self.pending_commands
                         .push(super::goal_verification::PendingCommand {
+                            bound_effect: call
+                                .arguments
+                                .get("effect_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(call.name == "shell_command"),
+                            shell: Some(matches!(call.name.as_str(), "shell_command" | "command")),
                             cwd: identity.cwd,
                             task_id: command_facts.started_task.clone(),
                             call_id: Some(call.id.as_str().to_string()),
@@ -10857,6 +11023,7 @@ fn command_progress_label(registry: &ToolRegistry, call: &ToolCall) -> Option<St
     let cmd = call
         .arguments
         .get("cmd")
+        .or_else(|| call.arguments.get("command"))
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());

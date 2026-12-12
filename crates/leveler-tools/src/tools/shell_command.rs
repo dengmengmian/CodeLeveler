@@ -116,6 +116,13 @@ impl Tool for ShellCommandTool {
         schema
     }
 
+    /// The unified `command` tool is the model-visible interface. This shell
+    /// form stays dispatchable for historical sessions and explicit legacy
+    /// agent definitions.
+    fn model_visible(&self) -> bool {
+        false
+    }
+
     /// Model-facing wording for the calls the schema gate refused.
     ///
     /// Every branch is a shape confusion observed in real sessions: the model

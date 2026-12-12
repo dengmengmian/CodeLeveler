@@ -172,15 +172,12 @@ pub(crate) fn evidence_status(facts: &ScopeFacts<'_>, item: &RequirementItem) ->
             RunCheck::Pending(_) => EvidenceStatus::Pending,
             RunCheck::Missing => EvidenceStatus::Missing,
         },
-        RequirementKind::Effect => {
-            let target = item.target.as_deref().unwrap_or("");
-            match effect_execution(facts, target) {
-                RunCheck::Found(_) => EvidenceStatus::Satisfied,
-                RunCheck::Failed(_) => EvidenceStatus::Failed,
-                RunCheck::Pending(_) => EvidenceStatus::Pending,
-                _ => EvidenceStatus::Missing,
-            }
-        }
+        RequirementKind::Effect => match effect_execution(facts, item) {
+            RunCheck::Found(_) => EvidenceStatus::Satisfied,
+            RunCheck::Failed(_) => EvidenceStatus::Failed,
+            RunCheck::Pending(_) => EvidenceStatus::Pending,
+            _ => EvidenceStatus::Missing,
+        },
         RequirementKind::Artifact => {
             let target = item.target.as_deref().unwrap_or("");
             match (facts.artifact)(target, ArtifactCheck::Present) {
@@ -835,7 +832,7 @@ fn check_mechanical<'a>(
                     item.id
                 ));
             };
-            match effect_execution(facts, target) {
+            match effect_execution(facts, item) {
                 RunCheck::Found(run) => Mechanical::Satisfied(Some(run)),
                 RunCheck::Pending(_) => Mechanical::Failed(format!(
                     "`{}` [effect] `{target}` has only STARTED and reported no result yet. \
@@ -1184,11 +1181,47 @@ fn classify_run(
 /// action is proven done; workspace version, directory and the action's own
 /// writes do not make a successful execution stale. A still-running start is
 /// not a result in either direction.
-fn effect_execution<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
-    // A newer start means another attempt may still be in flight. Do not claim
-    // the action done while its outcome is unknown; a pending start is not
-    // evidence.
-    if let Some(started) = facts.pending.iter().rev().find(|started| {
+fn effect_execution<'a>(facts: &ScopeFacts<'a>, item: &RequirementItem) -> RunCheck<'a> {
+    if let Some(started) = effect_pending_start(facts.pending, item) {
+        return RunCheck::Pending(started);
+    }
+    match effect_matching_run(facts.runs, item) {
+        Some(run) if run.ok => RunCheck::Found(run),
+        Some(run) => RunCheck::Failed(run),
+        None => RunCheck::Missing,
+    }
+}
+
+/// The newest run that is evidence for this effect requirement.
+///
+/// An explicitly bound run belongs to exactly one effect requirement. An
+/// unbound run keeps the historical target rule, so records written before the
+/// binding existed still count.
+pub(crate) fn effect_matching_run<'a>(
+    runs: &'a [VerificationRun],
+    item: &RequirementItem,
+) -> Option<&'a VerificationRun> {
+    let command = item.target.as_deref()?;
+    runs.iter().rev().find(|run| {
+        run.bound_effect
+            .as_deref()
+            .is_none_or(|bound| bound == item.id)
+            && (crate::executor::goal_verification::run_matches_command(
+                &run.label,
+                run.argv.as_deref(),
+                command,
+            ) || crate::executor::goal_verification::member_proof(run, command).is_some()
+                || crate::executor::goal_verification::effect_member_proof(run, command))
+    })
+}
+
+/// A still-running start of this effect requirement's command.
+pub(crate) fn effect_pending_start<'a>(
+    pending: &'a [PendingCommand],
+    item: &RequirementItem,
+) -> Option<&'a PendingCommand> {
+    let command = item.target.as_deref()?;
+    pending.iter().rev().find(|started| {
         crate::executor::goal_verification::run_matches_command(
             &started.label,
             started.argv.as_deref(),
@@ -1197,27 +1230,7 @@ fn effect_execution<'a>(facts: &ScopeFacts<'a>, command: &str) -> RunCheck<'a> {
             &started.label,
             command,
         )
-    }) {
-        return RunCheck::Pending(started);
-    }
-    for run in facts.runs.iter().rev() {
-        let exact = crate::executor::goal_verification::run_matches_command(
-            &run.label,
-            run.argv.as_deref(),
-            command,
-        );
-        let member = crate::executor::goal_verification::member_proof(run, command).is_some()
-            || crate::executor::goal_verification::effect_member_proof(run, command);
-        if !exact && !member {
-            continue;
-        }
-        return if run.ok {
-            RunCheck::Found(run)
-        } else {
-            RunCheck::Failed(run)
-        };
-    }
-    RunCheck::Missing
+    })
 }
 
 /// Whether the host already holds evidence for this requirement's CURRENT
@@ -1281,6 +1294,10 @@ pub(crate) fn requirement_has_evidence(
             }
             runs.iter().any(|run| {
                 run.ok
+                    && run
+                        .bound_effect
+                        .as_deref()
+                        .is_none_or(|bound| bound == item.id)
                     && (crate::executor::goal_verification::run_matches_command(
                         &run.label,
                         run.argv.as_deref(),
@@ -1328,15 +1345,19 @@ fn observed_execution<'a>(
 /// would disqualify it as a current-state proof.
 fn observed_effect_execution<'a>(
     facts: &ScopeFacts<'a>,
-    command: &str,
+    item: &RequirementItem,
 ) -> Option<&'a VerificationRun> {
+    let command = item.target.as_deref()?;
     facts.runs.iter().rev().find(|run| {
-        crate::executor::goal_verification::run_matches_command(
-            &run.label,
-            run.argv.as_deref(),
-            command,
-        ) || crate::executor::goal_verification::member_proof(run, command).is_some()
-            || crate::executor::goal_verification::effect_member_proof(run, command)
+        run.bound_effect
+            .as_deref()
+            .is_none_or(|bound| bound == item.id)
+            && (crate::executor::goal_verification::run_matches_command(
+                &run.label,
+                run.argv.as_deref(),
+                command,
+            ) || crate::executor::goal_verification::member_proof(run, command).is_some()
+                || crate::executor::goal_verification::effect_member_proof(run, command))
     })
 }
 
@@ -1344,10 +1365,12 @@ fn unverifiable_execution<'a>(
     facts: &ScopeFacts<'a>,
     item: &RequirementItem,
 ) -> Option<&'a VerificationRun> {
-    let target = item.target.as_deref()?;
+    if item.target.is_none() {
+        return None;
+    }
     match item.kind {
         RequirementKind::Command | RequirementKind::Tests => observed_execution(facts, item),
-        RequirementKind::Effect => observed_effect_execution(facts, target),
+        RequirementKind::Effect => observed_effect_execution(facts, item),
         _ => None,
     }
 }
@@ -1417,6 +1440,7 @@ mod tests {
             started_mutation_ops: Some(mutation_ops),
             finished_mutation_ops: Some(mutation_ops),
             call_id: Some(call_id.to_string()),
+            bound_effect: None,
             check_start: None,
         }
     }
@@ -1951,6 +1975,7 @@ mod tests {
         )];
         let accounts = [account("R2", AccountStatus::Done, "appended once")];
         let pending = [PendingCommand {
+            bound_effect: None,
             label: "printf 'proof\\n' >> evidence.log".to_string(),
             argv: None,
             shell: Some(true),
@@ -1972,6 +1997,91 @@ mod tests {
         assert!(matches!(decision, ScopeDecision::Refuse(message) if message.contains("STARTED")));
     }
 
+    /// An explicit binding belongs to exactly one effect requirement. Two
+    /// effect requirements may name the same command line (a declaration
+    /// mistake), but one execution must not silently satisfy both.
+    #[test]
+    fn an_explicit_effect_binding_is_exclusive() {
+        let requirements = [
+            item(
+                "R1",
+                RequirementKind::Effect,
+                "first one-time action",
+                Some("sh record-once.sh"),
+            ),
+            item(
+                "R2",
+                RequirementKind::Effect,
+                "second one-time action",
+                Some("sh record-once.sh"),
+            ),
+        ];
+        let accounts = [
+            account("R1", AccountStatus::Done, "done"),
+            account("R2", AccountStatus::Done, "done"),
+        ];
+        let mut bound = run("sh record-once.sh", true, 2, "call-once");
+        bound.bound_effect = Some("R2".to_string());
+        let runs = [bound];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&accounts),
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 2,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(ref message) if message.contains("R1")),
+            "the run belongs to R2 and must not satisfy R1: {decision:?}"
+        );
+
+        let mut bound = run("sh record-once.sh", true, 2, "call-once");
+        bound.bound_effect = Some("R1".to_string());
+        let runs = [bound];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&accounts),
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 2,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(ref message) if message.contains("R2")),
+            "the run belongs to R1 and must not satisfy R2: {decision:?}"
+        );
+    }
+
+    /// A record written before explicit bindings existed still counts by
+    /// target, so historical Goals and resumed sessions are not invalidated.
+    #[test]
+    fn an_unbound_run_keeps_the_historical_target_rule() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Effect,
+            "one-time action",
+            Some("sh record-once.sh"),
+        )];
+        let accounts = [account("R1", AccountStatus::Done, "done")];
+        let runs = [run("sh record-once.sh", true, 2, "call-once")];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&accounts),
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 2,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        assert!(
+            !matches!(decision, ScopeDecision::Refuse(_)),
+            "an unbound exact execution must still satisfy the effect: {decision:?}"
+        );
+    }
+
     /// A pending compound line that contains the effect as a proven member is
     /// still an in-flight attempt: the action may be running a second time.
     /// Do not accept the older success while it is unresolved.
@@ -1991,6 +2101,7 @@ mod tests {
             "call-older",
         )];
         let pending = [PendingCommand {
+            bound_effect: None,
             label: "printf 'proof\\n' >> evidence.log && tail -1 evidence.log".to_string(),
             argv: None,
             shell: Some(true),
@@ -2422,6 +2533,7 @@ mod tests {
                 &requirement,
                 &[],
                 &[PendingCommand {
+                    bound_effect: None,
                     label: "cargo test".into(),
                     argv: None,
                     shell: None,
@@ -2609,6 +2721,7 @@ mod tests {
         )];
         let accounts = [account("R1", AccountStatus::Done, "sh verify.sh")];
         let pending = [PendingCommand {
+            bound_effect: None,
             label: "sh verify.sh".to_string(),
             argv: None,
             shell: Some(true),

@@ -139,6 +139,14 @@ impl Tool for RunCommandTool {
         super::schema_of::<Input>()
     }
 
+    /// The unified `command` tool is the model-visible interface. This argv
+    /// form stays dispatchable for historical sessions and explicit legacy
+    /// agent definitions, but advertising both would restore the choice the
+    /// merger removed.
+    fn model_visible(&self) -> bool {
+        false
+    }
+
     /// The registry's schema gate rejects a program-less call before
     /// `execute` runs; this phrases that refusal. Two shapes, two messages —
     /// and the input is never repaired into the other tool.
@@ -2022,31 +2030,33 @@ mod contract_tests {
         );
     }
 
-    /// Prose is not a contract. A strict-function-calling provider enforces
-    /// the `required` array and nothing else, so a field the tool cannot work
-    /// without must appear there — regardless of how the Rust type spells it.
-    ///
-    /// Asserted against `ToolRegistry::definitions()` — the exact value handed
-    /// to a provider — not against the local type's schema. If a registry
-    /// transform, adapter or normalisation step ever drops `required`, the
-    /// contract breaks there and a type-local test would still pass.
+    /// The advertised surface is the unified `command` contract, and the
+    /// legacy argv tool still dispatches under the schema it was written
+    /// against. Both facts are asserted against the registry — the exact
+    /// value handed to a provider — not a type-local schema.
     #[test]
-    fn the_published_schema_requires_program() {
+    fn the_legacy_argv_tool_stays_dispatchable_but_is_not_advertised() {
         let registry = crate::registry::default_registry();
-        let def = registry
+        let advertised: Vec<String> = registry
             .definitions()
             .into_iter()
-            .find(|d| d.name == "run_command")
-            .expect("run_command is registered");
-        let required: Vec<&str> = def
-            .input_schema
+            .map(|definition| definition.name)
+            .collect();
+        assert!(advertised.iter().any(|name| name == "command"));
+        assert!(!advertised.iter().any(|name| name == "run_command"));
+
+        let legacy = registry
+            .get("run_command")
+            .expect("the argv tool stays registered for historical sessions");
+        let schema = legacy.input_schema();
+        let required: Vec<&str> = schema
             .pointer("/required")
             .and_then(|r| r.as_array())
             .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
         assert!(
             required.contains(&"program"),
-            "the schema published to providers must require `program`; it lists {required:?}"
+            "the legacy contract must still require `program`; it lists {required:?}"
         );
     }
 

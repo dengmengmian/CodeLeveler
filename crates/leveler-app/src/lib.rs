@@ -2251,7 +2251,8 @@ impl Application {
         // and the OS wakeup driver use. The adapters are ordinary tools over
         // the management API; a store this process cannot open removes them
         // from this turn instead of breaking the rest of the surface.
-        match self.schedule_manager().await {
+        let schedule_manager = self.schedule_manager().await;
+        match schedule_manager {
             Ok(manager) => {
                 registry.register(Arc::new(schedule_tools::ScheduleInspectTool::new(
                     manager.clone(),
@@ -2482,11 +2483,21 @@ impl Application {
             registry.register(tool);
         }
         use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
+        // One host fact controls both registration and disclosure: a store
+        // this process cannot open has no schedule tools, so the pack is not
+        // offered either.
+        let schedule_available = self.schedule_manager().await.is_ok();
         let mut available = vec![
             CapabilityId::Authoring,
             CapabilityId::HostInteraction,
             CapabilityId::MultiAgent,
+            // The vault is composed for this host; the tools refuse only when
+            // a call has no vault attached, which this host does not do.
+            CapabilityId::Secrets,
         ];
+        if schedule_available {
+            available.push(CapabilityId::Schedule);
+        }
         for (present, id) in [
             (available_packs.browser, CapabilityId::Browser),
             (available_packs.computer_use, CapabilityId::ComputerUse),

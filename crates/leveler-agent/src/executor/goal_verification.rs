@@ -79,6 +79,10 @@ pub struct VerificationRun {
     /// names this execution, not whatever later run shares the command text.
     /// `None` for a record rebuilt before call ids were stored.
     pub call_id: Option<String>,
+    /// The `effect` requirement this execution was explicitly bound to, when
+    /// the model supplied `effect_id`. A bound run is evidence only for that
+    /// requirement; an unbound run keeps the historical target-matching rule.
+    pub bound_effect: Option<String>,
     pub(crate) check_start: Option<RegisteredCheckStart>,
 }
 
@@ -124,6 +128,7 @@ pub(crate) fn command_invocation(name: &str, args: &serde_json::Value) -> Option
         !matches!(
             key.as_str(),
             "cmd"
+                | "command"
                 | "program"
                 | "args"
                 | "cwd"
@@ -133,13 +138,14 @@ pub(crate) fn command_invocation(name: &str, args: &serde_json::Value) -> Option
                 | "background_lifetime"
                 | "reason"
                 | "escalate"
+                | "effect_id"
         )
     }) {
         return None;
     }
     let cwd = args.get("cwd");
     let workdir = args.get("workdir");
-    if workdir.is_some() && (name != "shell_command" || cwd.is_some()) {
+    if workdir.is_some() && ((name != "shell_command" && name != "command") || cwd.is_some()) {
         return None;
     }
     let cwd = cwd
@@ -147,8 +153,14 @@ pub(crate) fn command_invocation(name: &str, args: &serde_json::Value) -> Option
         .filter(|value| !value.is_null())
         .map_or(Some("."), Value::as_str)?;
     let invocation = match name {
-        "shell_command" if !args.contains_key("program") && !args.contains_key("args") => {
-            let cmd = args.get("cmd")?.as_str()?.trim();
+        "shell_command" | "command"
+            if !args.contains_key("program") && !args.contains_key("args") =>
+        {
+            let cmd = args
+                .get("cmd")
+                .or_else(|| args.get("command"))?
+                .as_str()?
+                .trim();
             if cmd.is_empty() {
                 return None;
             }
@@ -319,6 +331,11 @@ pub struct PendingCommand {
     pub task_id: Option<String>,
     /// The tool call that started it, so the result can be cited by that id.
     pub call_id: Option<String>,
+    /// The effect requirement this start was explicitly bound to. A foreground
+    /// command handed to the background must keep the binding through its
+    /// terminal result; otherwise a successful one-time action would lose the
+    /// evidence the caller declared.
+    pub bound_effect: Option<String>,
     /// The workspace version when the process was launched. Its terminal
     /// result is the end of this execution's window; the value is not copied
     /// from the result-observation moment.
@@ -526,7 +543,8 @@ pub(crate) fn record_background_result(
         .or(observed_shell_body.is_some().then_some(true));
     let cwd = started.as_ref().and_then(|start| start.cwd.clone());
     let call_id = started
-        .and_then(|start| start.call_id)
+        .as_ref()
+        .and_then(|start| start.call_id.clone())
         .or(fact.start_call_id);
     // A run rebuilt from the durable log already names this execution by its
     // starting call. Re-registering it would count the same execution twice.
@@ -580,6 +598,9 @@ pub(crate) fn record_background_result(
         started_mutation_ops: window_start,
         finished_mutation_ops: Some(finished),
         call_id,
+        // A foreground call handed to the background keeps the binding it
+        // started with; its terminal result is the proof of the same action.
+        bound_effect: started.as_ref().and_then(|start| start.bound_effect.clone()),
         check_start,
     });
     true
@@ -1322,6 +1343,25 @@ pub(crate) fn effect_member_proof(run: &VerificationRun, command: &str) -> bool 
     line_has_member(&run.label, command)
 }
 
+/// Whether a command line, if it exits zero, will prove that `command` ran.
+///
+/// This is the pre-execution shape check for an explicit effect binding. It
+/// uses the execution crate's structural proof — the same one the ledger uses
+/// after the run — so admission and settlement cannot disagree about which
+/// shell operators prove a member. `proven_executed_commands` returns nothing
+/// for `;`, `||`, pipelines, redirects, background, environment assignments and
+/// unreadable words; those shapes are refused before they execute.
+pub(crate) fn command_line_proves_member(line: &str, command: &str) -> bool {
+    let cited = command_tokens(strip_trailing_note(command));
+    if cited.is_empty() {
+        return false;
+    }
+    let (program, args) = leveler_execution::shell_invocation(line);
+    leveler_execution::proven_executed_commands(&program, &args)
+        .iter()
+        .any(|member| member == &cited)
+}
+
 /// Whether a still-running start names this one-time action as a member of a
 /// line joined solely by `&&`. The result is unknown, but the action may be
 /// running again; a pending start must not be mistaken for the older success.
@@ -1575,6 +1615,10 @@ pub(crate) fn command_label(name: &str, arguments: &serde_json::Value) -> Option
                 .trim();
             (!command.is_empty()).then(|| command.to_string())
         }
+        "command" => {
+            let command = arguments.get("command")?.as_str()?.trim();
+            (!command.is_empty()).then(|| command.to_string())
+        }
         _ => None,
     }
 }
@@ -1653,6 +1697,10 @@ pub(crate) fn command_argv(name: &str, arguments: &serde_json::Value) -> Option<
                 .trim();
             (!command.is_empty()).then(|| command_tokens(command))
         }
+        "command" => {
+            let command = arguments.get("command")?.as_str()?.trim();
+            (!command.is_empty()).then(|| command_tokens(command))
+        }
         _ => None,
     }
 }
@@ -1729,6 +1777,7 @@ mod tests {
             started_mutation_ops: Some(mutation_ops),
             finished_mutation_ops: Some(mutation_ops),
             call_id: None,
+            bound_effect: None,
             check_start: None,
         }
     }
@@ -1900,6 +1949,7 @@ mod tests {
     fn a_background_result_uses_the_same_member_proof() {
         let mut runs = Vec::new();
         let mut pending = vec![PendingCommand {
+            bound_effect: None,
             label: "gofmt -w x && go build ./...".into(),
             argv: Some(command_tokens("gofmt -w x && go build ./...")),
             shell: Some(true),
@@ -2044,6 +2094,7 @@ mod tests {
         );
 
         let mut pending = PendingCommand {
+            bound_effect: None,
             label: pass.label.clone(),
             argv: None,
             shell: None,
@@ -2517,6 +2568,7 @@ mod tests {
     /// (and the task to wait on) is what makes the refusal actionable.
     fn pending_start(label: &str, task_id: &str, call_id: &str) -> PendingCommand {
         PendingCommand {
+            bound_effect: None,
             label: label.to_string(),
             argv: None,
             shell: None,
@@ -2853,6 +2905,7 @@ mod tests {
     #[test]
     fn a_citation_of_a_started_command_names_the_task_to_wait_for() {
         let pending = vec![PendingCommand {
+            bound_effect: None,
             label: "make up CONFIG=probe.yaml".to_string(),
             argv: None,
             shell: None,
@@ -2886,6 +2939,7 @@ mod tests {
     #[test]
     fn a_pending_start_with_a_quoted_argument_is_reported_as_unfinished() {
         let pending = vec![PendingCommand {
+            bound_effect: None,
             label: "python3 -c from pricing import quote_web, quote_store".to_string(),
             argv: Some(vec![
                 "python3".to_string(),
@@ -2921,6 +2975,7 @@ mod tests {
     #[test]
     fn a_pending_start_cited_with_a_result_note_is_reported_as_unfinished() {
         let pending = vec![PendingCommand {
+            bound_effect: None,
             label: "go test ./... -count=1".to_string(),
             argv: None,
             shell: None,
@@ -3708,8 +3763,90 @@ print(f'  text={len(t)}')
         ));
     }
 
+    /// A registered check and the run that proves it may differ in optional
+    /// execution fields (a timeout, a display reason). The fingerprint is the
+    /// command identity, not the whole argument object.
+    #[test]
+    fn a_registered_check_matches_the_same_command_with_a_timeout() {
+        let declared = serde_json::json!({
+            "command": "go test ./internal/modules/api_key/... -run 'Stats' -v"
+        });
+        let executed = serde_json::json!({
+            "command": "go test ./internal/modules/api_key/... -run 'Stats' -v",
+            "timeout_seconds": 300
+        });
+        assert_eq!(
+            command_invocation("command", &declared),
+            command_invocation("command", &executed)
+        );
+    }
+
+    #[test]
+    fn the_unified_command_tool_has_one_execution_identity() {
+        let arguments = serde_json::json!({"command": "go test ./...", "cwd": "sub"});
+        let identity = command_identity("command", &arguments).expect("identity");
+        assert_eq!(identity.label, "go test ./...");
+        assert_eq!(identity.argv, ["go", "test", "./..."]);
+        assert_eq!(identity.cwd.as_deref(), Some("sub"));
+        assert!(run_matches_command(
+            &identity.label,
+            Some(&identity.argv),
+            "go test ./..."
+        ));
+        // The effect binding is goal metadata, not part of what ran: adding it
+        // must not move the registered-check fingerprint.
+        let with_effect = serde_json::json!({
+            "command": "go test ./...",
+            "cwd": "sub",
+            "effect_id": "R4"
+        });
+        assert_eq!(
+            command_invocation("command", &arguments),
+            command_invocation("command", &with_effect)
+        );
+    }
+
+    /// The pre-execution shape check uses the same structural proof the
+    /// settlement ledger uses. A one-time action must be the line itself or a
+    /// member of an `&&` chain; a weaker operator proves nothing.
+    #[test]
+    fn only_a_provable_shape_can_bind_an_effect() {
+        for line in [
+            "sh record-once.sh",
+            "sh record-once.sh && cat effect.log",
+            "echo start && sh record-once.sh && echo done",
+        ] {
+            assert!(
+                command_line_proves_member(line, "sh record-once.sh"),
+                "must bind: {line}"
+            );
+        }
+        for line in [
+            "sh record-once.sh; echo done",
+            "true || sh record-once.sh",
+            "sh record-once.sh | tee effect.log",
+            "sh record-once.sh > effect.log",
+            "sh record-once.sh &",
+            "echo sh record-once.sh",
+            "GOFLAGS=-mod=mod sh record-once.sh",
+        ] {
+            assert!(
+                !command_line_proves_member(line, "sh record-once.sh"),
+                "must refuse: {line}"
+            );
+        }
+        assert!(!command_line_proves_member(
+            "sh other.sh",
+            "sh record-once.sh"
+        ));
+    }
+
     #[test]
     fn command_labels_are_the_commands_the_tools_ran() {
+        assert_eq!(
+            command_label("command", &serde_json::json!({"command": "make ci"})),
+            Some("make ci".to_string())
+        );
         assert_eq!(
             command_label(
                 "run_command",

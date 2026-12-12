@@ -139,6 +139,14 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Normal,
     },
     ToolTaxonomyEntry {
+        name: "edit_file",
+        kind: ToolKind::Edit,
+        presentation_en: "Edit file",
+        presentation_zh: "编辑文件",
+        read_only_default: false,
+        visibility: ActivityVisibility::Important,
+    },
+    ToolTaxonomyEntry {
         name: "apply_patch",
         kind: ToolKind::Edit,
         presentation_en: "Edit file",
@@ -183,6 +191,14 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         kind: ToolKind::Edit,
         presentation_en: "Write file",
         presentation_zh: "写入文件",
+        read_only_default: false,
+        visibility: ActivityVisibility::Important,
+    },
+    ToolTaxonomyEntry {
+        name: "command",
+        kind: ToolKind::Execute,
+        presentation_en: "Run command",
+        presentation_zh: "执行命令",
         read_only_default: false,
         visibility: ActivityVisibility::Important,
     },
@@ -542,7 +558,7 @@ pub(crate) fn update_goal_is_blocked(arguments: &str) -> bool {
 }
 
 fn is_silent_shell_probe(name: &str, arguments: &str) -> bool {
-    if name != "run_command" && name != "shell_command" {
+    if name != "run_command" && name != "shell_command" && name != "command" {
         return false;
     }
     let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {

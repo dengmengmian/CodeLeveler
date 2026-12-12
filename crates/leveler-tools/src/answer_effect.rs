@@ -64,7 +64,7 @@ pub fn acts_on_answer(name: &str, arguments: &str) -> bool {
 /// It is a property of the call, not of the surface that shows it, so it lives
 /// with the tool vocabulary instead of being restated per renderer.
 pub fn is_silent_shell_probe(name: &str, arguments: &str) -> bool {
-    if name != "run_command" && name != "shell_command" {
+    if name != "run_command" && name != "shell_command" && name != "command" {
         return false;
     }
     let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) else {

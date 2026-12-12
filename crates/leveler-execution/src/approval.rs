@@ -999,7 +999,7 @@ pub struct ApprovalPolicy {
 }
 
 fn is_command_tool(tool: &str) -> bool {
-    matches!(tool, "run_command" | "shell_command")
+    matches!(tool, "run_command" | "shell_command" | "command")
 }
 
 /// MCP proxy tools (`mcp__<server>__<tool>`, the naming used by leveler-tools'
@@ -1866,7 +1866,7 @@ mod tests {
         let dangerous = ["-c".to_string(), "rm -rf /tmp/x".to_string()];
         let safe = ["-c".to_string(), "cargo test".to_string()];
         let win_dangerous = ["/C".to_string(), "rm -rf /tmp/x".to_string()];
-        for tool in ["run_command", "shell_command"] {
+        for tool in ["run_command", "shell_command", "command"] {
             assert_eq!(
                 policy.evaluate(
                     PermissionProfile::RequestApproval,

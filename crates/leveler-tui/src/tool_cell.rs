@@ -351,7 +351,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
             let patch = patch_text_from_arguments(arguments);
             patch_summary_from_text(&patch, t)
         }
-        "replace" => {
+        "replace" | "edit_file" => {
             let path = first_path_value(
                 &v,
                 &["path", "file", "file_path", "filepath", "target_file"],
@@ -508,6 +508,11 @@ pub(crate) fn summary_is_command_line(name: &str, arguments: &str) -> bool {
             .and_then(|x| x.as_str())
             .map(str::trim)
             .is_some_and(|p| !p.is_empty()),
+        "command" => v
+            .get("command")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .is_some_and(|command| !command.is_empty()),
         _ => true,
     }
 }
@@ -515,7 +520,7 @@ pub(crate) fn summary_is_command_line(name: &str, arguments: &str) -> bool {
 /// Full executable command for disclosure, before summary path compaction.
 pub(crate) fn command_detail(name: &str, arguments: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
-    if name == "shell_command" {
+    if name == "shell_command" || name == "command" {
         return v
             .get("cmd")
             .or_else(|| v.get("command"))
@@ -568,10 +573,10 @@ pub(crate) fn command_description(arguments: &str) -> Option<String> {
 }
 
 fn execute_command_summary(name: &str, v: &serde_json::Value, t: &crate::i18n::UiText) -> String {
-    // Only shell_command owns `cmd`. A run_command carrying `cmd` is an
-    // INVALID call the runtime refuses — rendering it as `$ …` would paint a
-    // command line that never ran.
-    if name == "shell_command" {
+    // Only the shell-form tools own `cmd`/`command`. A run_command carrying
+    // `cmd` is an INVALID call the runtime refuses — rendering it as `$ …`
+    // would paint a command line that never ran.
+    if name == "shell_command" || name == "command" {
         let cmd = v
             .get("cmd")
             .or_else(|| v.get("command"))
@@ -1050,7 +1055,7 @@ pub(crate) fn tool_lines(
     if block.status != ToolStatus::Failed
         && matches!(
             block.name.as_str(),
-            "apply_patch" | "replace" | "write_file"
+            "apply_patch" | "replace" | "edit_file" | "write_file"
         )
         && let Some(patch) = edit_patch_for(block)
     {
@@ -1244,11 +1249,40 @@ pub(crate) fn edit_patch_for(block: &ToolCallBlock) -> Option<String> {
     if block.name == "replace" {
         return replace_patch_from_arguments(&block.arguments);
     }
+    if block.name == "edit_file" {
+        return edit_file_patch_from_arguments(&block.arguments);
+    }
     if block.status == ToolStatus::Running {
         let patch = patch_text_from_arguments(&block.arguments);
         return (!patch.trim().is_empty()).then_some(patch);
     }
     None
+}
+
+/// Synthesize an edit body from `edit_file` arguments (`path` / `old_text` /
+/// `new_text`) for a still-running call. A settled call renders its own
+/// `applied_diff`; drawing the request then would claim lines that may not
+/// have been written.
+fn edit_file_patch_from_arguments(arguments: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let path = value.get("path")?.as_str()?;
+    let old = value.get("old_text")?.as_str()?;
+    let new = value.get("new_text")?.as_str()?;
+    if old.is_empty() && new.is_empty() {
+        return None;
+    }
+    let mut patch = format!("*** Update File: {path}\n");
+    for line in old.lines() {
+        patch.push('-');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    for line in new.lines() {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    Some(patch)
 }
 
 /// One body row of a patch, ready for gutter rendering.

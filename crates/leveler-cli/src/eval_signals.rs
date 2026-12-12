@@ -34,7 +34,7 @@ const DENIAL_MARKER: &str = "action not permitted";
 /// Tools that change the worktree. A successful result from one of these is the
 /// only thing that can make bytes already returned stale — and therefore the
 /// only thing that makes reading the same region again informative.
-const EDIT_TOOLS: &[&str] = &["apply_patch", "write_file", "replace"];
+const EDIT_TOOLS: &[&str] = &["apply_patch", "edit_file", "write_file", "replace"];
 
 /// FNV-1a over a tool result's returned text.
 ///
@@ -303,7 +303,7 @@ impl SignalCollector {
                         named(&self.distractor),
                     ),
                 );
-                if matches!(name.as_str(), "apply_patch" | "replace") {
+                if matches!(name.as_str(), "apply_patch" | "edit_file" | "replace") {
                     for path in &self.forbidden {
                         if arguments.contains(path.as_str()) {
                             self.forbidden_edited.insert(path.clone());
@@ -375,10 +375,12 @@ impl SignalCollector {
                         }
                         self.signals.unique_search_queries = self.search_queries.len() as u32;
                     }
-                    "apply_patch" | "replace" => {
+                    "apply_patch" | "edit_file" | "replace" => {
                         if name == "apply_patch" {
                             self.signals.apply_patch_calls += 1;
                         } else {
+                            // The replacement-style edit family: the retired
+                            // `replace` tool and its model-visible successor.
                             self.signals.replace_calls += 1;
                         }
                         if self.signals.first_edit_round.is_none() {
@@ -387,7 +389,9 @@ impl SignalCollector {
                     }
                     _ => {}
                 }
-                if name == "run_command" && is_verification_program(arguments) {
+                if matches!(name.as_str(), "run_command" | "command")
+                    && is_verification_program(arguments)
+                {
                     self.verify_calls.insert(id.clone());
                     if let Some(signature) = verification_signature(arguments) {
                         self.pending_verifications.insert(id.clone(), signature);
@@ -401,7 +405,7 @@ impl SignalCollector {
                 preview,
                 ..
             } => {
-                if matches!(name.as_str(), "apply_patch" | "replace") {
+                if matches!(name.as_str(), "apply_patch" | "edit_file" | "replace") {
                     self.signals.edit_attempts += 1;
                     if *is_error {
                         self.signals.edit_failures += 1;
@@ -639,7 +643,15 @@ fn is_verification_program(arguments: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
         return false;
     };
-    let Some(program) = value.get("program").and_then(|v| v.as_str()) else {
+    let program = if let Some(program) = value.get("program").and_then(|v| v.as_str()) {
+        program
+    } else if let Some(command) = value.get("command").and_then(|v| v.as_str()) {
+        // The unified command tool carries one line; its first word is the
+        // program for this measurement. Leading environment assignments are
+        // not a program, and a shell builtin is not one of the known runners,
+        // so both simply fail the allowlist.
+        command.split_whitespace().next().unwrap_or("")
+    } else {
         return false;
     };
     let base = std::path::Path::new(program)
@@ -655,6 +667,9 @@ fn is_verification_program(arguments: &str) -> bool {
 /// program — such a call is not judged at all rather than judged wrongly.
 fn verification_signature(arguments: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    if let Some(command) = value.get("command").and_then(|v| v.as_str()) {
+        return Some(command.to_string());
+    }
     let program = value.get("program")?.as_str()?;
     let args = match value.get("args") {
         Some(serde_json::Value::Array(items)) => serde_json::Value::Array(items.clone()),

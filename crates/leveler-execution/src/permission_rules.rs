@@ -401,7 +401,7 @@ pub fn always_rules_for(
         effect: RuleEffect::Allow,
     };
     match tool {
-        "run_command" | "shell_command" => command_rule(tool, command, allow),
+        "run_command" | "shell_command" | "command" => command_rule(tool, command, allow),
         // An edit tool's "always" covers exactly the paths the user saw —
         // never the whole tool, which would let a later plan step rewrite
         // anything without asking. No paths → nothing durable.
@@ -728,6 +728,32 @@ rules:
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
             set.evaluate("shell_command", Some("cargo test -p foo"), &[]),
+            RuleDecision::NoMatch
+        );
+    }
+
+    #[test]
+    fn always_rules_unified_command_tool_is_exact() {
+        let rules = always_rules_for("command", Some("cargo test --workspace"), &[]);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].match_.tool.as_deref(), Some("command"));
+        assert_eq!(
+            rules[0].match_.command_exact.as_deref(),
+            Some("cargo test --workspace")
+        );
+        let set = PermissionRuleSet::from_rules(rules);
+        assert_eq!(
+            set.evaluate("command", Some("cargo test --workspace"), &[]),
+            RuleDecision::Allow
+        );
+        assert_eq!(
+            set.evaluate("command", Some("cargo test -p foo"), &[]),
+            RuleDecision::NoMatch
+        );
+        // A rule for the unified tool never authorizes a legacy call, and the
+        // reverse: the tool name is part of the approved identity.
+        assert_eq!(
+            set.evaluate("shell_command", Some("cargo test --workspace"), &[]),
             RuleDecision::NoMatch
         );
     }
