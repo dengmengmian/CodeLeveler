@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use leveler_execution::{BackgroundTaskLifetime, RiskLevel};
+use leveler_execution::{BackgroundTaskLifetime, ProcessError, RiskLevel};
 
 use super::command_execution::CommandExecution;
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
@@ -243,7 +243,13 @@ impl Tool for RunCommandTool {
         // silently convert one tool into the other — their execution and
         // security semantics differ.
         let cmd_shape = input.get("cmd").and_then(|v| v.as_str()).map(str::to_owned);
+        let unsupported_env = super::shell_guard::has_unsupported_env(&input);
         let input: Input = super::parse_input(self.name(), input)?;
+        if unsupported_env {
+            return Ok(ToolOutput::error(
+                super::shell_guard::unsupported_env_guidance(self.name()),
+            ));
+        }
         // The frequent mixup: the model hands run_command a whole shell string
         // (or shell_command's `cmd` field) instead of program+args. Steer it to
         // the right tool rather than surfacing a bare "program is a required
@@ -278,10 +284,19 @@ impl Tool for RunCommandTool {
                 .background_lifetime
                 .unwrap_or(BackgroundLifetimeInput::Goal)
                 .into();
-            return self
-                .commands
-                .start_background(program, args, input.cwd.as_deref(), lifetime, context)
-                .await;
+            return enrich_unstartable_program(
+                self.commands
+                    .start_background(
+                        program,
+                        args.clone(),
+                        input.cwd.as_deref(),
+                        lifetime,
+                        context,
+                    )
+                    .await,
+                program,
+                &args,
+            );
         }
         // The boundary is the caller's decision here too: a foreground command
         // that the wait budget moves to the background must not be reclassified
@@ -294,17 +309,53 @@ impl Tool for RunCommandTool {
         {
             return Ok(ToolOutput::error(reason));
         }
-        self.commands
-            .run_foreground_with_lifetime(
-                program,
-                args,
-                input.cwd.as_deref(),
-                input.timeout_seconds,
-                handoff_lifetime,
-                context,
-                cancellation,
-            )
-            .await
+        enrich_unstartable_program(
+            self.commands
+                .run_foreground_with_lifetime(
+                    program,
+                    args.clone(),
+                    input.cwd.as_deref(),
+                    input.timeout_seconds,
+                    handoff_lifetime,
+                    context,
+                    cancellation,
+                )
+                .await,
+            program,
+            &args,
+        )
+    }
+}
+
+/// Turn an exec failure caused by a multi-word `program` into guidance.
+///
+/// Two shapes reach here: a `Spawn` error on an unconfined host, and a normal
+/// execution result whose sandbox wrapper could not exec the target. Both mean
+/// the program never started, so the model gets the argv split instead of a
+/// raw OS error. A result from a program that actually ran is untouched.
+fn enrich_unstartable_program(
+    result: Result<ToolOutput, ToolError>,
+    program: &str,
+    args: &[String],
+) -> Result<ToolOutput, ToolError> {
+    match result {
+        Err(ToolError::Process(ProcessError::Spawn { program, .. }))
+            if program.chars().any(char::is_whitespace) =>
+        {
+            Ok(ToolOutput::error(program_has_arguments_guidance(
+                &program, args,
+            )))
+        }
+        Err(error) => Err(error),
+        Ok(mut output) => {
+            if output.is_error && looks_like_unstartable_program(program, &output.content) {
+                output.content.push_str("\n\n");
+                output
+                    .content
+                    .push_str(&program_has_arguments_guidance(program, args));
+            }
+            Ok(output)
+        }
     }
 }
 
@@ -439,6 +490,47 @@ fn missing_program_guidance(args: &[String]) -> String {
         args.join(" "),
         serde_json::to_string(args).unwrap_or_else(|_| "[…]".into()),
     )
+}
+
+/// What to tell a caller that put a whole command line in `program`.
+///
+/// The schema accepts any string, and on a confined host the failure surfaces
+/// as a sandbox wrapper exit rather than a `Spawn` error, so the caller cannot
+/// learn from the raw OS text alone that `program` is one executable and the
+/// remaining words belong in `args`.
+fn program_has_arguments_guidance(program: &str, args: &[String]) -> String {
+    let words: Vec<&str> = program.split_whitespace().collect();
+    let (executable, head): (&str, &[&str]) = match words.split_first() {
+        Some((executable, head)) => (*executable, head),
+        None => (program, &[]),
+    };
+    let mut retry_args: Vec<String> = head.iter().map(|word| (*word).to_string()).collect();
+    retry_args.extend(args.iter().cloned());
+    format!(
+        "`{program}` could not be started. `program` takes one executable; the rest of a command \
+         line belongs in `args`, and no shell is involved. If that is the command you meant, call \
+         {}. Use shell_command only when the line needs shell syntax (pipes, $(), redirection, \
+         &&).",
+        retry_call(executable, &retry_args)
+    )
+}
+
+/// Whether a failed command result is the exec failure a multi-word `program`
+/// produces, rather than the program's own nonzero exit.
+fn looks_like_unstartable_program(program: &str, content: &str) -> bool {
+    if !program.chars().any(char::is_whitespace) {
+        return false;
+    }
+    // Only the runtime's own exec-failure shapes. A bare "not found" or
+    // "No such file or directory" can be the program's own output, so it is
+    // not evidence that the program never started.
+    const EXEC_FAILURES: [&str; 4] = [
+        "execvp()",
+        "failed to spawn",
+        "is not recognized as an internal or external command",
+        "cannot execute",
+    ];
+    EXEC_FAILURES.iter().any(|needle| content.contains(needle))
 }
 
 /// `{"program": "<program>", "args": [...]}` as the model should send it.
@@ -2033,6 +2125,41 @@ mod contract_tests {
         assert!(out.contains("shell_command"), "{out}");
     }
 
+    /// A real model call sent `{"program":"go build","args":[...]}`. The schema
+    /// is satisfied, so no input guidance ran; spawn failed with a bare
+    /// `No such file or directory`. The result must name the argv split the
+    /// model has to make, without executing a guess.
+    #[tokio::test]
+    async fn a_command_line_in_program_names_the_argv_split() {
+        let (ctx, dir) =
+            crate::tools::test_ctx(leveler_execution::PermissionProfile::Assisted, &[]);
+        let out = RunCommandTool::new(crate::tools::test_commands())
+            .execute(
+                serde_json::json!({
+                    "program": "leveler-no-such-executable --flag",
+                    "args": ["operand"]
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("an unstartable program is a recoverable result");
+        assert!(out.is_error, "{out:?}");
+        assert!(
+            out.content.contains("`program` takes one executable"),
+            "names the split: {}",
+            out.content
+        );
+        assert!(
+            out.content.contains(
+                r#"{"program": "leveler-no-such-executable", "args": ["--flag","operand"]}"#
+            ),
+            "shows the caller's own retry: {}",
+            out.content
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A real session passed `sh` as `program` with a command line in `args`
     /// twice and never recovered. The schema cannot tell an interpreter from
     /// any other executable without guessing, so the description must name
@@ -2044,6 +2171,21 @@ mod contract_tests {
         assert!(description.contains("\"sh\""), "{description}");
         assert!(description.contains("command line"), "{description}");
         assert!(description.contains("shell_command"), "{description}");
+    }
+
+    /// Neither command tool publishes or applies `env`. Accepting it silently
+    /// would run a command without the variables the caller named; the call is
+    /// refused instead.
+    #[tokio::test]
+    async fn an_env_argument_is_refused_instead_of_silently_dropped() {
+        let out = run(serde_json::json!({
+            "program": "sh",
+            "args": ["-c", "echo ran"],
+            "env": {"LEVELER_MUST_NOT_RUN": "1"}
+        }))
+        .await;
+        assert!(out.contains("no `env` field"), "{out}");
+        assert!(out.contains("NOT run"), "{out}");
     }
 
     async fn run(input: serde_json::Value) -> String {

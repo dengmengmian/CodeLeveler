@@ -1131,10 +1131,15 @@ async fn progressive_initial_surface_inventory() {
     // were shape errors (missing `op`/`text`, `kind: "add"`); the split removes
     // the discriminator from the add path and makes `kind`/`text` structural.
     // 60 tokens of headroom keeps the next field-sized addition a decision.
+    // 11100 (was 11000): `capability` states its one conditional requirement
+    // (`enable` needs `id`) in the schema instead of only in the runtime
+    // refusal. Measured 11040; the alternative was a guaranteed refused call
+    // and a wasted model round every time a model enables a pack. The 90-token
+    // headroom keeps the next field-sized addition a decision.
     let tools_report = report("progressive_initial", &initial);
     eprintln!("{tools_report}");
     assert!(
-        schema_tokens <= 11000,
+        schema_tokens <= 11100,
         "initial schema grew beyond its fixed budget: {schema_tokens}\n{tools_report}"
     );
     assert!(initial.tools.len() < full.tools.len());

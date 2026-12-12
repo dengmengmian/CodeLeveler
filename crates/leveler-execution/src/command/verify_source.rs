@@ -58,6 +58,22 @@ const SKIPPED_DIRS: &[&str] = &[
     "node_modules",
 ];
 
+/// Whether this directory can never be a build input.
+///
+/// `docs/dev` is the repository's internal evidence tree: it is excluded from
+/// the source tree by `.gitignore`, holds experiment workspaces and session
+/// databases, and can reach tens of gigabytes. It is not read by a build, so
+/// hashing it only makes every verification walk artifacts. The name alone is
+/// not enough (a legitimate `dev/` source directory exists in other trees), so
+/// the decision is the workspace-relative path.
+fn is_skipped_dir(workspace: &Path, path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    SKIPPED_DIRS.contains(&name) || relative_path(workspace, path).as_deref() == Some("docs/dev")
+}
+
 /// The build-state directory this verification check uses.
 ///
 /// [`Path::starts_with`] on the resolved path, so a relative inherited setting
@@ -213,11 +229,7 @@ fn digest_inputs(workspace: &Path) -> Result<BTreeMap<String, String>, String> {
                 continue;
             }
             if metadata.is_dir() {
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("");
-                if SKIPPED_DIRS.contains(&name) {
+                if is_skipped_dir(workspace, &path) {
                     continue;
                 }
                 pending.push(path);
@@ -329,6 +341,18 @@ mod tests {
             1,
             "the changed input is the one that must be recompiled"
         );
+    }
+
+    /// The repository's internal evidence tree is not a build input. It is
+    /// gitignored, can hold tens of gigabytes of experiment workspaces, and
+    /// made the self-dogfood verification hash 11 GB / 610k files before it
+    /// could run the edit-contract suite.
+    #[test]
+    fn the_internal_evidence_tree_is_not_an_input_but_other_dev_dirs_are() {
+        let (_base, workspace) = fixture();
+        assert!(is_skipped_dir(&workspace, &workspace.join("docs/dev")));
+        assert!(!is_skipped_dir(&workspace, &workspace.join("src/dev")));
+        assert!(!is_skipped_dir(&workspace, &workspace.join("docs")));
     }
 
     /// Build output and version control metadata are not inputs: walking them

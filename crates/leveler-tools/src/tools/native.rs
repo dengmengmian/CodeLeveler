@@ -153,7 +153,22 @@ impl Tool for NativeActionTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<ActionInput>()
+        let mut schema = super::schema_of::<ActionInput>();
+        // `native_action` refuses `mail.sent.check` and sends it to
+        // `native_verify`; the shape must not advertise an action the tool
+        // will not run. The body is required for every action this tool does
+        // run, so publish that too instead of failing after admission.
+        if let Some(action) = schema
+            .get_mut("properties")
+            .and_then(|properties| properties.get_mut("action"))
+        {
+            // An outer enum constrains the same property whether schemars
+            // emitted the enum directly or under `allOf`.
+            action["enum"] =
+                serde_json::json!(["mail.draft.create", "mail.send.open_ui", "mail.send.submit"]);
+        }
+        schema["required"] = serde_json::json!(["action", "to", "subject", "body"]);
+        schema
     }
 
     fn risk(&self) -> RiskLevel {
@@ -481,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn the_action_schema_names_every_action() {
+    fn the_action_schema_names_every_executable_action() {
         let schema = NativeActionTool::new(native()).input_schema();
         let action = &schema["properties"]["action"];
         let values = action
@@ -489,18 +504,34 @@ mod tests {
             .or_else(|| action["allOf"][0].get("enum"))
             .and_then(|values| values.as_array())
             .unwrap_or_else(|| panic!("action enum missing from {schema}"));
-        for action in ActionId::ALL {
+        for executable in [
+            ActionId::MailDraftCreate,
+            ActionId::MailSendOpenUi,
+            ActionId::MailSendSubmit,
+        ] {
             assert!(
-                values.iter().any(|value| value == action.as_str()),
+                values.iter().any(|value| value == executable.as_str()),
                 "{} missing from {schema}",
-                action.as_str()
+                executable.as_str()
             );
         }
+        assert!(
+            !values
+                .iter()
+                .any(|value| value.as_str() == Some(ActionId::MailSentCheck.as_str())),
+            "the read-only Sent check belongs to native_verify: {schema}"
+        );
         assert!(
             schema["properties"]["body"]["type"]
                 .as_array()
                 .is_some_and(|types| types.iter().any(|kind| kind == "string")),
             "body must accept a string: {schema}"
+        );
+        assert!(
+            schema["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|field| field == "body")),
+            "every executable action needs a body: {schema}"
         );
     }
 

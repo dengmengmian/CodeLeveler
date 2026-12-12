@@ -52,6 +52,26 @@ pub fn refuse_shell_script(cmd: &str) -> Option<String> {
     None
 }
 
+/// Whether the raw call carries an `env` argument.
+///
+/// Neither command tool publishes `env` and neither applies it: the process
+/// inherits the runtime's scrubbed environment. A call that sends one would
+/// otherwise run a DIFFERENT command than the caller described, silently.
+pub(crate) fn has_unsupported_env(input: &serde_json::Value) -> bool {
+    input.get("env").is_some_and(|value| {
+        !value.is_null() && value.as_object().is_none_or(|vars| !vars.is_empty())
+    })
+}
+
+/// The refusal for a command call that tried to set environment variables.
+pub(crate) fn unsupported_env_guidance(tool: &str) -> String {
+    format!(
+        "{tool} has no `env` field and applies no environment variables — the command was NOT \
+         run. Put the assignment in the command line when it needs one (shell_command with \
+         `FOO=bar command`), or configure the program through its own file or flags."
+    )
+}
+
 /// If `program` is a shell wrapper and `args` carry a `-c`/`/C` script body,
 /// apply [`refuse_shell_script`] so `run_command(sh, ["-c", bad])` cannot bypass
 /// the `shell_command` guard.

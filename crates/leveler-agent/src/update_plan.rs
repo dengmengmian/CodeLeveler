@@ -133,7 +133,16 @@ impl Tool for UpdatePlanTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        schema_of::<Args>()
+        let mut schema = schema_of::<Args>();
+        // Execute rejects an empty list; publish that fact in the shape the
+        // model actually generates instead of only in the refusal.
+        if let Some(plan) = schema
+            .get_mut("properties")
+            .and_then(|properties| properties.get_mut("plan"))
+        {
+            plan["minItems"] = serde_json::json!(1);
+        }
+        schema
     }
 
     fn normalize_input(&self, input: serde_json::Value) -> serde_json::Value {
@@ -265,6 +274,14 @@ mod tests {
         assert!(out.content.contains("[x] read code"));
         assert!(out.content.contains("[~] fix bug"));
         assert!(out.content.contains("[ ] run tests"));
+    }
+
+    /// An empty list is rejected at execution; the published shape must say
+    /// so, not only the refusal the model sees afterwards.
+    #[test]
+    fn the_schema_forbids_an_empty_plan() {
+        let schema = UpdatePlanTool.input_schema();
+        assert_eq!(schema["properties"]["plan"]["minItems"], 1, "{schema}");
     }
 
     /// The description states what the call records and whose judgement

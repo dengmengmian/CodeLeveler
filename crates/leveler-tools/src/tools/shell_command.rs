@@ -210,7 +210,13 @@ impl Tool for ShellCommandTool {
         context: ToolContext,
         cancellation: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        let unsupported_env = super::shell_guard::has_unsupported_env(&input);
         let input: Input = super::parse_input(self.name(), input)?;
+        if unsupported_env {
+            return Ok(ToolOutput::error(
+                super::shell_guard::unsupported_env_guidance(self.name()),
+            ));
+        }
         let cmd = input.cmd.trim();
         if cmd.is_empty() {
             return Ok(ToolOutput::error("cmd must not be empty"));
@@ -569,6 +575,31 @@ mod tests {
             out.content.contains("shell-alias-ok"),
             "the documented `workdir` alias must still execute: {out:?}"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `env` is not published and is never applied. A call that carries one
+    /// must be refused, not executed without the variables it named.
+    #[tokio::test]
+    async fn an_env_argument_is_refused_instead_of_silently_dropped() {
+        let (ctx, dir) =
+            super::super::test_ctx(leveler_execution::PermissionProfile::Assisted, &[]);
+        let mut registry = crate::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(ShellCommandTool::new(
+            crate::tools::test_commands(),
+        )));
+        let out = registry
+            .execute(
+                "shell_command",
+                serde_json::json!({"cmd": "echo must-not-run", "env": {"A": "B"}}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("an env call gets a refusal result");
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.contains("no `env` field"), "{}", out.content);
+        assert!(!out.content.contains("must-not-run\n"), "{out:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

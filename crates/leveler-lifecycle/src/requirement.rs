@@ -14,7 +14,13 @@
 use serde::{Deserialize, Serialize};
 
 /// The most operations one declaration may carry.
-pub const SCOPE_OPERATIONS_MAX: usize = 8;
+///
+/// `commit_task` accepts up to 40 requirement seeds, and the runtime applies
+/// each scope operation in one transaction, so the scope cap must not sit
+/// below the set the product already accepts at commitment. A real user
+/// request stated ten requirements and the declaration was refused as a whole
+/// at eight, spending a second model round only to split it.
+pub const SCOPE_OPERATIONS_MAX: usize = 40;
 /// The longest user span a declaration may quote.
 pub const SCOPE_SOURCE_QUOTE_MAX_CHARS: usize = 8000;
 /// The longest requirement text a declaration may state.
@@ -2557,6 +2563,19 @@ mod tests {
         )
         .expect_err("too many");
         assert_eq!(too_many, ScopeError::TooManyOperations);
+    }
+
+    /// A real user request stated ten requirements. The declaration was
+    /// refused as a whole at eight, and the model had to spend another round
+    /// splitting it — although `commit_task` accepts up to forty seeds and the
+    /// runtime can apply all of them. The cap bounds one transaction; it must
+    /// not sit below the set the product already accepts at commitment.
+    #[test]
+    fn a_declaration_accepts_a_realistic_requirement_set() {
+        let operations: Vec<ScopeOperation> = (0..12).map(|i| add(&format!("r{i}"), "q")).collect();
+        let applied = apply_scope_declaration(&[], &declaration(operations))
+            .expect("twelve user requirements are one declaration");
+        assert_eq!(applied.items.len(), 12);
     }
     #[test]
     fn a_named_requirement_declaration_preserves_its_registered_check() {

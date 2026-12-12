@@ -29,6 +29,13 @@ const MAX_ENV_BYTES: u64 = 1024 * 1024;
 /// The maximum size of the output file, keeping the growth bounded.
 const MAX_ENV_CONTENT: usize = 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ApplyOperation {
+    /// Set one dotenv field to the captured value.
+    SetEnvKey,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 struct ApplyInput {
     /// The captured secret reference, exactly as it appears in the user's
@@ -42,7 +49,7 @@ struct ApplyInput {
     target: String,
     /// Only `set_env_key` is supported. Omit it for the default.
     #[serde(default)]
-    operation: Option<String>,
+    operation: Option<ApplyOperation>,
 }
 
 fn default_target() -> String {
@@ -178,12 +185,10 @@ impl Tool for SecretApplyTool {
         _cancellation: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
         let input: ApplyInput = super::parse_input(self.name(), input)?;
-        if let Some(operation) = input.operation.as_deref()
-            && operation != "set_env_key"
-        {
-            return Ok(ToolOutput::error(
-                "unsupported operation; only set_env_key is available",
-            ));
+        // `set_env_key` is the only operation the schema admits; an omitted
+        // value means the default. Nothing else can reach this point.
+        match input.operation {
+            None | Some(ApplyOperation::SetEnvKey) => {}
         }
         if !is_env_field(&input.field) {
             return Ok(ToolOutput::error(
@@ -1022,6 +1027,33 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    /// The schema used to admit any string while execute rejected everything
+    /// but `set_env_key`. The contract and the parser must agree: an unknown
+    /// operation is a schema rejection, not a runtime error after admission.
+    #[tokio::test]
+    async fn an_unknown_operation_is_refused_by_the_schema() {
+        let (context, _dir, _vault, reference) = broker_ctx(&[]);
+        let mut registry = crate::ToolRegistry::new();
+        registry.register(Arc::new(SecretApplyTool));
+        let error = registry
+            .execute(
+                "secret_apply",
+                serde_json::json!({
+                    "secret_ref": reference.as_str(),
+                    "field": "DEEPSEEK_API_KEY",
+                    "operation": "delete_all",
+                }),
+                context,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("the schema does not admit this operation");
+        assert!(
+            matches!(error, ToolError::InvalidArguments { .. }),
+            "a schema rejection, not a runtime refusal: {error}"
+        );
     }
 
     #[tokio::test]

@@ -1704,12 +1704,19 @@ mod foreground_handoff_tests {
         let dir = scratch_repo();
         let (ctx, reg, commands) = harness(dir.path());
         let started = Instant::now();
+        // The command stays alive past the 15s handoff, then waits for the
+        // test's own release instead of racing a second wall-clock deadline.
+        // Under parallel load the old `sleep 16` + 20s wait let two independent
+        // timeouts contend; the release file is the synchronization the test
+        // actually needs.
         let out = commands
             .run_foreground(
                 "sh",
                 vec![
                     "-c".into(),
-                    "echo before; sleep 16; echo hi > created.txt".into(),
+                    "echo before; sleep 16; while [ ! -f release-handoff ]; do sleep 0.05; done; \
+                     echo hi > created.txt"
+                        .into(),
                 ],
                 Some("."),
                 None,
@@ -1741,7 +1748,11 @@ mod foreground_handoff_tests {
         assert_eq!(out.metadata["program"], "sh", "{out:?}");
         assert_eq!(
             out.metadata["args"],
-            serde_json::json!(["-c", "echo before; sleep 16; echo hi > created.txt"]),
+            serde_json::json!([
+                "-c",
+                "echo before; sleep 16; while [ ! -f release-handoff ]; do sleep 0.05; done; \
+                 echo hi > created.txt"
+            ]),
             "{out:?}"
         );
         assert_eq!(out.metadata["task_id"], task_id.as_str(), "{out:?}");
@@ -1758,6 +1769,9 @@ mod foreground_handoff_tests {
             "pid {pid} must be the still-running process"
         );
 
+        // Release the command now that the handoff is proven. Its exit no
+        // longer depends on a second wall-clock race under parallel load.
+        std::fs::write(dir.path().join("release-handoff"), b"").unwrap();
         let wait = WaitTaskTool::new(reg.clone())
             .execute(
                 serde_json::json!({"task_id": task_id, "timeout_seconds": 20}),

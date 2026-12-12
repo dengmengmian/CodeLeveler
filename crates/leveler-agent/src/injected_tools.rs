@@ -23,16 +23,29 @@ pub(crate) const ASK_USER_TOOL: &str = "ask_user";
 pub(crate) fn control_tool_effect_target(target: &str) -> Option<&str> {
     let word = target.split_whitespace().next()?;
     let is_host_tool = leveler_tools::MODEL_SURFACE_TOOLS.contains(&word)
-        || word == "update_plan"
         || matches!(
             word,
-            UPDATE_GOAL_TOOL
+            "update_plan"
+                | "capability"
+                | "list_agents"
+                | "save_agent"
+                | "delete_agent"
+                | "save_skill"
+                | "delete_skill"
+                | UPDATE_GOAL_TOOL
                 | COMMIT_TASK_TOOL
                 | DECLARE_SCOPE_TOOL
                 | DECLARE_INTENT_TOOL
                 | GET_GOAL_SCOPE_TOOL
                 | REQUEST_USER_INPUT_TOOL
                 | ASK_USER_TOOL
+                | SPAWN_AGENT_TOOL
+                | CLAIM_WRITE_SCOPE_TOOL
+                | REPORT_FINDING_TOOL
+                | ADJUDICATE_FINDING_TOOL
+                | REPORT_REVIEW_TOOL
+                | REPORT_INVESTIGATION_TOOL
+                | REQUEST_PERMISSIONS_TOOL
         );
     is_host_tool.then_some(word)
 }
@@ -44,6 +57,56 @@ pub(crate) fn control_tool_effect_refusal(field: &str, tool: &str) -> String {
          proves an `effect` only from a recorded command execution, so this requirement could \
          never be satisfied. Fix: register the instruction as `named` (model judgement), or set \
          the target to the exact shell command the user asked to run."
+    )
+}
+
+/// Refuse an `effect` target that names a workspace file or directory which
+/// cannot be executed.
+///
+/// An effect is proved by a recorded command execution. A target such as
+/// `internal/modules/learn/service/review.go` names a file, not an action, so
+/// the declaration can never be satisfied and the goal dead-ends at
+/// completion. The model can still choose `artifact`/`content`/`named`, or the
+/// exact command line (`sh record-once.sh`), from the declaration refusal.
+///
+/// Only a target that is a single word (a path, not a command line) is
+/// inspected. An executable file (`./record-once.sh`) is a legal effect.
+pub(crate) fn unprovable_effect_target(
+    target: &str,
+    workspace_root: &std::path::Path,
+) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty() || target.split_whitespace().count() > 1 {
+        return None;
+    }
+    let relative = target.strip_prefix("./").unwrap_or(target);
+    let path = workspace_root.join(relative);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if metadata.is_dir() {
+        return Some(effect_target_refusal(target, "a directory"));
+    }
+    if metadata.is_file() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return Some(effect_target_refusal(
+                    target,
+                    "a file that is not executable",
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn effect_target_refusal(target: &str, what: &str) -> String {
+    format!(
+        "`{target}` is {what}, not an executable action. The completion gate proves an `effect` \
+         only from a recorded command execution, so this requirement could never be satisfied. \
+         Fix: for a file the user asked to produce, use `artifact` or `content`; for a judged \
+         deliverable, use `named`; or set the target to the exact command line that performs the \
+         one-time action (for example `sh {target}`)."
     )
 }
 
@@ -893,8 +956,8 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                 "requirements": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 8,
-                    "description": "Add the requirements this user message states (preferred for an initial declaration). At most 8 per call.",
+                    "maxItems": 40,
+                    "description": "Add the requirements this user message states (preferred for an initial declaration). `requirements` and `operations` count together toward one 40-item declaration per call.",
                     "examples": [[{
                         "kind": "artifact",
                         "text": "the file the user asked for",
@@ -906,8 +969,8 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                 "operations": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 8,
-                    "description": "Change a recorded requirement, or add one alongside another change. At most 8 operations per call.",
+                    "maxItems": 40,
+                    "description": "Change a recorded requirement, or add one alongside another change. `requirements` and `operations` count together toward one 40-item declaration per call.",
                     "examples": [[{
                         "op": "replace",
                         "requirement_id": "R1",
@@ -2218,15 +2281,24 @@ mod plan_sync_contract_tests {
             super::commit_task_tool_definition().input_schema["required"],
             serde_json::json!(["acceptance"])
         );
-        for schema in [
-            super::declare_scope_tool_definition().input_schema,
-            super::declare_intent_tool_definition().input_schema,
-        ] {
-            let operations = schema["properties"]["operations"]["description"]
+        let scope_operations =
+            super::declare_scope_tool_definition().input_schema["properties"]["operations"]
+                ["description"]
                 .as_str()
-                .expect("operations description");
-            assert!(operations.contains("At most 8 operations"), "{operations}");
-        }
+                .expect("scope operations description")
+                .to_string();
+        assert!(
+            scope_operations.contains("count together toward one 40-item declaration"),
+            "{scope_operations}"
+        );
+        let intent_def = super::declare_intent_tool_definition();
+        let intent_operations = intent_def.input_schema["properties"]["operations"]["description"]
+            .as_str()
+            .expect("intent operations description");
+        assert!(
+            intent_operations.contains("At most 8 operations"),
+            "{intent_operations}"
+        );
     }
 
     /// Initial declarations use the same shape as `commit_task`: an array of
@@ -2238,6 +2310,13 @@ mod plan_sync_contract_tests {
         let schema = &def.input_schema;
         let requirements = &schema["properties"]["requirements"];
         assert_eq!(requirements["type"], "array", "{schema}");
+        // The cap matches the set `commit_task` accepts; ten requirements are
+        // one real user request, not two declarations.
+        assert_eq!(requirements["maxItems"], 40, "{schema}");
+        assert_eq!(
+            schema["properties"]["operations"]["maxItems"], 40,
+            "{schema}"
+        );
         let item = &requirements["items"];
         let serialized = item.to_string();
         assert!(
@@ -3383,6 +3462,77 @@ mod tests {
             tools[0].input_schema["properties"].get("cmd").is_some(),
             "augmenting the schema must not drop the tool's own fields"
         );
+    }
+}
+
+#[cfg(test)]
+mod effect_target_tests {
+    use super::*;
+
+    /// A file the user asked to produce is not a one-time action. The gate can
+    /// only prove an `effect` from a recorded execution, so accepting this
+    /// declaration would dead-end at completion — long after the model could
+    /// have chosen `artifact`/`content`.
+    #[test]
+    fn a_regular_file_is_refused_at_declaration_time() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("report.md"), "note").unwrap();
+        let refusal =
+            unprovable_effect_target("report.md", dir.path()).expect("a plain file is refused");
+        assert!(refusal.contains("not an executable action"), "{refusal}");
+        assert!(refusal.contains("artifact"), "{refusal}");
+        assert!(refusal.contains("sh report.md"), "{refusal}");
+    }
+
+    #[test]
+    fn a_directory_is_refused_at_declaration_time() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("output")).unwrap();
+        let refusal =
+            unprovable_effect_target("output", dir.path()).expect("a directory is refused");
+        assert!(refusal.contains("a directory"), "{refusal}");
+    }
+
+    /// An executable script is a legal effect target, and a command line with
+    /// arguments is not inspected: `sh record-once.sh` runs a real action.
+    #[test]
+    #[cfg(unix)]
+    fn an_executable_or_a_command_line_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("record-once.sh");
+        std::fs::write(&script, "echo done\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(unprovable_effect_target("record-once.sh", dir.path()), None);
+        assert_eq!(
+            unprovable_effect_target("sh record-once.sh", dir.path()),
+            None
+        );
+        // A target that does not exist cannot be proven unprovable.
+        assert_eq!(unprovable_effect_target("missing.md", dir.path()), None);
+    }
+
+    /// Every model-visible control tool is a host action, never a command.
+    /// Omitting one lets that declaration through to a completion dead end.
+    #[test]
+    fn every_injected_control_tool_is_recognized() {
+        for name in [
+            "spawn_agent",
+            "claim_write_scope",
+            "report_finding",
+            "adjudicate_finding",
+            "report_review",
+            "report_investigation",
+            "request_permissions",
+            "capability",
+            "update_plan",
+        ] {
+            assert_eq!(
+                control_tool_effect_target(&format!("{name} {{}}")),
+                Some(name),
+                "{name} is a control tool"
+            );
+        }
     }
 }
 

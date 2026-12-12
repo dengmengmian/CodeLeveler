@@ -3450,6 +3450,7 @@ impl Drive<'_> {
                 return Err(IntentCall::Refused(scope_shape_refusal(index, &error)));
             }
         }
+        let workspace = self.executor.tool_context.execution.workspace.as_deref();
         for (index, operation) in declaration.operations.iter().enumerate() {
             let (kind, target) = match operation {
                 leveler_lifecycle::ScopeOperation::Add { kind, target, .. }
@@ -3472,12 +3473,20 @@ impl Drive<'_> {
                     ),
                 ));
             }
+            if kind == Some(leveler_lifecycle::RequirementKind::Effect)
+                && let (Some(target), Some(workspace)) = (target, workspace)
+                && let Some(refusal) =
+                    crate::injected_tools::unprovable_effect_target(target, workspace.root())
+            {
+                return Err(IntentCall::Refused(format!(
+                    "`operations[{index}]` is invalid: {refusal}"
+                )));
+            }
         }
         // A `content` target is the file that must contain the literal. A
         // directory can never hold a line. An existing file that already lacks
         // the literal is only a note: the model may be about to add the line,
         // and the declaration is the model's reading, not the runtime's.
-        let workspace = self.executor.tool_context.execution.workspace.as_deref();
         let mut content_notes = Vec::new();
         for (index, operation) in declaration.operations.iter().enumerate() {
             let (kind, target, text) = match operation {
@@ -6455,7 +6464,16 @@ impl AgentHarness for Drive<'_> {
                         &self.clarification_answers[self.scope_answers_from..],
                     )
                     .with_goal_lineage(&self.goal_lineage_inputs);
-                    match parse_commit_declaration(&call.arguments, &authority) {
+                    match parse_commit_declaration(
+                        &call.arguments,
+                        &authority,
+                        self.executor
+                            .tool_context
+                            .execution
+                            .workspace
+                            .as_deref()
+                            .map(|workspace| workspace.root()),
+                    ) {
                         Ok(declaration) => {
                             // The durable objective is the user's own request, not the
                             // model's restatement. Its structured requirements are
@@ -11370,6 +11388,7 @@ fn resolve_scope_source_spans(
 fn parse_commit_declaration(
     arguments: &serde_json::Value,
     authority: &UserAuthority<'_>,
+    workspace_root: Option<&std::path::Path>,
 ) -> Result<CommitDeclaration, String> {
     let user_objective = authority.objective().trim();
     let objective = if user_objective.is_empty() {
@@ -11514,7 +11533,7 @@ fn parse_commit_declaration(
         } else {
             user_objective
         };
-        parse_commit_requirements(raw_requirements, &sources, newest)?
+        parse_commit_requirements(raw_requirements, &sources, newest, workspace_root)?
     };
     if !requirements.is_empty() {
         for (index, seed) in requirements.iter().enumerate() {
@@ -11573,6 +11592,7 @@ fn parse_commit_requirements(
     value: Option<&serde_json::Value>,
     source_texts: &[&str],
     newest_text: &str,
+    workspace_root: Option<&std::path::Path>,
 ) -> Result<Vec<leveler_lifecycle::RequirementSeed>, String> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -11663,6 +11683,12 @@ fn parse_commit_requirements(
                 tool,
             ));
         }
+        if kind == leveler_lifecycle::RequirementKind::Effect
+            && let (Some(target), Some(root)) = (target.as_deref(), workspace_root)
+            && let Some(refusal) = crate::injected_tools::unprovable_effect_target(target, root)
+        {
+            return Err(format!("`requirements[{index}]` is invalid: {refusal}"));
+        }
         let cwd = match object.get("cwd") {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(text)) => Some(text.clone()),
@@ -11744,11 +11770,38 @@ mod commit_declaration_tests {
         super::parse_commit_declaration(
             arguments,
             &UserAuthority::new(user_message, &[user_message.to_string()], &[], &[]),
+            None,
         )
     }
 
     fn acceptance() -> serde_json::Value {
         json!(["go test ./... 通过"])
+    }
+
+    /// A file the user asked to produce was declared as a one-time action.
+    /// The declaration is refused where the model can still choose `artifact`
+    /// or `content`, not at completion where the goal would dead-end.
+    #[test]
+    fn a_commit_effect_target_that_is_a_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("report.md"), "note").unwrap();
+        let error = super::parse_commit_declaration(
+            &json!({
+                "acceptance": acceptance(),
+                "requirements": [{
+                    "kind": "effect",
+                    "text": "fix the bug",
+                    "target": "report.md",
+                    "source_quote": "fix the bug"
+                }]
+            }),
+            &UserAuthority::new("fix the bug", &["fix the bug".to_string()], &[], &[]),
+            Some(dir.path()),
+        )
+        .expect_err("a file cannot be a one-time action");
+        assert!(error.contains("requirements[0]"), "{error}");
+        assert!(error.contains("not an executable action"), "{error}");
+        assert!(error.contains("artifact"), "{error}");
     }
 
     /// Without user text, the model's objective is the only source of the

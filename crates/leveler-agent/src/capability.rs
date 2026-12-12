@@ -529,7 +529,14 @@ pub fn control_definition() -> ToolDefinition {
         description: "Discover optional capabilities (list/status); enable a needed capability for subsequent requests.".into(),
         input_schema: serde_json::json!({"type":"object","properties":{
             "action":{"type":"string","enum":["list","status","enable"]},
-            "id":{"type":"string"}},"required":["action"],"additionalProperties":false}),
+            "id":{"type":"string"}},
+            "required":["action"],
+            "oneOf":[
+                {"properties":{"action":{"const":"list"}}},
+                {"properties":{"action":{"const":"status"}}},
+                {"properties":{"action":{"const":"enable"},"required":["id"]}}
+            ],
+            "additionalProperties":false}),
     }
 }
 
