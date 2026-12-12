@@ -2561,17 +2561,24 @@ impl Application {
                 permitted,
                 self.capability_activation_for(session_scope),
             )
-            .with_default_active(if host_input {
-                // A human-attached turn gets the structured question tool on
-                // its FIRST request. `host_interaction` exposes exactly that
-                // tool (`request_user_input`; `ask_user` is only a parser
-                // alias), so this is the narrow tool exposure the product
-                // needs, not a broader pack. Headless runs keep it hidden:
-                // advertising a channel that can only answer "unattended"
-                // would be a fake capability.
-                vec![CapabilityId::HostInteraction]
-            } else {
-                Vec::new()
+            .with_default_active({
+                // Secret custody is part of the first surface. A credential
+                // can be pasted into the first message of a session; hiding
+                // the only safe placement path behind an enable round trip
+                // would leave the model holding a reference it cannot act on,
+                // and invite it to write the reference as text instead.
+                let mut active = vec![CapabilityId::Secrets];
+                if host_input {
+                    // A human-attached turn gets the structured question tool
+                    // on its FIRST request. `host_interaction` exposes exactly
+                    // that tool (`request_user_input`; `ask_user` is only a
+                    // parser alias), so this is the narrow tool exposure the
+                    // product needs, not a broader pack. Headless runs keep it
+                    // hidden: advertising a channel that can only answer
+                    // "unattended" would be a fake capability.
+                    active.push(CapabilityId::HostInteraction);
+                }
+                active
             })
             .map_err(AppError::Engine)?
             .with_unavailable(unavailable),

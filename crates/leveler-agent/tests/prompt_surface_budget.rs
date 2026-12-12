@@ -1025,10 +1025,11 @@ async fn progressive_initial_surface_inventory() {
     // message of a session; hiding the only safe way to use it behind a
     // capability the model has not enabled yet would leave the model holding
     // a reference it cannot act on.
-    // 19 (was 23): the two command tools became one `command`, and the three
-    // Secret Broker tools moved to the on-demand `secrets` capability. Both
-    // changes remove a model-visible choice from a surface that carried it in
-    // every coding session; the capability catalog still names the pack.
+    // 19 (was 23): the two command tools became one `command` on this generic
+    // executor fixture, and the three Secret Broker tools are capability-gated
+    // when no host opts them in. The application host default-actives
+    // `secrets` because a captured credential can arrive in the first message;
+    // this fixture models the generic mechanism, not that product choice.
     assert_eq!(initial.tools.len(), 19, "pinned initial surface grew");
     // 7000 (was 6800): the Goal completion contract now carries the
     // mechanical `verification` evidence field the runtime checks. That is
