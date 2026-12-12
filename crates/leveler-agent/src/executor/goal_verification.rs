@@ -173,11 +173,15 @@ pub(crate) fn command_invocation(name: &str, args: &serde_json::Value) -> Option
     Some(format!("v1:{:x}", Sha256::digest(invocation.to_string())))
 }
 
-/// The run has to name this exact invocation, as registered before dispatch.
-/// A newer observed result supersedes an earlier pass of the same check.
-pub(crate) fn registered_run<'a>(
+/// The newest execution of a registered check, judged against the current
+/// workspace.
+///
+/// A registration has one invocation identity (the fingerprint) and one
+/// registration id. The newest matching start is therefore the runtime's own
+/// answer; the model never has to carry that call id in its context. A pending
+/// start, a failure or a stale window is still refused for its real fact.
+pub(crate) fn latest_registered_run<'a>(
     check: &RequirementVerification,
-    call_id: &str,
     runs: &'a [VerificationRun],
     pending: &[PendingCommand],
     mutation_ops: u64,
@@ -185,7 +189,7 @@ pub(crate) fn registered_run<'a>(
     let matches = |start: &RegisteredCheckStart| {
         start.fingerprint == check.fingerprint && start.registrations.contains(&check.registered_by)
     };
-    let run = runs
+    let latest = runs
         .iter()
         .filter_map(|run| {
             run.check_start
@@ -196,19 +200,16 @@ pub(crate) fn registered_run<'a>(
         .max_by_key(|(start, _)| start.order);
     if pending.iter().any(|pending| {
         pending.check_start.as_ref().is_some_and(|start| {
-            matches(start) && run.is_none_or(|(previous, _)| start.order >= previous.order)
+            matches(start) && latest.is_none_or(|(previous, _)| start.order >= previous.order)
         })
     }) {
         return Err("the registered check is still running or its outcome is unknown".to_string());
     }
-    let (start, run) = run.ok_or_else(|| {
+    let (start, run) = latest.ok_or_else(|| {
         "no matching execution started after this check was registered".to_string()
     })?;
     if !run.ok || run.exit_code != Some(0) {
         return Err("the latest matching check did not pass".to_string());
-    }
-    if run.call_id.as_deref() != Some(call_id) {
-        return Err("cite the latest matching execution of this registered check".to_string());
     }
     if start.mutation_ops != mutation_ops || run.mutation_ops != mutation_ops {
         return Err(format!(
@@ -216,6 +217,22 @@ pub(crate) fn registered_run<'a>(
              the check has to pass against the current workspace",
             start.mutation_ops, mutation_ops
         ));
+    }
+    Ok(run)
+}
+
+/// The run has to name this exact invocation, as registered before dispatch.
+/// A newer observed result supersedes an earlier pass of the same check.
+pub(crate) fn registered_run<'a>(
+    check: &RequirementVerification,
+    call_id: &str,
+    runs: &'a [VerificationRun],
+    pending: &[PendingCommand],
+    mutation_ops: u64,
+) -> Result<&'a VerificationRun, String> {
+    let run = latest_registered_run(check, runs, pending, mutation_ops)?;
+    if run.call_id.as_deref() != Some(call_id) {
+        return Err("cite the latest matching execution of this registered check".to_string());
     }
     Ok(run)
 }

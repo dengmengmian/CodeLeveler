@@ -299,16 +299,17 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             and first revert edits that served only the abandoned attempt. Partial conflicts are the \
             same rule: when only PART is satisfiable, delivering that part while exempting the \
             rest is the same false completion; block naming what cannot be satisfied and why. \
-            Goal-wide evidence: `verification` = `passed` with one execution citation per line \
-            in `detail` (checked against the execution record, after your last change), or \
-            `not_applicable` with the reason. A command's name is never classified; a completion \
-            that changed the workspace with no citation is unverified, never verified. Cite a \
-            still-valid passing run; do not rerun only to mint a citation. A run from before \
-            the related change is stale. Do not \
-            duplicate a registered requirement check there. \
-            With a recorded requirement set, `requirements` must account for every active \
-            deliverable by id; a missing or `not_done` item refuses completion, and the account \
-            is the terminal's evidence. A requirement with a path, literal or declared command \
+            Goal-wide evidence when the goal has NO recorded requirement set: `verification` = \
+            `passed` with one execution citation per line in `detail` (checked against the \
+            execution record, after your last change), or `not_applicable` with the reason. A \
+            command's name is never classified; a completion that changed the workspace with no \
+            citation is unverified, never verified. Cite a still-valid passing run; do not rerun \
+            only to mint a citation. A run from before the related change is stale. \
+            With a recorded requirement set, the runtime checks each active deliverable against \
+            its own execution and workspace record: `requirements` is optional and needed only \
+            for a `named` requirement without a registered check, or to report a requirement \
+            `not_done` or `unverifiable`. `verification` is not used for that goal. \
+            A requirement with a path, literal or declared command \
             is checked against the workspace or recorded executions (a `tests` command must have \
             a passing run). An `effect` is a one-time action: its recorded successful execution \
             is the evidence even after later edits, so never rerun it just to refresh a \
@@ -352,7 +353,10 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                 },
                 "verification": {
                     "type": "object",
-                    "description": "For complete: the executions you cite as evidence. The runtime checks every citation against its own record; it does not classify commands by name.",
+                    "description": "Only for a goal with no recorded requirement set: the \
+                                    executions you cite as evidence. With a requirement set, the \
+                                    runtime checks each requirement against its own record and \
+                                    this field is not used.",
                     "properties": {
                         "status": {
                             "type": "string",
@@ -371,7 +375,11 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                     // deliverables in THIS goal, which the schema cannot know
                     // when the tool is defined. `parse_accounting` enforces the
                     // real cap and names it in the refusal.
-                    "description": "For complete: one entry per active deliverable id in the goal's recorded requirement set (`get_goal_scope` lists the ids). Keyed by id, not by restating the requirement text.",
+                    "description": "Optional. Omit when every active deliverable is mechanically \
+                                    checkable: the runtime accounts those from its own execution \
+                                    and workspace record. Add an entry only for a model-judgement \
+                                    `named` requirement, or to report `not_done` / `unverifiable`. \
+                                    Keyed by id, not by restating the requirement text.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -385,14 +393,14 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                             },
                             "evidence": {
                                 "type": "string",
-                                "description": "What proves it; a `tests`/`command` requirement is satisfied by the newest run of its exact `target`."
+                                "description": "Optional. What proves it; the runtime records its own execution or workspace fact when omitted."
                             },
                             "check_call_id": {
                                 "type": "string",
-                                "description": "Tool call id of the latest passing run of the registered check."
+                                "description": "Optional. The runtime binds the newest matching passing run of the registered check. Set this only to name another run; an older run is refused."
                             }
                         },
-                        "required": ["id", "status", "evidence"],
+                        "required": ["id", "status"],
                         "additionalProperties": false
                     }
                 }
@@ -677,108 +685,244 @@ pub(crate) fn parse_requirement_verification(
 pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
     let description = String::from(
         "Change this goal's recorded requirements when a user message adds, amends, replaces, \
-            waives or restores something. Do not waive a check because it failed, or an \
-            obligation the user still owes. Every operation needs `source_quote` or \
-            `source_span` naming the part of a user message in this turn, an earlier message \
-            of this same goal, or their answer to your question that carries the change — the \
-            runtime checks the quote really occurs there (a span is extracted from the message \
-            itself), so never paraphrase or invent one. Use \
-            requirement ids from \
-            commit_task or get_goal_scope. `add` mints a new id and needs `kind` and `text`; \
-            `amend` changes fields of an active requirement but cannot change a mechanical \
-            `target`; `replace` retires an active requirement and mints a new id carrying the \
+            waives or restores something. Add the requirements a user message states with \
+            `requirements`; change already recorded ones with `operations`. Changes use \
+            requirement ids from commit_task or get_goal_scope. Do not waive a check because it failed, or an \
+            obligation the user still owes. Every declaration is anchored to a user message in \
+            this turn, an earlier message of this same goal, or their answer to your question: \
+            each requirement and operation needs `source_quote` or `source_span`, and the runtime \
+            checks the quote really occurs there (a span is extracted from the message itself), \
+            so never paraphrase or invent one. `amend` changes fields of an active requirement \
+            but cannot change a mechanical `target`; `replace` retires an active requirement and mints a new id carrying the \
             replacement, and a replacement that does not strictly strengthen an owed \
             requirement must quote user words other than the ones that declared it; `waive` \
             marks an active requirement no longer owed without deleting its history and also \
-            needs different user words than the declaration; `restore` revives a \
-            waived requirement. Constraints use the same operations as deliverables. Do not \
-            waive or replace an unrelated requirement the user did not mention: every \
-            operation must quote the user's own words for that change.",
+            needs different user words than the declaration; `restore` revives a waived \
+            requirement. Constraints use the same kinds as deliverables. Do not waive or replace \
+            an unrelated requirement the user did not mention: every operation must quote the \
+            user's own words for that change.",
     );
     let kind_enum = requirement_kind_enum();
     let target_contract = requirement_target_contract();
+    let mechanical_kinds = serde_json::json!([
+        "artifact",
+        "artifact_absent",
+        "command",
+        "effect",
+        "content",
+        "tests"
+    ]);
+    let non_mechanical_kinds = serde_json::json!([
+        "named",
+        "forbidden",
+        "baseline",
+        "preparation",
+        "constraint"
+    ]);
+    // One of the two source forms is required. Providers do not always
+    // enforce nested conditionals, so the parser still checks this.
+    let source_rule = serde_json::json!([
+        {"required": ["source_quote"], "properties": {"source_quote": {"type": "string"}}},
+        {"required": ["source_span"]}
+    ]);
+    let source_quote = serde_json::json!({
+        "type": ["string", "null"],
+        "description": "Verbatim span of a user message in this turn, an earlier message of this \
+                        same goal, or their answer to your question that states this change. \
+                        Whitespace differences are tolerated; paraphrases are not. Required: \
+                        write the quote, or `null` only when you use `source_span`."
+    });
+    let source_span = serde_json::json!({
+        "type": "object",
+        "description": "1-based inclusive line range of a user message that states this change: \
+                        the newest one, an earlier message of this same goal, or their answer. \
+                        Count only the text the user typed: a host-pinned objective block or any \
+                        other runtime notice is a separate message, not part of it. The runtime \
+                        extracts the original text itself, so punctuation width and line wrapping \
+                        cannot refuse a real user statement. The range is read from the newest \
+                        user message that has those lines; if you mean an older message whose \
+                        lines the newest one also covers, pass `source_quote` instead. Lines are \
+                        separated by newlines; a final trailing newline adds no line. Give either \
+                        `source_span` or `source_quote`, not both. Prefer this when exact \
+                        punctuation is easy to mistype.",
+        "properties": {
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1}
+        },
+        "required": ["start_line", "end_line"],
+        "additionalProperties": false
+    });
+    let requirement_item = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": kind_enum,
+                "description": format!(
+                    "Required. artifact = must exist; artifact_absent = must be gone; \
+                     command = exact command that checks the current state; effect = one-time \
+                     action the user asked to perform; named = outcome with an optional \
+                     registered verification; content = literal line in `target`; tests = suite \
+                     run by `target`; others not owed. {target_contract}"
+                )
+            },
+            "text": {
+                "type": "string",
+                "description": "Required. The user's requirement. For content, the exact line the target must contain."
+            },
+            "target": {
+                "type": "string",
+                "description": "The path, file or exact command named by `kind`; required for artifact, artifact_absent, command, effect, content and tests."
+            },
+            "cwd": {
+                "type": "string",
+                "description": "Workspace-relative directory for a `tests`/`command` target; omit for the root. Part of the check identity."
+            },
+            "check": {
+                "type": "string",
+                "description": "An acceptance check covering it, copied exactly. Omit when none covers it."
+            },
+            "verification": requirement_verification_schema(),
+            "source_quote": {
+                "type": ["string", "null"],
+                "description": "Verbatim user span that states this requirement; `null` only when you use `source_span`. The exact rule is on `operations[].source_quote`."
+            },
+            "source_span": {
+                "type": "object",
+                "description": "1-based line range of the user's message; the runtime extracts the text itself. Count only what the user typed. The exact rule is on `operations[].source_span`.",
+                "properties": {
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1}
+                },
+                "required": ["start_line", "end_line"],
+                "additionalProperties": false
+            }
+        },
+        // A mechanical kind carries the identity of its check: without a
+        // target the runtime has nothing to match. The two variants make that
+        // fact part of the shape the model generates, not only prose. The
+        // source rule stays at the item's `oneOf`: providers that honor only
+        // `required` still see the nullable `source_quote` key.
+        "required": ["kind", "text", "source_quote"],
+        "oneOf": source_rule,
+        "allOf": [{
+            "oneOf": [
+                {
+                    "required": ["kind", "text", "target", "source_quote"],
+                    "properties": {"kind": {"enum": mechanical_kinds}}
+                },
+                {
+                    "required": ["kind", "text", "source_quote"],
+                    "properties": {"kind": {"enum": non_mechanical_kinds}}
+                }
+            ]
+        }],
+        "additionalProperties": false
+    });
+    let operation_item = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "op": {
+                "type": "string",
+                "enum": ["amend", "replace", "waive", "restore"],
+                "description": "Required. `op` is the change to an existing requirement; `kind` is the requirement kind, not the operation. Add new requirements with `requirements`."
+            },
+            "requirement_id": {
+                "type": "string",
+                "description": "The existing requirement this operation targets. Required for amend, replace, waive and restore."
+            },
+            "kind": {
+                "type": "string",
+                "enum": kind_enum,
+                "description": "Required for replace; optional for amend. Same kinds and target contract as `requirements`."
+            },
+            "text": {
+                "type": "string",
+                "description": "The requirement text, as in `requirements[].text`. Required for replace; optional for amend."
+            },
+            "target": {
+                "type": "string",
+                "description": "The target named by `kind`, as in `requirements[].target`. For `amend`, set it only when changing `kind` to a strictly stronger mechanical kind; an existing target is fixed in place."
+            },
+            "cwd": {
+                "type": "string",
+                "description": "As in `requirements[].cwd`; fixed in place once evidence exists."
+            },
+            "source_quote": source_quote,
+            "source_span": source_span,
+            "check": {
+                "type": "string",
+                "description": "An acceptance check covering it, copied exactly. Omit when none covers it."
+            },
+            "verification": requirement_verification_schema(),
+            "reason": {
+                "type": "string",
+                "description": "Optional short note, especially for waive or replace: why the requirement changed."
+            }
+        },
+        "required": ["op", "source_quote"],
+        "oneOf": source_rule,
+        "allOf": [{
+            "oneOf": [
+                {
+                    "required": ["op", "requirement_id", "source_quote"],
+                    "properties": {"op": {"const": "amend"}}
+                },
+                {
+                    "required": ["op", "requirement_id", "kind", "text", "source_quote"],
+                    "properties": {"op": {"const": "replace"}}
+                },
+                {
+                    "required": ["op", "requirement_id", "source_quote"],
+                    "properties": {"op": {"const": "waive"}}
+                },
+                {
+                    "required": ["op", "requirement_id", "source_quote"],
+                    "properties": {"op": {"const": "restore"}}
+                }
+            ]
+        }],
+        "additionalProperties": false
+    });
     ToolDefinition {
         name: DECLARE_SCOPE_TOOL.to_string(),
         description,
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
-                "operations": {
+                "requirements": {
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 8,
-                    "description": "At most 8 operations per call. Split a larger declaration into multiple calls.",
+                    "description": "Add the requirements this user message states (preferred for an initial declaration). At most 8 per call.",
                     "examples": [[{
-                        "op": "add",
                         "kind": "artifact",
                         "text": "the file the user asked for",
                         "target": "report.json",
                         "source_quote": "write the report to report.json"
                     }]],
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "op": {
-                                "type": "string",
-                                "enum": ["add", "amend", "replace", "waive", "restore"]
-                            },
-                            "requirement_id": {
-                                "type": "string",
-                                "description": "The existing requirement this operation targets. Required for amend, replace, waive and restore."
-                            },
-                            "kind": {
-                                "type": "string",
-                                "enum": kind_enum,
-                                "description": format!(
-                                    "Required for add and replace; optional for amend. {target_contract}"
-                                )
-                            },
-                            "text": {
-                                "type": "string",
-                                "description": "The user's requirement. For content, the exact line the target must contain. Required for add and replace; optional for amend."
-                            },
-                            "target": {
-                                "type": "string",
-                                "description": "The path, file or exact command named by `kind`. For `amend`, set it only when changing `kind` to a strictly stronger mechanical kind; an existing target is fixed in place. The `kind` description lists which kinds require it."
-                            },
-                            "cwd": {
-                                "type": "string",
-                                "description": "Workspace-relative directory the `tests`/`command` target must run in. Omit for the workspace root. Part of the check's execution identity: the same command in another directory is not this requirement's evidence. Refused for other kinds; changing it later requires `replace`."
-                            },
-                            "source_quote": {
-                                "type": ["string", "null"],
-                                "description": "Verbatim span of a user message in this turn, an earlier message of this same goal, or their answer to your question that states this change. Whitespace differences are tolerated; paraphrases are not. Required: write the quote, or `null` only when you use `source_span`."
-                            },
-                            "source_span": {
-                                "type": "object",
-                                "description": "1-based inclusive line range of a user message that states this change: the newest one, an earlier message of this same goal, or their answer. Count only the text the user typed: a host-pinned objective block or any other runtime notice is a separate message, not part of it. The runtime extracts the original text itself, so punctuation width and line wrapping cannot refuse a real user statement. The range is read from the newest user message that has those lines; if you mean an older message whose lines the newest one also covers, pass `source_quote` instead. Lines are separated by newlines; a final trailing newline adds no line. Give either `source_span` or `source_quote`, not both. Prefer this when exact punctuation is easy to mistype.",
-                                "properties": {
-                                    "start_line": {"type": "integer", "minimum": 1},
-                                    "end_line": {"type": "integer", "minimum": 1}
-                                },
-                                "required": ["start_line", "end_line"],
-                                "additionalProperties": false
-                            },
-                            "check": {
-                                "type": "string",
-                                "description": "An acceptance check that covers this requirement, copied exactly from the goal's acceptance list. Omit when none covers it."
-                            },
-                            "verification": requirement_verification_schema(),
-                            "reason": {
-                                "type": "string",
-                                "description": "Optional short note, especially for waive or replace: why the requirement changed."
-                            }
-                        },
-                        "required": ["op", "source_quote"],
-                        "oneOf": [
-                            {"required": ["source_quote"], "properties": {"source_quote": {"type": "string"}}},
-                            {"required": ["source_span"]}
-                        ],
-                        "additionalProperties": false
-                    }
+                    "items": requirement_item
+                },
+                "operations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "description": "Change a recorded requirement, or add one alongside another change. At most 8 operations per call.",
+                    "examples": [[{
+                        "op": "replace",
+                        "requirement_id": "R1",
+                        "kind": "content",
+                        "text": "the corrected line",
+                        "target": "report.json",
+                        "source_quote": "replace it with this line"
+                    }]],
+                    "items": operation_item
                 }
             },
-            "required": ["operations"],
+            "anyOf": [
+                {"required": ["requirements"]},
+                {"required": ["operations"]}
+            ],
             "additionalProperties": false
         }),
     }
@@ -2085,6 +2229,101 @@ mod plan_sync_contract_tests {
         }
     }
 
+    /// Initial declarations use the same shape as `commit_task`: an array of
+    /// requirements whose `kind` and `text` are required by the schema. Scope
+    /// mutation stays available through `operations`.
+    #[test]
+    fn declare_scope_offers_a_strict_initial_requirements_shape() {
+        let def = super::declare_scope_tool_definition();
+        let schema = &def.input_schema;
+        let requirements = &schema["properties"]["requirements"];
+        assert_eq!(requirements["type"], "array", "{schema}");
+        let item = &requirements["items"];
+        let serialized = item.to_string();
+        assert!(
+            serialized.contains("\"required\":[\"kind\",\"text\""),
+            "a requirement item requires kind and text: {serialized}"
+        );
+        assert!(
+            serialized.contains("tests") && serialized.contains("target"),
+            "the mechanical kinds and target contract are stated: {serialized}"
+        );
+        let any_of = schema["anyOf"]
+            .as_array()
+            .expect("at least one declaration form is required");
+        assert!(
+            any_of
+                .iter()
+                .any(|variant| variant["required"] == serde_json::json!(["requirements"])),
+            "requirements alone are a complete declaration: {schema}"
+        );
+    }
+
+    /// The operation discriminator carries its own required fields. A model
+    /// that writes `{"op":"add"}` without `text` is refused by the shape, not
+    /// only by a sentence in the description.
+    #[test]
+    fn declare_scope_operations_require_their_own_fields() {
+        let def = super::declare_scope_tool_definition();
+        let operations = &def.input_schema["properties"]["operations"];
+        let variants = operations["items"]["allOf"][0]["oneOf"]
+            .as_array()
+            .expect("each operation kind has a variant");
+        let required_for = |op: &str| -> Vec<String> {
+            variants
+                .iter()
+                .find(|variant| variant["properties"]["op"]["const"] == serde_json::json!(op))
+                .map(|variant| {
+                    variant["required"]
+                        .as_array()
+                        .expect("required array")
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert!(
+            required_for("add").is_empty(),
+            "add is not an operation: new requirements use `requirements`"
+        );
+        assert!(required_for("amend").contains(&"requirement_id".to_string()));
+        assert!(required_for("replace").contains(&"requirement_id".to_string()));
+        assert!(required_for("replace").contains(&"kind".to_string()));
+        assert!(required_for("replace").contains(&"text".to_string()));
+        assert!(required_for("waive").contains(&"requirement_id".to_string()));
+        assert!(required_for("restore").contains(&"requirement_id".to_string()));
+    }
+
+    /// The runtime owns mechanical accounting. The model-facing schema must
+    /// not require the id/evidence/call-id echo that produced the repeated
+    /// closeout rounds in the 20-sample A/B.
+    #[test]
+    fn update_goal_does_not_require_repeated_evidence_bookkeeping() {
+        let def = super::update_goal_tool_definition();
+        let items = &def.input_schema["properties"]["requirements"]["items"];
+        assert_eq!(
+            items["required"],
+            serde_json::json!(["id", "status"]),
+            "evidence is optional: the runtime records its own fact"
+        );
+        let evidence = items["properties"]["evidence"]["description"]
+            .as_str()
+            .expect("evidence description");
+        assert!(evidence.contains("Optional"), "{evidence}");
+        let check = items["properties"]["check_call_id"]["description"]
+            .as_str()
+            .expect("check_call_id description");
+        assert!(
+            check.contains("newest matching passing run"),
+            "the runtime binds the latest run: {check}"
+        );
+        let requirements = def.input_schema["properties"]["requirements"]["description"]
+            .as_str()
+            .expect("requirements description");
+        assert!(requirements.contains("Omit"), "{requirements}");
+    }
+
     /// The conditional `target` contract is one fact. Repeating the same
     /// paragraph in both `kind` and `target` descriptions spends fixed context
     /// on every Goal request for no additional information.
@@ -2160,12 +2399,16 @@ mod plan_sync_contract_tests {
                 );
             }
         }
-        let required = operations["items"]["required"]
+        let variants = operations["items"]["allOf"][0]["oneOf"]
             .as_array()
-            .expect("item required fields");
+            .expect("operation variants");
         assert!(
-            required.iter().any(|value| value == "op"),
-            "the discriminator stays required: {required:?}"
+            variants.iter().any(|variant| {
+                variant["required"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|value| value == "op"))
+            }),
+            "the discriminator stays required: {variants:?}"
         );
         assert!(
             operations["items"].get("oneOf").is_some(),
@@ -2437,7 +2680,7 @@ mod tests {
             ),
             (
                 DECLARE_SCOPE_TOOL,
-                declare_scope_tool_definition().input_schema["properties"]["operations"]["items"]
+                declare_scope_tool_definition().input_schema["properties"]["requirements"]["items"]
                     .clone(),
             ),
         ] {
@@ -2470,6 +2713,18 @@ mod tests {
                      target: {target_description}"
                 );
             }
+            // The scope-mutation form points at the same contract rather than
+            // repeating it. The model reads both halves of one tool schema.
+            let operations =
+                declare_scope_tool_definition().input_schema["properties"]["operations"]["items"]
+                    .clone();
+            let operations_kind = operations["properties"]["kind"]["description"]
+                .as_str()
+                .expect("operations kind description");
+            assert!(
+                operations_kind.contains("Same kinds and target contract as `requirements`"),
+                "the operations kind points at the one target contract: {operations_kind}"
+            );
         }
     }
 

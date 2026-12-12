@@ -331,6 +331,10 @@ pub(crate) struct Drive<'a> {
     /// returned unchanged. Set to the gate's own message when the bound is
     /// reached, so the round can stop after its results are durable.
     repeated_gate_refusal: Option<(String, u32)>,
+    /// Requirements whose current check was already reported stale in a tool
+    /// result. A later edit reports the new staleness once, not on every edit;
+    /// a fresh run clears the entry so the next invalidation is reported again.
+    stale_checks_notified: std::collections::HashSet<String>,
     /// The last acceptance-scope refusal text this drive returned and how many
     /// times in a row it was returned unchanged.
     ///
@@ -1275,6 +1279,7 @@ impl Executor {
             block_answer_invalidated_at: None,
             preserve_running_epoch,
             repeated_gate_refusal: None,
+            stale_checks_notified: HashSet::new(),
             requirements_refusal: None,
             requirements_refusal_recovery_granted: false,
             requirements_refusal_recovery_pending: false,
@@ -3245,6 +3250,106 @@ impl Drive<'_> {
         Ok(receipt)
     }
 
+    /// Tell the model, in the tool result that changed the tree, which
+    /// requirement checks that change made stale.
+    ///
+    /// Settlement is not the first moment a stale check matters: a model that
+    /// learns only at completion has already spent a round on a verdict it
+    /// could have repaired. This is a delta notice, not a scope dump: only
+    /// requirements that were current before this mutation and are stale now,
+    /// each reported once per stale cycle. The runtime never runs the check.
+    async fn note_stale_checks_after_mutation(
+        &mut self,
+        results: &mut [Option<ContentPart>],
+        calls: &[ToolCall],
+    ) {
+        let Some(binder) = self.executor.goal_binder().cloned() else {
+            return;
+        };
+        let Ok(items) = binder.requirements().await else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let workspace = self.executor.tool_context.execution.workspace.as_deref();
+        let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
+        let artifact = |path: &str, check| artifact_state(workspace, path, &recorded, check);
+        let literal = |path: &str, text: &str| literal_state(workspace, path, text);
+        let facts = scope_gate::ScopeFacts {
+            requirements: &items,
+            accounting: None,
+            runs: &self.verification_runs,
+            pending: &self.pending_commands,
+            mutation_ops: self.ledger.total_mutation_ops,
+            artifact: &artifact,
+            literal: &literal,
+        };
+        let mut stale = Vec::new();
+        for item in items.iter().filter(|item| item.is_owed()) {
+            match scope_gate::evidence_status(&facts, item) {
+                scope_gate::EvidenceStatus::Satisfied
+                | scope_gate::EvidenceStatus::ModelJudgement
+                | scope_gate::EvidenceStatus::NotCheckable => {
+                    self.stale_checks_notified.remove(&item.id);
+                }
+                scope_gate::EvidenceStatus::Stale => {
+                    if self.stale_checks_notified.insert(item.id.clone()) {
+                        let check = item
+                            .target
+                            .as_deref()
+                            .or(item.check.as_deref())
+                            .unwrap_or("its registered check");
+                        let check: String = check.chars().take(120).collect();
+                        stale.push(format!("`{}` {check}", item.id));
+                    }
+                }
+                scope_gate::EvidenceStatus::Failed
+                | scope_gate::EvidenceStatus::Pending
+                | scope_gate::EvidenceStatus::Missing
+                | scope_gate::EvidenceStatus::Unknown => {}
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        // The notice belongs to the result the model is about to read, not to
+        // a new message. The newest successful mutating call is the one that
+        // caused the invalidation.
+        let mut target = None;
+        for (index, call) in calls.iter().enumerate() {
+            let mutated = self
+                .ledger
+                .mutations
+                .iter()
+                .any(|record| record.tool_call_id == call.id.as_str());
+            if !mutated {
+                continue;
+            }
+            if let Some(Some(ContentPart::ToolResult { result })) = results.get(index)
+                && !result.is_error
+            {
+                target = Some(index);
+            }
+        }
+        let Some(index) = target else {
+            return;
+        };
+        if let Some(Some(ContentPart::ToolResult { result })) = results.get_mut(index) {
+            let noun = if stale.len() == 1 {
+                "check is"
+            } else {
+                "checks are"
+            };
+            result.content.push_str(&format!(
+                "\nEvidence after this change: {} {} stale; run each declared check against the \
+                 current workspace before update_goal(complete).",
+                stale.join(", "),
+                noun
+            ));
+        }
+    }
+
     /// Apply one `declare_scope` call.
     ///
     /// Mechanical checks only: every operation quotes a user message
@@ -3277,6 +3382,14 @@ impl Drive<'_> {
         )
         .with_goal_lineage(&self.goal_lineage_inputs);
         let mut arguments = call.arguments.clone();
+        expand_scope_requirements(&mut arguments).map_err(IntentCall::Refused)?;
+        if arguments.get("operations").is_none() {
+            return Err(IntentCall::Refused(
+                "declare_scope needs `requirements` to add the user's requirements, or \
+                 `operations` to amend, replace, waive or restore an existing one."
+                    .to_string(),
+            ));
+        }
         // A span resolves against the same messages a quote may cite. Both
         // forms therefore share one scope; a span is only ambiguous when two
         // authorized messages carry different text at those lines, and that
@@ -3358,6 +3471,70 @@ impl Drive<'_> {
                         tool,
                     ),
                 ));
+            }
+        }
+        // A `content` target is the file that must contain the literal. A
+        // directory can never hold a line. An existing file that already lacks
+        // the literal is only a note: the model may be about to add the line,
+        // and the declaration is the model's reading, not the runtime's.
+        let workspace = self.executor.tool_context.execution.workspace.as_deref();
+        let mut content_notes = Vec::new();
+        for (index, operation) in declaration.operations.iter().enumerate() {
+            let (kind, target, text) = match operation {
+                leveler_lifecycle::ScopeOperation::Add {
+                    kind, target, text, ..
+                }
+                | leveler_lifecycle::ScopeOperation::Replace {
+                    kind, target, text, ..
+                } => (Some(*kind), target.as_deref(), Some(text.as_str())),
+                leveler_lifecycle::ScopeOperation::Amend {
+                    kind: Some(kind),
+                    target,
+                    text,
+                    ..
+                } => (Some(*kind), target.as_deref(), text.as_deref()),
+                _ => continue,
+            };
+            if kind != Some(leveler_lifecycle::RequirementKind::Content) {
+                continue;
+            }
+            let Some(target) = target.map(str::trim).filter(|target| !target.is_empty()) else {
+                continue;
+            };
+            let Some(workspace) = workspace else {
+                continue;
+            };
+            let Ok(resolved) = workspace.resolve_for_read(target.trim_start_matches("./")) else {
+                continue;
+            };
+            match std::fs::metadata(&resolved) {
+                Ok(metadata) if metadata.is_dir() => {
+                    return Err(IntentCall::Refused(format!(
+                        "`operations[{index}]` is invalid: a `content` requirement's target must \
+                         be the file that contains the literal, but `{target}` is a directory. \
+                         Use `artifact` for a directory-level deliverable, or name the file that \
+                         must contain the line."
+                    )));
+                }
+                Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONTENT_CHECK_BYTES => {
+                    let literal = text.unwrap_or("").trim();
+                    if literal.is_empty() {
+                        continue;
+                    }
+                    let bytes = std::fs::read(&resolved).unwrap_or_default();
+                    let present = bytes
+                        .split(|byte| *byte == b'\n')
+                        .any(|line| trim_ascii_whitespace(line) == literal.as_bytes());
+                    if !present {
+                        content_notes.push(format!(
+                            "`operations[{index}]` [content] target `{target}` exists but does \
+                             not currently contain its `text` as an exact line. `content` \
+                             compares the text to a file line; if the text is a description, \
+                             use `named`, or amend it to the exact literal."
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
         for operation in &declaration.operations {
@@ -3443,6 +3620,10 @@ impl Drive<'_> {
                         .iter()
                         .map(|event| (event.kind, event.target.as_deref())),
                 );
+                for note in &content_notes {
+                    receipt.push_str("\nNote: ");
+                    receipt.push_str(note);
+                }
                 Ok(receipt)
             }
             Err(leveler_engine::PortError::Invalid(message)) => Err(IntentCall::Refused(message)),
@@ -5410,6 +5591,9 @@ impl AgentHarness for Drive<'_> {
         // in the original call order — providers reject reordered results.
         let mut observed_terminal_tasks = Vec::new();
         let mut results: Vec<Option<ContentPart>> = (0..calls.len()).map(|_| None).collect();
+        // Whether this round moved the workspace. The stale-evidence notice is
+        // a delta: it is computed once per mutating round, not per call.
+        let mutations_before = self.ledger.total_mutation_ops;
         // Whether this round's assistant message said anything to the person.
         // A round that resolved the goal without a word is the case the delivery
         // round exists for.
@@ -6055,11 +6239,42 @@ impl AgentHarness for Drive<'_> {
                             } else {
                                 Vec::new()
                             };
+                            // The evidence view is derived here, from the
+                            // same execution and workspace facts the completion
+                            // gate reads. It is on-demand: nothing is pushed
+                            // into the context unless the model asks.
+                            let evidence = {
+                                let workspace =
+                                    self.executor.tool_context.execution.workspace.as_deref();
+                                let recorded =
+                                    epoch_modified_paths(&self.progress, &self.modified_files);
+                                let artifact = |path: &str, check| {
+                                    artifact_state(workspace, path, &recorded, check)
+                                };
+                                let literal =
+                                    |path: &str, text: &str| literal_state(workspace, path, text);
+                                let facts = scope_gate::ScopeFacts {
+                                    requirements: &items,
+                                    accounting: None,
+                                    runs: &self.verification_runs,
+                                    pending: &self.pending_commands,
+                                    mutation_ops: self.ledger.total_mutation_ops,
+                                    artifact: &artifact,
+                                    literal: &literal,
+                                };
+                                items
+                                    .iter()
+                                    .map(|item| {
+                                        (item.id.clone(), scope_gate::evidence_status(&facts, item))
+                                    })
+                                    .collect::<std::collections::HashMap<_, _>>()
+                            };
                             let mut text = structured_scope_text(
                                 &scope.objective,
                                 &scope.acceptance,
                                 &items,
                                 &history,
+                                &evidence,
                                 scope.user_paused_at.is_some(),
                                 offset,
                                 limit,
@@ -6951,54 +7166,69 @@ impl AgentHarness for Drive<'_> {
                     // A refused attempt leaves no verdict behind: the next
                     // attempt re-derives it from its own declaration and facts.
                     self.completion_verification = None;
-                    // What the model declared about its visible text. Read on
-                    // every completion attempt, accepted or refused: a refused
-                    // attempt's declaration is the answer candidate, and a
-                    // revision must be able to replace an earlier candidate.
-                    // Citations older than the bounded live record are resolved
-                    // from the durable log before the gate judges them.
-                    let citation_resolution =
-                        self.hydrate_cited_executions(&call.arguments).await?;
-                    let claim = match super::goal_verification::parse_claim(
-                        &call.arguments,
-                        &self.verification_runs,
-                    ) {
-                        Ok(claim) => claim,
-                        Err(message) => {
-                            self.note_refused_completion(
-                                &round_prose,
-                                declares_answer,
-                                revises_answer,
-                                round_has_work,
-                            );
-                            denied_calls_this_round += 1;
-                            (self.observer)(AgentEvent::GoalIntercepted {
-                                kind: "invalid_verification".to_string(),
-                                detail: message.clone(),
-                            });
-                            (self.observer)(AgentEvent::ToolResult {
-                                exit_code: None,
-                                stop: None,
-                                execution_status: None,
-                                id: call.id.as_str().to_string(),
-                                name: UPDATE_GOAL_TOOL.to_string(),
-                                is_error: true,
-                                preview: goal_refusal_preview("invalid_verification", &message),
-                                applied_diff: None,
-                            });
-                            results[index] = Some(ContentPart::ToolResult {
-                                result: ToolResultContent {
-                                    call_id: call.id,
-                                    content: message,
-                                    is_error: true,
-                                },
-                            });
-                            continue;
-                        }
+                    // The recorded set — not a re-reading of the objective's
+                    // prose — is the completion authority, and it is read from
+                    // durable history, so neither a resumed transcript nor a
+                    // compaction fold can shrink it.
+                    let requirements = match self.executor.goal_binder() {
+                        Some(binder) => binder.requirements().await?,
+                        None => Vec::new(),
                     };
-                    let modified = !self.progress.cumulative_modified_paths.is_empty()
-                        || !self.modified_files.is_empty();
-                    let (mut verification, mut goal_notes) =
+                    let owed = requirements.iter().filter(|item| item.is_owed()).count();
+                    // With a recorded requirement set, each owed requirement is
+                    // checked against its own execution/workspace evidence. The
+                    // goal-wide citation is for goals without such a set: it
+                    // cannot add coverage, and a second, possibly stale
+                    // execution there only duplicates the requirement gate.
+                    let (mut verification, mut goal_notes) = if owed == 0 {
+                        // What the model declared about its visible text. Read
+                        // on every completion attempt, accepted or refused: a
+                        // refused attempt's declaration is the answer candidate,
+                        // and a revision must be able to replace an earlier
+                        // candidate. Citations older than the bounded live
+                        // record are resolved from the durable log before the
+                        // gate judges them.
+                        let citation_resolution =
+                            self.hydrate_cited_executions(&call.arguments).await?;
+                        let claim = match super::goal_verification::parse_claim(
+                            &call.arguments,
+                            &self.verification_runs,
+                        ) {
+                            Ok(claim) => claim,
+                            Err(message) => {
+                                self.note_refused_completion(
+                                    &round_prose,
+                                    declares_answer,
+                                    revises_answer,
+                                    round_has_work,
+                                );
+                                denied_calls_this_round += 1;
+                                (self.observer)(AgentEvent::GoalIntercepted {
+                                    kind: "invalid_verification".to_string(),
+                                    detail: message.clone(),
+                                });
+                                (self.observer)(AgentEvent::ToolResult {
+                                    exit_code: None,
+                                    stop: None,
+                                    execution_status: None,
+                                    id: call.id.as_str().to_string(),
+                                    name: UPDATE_GOAL_TOOL.to_string(),
+                                    is_error: true,
+                                    preview: goal_refusal_preview("invalid_verification", &message),
+                                    applied_diff: None,
+                                });
+                                results[index] = Some(ContentPart::ToolResult {
+                                    result: ToolResultContent {
+                                        call_id: call.id,
+                                        content: message,
+                                        is_error: true,
+                                    },
+                                });
+                                continue;
+                            }
+                        };
+                        let modified = !self.progress.cumulative_modified_paths.is_empty()
+                            || !self.modified_files.is_empty();
                         match super::goal_verification::decide_resolved(
                             &claim,
                             &self.verification_runs,
@@ -7051,20 +7281,15 @@ impl AgentHarness for Drive<'_> {
                                 });
                                 continue;
                             }
-                        };
-                    // Structured requirement accounting. The recorded set —
-                    // not a re-reading of the objective's prose — is the
-                    // authority, and it is read here from durable history, so
-                    // neither a resumed transcript nor a compaction fold can
-                    // shrink it. Every active deliverable is accounted by its
-                    // stable id, and the claims the runtime can check
-                    // mechanically are checked against the workspace and the
-                    // command record.
-                    let requirements = match self.executor.goal_binder() {
-                        Some(binder) => binder.requirements().await?,
-                        None => Vec::new(),
+                        }
+                    } else {
+                        self.repeated_gate_refusal = None;
+                        (None, Vec::new())
                     };
-                    let owed = requirements.iter().filter(|item| item.is_owed()).count();
+                    // Structured requirement accounting. Every active
+                    // deliverable is accounted by its stable id, and the claims
+                    // the runtime can check mechanically are checked against
+                    // the workspace and the command record.
                     if owed > 0 {
                         // The accounting cap follows the requirement set: a long
                         // but legitimate task must be able to account for every
@@ -9171,6 +9396,11 @@ impl AgentHarness for Drive<'_> {
             }
         }
 
+        if self.ledger.total_mutation_ops != mutations_before {
+            self.note_stale_checks_after_mutation(&mut results, &call_snapshot)
+                .await;
+        }
+
         let mut parts: Vec<ContentPart> = Vec::with_capacity(results.len() + answer_images.len());
         for (index, slot) in results.into_iter().enumerate() {
             parts.push(slot.expect("every tool call produced a result"));
@@ -10761,8 +10991,10 @@ fn scope_receipt_text(projection: &leveler_lifecycle::ScopeProjection) -> String
         ));
     }
     text.push_str(
-        "When the work is done, call update_goal(status=\"complete\", \
-         requirements=[{id, status, evidence}]) with one entry per active deliverable id.",
+        "When the work is done, call update_goal(status=\"complete\", summary=...). The runtime \
+         accounts mechanically checkable requirements from its own execution and workspace \
+         record, so `requirements` is optional; add an entry only for a model-judgement item, or \
+         to report one `not_done` or `unverifiable`.",
     );
     text
 }
@@ -10807,6 +11039,7 @@ fn structured_scope_text(
     acceptance: &[String],
     items: &[leveler_lifecycle::RequirementItem],
     history: &[leveler_engine::ports::RequirementEvent],
+    evidence: &std::collections::HashMap<String, scope_gate::EvidenceStatus>,
     paused: bool,
     offset: usize,
     limit: usize,
@@ -10856,6 +11089,9 @@ fn structured_scope_text(
         }
         if item.verification.is_some() {
             line.push_str(" [registered verification required]");
+        }
+        if let Some(status) = evidence.get(&item.id) {
+            line.push_str(&format!(" [evidence: {}]", status.as_str()));
         }
         if let Some(replaced_by) = &item.superseded_by {
             line.push_str(&format!(" [replaced by {replaced_by}]"));
@@ -11015,13 +11251,13 @@ fn declared_source_quote(
 fn scope_declaration_refusal(error: &str) -> String {
     format!(
         "declare_scope is not a valid declaration: {error}. \
-         Each operation is an object with two different names: `op` is the operation \
-         (add, amend, replace, waive, restore); `kind` is the requirement kind (see the \
-         `kind` enum), not the operation. add and replace also need `kind` and `text`; \
-         amend, replace, waive and restore need `requirement_id`; a kind that names a file \
-         or command needs `target`. Every operation needs `source_quote` or `source_span`. \
-         Example: {{\"operations\":[{{\"op\":\"add\",\"kind\":\"content\",\"text\":\"<the exact \
-         line>\",\"target\":\"<file>\",\"source_quote\":\"<verbatim user words>\"}}]}}"
+         Add requirements with `requirements`: each entry needs `kind` and `text`, and a \
+         mechanical kind (artifact, artifact_absent, command, effect, content, tests) also needs \
+         `target`. Change recorded requirements with `operations`: `op` is the change (amend, \
+         replace, waive, restore); `kind` is the requirement kind, not the operation. replace \
+         needs `kind` and `text`; amend, replace, waive and restore need `requirement_id`. Every \
+         requirement and operation needs `source_quote` or `source_span`. Example: {{\"requirements\":[{{\"kind\":\"artifact\",\"text\":\"<the \
+         deliverable>\",\"target\":\"<file>\",\"source_quote\":\"<verbatim user words>\"}}]}}"
     )
 }
 
@@ -11037,6 +11273,61 @@ fn scope_shape_refusal(index: usize, error: &leveler_lifecycle::ScopeError) -> S
         _ => "Fix: correct the named field and retry.".to_string(),
     };
     format!("`operations[{index}]` is invalid: {error}. {fix}")
+}
+
+/// Fold the model-facing `requirements` array into the canonical operation
+/// list.
+///
+/// `requirements` is the initial-declaration form; `operations` is the scope
+/// mutation form. The runtime applies one canonical `ScopeDeclaration` so the
+/// store, the history fold and every validation rule see one shape. The
+/// transformation is structural: each requirement becomes `op: add`; no field
+/// is inferred from prose.
+fn expand_scope_requirements(arguments: &mut serde_json::Value) -> Result<(), String> {
+    let requirements = match arguments
+        .as_object_mut()
+        .and_then(|object| object.remove("requirements"))
+    {
+        None => return Ok(()),
+        Some(serde_json::Value::Null) => return Ok(()),
+        Some(value) => value,
+    };
+    let entries = requirements.as_array().ok_or_else(|| {
+        "`requirements` must be an array of requirement objects, each with `kind`, `text` and a \
+         `source_quote` or `source_span`"
+            .to_string()
+    })?;
+    if entries.is_empty() {
+        return Err("`requirements` is empty; declare at least one requirement".to_string());
+    }
+    let mut additions = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let mut object = entry.as_object().cloned().ok_or_else(|| {
+            format!("`requirements[{index}]` must be an object with `kind` and `text`")
+        })?;
+        if object.contains_key("op") {
+            return Err(format!(
+                "`requirements[{index}]` is an add declaration and must not carry `op`; use \
+                 `operations` only to amend, replace, waive or restore a recorded requirement"
+            ));
+        }
+        object.insert(
+            "op".to_string(),
+            serde_json::Value::String("add".to_string()),
+        );
+        additions.push(serde_json::Value::Object(object));
+    }
+    let existing = arguments
+        .as_object_mut()
+        .expect("arguments is an object")
+        .entry("operations")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let operations = existing
+        .as_array_mut()
+        .ok_or_else(|| "`operations` must be an array of operations".to_string())?;
+    additions.append(operations);
+    *operations = additions;
+    Ok(())
 }
 
 /// Resolve every `declare_scope` operation's `source_span` before serde parses

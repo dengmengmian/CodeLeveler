@@ -36,10 +36,6 @@ const USER_REQUEST: &str = "接入全部运营后台能力到 MCP，读写都要
 #[derive(Debug, Clone)]
 enum Scripted {
     Tool(&'static str, serde_json::Value),
-    /// Several tool calls in one assistant turn, as a parallel-capable model
-    /// can emit. The real GLM runs put a citation refusal and a requirements
-    /// refusal in the same round this way.
-    Calls(Vec<(&'static str, serde_json::Value)>),
     Text(&'static str),
     /// Wait on the background task id the runtime just returned to the model.
     /// The harness learns the id from the real tool result, never predicts it.
@@ -205,24 +201,6 @@ impl ModelRuntime for Runtime {
                             arguments,
                         },
                     }],
-                    None,
-                ),
-                FinishReason::ToolCalls,
-            ),
-            Scripted::Calls(calls) => (
-                Message::from_parts(
-                    Role::Assistant,
-                    calls
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (name, arguments))| ContentPart::ToolCall {
-                            call: ToolCall {
-                                id: leveler_core::ToolCallId::new(format!("call-{call}-{index}")),
-                                name: name.to_string(),
-                                arguments,
-                            },
-                        })
-                        .collect(),
                     None,
                 ),
                 FinishReason::ToolCalls,
@@ -1441,6 +1419,456 @@ async fn a_supplementary_requirement_can_name_a_span_of_the_same_message() {
     );
 }
 
+/// The runtime already holds the facts for a mechanical requirement set. The
+/// model's completion no longer has to restate ids, evidence text or a
+/// goal-wide citation: omission is a completion claim for what the runtime can
+/// check, and the record is built from its own observations.
+#[tokio::test]
+async fn a_mechanical_goal_completes_without_restating_requirements() {
+    const REQUEST: &str = "创建 a.txt，并运行测试。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["a.txt 存在", "测试通过"],
+                    "requirements": [
+                        {"kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
+                         "source_quote": "创建 a.txt"},
+                        {"kind": "tests", "text": "测试通过", "target": test_runner_label(),
+                         "source_quote": "运行测试"}
+                    ]
+                }),
+            ),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "a.txt", "content": "a\n"}),
+            ),
+            Scripted::run_tests(),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "文件已创建，测试通过"}),
+            ),
+        ],
+        false,
+    )
+    .await;
+    write_test_runner(fx.dir.path());
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "{report:?}"
+    );
+    let completion = report.verification.expect("completion report");
+    assert_eq!(
+        completion.status,
+        leveler_lifecycle::VerificationStatus::Verified
+    );
+    assert_eq!(completion.records.len(), 2);
+    assert!(
+        completion
+            .records
+            .iter()
+            .all(|record| { record.state == leveler_lifecycle::VerificationRecordState::Verified })
+    );
+}
+
+/// A goal-wide citation is not a second gate over a recorded requirement set.
+/// The requirement's own current run is the evidence; an older, unrelated
+/// citation must not refuse the completion.
+#[tokio::test]
+async fn a_stale_goal_wide_citation_does_not_block_a_current_requirement_set() {
+    const REQUEST: &str = "运行测试。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["测试通过"],
+                    "requirements": [{
+                        "kind": "tests", "text": "测试通过", "target": test_runner_label(),
+                        "source_quote": "运行测试"
+                    }]
+                }),
+            ),
+            Scripted::Tool("run_command", echo_ready_call()),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "note.txt", "content": "changed\n"}),
+            ),
+            Scripted::run_tests(),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "测试通过",
+                    "verification": {"status": "passed", "detail": echo_ready_label()}
+                }),
+            ),
+        ],
+        false,
+    )
+    .await;
+    write_test_runner(fx.dir.path());
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "the current requirement run decides the completion: {report:?}"
+    );
+    let completion = report.verification.expect("completion report");
+    assert_eq!(
+        completion.status,
+        leveler_lifecycle::VerificationStatus::Verified
+    );
+}
+
+/// Model judgement is the one requirement the runtime cannot derive. Its
+/// omission is refused for the missing model account; supplying the account
+/// completes the goal.
+#[tokio::test]
+async fn a_model_judgement_completion_still_needs_its_account() {
+    const REQUEST: &str = "写一份迁移说明。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["迁移说明已交付"],
+                    "requirements": [{
+                        "kind": "named", "text": "迁移说明", "source_quote": "写一份迁移说明"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "说明已完成"}),
+            ),
+            Scripted::Text("迁移说明已交付。"),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "说明已完成",
+                    "requirements": [{
+                        "id": "R1", "status": "done", "evidence": "迁移说明已交付"
+                    }]
+                }),
+            ),
+        ],
+        false,
+    )
+    .await;
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    let refusals: Vec<_> = fx
+        .runtime
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } if result.is_error => Some(result.content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        refusals
+            .iter()
+            .any(|content| content.contains("model judgement") && content.contains("R1")),
+        "the omitted model judgement is refused for its real fact: {refusals:?}"
+    );
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "{report:?}"
+    );
+}
+
+/// The initial-declaration array is the preferred `declare_scope` form. It is
+/// structurally the same requirement object as `commit_task`, and the runtime
+/// records it as ordinary add operations.
+#[tokio::test]
+async fn declare_scope_accepts_a_requirements_array() {
+    const REQUEST: &str = "先创建 a.txt，再补充 b.txt。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["a.txt 存在", "b.txt 存在"],
+                    "requirements": [{
+                        "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
+                        "source_quote": "先创建 a.txt"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "requirements": [{
+                        "kind": "artifact", "text": "b.txt 存在", "target": "b.txt",
+                        "source_quote": "再补充 b.txt"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "a.txt", "content": "a\n"}),
+            ),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "b.txt", "content": "b\n"}),
+            ),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "两个文件都已创建"}),
+            ),
+        ],
+        false,
+    )
+    .await;
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "{report:?}"
+    );
+    let goals = goal_records(&fx).await;
+    let requirements = leveler_storage::EngineStores::from_database(&fx.db)
+        .goals
+        .requirements(&goals[0].id)
+        .await
+        .unwrap();
+    assert_eq!(requirements.len(), 2);
+    assert_eq!(requirements[1].id, "R2");
+    assert_eq!(requirements[1].target.as_deref(), Some("b.txt"));
+}
+
+/// A `content` target must be a file. A directory can never hold the literal,
+/// so the declaration is refused where the mistake is made, not at settlement.
+#[tokio::test]
+async fn a_content_target_that_is_a_directory_is_refused_at_declaration() {
+    const REQUEST: &str = "把结果写进 report.txt。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["report.txt 含 Verified."]
+                }),
+            ),
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "requirements": [{
+                        "kind": "content", "text": "Verified.", "target": "assets",
+                        "source_quote": "把结果写进 report.txt"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "requirements": [{
+                        "kind": "content", "text": "Verified.", "target": "report.txt",
+                        "source_quote": "把结果写进 report.txt"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "report.txt", "content": "Verified.\n"}),
+            ),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "已写入"}),
+            ),
+        ],
+        false,
+    )
+    .await;
+    std::fs::create_dir(fx.dir.path().join("assets")).unwrap();
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    let results: Vec<String> = fx
+        .runtime
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result.content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        results
+            .iter()
+            .any(|content| content.contains("is a directory") && content.contains("content")),
+        "the directory target is refused with the real reason: {results:?}"
+    );
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "{report:?}"
+    );
+}
+
+/// A content requirement whose text already exists as a file is checked at
+/// declaration time. A descriptive text is not refused (the model may be about
+/// to add the literal), but the receipt says the gate will look for a line.
+#[tokio::test]
+async fn a_descriptive_content_text_gets_a_declaration_time_note() {
+    const REQUEST: &str = "让 README 包含 hello。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["README 含 hello"]
+                }),
+            ),
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "requirements": [{
+                        "kind": "content", "text": "一份说明文档", "target": "README.md",
+                        "source_quote": "让 README 包含 hello"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "operations": [{
+                        "op": "amend", "requirement_id": "R1", "text": "hello",
+                        "source_quote": "让 README 包含 hello"
+                    }]
+                }),
+            ),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "README 已包含"}),
+            ),
+        ],
+        false,
+    )
+    .await;
+    std::fs::write(fx.dir.path().join("README.md"), "hello\n").unwrap();
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    let results: Vec<String> = fx
+        .runtime
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result.content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        results
+            .iter()
+            .any(|content| content.contains("does not currently contain")),
+        "the declaration receipt names the literal mismatch: {results:?}"
+    );
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "{report:?}"
+    );
+}
+
+/// A mutation that invalidates a passed check tells the model in that same
+/// tool result. Completion is not the first place the model learns its
+/// evidence is stale.
+#[tokio::test]
+async fn a_mutation_reports_the_checks_it_invalidated() {
+    const REQUEST: &str = "运行测试，并记录一下。";
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": REQUEST,
+                    "acceptance": ["测试通过"],
+                    "requirements": [{
+                        "kind": "tests", "text": "测试通过", "target": test_runner_label(),
+                        "source_quote": "运行测试"
+                    }]
+                }),
+            ),
+            Scripted::run_tests(),
+            Scripted::Tool(
+                "write_file",
+                serde_json::json!({"path": "note.txt", "content": "done\n"}),
+            ),
+            Scripted::run_tests(),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({"status": "complete", "summary": "测试通过"}),
+            ),
+        ],
+        false,
+    )
+    .await;
+    write_test_runner(fx.dir.path());
+
+    let report = chat_with_request(&fx, REQUEST, CancellationToken::new()).await;
+
+    let results: Vec<String> = fx
+        .runtime
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result.content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        results.iter().any(|content| {
+            content.contains("Evidence after this change")
+                && content.contains("R1")
+                && content.contains("stale")
+        }),
+        "the mutating result names the invalidated check: {results:?}"
+    );
+    assert_eq!(
+        report.outcome,
+        leveler_lifecycle::TaskOutcome::Completed,
+        "{report:?}"
+    );
+}
+
 /// GLM's real first calls used `kind: "add"` (the operation) and then omitted
 /// the requirement `kind`. It also attached a registered verification to the
 /// operation that had no `op`; the runtime answered "only add, amend and
@@ -1508,7 +1936,7 @@ async fn a_scope_operation_without_op_is_refused_with_the_full_shape() {
     for expected in [
         "`op`",
         "`kind` is the requirement kind",
-        "add",
+        "requirements",
         "text",
         "source_quote",
     ] {
@@ -7791,13 +8219,7 @@ async fn a_first_requirements_refusal_does_not_inherit_the_citation_recovery_bud
                 "commit_task",
                 serde_json::json!({
                     "objective": REQUEST,
-                    "acceptance": ["missing.txt 存在"],
-                    "requirements": [{
-                        "kind": "artifact",
-                        "text": "missing.txt 存在",
-                        "target": "missing.txt",
-                        "source_quote": "创建 missing.txt"
-                    }]
+                    "acceptance": ["missing.txt 存在"]
                 }),
             ),
             // Two citation refusals consume the citation recovery budget.
@@ -7817,8 +8239,20 @@ async fn a_first_requirements_refusal_does_not_inherit_the_citation_recovery_bud
                     "verification": {"status": "passed", "detail": "call_id:call-1 extra"}
                 }),
             ),
-            // The first requirements refusal is a different verdict and must
-            // buy its own recovery round.
+            // The requirement set arrives after the citation streak. Its first
+            // refusal is a different verdict and must buy its own recovery
+            // round.
+            Scripted::Tool(
+                "declare_scope",
+                serde_json::json!({
+                    "requirements": [{
+                        "kind": "artifact",
+                        "text": "missing.txt 存在",
+                        "target": "missing.txt",
+                        "source_quote": "创建 missing.txt"
+                    }]
+                }),
+            ),
             complete(),
             Scripted::Tool(
                 "write_file",
@@ -7866,23 +8300,13 @@ async fn a_first_requirements_refusal_does_not_inherit_the_citation_recovery_bud
     std::fs::remove_dir_all(fx.dir.path()).ok();
 }
 
-/// The first requirements refusal keeps its own recovery round even when the
-/// same model round also carries a citation refusal. The citation streak is
-/// already at its bound here, so letting that streak classify the round would
-/// stop the goal before the model ever saw the new requirements verdict.
+/// Once a requirement set exists, the goal-wide citation field is not a second
+/// gate: a bogus citation does not refuse the completion, and it does not hide
+/// a real missing requirement fact. This is the `go vet`-vs-`go test` shape
+/// from the real samples, stated as a contract.
 #[tokio::test]
-async fn a_first_requirements_refusal_survives_a_mixed_citation_round() {
+async fn a_requirement_set_with_a_bad_citation_is_judged_only_by_its_requirements() {
     const REQUEST: &str = "创建 missing.txt，完成后确认。";
-    let citation_refusal = |detail: &str| {
-        Scripted::Tool(
-            "update_goal",
-            serde_json::json!({
-                "status": "complete",
-                "summary": "missing.txt 已创建",
-                "verification": {"status": "passed", "detail": detail}
-            }),
-        )
-    };
     let complete = || {
         Scripted::Tool(
             "update_goal",
@@ -7890,12 +8314,9 @@ async fn a_first_requirements_refusal_survives_a_mixed_citation_round() {
                 "status": "complete",
                 "summary": "missing.txt 已创建",
                 "verification": {
-                    "status": "not_applicable",
-                    "detail": "the artifact is checked against the workspace"
-                },
-                "requirements": [
-                    {"id": "R1", "status": "done", "evidence": "created missing.txt"}
-                ]
+                    "status": "passed",
+                    "detail": "call_id:call-does-not-exist"
+                }
             }),
         )
     };
@@ -7914,38 +8335,9 @@ async fn a_first_requirements_refusal_survives_a_mixed_citation_round() {
                     }]
                 }),
             ),
-            // Two citation refusals leave the citation streak at its bound.
-            citation_refusal("no such command"),
-            citation_refusal("call_id:call-1 extra"),
-            // The first requirements refusal arrives in the same round as a
-            // third citation refusal. The new verdict still needs its round.
-            Scripted::Calls(vec![
-                (
-                    "update_goal",
-                    serde_json::json!({
-                        "status": "complete",
-                        "summary": "missing.txt 已创建",
-                        "verification": {
-                            "status": "not_applicable",
-                            "detail": "the artifact is checked against the workspace"
-                        },
-                        "requirements": [
-                            {"id": "R1", "status": "done", "evidence": "created missing.txt"}
-                        ]
-                    }),
-                ),
-                (
-                    "update_goal",
-                    serde_json::json!({
-                        "status": "complete",
-                        "summary": "missing.txt 已创建",
-                        "verification": {
-                            "status": "passed",
-                            "detail": "call_id:call-3-1 extra"
-                        }
-                    }),
-                ),
-            ]),
+            // The bogus citation is ignored; the missing artifact is the only
+            // verdict.
+            complete(),
             Scripted::Tool(
                 "write_file",
                 serde_json::json!({"path": "missing.txt", "content": "x\n"}),
@@ -7980,14 +8372,15 @@ async fn a_first_requirements_refusal_survives_a_mixed_citation_round() {
 
     assert_eq!(
         refusals.len(),
-        4,
-        "three citation refusals and one requirement refusal: {refusals:?}"
+        1,
+        "only the requirement gate judges this completion: {refusals:?}"
     );
+    assert_eq!(refusals[0].0, "requirements_refused", "{refusals:?}");
+    assert!(refusals[0].1.contains("missing.txt"), "{refusals:?}");
     assert_eq!(
         report.stop_reason,
         leveler_agent::StopReason::Completed,
-        "the first requirements verdict must get its own round even beside a \
-         citation refusal: {report:?}"
+        "the corrected completion is accepted: {report:?}"
     );
     assert!(fx.dir.path().join("missing.txt").is_file());
     std::fs::remove_dir_all(fx.dir.path()).ok();
@@ -8185,7 +8578,7 @@ async fn a_stale_background_test_without_a_valid_rerun_blocks_honestly() {
             }],
             &mut |event| {
                 if let leveler_engine::EngineEvent::GoalIntercepted { kind, detail } = event
-                    && kind == "verification_refused"
+                    && (kind == "verification_refused" || kind == "requirements_refused")
                 {
                     refusals.push(detail.to_string());
                 }

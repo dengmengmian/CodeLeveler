@@ -4998,29 +4998,35 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
     };
     let h = harness(vec![
         declare_stages("d1"),
+        // First attempt: no deliverable exists yet. The runtime accounts the
+        // mechanical requirements itself and refuses on the missing fact.
+        tool_call("g1", "update_goal", accounting(&["R1"], "part 1")),
         tool_call(
             "w1",
             "write_file",
             serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
         ),
+        // Second attempt: one fact changed; the verdict is different.
+        tool_call("g2", "update_goal", accounting(&["R1", "R2"], "parts 1-2")),
         tool_call(
             "w2",
             "write_file",
             serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
+        ),
+        // Third attempt: another real fact changed; still one missing.
+        tool_call(
+            "g3",
+            "update_goal",
+            accounting(&["R1", "R2", "R3"], "all three stages"),
         ),
         tool_call(
             "w3",
             "write_file",
             serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
         ),
-        // First attempt: one of three deliverables accounted.
-        tool_call("g1", "update_goal", accounting(&["R1"], "part 1")),
-        // Second attempt: the model took the refusal seriously and accounted
-        // one more. Different verdict, still incomplete.
-        tool_call("g2", "update_goal", accounting(&["R1", "R2"], "parts 1-2")),
-        // Third attempt: complete accounting. This must be reachable.
+        // Fourth attempt: every mechanical fact holds. This must be reachable.
         tool_call(
-            "g3",
+            "g4",
             "update_goal",
             accounting(&["R1", "R2", "R3"], "all three stages"),
         ),
@@ -5049,25 +5055,27 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
 
     assert_eq!(
         refusals.len(),
-        2,
-        "both incomplete completions are refused: {refusals:?}"
+        3,
+        "each incomplete workspace state is refused: {refusals:?}"
     );
     assert_ne!(
         refusals[0], refusals[1],
-        "the verdict changed because the model changed the accounting"
+        "the verdict changed because a real fact changed"
+    );
+    assert_ne!(
+        refusals[1], refusals[2],
+        "the verdict changed again because another real fact changed"
     );
     assert_eq!(
         report.outcome,
         TaskOutcome::Completed,
-        "a corrected accounting must be reachable: {report:?}"
+        "a corrected workspace must be reachable: {report:?}"
     );
     assert_eq!(report.stop_reason, StopReason::Completed);
-    assert_eq!(
-        h.requests.lock().unwrap().len(),
-        8,
-        "every scripted round ran (the declaration, six work/attempt rounds, \
-         and the delivery round after the accepted completion): the third \
-         completion was not cut off"
+    let requests = h.requests.lock().unwrap().len();
+    assert!(
+        requests >= 8,
+        "the final completion was not cut off: {requests} requests"
     );
 }
 
@@ -5076,36 +5084,74 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
 /// verdict exhausts the recovery budget and the window stops honestly.
 #[tokio::test]
 async fn changing_verdicts_stop_at_the_recovery_bound() {
-    let accounting = |ids: &[&str], summary: &str| {
-        let entries: Vec<serde_json::Value> = ids
-            .iter()
-            .map(|id| {
-                serde_json::json!({
-                    "id": id,
-                    "status": "done",
-                    "evidence": format!("{id} created and verified")
-                })
-            })
-            .collect();
-        serde_json::json!({
-            "status": "complete",
-            "summary": summary,
-            "verification": {"status": "not_applicable", "detail": "fixture"},
-            "requirements": entries
-        })
-    };
     let h = harness(vec![
-        declare_stages("d1"),
-        // Three different incomplete accountings: each refusal's verdict
-        // differs from the previous one.
-        tool_call("g1", "update_goal", accounting(&[], "nothing yet")),
-        tool_call("g2", "update_goal", accounting(&["R1"], "part 1")),
-        tool_call("g3", "update_goal", accounting(&["R1", "R2"], "parts 1-2")),
+        declare_requirements(
+            "d1",
+            &[
+                (
+                    "named",
+                    "first deliverable",
+                    "first.txt",
+                    "first deliverable",
+                ),
+                (
+                    "named",
+                    "second deliverable",
+                    "second.txt",
+                    "second deliverable",
+                ),
+                (
+                    "named",
+                    "third deliverable",
+                    "third.txt",
+                    "third deliverable",
+                ),
+            ],
+        ),
+        // Three different model-judgement verdicts, with no executed tool
+        // between them: the recovery counter accumulates.
+        tool_call(
+            "g1",
+            "update_goal",
+            serde_json::json!({
+                "status": "complete", "summary": "first only",
+                "requirements": [
+                    {"id": "R1", "status": "not_done", "evidence": "not yet"},
+                    {"id": "R2", "status": "done", "evidence": "delivered"},
+                    {"id": "R3", "status": "done", "evidence": "delivered"}
+                ]
+            }),
+        ),
+        tool_call(
+            "g2",
+            "update_goal",
+            serde_json::json!({
+                "status": "complete", "summary": "first and second",
+                "requirements": [
+                    {"id": "R1", "status": "done", "evidence": "delivered"},
+                    {"id": "R2", "status": "not_done", "evidence": "not yet"},
+                    {"id": "R3", "status": "done", "evidence": "delivered"}
+                ]
+            }),
+        ),
+        tool_call(
+            "g3",
+            "update_goal",
+            serde_json::json!({
+                "status": "complete", "summary": "first and second",
+                "requirements": [
+                    {"id": "R1", "status": "done", "evidence": "delivered"},
+                    {"id": "R2", "status": "done", "evidence": "delivered"},
+                    {"id": "R3", "status": "not_done", "evidence": "not yet"}
+                ]
+            }),
+        ),
         text("should not be reached"),
     ])
     .await;
     let mut s = spec(&h);
-    s.runtime.goal = "完成三个阶段：创建 stage-1.txt、stage-2.txt、stage-3.txt。".to_string();
+    s.runtime.goal =
+        "完成三项交付：first deliverable、second deliverable、third deliverable。".to_string();
     let session = h.engine.create_task(&s).await.unwrap();
     let mut refusals = 0;
     let report = h
@@ -5135,9 +5181,9 @@ async fn changing_verdicts_stop_at_the_recovery_bound() {
         "the stop names the recovery bound, got {:?}",
         report.stop_detail
     );
+    let requests = h.requests.lock().unwrap().len();
     assert_eq!(
-        h.requests.lock().unwrap().len(),
-        4,
+        requests, 4,
         "the declaration and exactly three refused completions are requested"
     );
 }

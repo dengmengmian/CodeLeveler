@@ -52,7 +52,9 @@ pub(crate) enum AccountStatus {
 pub(crate) struct RequirementAccount {
     pub id: String,
     pub status: AccountStatus,
-    pub evidence: String,
+    /// The model's own account. Optional: the runtime records its own fact
+    /// when the requirement's evidence is one it can observe.
+    pub evidence: Option<String>,
     pub check_call_id: Option<String>,
 }
 
@@ -101,6 +103,150 @@ pub(crate) struct ScopeFacts<'a> {
     /// Reads the workspace for a `content` requirement:
     /// `(target path, literal) -> state`.
     pub literal: &'a dyn Fn(&str, &str) -> LiteralState,
+}
+
+/// The model's evidence text, or the fact that it supplied none. The runtime's
+/// own detail is authoritative when the model omits it; this text is only the
+/// account shown to the user.
+fn account_evidence(account: &RequirementAccount) -> &str {
+    account
+        .evidence
+        .as_deref()
+        .unwrap_or("no evidence text supplied")
+}
+
+/// The current state of one requirement's evidence, for the on-demand scope
+/// projection and the incremental stale notice after a mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EvidenceStatus {
+    /// The requirement's mechanical fact currently holds.
+    Satisfied,
+    /// A check passed, but the workspace changed after it. Its execution is
+    /// real; it no longer establishes the current workspace.
+    Stale,
+    /// The newest execution failed, ran in another directory, or its order
+    /// inside a compound line is unproven.
+    Failed,
+    /// A matching execution started and has no result yet.
+    Pending,
+    /// No matching execution or workspace fact exists.
+    Missing,
+    /// The runtime could not inspect the workspace fact.
+    Unknown,
+    /// Completion is the model's delivered judgement.
+    ModelJudgement,
+    /// The kind is not owed, so it has no completion contract.
+    NotCheckable,
+}
+
+impl EvidenceStatus {
+    /// The compact spelling shown to the model.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Satisfied => "satisfied",
+            Self::Stale => "stale",
+            Self::Failed => "failed",
+            Self::Pending => "pending",
+            Self::Missing => "missing",
+            Self::Unknown => "unknown",
+            Self::ModelJudgement => "model_judgement",
+            Self::NotCheckable => "not_owed",
+        }
+    }
+}
+
+/// The host's current evidence view for one requirement.
+pub(crate) fn evidence_status(facts: &ScopeFacts<'_>, item: &RequirementItem) -> EvidenceStatus {
+    if let Some(check) = &item.verification {
+        return registered_status(check, facts);
+    }
+    match item.kind {
+        RequirementKind::Tests | RequirementKind::Command => match successful_run(facts, item) {
+            RunCheck::Found(_) => EvidenceStatus::Satisfied,
+            RunCheck::Stale(_) | RunCheck::Inconsistent(_) | RunCheck::UnknownVersion(_) => {
+                EvidenceStatus::Stale
+            }
+            RunCheck::Failed(_) | RunCheck::WrongDirectory(_) | RunCheck::UnprovenOrder(_) => {
+                EvidenceStatus::Failed
+            }
+            RunCheck::Pending(_) => EvidenceStatus::Pending,
+            RunCheck::Missing => EvidenceStatus::Missing,
+        },
+        RequirementKind::Effect => {
+            let target = item.target.as_deref().unwrap_or("");
+            match effect_execution(facts, target) {
+                RunCheck::Found(_) => EvidenceStatus::Satisfied,
+                RunCheck::Failed(_) => EvidenceStatus::Failed,
+                RunCheck::Pending(_) => EvidenceStatus::Pending,
+                _ => EvidenceStatus::Missing,
+            }
+        }
+        RequirementKind::Artifact => {
+            let target = item.target.as_deref().unwrap_or("");
+            match (facts.artifact)(target, ArtifactCheck::Present) {
+                ArtifactState::Present => EvidenceStatus::Satisfied,
+                ArtifactState::Absent => EvidenceStatus::Missing,
+                ArtifactState::Unknown => EvidenceStatus::Unknown,
+            }
+        }
+        RequirementKind::ArtifactAbsent => {
+            let target = item.target.as_deref().unwrap_or("");
+            match (facts.artifact)(target, ArtifactCheck::Absent) {
+                ArtifactState::Absent => EvidenceStatus::Satisfied,
+                ArtifactState::Present => EvidenceStatus::Missing,
+                ArtifactState::Unknown => EvidenceStatus::Unknown,
+            }
+        }
+        RequirementKind::Content => {
+            let target = item.target.as_deref().unwrap_or("");
+            match (facts.literal)(target, &item.text) {
+                LiteralState::Present => EvidenceStatus::Satisfied,
+                LiteralState::Absent => EvidenceStatus::Missing,
+                LiteralState::Unknown => EvidenceStatus::Unknown,
+            }
+        }
+        RequirementKind::Named => EvidenceStatus::ModelJudgement,
+        RequirementKind::Forbidden
+        | RequirementKind::Baseline
+        | RequirementKind::Preparation
+        | RequirementKind::Constraint => EvidenceStatus::NotCheckable,
+    }
+}
+
+fn registered_status(
+    check: &leveler_lifecycle::RequirementVerification,
+    facts: &ScopeFacts<'_>,
+) -> EvidenceStatus {
+    let matches = |start: &crate::executor::goal_verification::RegisteredCheckStart| {
+        start.fingerprint == check.fingerprint && start.registrations.contains(&check.registered_by)
+    };
+    let latest = facts
+        .runs
+        .iter()
+        .filter_map(|run| {
+            run.check_start
+                .as_ref()
+                .filter(|start| matches(start))
+                .map(|start| (start, run))
+        })
+        .max_by_key(|(start, _)| start.order);
+    if facts.pending.iter().any(|pending| {
+        pending.check_start.as_ref().is_some_and(|start| {
+            matches(start) && latest.is_none_or(|(previous, _)| start.order >= previous.order)
+        })
+    }) {
+        return EvidenceStatus::Pending;
+    }
+    let Some((start, run)) = latest else {
+        return EvidenceStatus::Missing;
+    };
+    if !run.ok || run.exit_code != Some(0) {
+        return EvidenceStatus::Failed;
+    }
+    if start.mutation_ops != facts.mutation_ops || run.mutation_ops != facts.mutation_ops {
+        return EvidenceStatus::Stale;
+    }
+    EvidenceStatus::Satisfied
 }
 
 /// The gate's answer for one `update_goal(complete)`.
@@ -171,19 +317,31 @@ pub(crate) fn parse_accounting(
                 ));
             }
         };
-        let evidence = item
-            .get("evidence")
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|text| !text.is_empty() && text.chars().count() <= 1000)
-            .ok_or_else(|| {
-                "each `requirements` entry needs non-empty `evidence` (up to 1000 characters)"
-                    .to_string()
-            })?;
+        let evidence = match item.get("evidence") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(text)) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    None
+                } else if text.chars().count() > 1000 {
+                    return Err(
+                        "each `requirements[].evidence` must be at most 1000 characters"
+                            .to_string(),
+                    );
+                } else {
+                    Some(text.to_string())
+                }
+            }
+            Some(_) => {
+                return Err(
+                    "`requirements[].evidence` must be a string when it is present".to_string(),
+                );
+            }
+        };
         accounts.push(RequirementAccount {
             id: id.to_string(),
             status,
-            evidence: evidence.to_string(),
+            evidence,
             check_call_id: match item.get("check_call_id") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(serde_json::Value::String(id))
@@ -222,15 +380,34 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
     let mut records: Vec<VerificationRecord> = Vec::with_capacity(owed.len());
 
     for item in &owed {
-        let Some(account) = accounting.iter().find(|account| account.id == item.id) else {
-            refusals.push(format!(
-                "`{}` [{}] `{}` has no account; add an entry with id `{}`",
-                item.id,
-                item.kind.label(),
-                clip(&item.text, 120),
-                item.id
-            ));
-            continue;
+        // Omission is the completion claim for a requirement the runtime can
+        // check: the host already holds the fact, so the model is not asked to
+        // restate the id, evidence text or execution id it owns. A model
+        // judgement is not a host fact and still needs the model's account.
+        let implicit;
+        let account = match accounting.iter().find(|account| account.id == item.id) {
+            Some(account) => account,
+            None if matches!(item.kind, RequirementKind::Named) && item.verification.is_none() => {
+                refusals.push(format!(
+                    "`{}` [{}] `{}` has no account; its completion contract is model judgement, \
+                     so the runtime cannot determine it. Add an entry with id `{}`: status `done` \
+                     with your evidence, or `unverifiable` with the reason.",
+                    item.id,
+                    item.kind.label(),
+                    clip(&item.text, 120),
+                    item.id
+                ));
+                continue;
+            }
+            None => {
+                implicit = RequirementAccount {
+                    id: item.id.clone(),
+                    status: AccountStatus::Done,
+                    evidence: None,
+                    check_call_id: None,
+                };
+                &implicit
+            }
         };
         let duplicate = accounting
             .iter()
@@ -250,7 +427,7 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                 item.id,
                 item.kind.label(),
                 clip(&item.text, 120),
-                clip(&account.evidence, 200)
+                clip(account_evidence(account), 200)
             )),
             AccountStatus::Unverifiable => {
                 if item.verification.is_some() {
@@ -273,7 +450,7 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                         "explicitly unverifiable ({}); the newest recorded execution `{}`{}\
                          {} at workspace version {} cannot establish the current workspace \
                          state",
-                        clip(&account.evidence, 200),
+                        clip(account_evidence(account), 200),
                         run.label,
                         execution,
                         exit_description(run),
@@ -298,7 +475,7 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                     let detail = format!(
                         "explicitly unverifiable ({}); the completion carries an unverified \
                          boundary",
-                        clip(&account.evidence, 200)
+                        clip(account_evidence(account), 200)
                     );
                     warnings.push(format!(
                         "requirement `{}` [{}] `{}` is {detail}",
@@ -498,9 +675,18 @@ fn check_mechanical<'a>(
     claim: &str,
 ) -> Mechanical<'a> {
     if let Some(check) = &item.verification {
+        // A cited id must be the newest matching execution. When the model
+        // omits the id, the registration's own identity and the execution
+        // record already determine the answer; the model does not have to
+        // carry a call id the runtime minted.
         let result = match account.check_call_id.as_deref() {
             Some(id) => registered_run(check, id, facts.runs, facts.pending, facts.mutation_ops),
-            None => Err(missing_check_call_refusal(check, facts.runs, facts.pending)),
+            None => crate::executor::goal_verification::latest_registered_run(
+                check,
+                facts.runs,
+                facts.pending,
+                facts.mutation_ops,
+            ),
         };
         return match result {
             Ok(run) => Mechanical::Satisfied(Some(run)),
@@ -1180,64 +1366,13 @@ fn refusal_message(refusals: &[String]) -> String {
         message.push_str(&format!("- …and {} more\n", refusals.len() - 8));
     }
     message.push_str(
-        "The goal remains active. Finish these requirements and call \
-         update_goal(status=\"complete\", requirements=[{id, status: done|not_done|unverifiable, \
-         evidence}]) with one entry per active deliverable id, or call \
-         update_goal(status=\"blocked\", ...) with the exact obstruction. Do not narrow the \
-         user's scope to what you already did.",
+        "The goal remains active. Resolve each item above, then call \
+         update_goal(status=\"complete\", summary=...) again. `requirements` is optional: the \
+         runtime accounts mechanically checkable requirements from its own record, so add an \
+         entry only for a model-judgement item, or to report a requirement `not_done` or \
+         `unverifiable`. Do not narrow the user's scope to what you already did.",
     );
     message
-}
-
-/// Why a registered check has no citation, stated with the host's own facts.
-///
-/// The model has already run the check in real samples; asking it to "supply
-/// check_call_id" made it search its own context for an id the runtime can
-/// name directly. The gate still validates the cited run: this only tells the
-/// model which execution the runtime already knows about.
-fn missing_check_call_refusal(
-    check: &leveler_lifecycle::RequirementVerification,
-    runs: &[VerificationRun],
-    pending: &[PendingCommand],
-) -> String {
-    let matches = |start: &crate::executor::goal_verification::RegisteredCheckStart| {
-        start.fingerprint == check.fingerprint && start.registrations.contains(&check.registered_by)
-    };
-    let latest = runs
-        .iter()
-        .filter_map(|run| {
-            run.check_start
-                .as_ref()
-                .filter(|start| matches(start))
-                .map(|start| (start, run))
-        })
-        .max_by_key(|(start, _)| start.order);
-    if let Some((_, run)) = latest
-        && let Some(call_id) = run.call_id.as_deref()
-    {
-        if run.ok && run.exit_code == Some(0) {
-            return format!(
-                "supply check_call_id; the latest matching run of the registered check is \
-                 `{call_id}`. Cite that run only if the workspace has not changed since it \
-                 started"
-            );
-        }
-        return format!(
-            "supply check_call_id; the latest matching run `{call_id}` did not pass. Run the \
-             registered check again"
-        );
-    }
-    if pending
-        .iter()
-        .any(|pending| pending.check_start.as_ref().is_some_and(matches))
-    {
-        return "supply check_call_id from a run of the registered check; the check is still \
-                running"
-            .to_string();
-    }
-    "supply check_call_id from a run of the registered check; no matching execution has been \
-     recorded yet"
-        .to_string()
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -1290,7 +1425,7 @@ mod tests {
         RequirementAccount {
             id: id.to_string(),
             status,
-            evidence: evidence.to_string(),
+            evidence: Some(evidence.to_string()),
             check_call_id: None,
         }
     }
@@ -1365,6 +1500,220 @@ mod tests {
         assert!(message.contains("R2"), "{message}");
         assert!(!message.contains("R1`"), "{message}");
         assert!(message.contains("no account"), "{message}");
+    }
+
+    /// The runtime already holds every mechanical fact. A completion no longer
+    /// has to restate the requirement ids, evidence text or call ids it owns:
+    /// the gate accounts those requirements from its own record.
+    #[test]
+    fn runtime_facts_account_mechanical_requirements_without_model_repetition() {
+        let requirements = [
+            item(
+                "R1",
+                RequirementKind::Tests,
+                "the suite passes",
+                Some("sh test.sh"),
+            ),
+            item(
+                "R2",
+                RequirementKind::Artifact,
+                "the report",
+                Some("report.md"),
+            ),
+        ];
+        let runs = [run("sh test.sh", true, 2, "call-1")];
+        let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: None,
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 2,
+            artifact: &present,
+            literal: &unknown_literal,
+        });
+        let records = accept_verified(decision);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-1"));
+        assert_eq!(records[1].state, VerificationRecordState::Verified);
+    }
+
+    /// Model judgement is not a runtime fact. Omitting its account must still
+    /// refuse; the runtime never invents the model's reading.
+    #[test]
+    fn a_model_judgement_requirement_needs_an_explicit_account() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Named,
+            "the report reads well",
+            None,
+        )];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: None,
+            runs: &[],
+            pending: &[],
+            mutation_ops: 0,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a model-judgement requirement cannot be auto-accounted");
+        };
+        assert!(message.contains("R1"), "{message}");
+        assert!(message.contains("model judgement"), "{message}");
+        assert!(message.contains("no account"), "{message}");
+    }
+
+    /// Auto-accounting is not a lowered gate: a stale run is still refused for
+    /// the real fact.
+    #[test]
+    fn auto_accounting_still_refuses_a_stale_test_run() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Tests,
+            "the suite passes",
+            Some("sh test.sh"),
+        )];
+        let runs = [run("sh test.sh", true, 1, "call-1")];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: None,
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 2,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a stale run became fresh evidence: {decision:?}");
+        };
+        assert!(
+            message.contains("last passed at workspace version"),
+            "a stale run must not become fresh evidence: {message}"
+        );
+    }
+
+    #[test]
+    fn auto_accounting_refuses_a_missing_artifact() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Artifact,
+            "the report",
+            Some("report.md"),
+        )];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: None,
+            runs: &[],
+            pending: &[],
+            mutation_ops: 0,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(message) if message.contains("does not exist")),
+            "an absent artifact cannot be accounted by omission"
+        );
+    }
+
+    /// A registered check has one identity: the invocation fingerprint plus
+    /// its registration. When the model omits `check_call_id`, the latest
+    /// matching execution is the runtime's own answer — no search, no guess.
+    #[test]
+    fn a_registered_check_is_auto_accounted_from_its_latest_run() {
+        let mut item = item("R1", RequirementKind::Named, "the database is clean", None);
+        item.verification = Some(leveler_lifecycle::RequirementVerification {
+            fingerprint: "v1:abc".to_string(),
+            registered_by: "reg-1".to_string(),
+        });
+        let mut verified = run("sh check.sh", true, 4, "call-9");
+        verified.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+            fingerprint: "v1:abc".to_string(),
+            registrations: vec!["reg-1".to_string()],
+            order: 3,
+            mutation_ops: 4,
+        });
+        let decision = decide(&ScopeFacts {
+            requirements: std::slice::from_ref(&item),
+            accounting: None,
+            runs: &[verified],
+            pending: &[],
+            mutation_ops: 4,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        let records = accept_verified(decision);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-9"));
+    }
+
+    #[test]
+    fn a_forged_call_id_cannot_cite_an_unknown_execution() {
+        let mut item = item("R1", RequirementKind::Named, "the database is clean", None);
+        item.verification = Some(leveler_lifecycle::RequirementVerification {
+            fingerprint: "v1:abc".to_string(),
+            registered_by: "reg-1".to_string(),
+        });
+        let mut verified = run("sh check.sh", true, 4, "call-real");
+        verified.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+            fingerprint: "v1:abc".to_string(),
+            registrations: vec!["reg-1".to_string()],
+            order: 3,
+            mutation_ops: 4,
+        });
+        let accounts = [RequirementAccount {
+            id: "R1".to_string(),
+            status: AccountStatus::Done,
+            evidence: None,
+            check_call_id: Some("call-forged".to_string()),
+        }];
+        let decision = accept_with(
+            std::slice::from_ref(&item),
+            &accounts,
+            &[verified],
+            4,
+            &absent,
+            &unknown_literal,
+        );
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a forged citation was accepted: {decision:?}");
+        };
+        assert!(
+            message.contains("cite the latest matching execution"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_registered_check_without_a_cited_id_binds_the_latest_matching_run() {
+        let mut item = item("R1", RequirementKind::Named, "the database is clean", None);
+        item.verification = Some(leveler_lifecycle::RequirementVerification {
+            fingerprint: "v1:abc".to_string(),
+            registered_by: "reg-1".to_string(),
+        });
+        let mut verified = run("sh check.sh", true, 3, "call-7");
+        verified.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+            fingerprint: "v1:abc".to_string(),
+            registrations: vec!["reg-1".to_string()],
+            order: 1,
+            mutation_ops: 3,
+        });
+        let accounts = [RequirementAccount {
+            id: "R1".to_string(),
+            status: AccountStatus::Done,
+            evidence: None,
+            check_call_id: None,
+        }];
+        let decision = accept_with(
+            std::slice::from_ref(&item),
+            &accounts,
+            &[verified],
+            3,
+            &absent,
+            &unknown_literal,
+        );
+        let records = accept_verified(decision);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-7"));
     }
 
     #[test]
@@ -2956,11 +3305,10 @@ mod tests {
         assert!(message.contains("registered check"), "{message}");
     }
 
-    /// A real B4 completion named no `check_call_id` even though a matching
-    /// check had already passed. The host knows that run; the refusal must
-    /// name it instead of asking the model to go find the id again.
+    /// Auto-binding picks the newest matching execution. A model that cites an
+    /// older one is refused: the newest run is the command's current state.
     #[test]
-    fn a_missing_check_call_id_names_the_latest_matching_run() {
+    fn a_cited_id_that_is_not_the_latest_matching_execution_is_refused() {
         let mut registered = item(
             "R1",
             RequirementKind::Named,
@@ -2971,28 +3319,40 @@ mod tests {
             fingerprint: "v1:check".to_string(),
             registered_by: "call-commit".to_string(),
         });
-        let mut passing = run("registered", true, 0, "call-check");
-        passing.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+        let mut older = run("registered", true, 0, "call-check-1");
+        older.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
             fingerprint: "v1:check".to_string(),
             registrations: vec!["call-commit".to_string()],
             order: 7,
             mutation_ops: 0,
         });
-        let accounts = [account("R1", AccountStatus::Done, "ran it")];
+        let mut newest = run("registered", true, 0, "call-check-2");
+        newest.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+            fingerprint: "v1:check".to_string(),
+            registrations: vec!["call-commit".to_string()],
+            order: 8,
+            mutation_ops: 0,
+        });
+        let accounts = [RequirementAccount {
+            id: "R1".to_string(),
+            status: AccountStatus::Done,
+            evidence: Some("ran it".to_string()),
+            check_call_id: Some("call-check-1".to_string()),
+        }];
         let decision = accept_with(
             &[registered],
             &accounts,
-            &[passing],
+            &[older, newest],
             0,
             &absent,
             &unknown_literal,
         );
         let ScopeDecision::Refuse(message) = decision else {
-            panic!("a missing check_call_id was accepted: {decision:?}");
+            panic!("an older citation was accepted: {decision:?}");
         };
         assert!(
-            message.contains("call-check"),
-            "the refusal must name the matching run: {message}"
+            message.contains("cite the latest matching execution"),
+            "the refusal must name the stale citation: {message}"
         );
     }
 
@@ -3126,8 +3486,14 @@ mod tests {
 
     #[test]
     fn the_accounting_shape_is_validated() {
+        // Evidence text is optional: the runtime records its own fact when the
+        // model does not restate one.
         let arguments = serde_json::json!({"requirements": [{"id": "R1", "status": "done"}]});
-        assert!(parse_accounting(&arguments, 1).is_err());
+        let parsed = parse_accounting(&arguments, 1)
+            .expect("parses")
+            .expect("present");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].evidence, None);
         let arguments =
             serde_json::json!({"requirements": [{"id": "", "status": "done", "evidence": "x"}]});
         assert!(parse_accounting(&arguments, 1).is_err());
