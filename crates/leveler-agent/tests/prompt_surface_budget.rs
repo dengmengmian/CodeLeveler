@@ -475,7 +475,7 @@ async fn current_prompt_surface_inventory() {
                 .tools
                 .iter()
                 .any(|tool| tool.name == "report_finding")
-                && request.tools.iter().any(|tool| tool.name == "apply_patch")
+                && request.tools.iter().any(|tool| tool.name == "edit_file")
         })
         .cloned()
         .expect("worker request");
@@ -880,9 +880,8 @@ async fn initial_baseline_inventory() {
     }
     for present in [
         "read_file",
-        "apply_patch",
-        "run_command",
-        "shell_command",
+        "edit_file",
+        "command",
         "git_status",
         "git_diff",
         "update_plan",
@@ -963,10 +962,9 @@ async fn progressive_initial_surface_inventory() {
         "find_files",
         "grep",
         "read_project_rules",
-        "apply_patch",
+        "edit_file",
         "write_file",
-        "run_command",
-        "shell_command",
+        "command",
         "get_task",
         "wait_task",
         "kill_task",
@@ -1027,11 +1025,11 @@ async fn progressive_initial_surface_inventory() {
     // message of a session; hiding the only safe way to use it behind a
     // capability the model has not enabled yet would leave the model holding
     // a reference it cannot act on.
-    // 23 (was 22): `secret_generate` lets the host create a credential the
-    // model never sees and hand the user an owner-only file. The real session
-    // that motivated the Secret Broker could not deliver a model-generated
-    // password at all: the answer was redacted and no reveal path existed.
-    assert_eq!(initial.tools.len(), 23, "pinned initial surface grew");
+    // 19 (was 23): the two command tools became one `command`, and the three
+    // Secret Broker tools moved to the on-demand `secrets` capability. Both
+    // changes remove a model-visible choice from a surface that carried it in
+    // every coding session; the capability catalog still names the pack.
+    assert_eq!(initial.tools.len(), 19, "pinned initial surface grew");
     // 7000 (was 6800): the Goal completion contract now carries the
     // mechanical `verification` evidence field the runtime checks. That is
     // ~100 tokens on a surface already pinned; the alternative — a completion
@@ -1237,9 +1235,8 @@ async fn full_access_uses_the_progressive_initial_surface() {
     }
     for present in [
         "read_file",
-        "apply_patch",
-        "run_command",
-        "shell_command",
+        "edit_file",
+        "command",
         "update_goal",
         "capability",
     ] {
