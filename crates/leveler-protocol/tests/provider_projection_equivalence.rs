@@ -369,7 +369,11 @@ fn a_conditional_requirement_schema_reaches_both_protocols_verbatim() {
         .unwrap()
         .body;
     let anthropic = AnthropicMessagesAdapter::new()
-        .encode_request(&request, &context("m", ReasoningReplayContract::NONE), false)
+        .encode_request(
+            &request,
+            &context("m", ReasoningReplayContract::NONE),
+            false,
+        )
         .unwrap()
         .body;
     assert_eq!(
