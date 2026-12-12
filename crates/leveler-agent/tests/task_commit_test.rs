@@ -5595,6 +5595,76 @@ async fn registered_requirement_checks_need_a_current_run_after_registration() {
     );
 }
 
+/// The registered check's identity is the runtime's own fact. A completion
+/// that omits `check_call_id` must bind the newest matching passing run, not
+/// refuse for a bookkeeping field the model does not own.
+#[tokio::test]
+async fn a_registered_check_completion_binds_its_latest_run_without_a_cited_id() {
+    let objective =
+        "Verify the database contains only initial data and uses the configured database.";
+    let command = checker_call();
+    let mut registered = command.clone();
+    registered.as_object_mut().unwrap().remove("reason");
+    let check = serde_json::json!({"tool": "run_command", "arguments": registered});
+    let fx = fixture(
+        vec![
+            Scripted::Tool(
+                "commit_task",
+                serde_json::json!({
+                    "objective": objective,
+                    "acceptance": ["The database assertions pass"],
+                    "requirements": [{
+                        "kind": "named",
+                        "text": "only initial data",
+                        "source_quote": "only initial data",
+                        "verification": check
+                    }]
+                }),
+            ),
+            Scripted::Tool("run_command", command),
+            Scripted::Tool(
+                "update_goal",
+                serde_json::json!({
+                    "status": "complete",
+                    "summary": "Database verified",
+                    "requirements": [{"id": "R1", "status": "done"}]
+                }),
+            ),
+            Scripted::Text("The database check passed."),
+        ],
+        false,
+    )
+    .await;
+    std::fs::write(fx.dir.path().join("actual-count.txt"), "0\n").unwrap();
+    let (name, script) = if cfg!(windows) {
+        (
+            "check.cmd",
+            "@echo off\r\nset /p count=<actual-count.txt\r\nif \"%count%\"==\"0\" exit /b 0\r\nexit /b 1\r\n",
+        )
+    } else {
+        (
+            "check.sh",
+            "#!/bin/sh\ntest \"$(cat actual-count.txt)\" = 0\n",
+        )
+    };
+    std::fs::write(fx.dir.path().join(name), script).unwrap();
+
+    let report = chat_with_request(&fx, objective, CancellationToken::new()).await;
+
+    assert_eq!(report.stop_reason, leveler_lifecycle::StopReason::Completed);
+    let report = report.verification.expect("completion report");
+    assert_eq!(report.records.len(), 1);
+    assert_eq!(
+        report.records[0].state,
+        leveler_lifecycle::VerificationRecordState::Verified
+    );
+    assert_eq!(
+        report.records[0].call_id.as_deref(),
+        Some("call-2"),
+        "the runtime binds the newest matching run: {report:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_workspace_change_after_acceptance_prevents_verified_delivery() {
     let objective = "Verify the generated report is current.";
