@@ -1344,7 +1344,7 @@ async fn after_a_goal_completes_ordinary_messages_are_chat_turns() {
             "a plain message after a completed goal must not carry the goal contract: {tools:?}"
         );
         assert!(
-            tools.iter().any(|name| name == "run_command"),
+            tools.iter().any(|name| name == "command"),
             "the ordinary agent keeps its full execution surface: {tools:?}"
         );
         assert!(

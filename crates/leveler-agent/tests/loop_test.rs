@@ -8094,7 +8094,7 @@ async fn a_long_explore_keeps_the_whole_surface_and_earns_no_plan_advisory() {
             "find_symbol",
             "find_references",
             "update_plan",
-            "apply_patch",
+            "edit_file",
         ] {
             assert!(
                 names.contains(&expected),
@@ -12412,13 +12412,15 @@ async fn escalate_is_advertised_only_while_the_profile_confines() {
             .unwrap();
 
         let requests = runtime.requests.lock().unwrap();
-        let shell = requests[0]
+        let command_tool = requests[0]
             .tools
             .iter()
-            .find(|t| t.name == "shell_command")
-            .expect("shell_command must be advertised");
+            .find(|t| t.name == "command")
+            .expect("command must be advertised");
         assert_eq!(
-            shell.input_schema["properties"].get("escalate").is_some(),
+            command_tool.input_schema["properties"]
+                .get("escalate")
+                .is_some(),
             expected,
             "escalate advertisement under {mode:?} must be {expected}"
         );
