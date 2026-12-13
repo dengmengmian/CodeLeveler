@@ -379,3 +379,90 @@ async fn the_read_fence_belongs_to_the_read_only_role() {
     assert!(confined.is_error, "{confined:?}");
     assert!(!confined.content.contains("OUTSIDE-SECRET"), "{confined:?}");
 }
+
+/// A fixed-revision review command runs in a linked-worktree snapshot whose
+/// object store is self-contained. This is the combination the Reviewer
+/// flagged as untested: git metadata roots (the gitdir file, its back
+/// reference and the bare commondir) have to reach `confined_read_roots`
+/// without opening the live worktree or a sibling commit.
+#[tokio::test]
+async fn a_read_only_command_on_a_review_snapshot_sees_only_that_object() {
+    let repo = repo();
+    let first = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    std::fs::write(repo.path().join("a.rs"), "fn a() { LIVE(); }\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "live"]);
+    let live = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let root = tempfile::tempdir().unwrap();
+    let objects = root.path().join("repo.git");
+    let tree = root.path().join("tree");
+    let bare = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&objects)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let init = std::process::Command::new("git")
+        .args(["init", "--bare", "--quiet"])
+        .arg(&objects)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    std::fs::write(
+        objects.join("objects/info/alternates"),
+        format!("{}\n", repo.path().join(".git/objects").display()),
+    )
+    .unwrap();
+    bare(&["update-ref", "refs/heads/review", &first]);
+    let tree_arg = tree.to_string_lossy().to_string();
+    bare(&["worktree", "add", "--detach", "--quiet", &tree_arg, &first]);
+    bare(&["repack", "-a", "-d", "-q"]);
+    std::fs::remove_file(objects.join("objects/info/alternates")).unwrap();
+
+    let ctx = context(&tree, PermissionProfile::FullAccess);
+    let snapshot = run(ctx.clone(), "cat a.rs").await;
+    assert!(!snapshot.is_error, "{snapshot:?}");
+    assert!(snapshot.content.contains("fn a() {}"), "{snapshot:?}");
+    assert!(!snapshot.content.contains("LIVE"), "{snapshot:?}");
+
+    let live_path = repo.path().join("a.rs");
+    let live_read = run(ctx.clone(), &format!("cat {}", live_path.display())).await;
+    assert!(
+        live_read.is_error,
+        "the live worktree must be denied: {live_read:?}"
+    );
+    assert!(!live_read.content.contains("LIVE"), "{live_read:?}");
+
+    let log = run(ctx.clone(), "git log --oneline -1").await;
+    assert!(!log.is_error, "git metadata must be reachable: {log:?}");
+    assert!(log.content.contains("base"), "{log:?}");
+
+    let sibling = run(ctx, &format!("git cat-file -e {live}")).await;
+    assert!(
+        sibling.is_error,
+        "a sibling commit must not be in the snapshot: {sibling:?}"
+    );
+}
