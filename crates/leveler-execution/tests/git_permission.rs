@@ -585,7 +585,7 @@ fn assisted_treats_wrapper_git_as_the_direct_command() {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view),
             ),
@@ -595,7 +595,7 @@ fn assisted_treats_wrapper_git_as_the_direct_command() {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::FullAccess,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view),
             ),
@@ -608,7 +608,7 @@ fn assisted_treats_wrapper_git_as_the_direct_command() {
     assert_eq!(
         policy.evaluate(
             PermissionProfile::Assisted,
-            "run_command",
+            "command",
             RiskLevel::WorkspaceWrite,
             Some(CommandView {
                 program: "git",

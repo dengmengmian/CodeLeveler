@@ -324,7 +324,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
             .to_string()
     };
     let summary = match name {
-        "run_command" | "shell_command" => execute_command_summary(name, &v, t),
+        "command" | "run_command" | "shell_command" => execute_command_summary(name, &v, t),
         "read_file" => {
             let path = compact_path_for_summary(&s("path"));
             match (
@@ -371,6 +371,23 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
                 t.tool_label_replace.to_string()
             } else {
                 path
+            }
+        }
+        "delete_file" => {
+            let path = compact_path_for_summary(&s("path"));
+            if path.is_empty() {
+                t.tool_label_replace.to_string()
+            } else {
+                path
+            }
+        }
+        "move_file" => {
+            let from = compact_path_for_summary(&s("from"));
+            let to = compact_path_for_summary(&s("to"));
+            if from.is_empty() && to.is_empty() {
+                t.tool_label_replace.to_string()
+            } else {
+                format!("{from} -> {to}")
             }
         }
         // The question is what the interaction was ABOUT; "询问" alone says

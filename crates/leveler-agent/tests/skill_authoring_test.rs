@@ -90,6 +90,7 @@ impl ModelRuntime for Script {
 }
 
 fn call(name: &str, args: serde_json::Value) -> ModelResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
     ModelResponse {
         request_id: RequestId::generate(),
         message: Message {
@@ -98,8 +99,8 @@ fn call(name: &str, args: serde_json::Value) -> ModelResponse {
             content: vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new(format!("c-{name}-{}", RequestId::generate())),
-                    name: name.to_string(),
-                    arguments: args,
+                    name,
+                    arguments,
                 },
             }],
             route: None,

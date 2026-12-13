@@ -782,8 +782,11 @@ async fn a_goal_service_survives_a_yielded_window_and_is_reaped_when_the_goal_en
             sse(vec![
                 tool_call_frame(
                     "c-service",
-                    "run_command",
-                    serde_json::json!({"program": program, "args": args, "background": true}),
+                    "command",
+                    serde_json::json!({
+                        "command": leveler_test_support::command_line(&program, &args),
+                        "background": true,
+                    }),
                 ),
                 finish_frame("tool_calls"),
             ]),
@@ -791,8 +794,8 @@ async fn a_goal_service_survives_a_yielded_window_and_is_reaped_when_the_goal_en
             sse(vec![
                 tool_call_frame(
                     "c-hold",
-                    "run_command",
-                    serde_json::json!({"program": "sleep", "args": ["1"]}),
+                    "command",
+                    serde_json::json!({"command": "sleep 1"}),
                 ),
                 finish_frame("tool_calls"),
             ]),
@@ -1645,8 +1648,8 @@ fn running_second_goal() -> Vec<MockResponse> {
         sse(vec![
             tool_call_frame(
                 "b-run",
-                "run_command",
-                serde_json::json!({"program": "sh", "args": ["./verify.sh"], "reason": "run the acceptance check"}),
+                "command",
+                serde_json::json!({"command": "sh ./verify.sh", "reason": "run the acceptance check"}),
             ),
             finish_frame("tool_calls"),
         ]),

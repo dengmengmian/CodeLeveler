@@ -44,8 +44,10 @@ const MAX_BYTES: usize = 256 * 1024;
 const MARKER_RESERVE: usize = 512;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
-    /// Path to the file, relative to the workspace root.
+    /// Path to the file, relative to the workspace root (an absolute path is
+    /// read as given).
     path: String,
     /// Optional 1-based first line to include.
     #[serde(default)]
@@ -66,7 +68,7 @@ impl Tool for ReadFileTool {
     fn description(&self) -> &'static str {
         "Read a UTF-8 text file and return it with 1-based line numbers. The \
          right-aligned line number and the single character after it form a display anchor, \
-         not file content: when copying text into a patch or edit, copy only \
+         not file content: when copying text into an edit, copy only \
          the text after it. A \
          relative path is resolved from the workspace root. An absolute path \
          is read as given; reads are not confined to the workspace. A `~` \
@@ -79,7 +81,26 @@ impl Tool for ReadFileTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        super::closed_schema_of::<Input>()
+    }
+
+    fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
+        if input.get("offset").is_some() || input.get("limit").is_some() {
+            return Some(
+                "read_file takes `start_line` (1-based first line) and `end_line` (inclusive \
+                 last line), not `offset`/`limit` — nothing was read. Example: \
+                 {\"path\": \"src/lib.rs\", \"start_line\": 120, \"end_line\": 180}."
+                    .to_string(),
+            );
+        }
+        if input.get("file_path").is_some() || input.get("target_file").is_some() {
+            return Some(
+                "read_file takes the file path in `path`, not `file_path`/`target_file` — \
+                 nothing was read."
+                    .to_string(),
+            );
+        }
+        None
     }
 
     fn risk(&self) -> RiskLevel {

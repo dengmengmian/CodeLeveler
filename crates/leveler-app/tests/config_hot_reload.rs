@@ -412,8 +412,8 @@ async fn a_running_turn_keeps_the_generation_it_started_with() {
         sse(vec![
             tool_call_frame(
                 "c-sleep",
-                "run_command",
-                serde_json::json!({ "program": program, "args": args }),
+                "command",
+                serde_json::json!({ "command": leveler_test_support::command_line(&program, &args) }),
             ),
             finish_frame("tool_calls"),
         ]),

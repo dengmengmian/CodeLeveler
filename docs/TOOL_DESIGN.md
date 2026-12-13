@@ -23,7 +23,7 @@ Tool implementation / injected definition
 
 Every tool must satisfy:
 
-1. **Single responsibility**: one execution model per tool. `run_command` (argv) and `shell_command` (shell string) never silently convert into each other.
+1. **Single responsibility**: one execution model per tool. `command` is the one command-line tool; the retired argv and shell forms do not exist, and an old-shaped call is refused instead of silently converted.
 2. **Accurate name**: the name describes the action, not an internal concept.
 3. **Consistent parameter semantics**: one name per concept across tools; every alias is documented and tested.
 4. **Schema matches parser**: types, required fields, defaults, enums, conditional requirements and aliases agree exactly.

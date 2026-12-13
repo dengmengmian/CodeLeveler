@@ -103,8 +103,8 @@ fn command_call() -> MockResponse {
                     "id": "call_1",
                     "type": "function",
                     "function": {
-                        "name": "shell_command",
-                        "arguments": serde_json::json!({"cmd": COMMAND}).to_string(),
+                        "name": "command",
+                        "arguments": serde_json::json!({"command": COMMAND}).to_string(),
                     },
                 }]},
             }]
@@ -230,7 +230,7 @@ async fn a_reconnect_returns_the_same_running_tool_with_its_round() {
         .unwrap();
 
     let before = wait_for_one_running_tool(&client_a, &session).await;
-    assert_eq!(before.name, "shell_command");
+    assert_eq!(before.name, "command");
     assert_eq!(
         before.model_step,
         Some(1),

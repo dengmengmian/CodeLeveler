@@ -103,10 +103,13 @@ fn tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::new(id),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::new(id),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -717,7 +720,7 @@ async fn the_log_records_each_call_s_risk_and_what_the_approval_gated() {
         .iter()
         .find_map(|e| match e {
             leveler_engine::EngineEvent::ToolCallStarted { name, risk, .. }
-                if name == "run_command" =>
+                if name == "command" =>
             {
                 Some(*risk)
             }

@@ -26,7 +26,7 @@ pub struct Capabilities {
     /// Language-server sessions, shared so servers index the workspace once
     /// (the code-intelligence pack).
     pub lsp: Arc<leveler_lsp::LspSessions>,
-    /// The background process registry: the lifecycle `run_command(background)`
+    /// The background process registry: the lifecycle `command(background)`
     /// creates, and what `get_task` / `wait_task` / `kill_task` manage. Not
     /// optional — a background task nobody can observe or stop is an orphan.
     pub background_tasks: Arc<BackgroundTaskRegistry>,

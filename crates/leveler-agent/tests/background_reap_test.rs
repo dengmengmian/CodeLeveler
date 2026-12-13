@@ -224,10 +224,13 @@ fn tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::new(id),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::new(id),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -250,10 +253,14 @@ fn tool_calls(calls: &[(&str, &str, serde_json::Value)]) -> ModelResponse {
             content: calls
                 .iter()
                 .map(|(id, name, args)| ContentPart::ToolCall {
-                    call: ToolCall {
-                        id: ToolCallId::new(*id),
-                        name: name.to_string(),
-                        arguments: args.clone(),
+                    call: {
+                        let (name, arguments) =
+                            leveler_test_support::normalize_tool_call(name, args.clone());
+                        ToolCall {
+                            id: ToolCallId::new(*id),
+                            name,
+                            arguments,
+                        }
                     },
                 })
                 .collect(),
@@ -2370,7 +2377,9 @@ async fn a_background_start_is_a_durable_structured_fact() {
     );
     let payload: serde_json::Value = serde_json::from_str(&starts[0].payload).unwrap();
     let fact = &payload["payload"];
-    let (expected_program, expected_args) = leveler_test_support::sleep_command(300);
+    let (program, args) = leveler_test_support::sleep_command(300);
+    let command = leveler_test_support::command_line(&program, &args);
+    let (expected_program, expected_args) = leveler_execution::shell_invocation(&command);
     assert_eq!(fact["call_id"], "bg1");
     assert_eq!(fact["task_id"], "bg-1");
     assert_eq!(fact["program"], expected_program);

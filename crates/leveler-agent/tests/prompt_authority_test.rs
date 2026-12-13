@@ -1245,10 +1245,14 @@ fn tool_calls(calls: Vec<(&str, &str, serde_json::Value)>) -> ModelResponse {
             content: calls
                 .into_iter()
                 .map(|(id, name, arguments)| ContentPart::ToolCall {
-                    call: ToolCall {
-                        id: ToolCallId::new(id),
-                        name: name.into(),
-                        arguments,
+                    call: {
+                        let (name, arguments) =
+                            leveler_test_support::normalize_tool_call(name, arguments);
+                        ToolCall {
+                            id: ToolCallId::new(id),
+                            name,
+                            arguments,
+                        }
                     },
                 })
                 .collect(),

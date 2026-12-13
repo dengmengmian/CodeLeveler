@@ -87,7 +87,7 @@ pub use git_effects::{
     CallGitEffects, GitCommandEffects, GitEffects, call_git_effects, git_command_effects,
 };
 pub use git_isolation::{
-    ApprovedGitTarget, GitIsolation, approved_git_target, isolate_git_command,
+    ApprovedGitTarget, GitIsolation, approved_git_target, executed_git_command, isolate_git_command,
 };
 pub use hooks::{HookRunner, LifecycleEvent, PreHookResult};
 pub use network::{

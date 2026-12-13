@@ -798,10 +798,11 @@ mod tests {
             ..approval_request()
         };
         for (tool, command, paths, persists) in [
-            ("run_command", Some("cargo test"), &[][..], true),
-            ("apply_patch", None, &["src/lib.rs"][..], true),
-            ("apply_patch", None, &[][..], false),
-            ("write_file", None, &["src/lib.rs"][..], false),
+            ("command", Some("cargo test"), &[][..], true),
+            ("edit_file", None, &["src/lib.rs"][..], true),
+            ("edit_file", None, &[][..], false),
+            ("write_file", None, &["src/lib.rs"][..], true),
+            ("delete_file", None, &["src/lib.rs"][..], true),
             ("save_agent", None, &[][..], false),
             ("delete_agent", None, &[][..], false),
         ] {

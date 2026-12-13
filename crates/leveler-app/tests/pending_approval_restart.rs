@@ -71,6 +71,8 @@ compatibility:
 }
 
 fn tool_call_sse(name: &str, arguments: serde_json::Value) -> MockResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     let call = serde_json::json!({
         "choices": [{
             "index": 0,

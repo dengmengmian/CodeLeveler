@@ -3216,11 +3216,20 @@ mod tests {
             .await
             .unwrap();
         drop(client);
-        // This time interval is the property: exit and logs occur with no client.
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        // The property is that exit and logs occur with no client. Poll so a
+        // loaded machine delays the observation instead of failing the test.
         let client = ExecutionHostClient::connect(config.clone()).await.unwrap();
-        let task = client.get_owned(&id, "session").await.unwrap();
-        assert_eq!(task.status, BackgroundTaskStatus::Exited);
+        let task = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let task = client.get_owned(&id, "session").await.unwrap();
+                if task.status == BackgroundTaskStatus::Exited {
+                    break task;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("hosted task must exit while no client is attached");
         assert_eq!(task.exit_code, Some(0));
         assert!(task.log.contains("before") && task.log.contains("after"));
         let facts = client.list().await.unwrap();
@@ -3651,9 +3660,18 @@ mod tests {
             id.starts_with("host-"),
             "a Runtime service must be owned by the persistent substrate: {id}"
         );
-        let launched = generation_1.get_owned(&id, "session-1").await.unwrap();
+        let launched = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let launched = generation_1.get_owned(&id, "session-1").await.unwrap();
+                if launched.log.contains("service-up") {
+                    break launched;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a hosted service must report its first output");
         let pid = launched.pid.expect("a running service has a pid");
-        assert!(launched.log.contains("service-up"), "{}", launched.log);
         assert!(process_alive(pid));
         // Nothing about this service is retiring runtime work.
         assert!(

@@ -36,4 +36,9 @@ pub use deadline::{
 pub use mock_server::{MockResponse, MockServer};
 pub use process::{ChildRecord, ManagedChild, TestProcessScope, live_children};
 pub use sandbox::already_confined;
-pub use shell_fixture::{dual_stream_command, echo_command, sleep_command, sleep_shell_line};
+pub use shell_fixture::{
+    command_line, dual_stream_command, echo_command, sleep_command, sleep_shell_line,
+};
+
+pub mod tool_fixture;
+pub use tool_fixture::{normalize_tool_call, patch_add_file};

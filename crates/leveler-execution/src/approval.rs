@@ -999,7 +999,7 @@ pub struct ApprovalPolicy {
 }
 
 fn is_command_tool(tool: &str) -> bool {
-    matches!(tool, "run_command" | "shell_command" | "command")
+    tool == "command"
 }
 
 /// MCP proxy tools (`mcp__<server>__<tool>`, the naming used by leveler-tools'
@@ -1152,7 +1152,7 @@ mod tests {
             assert_eq!(
                 policy.evaluate(
                     super::PermissionProfile::Assisted,
-                    "shell_command",
+                    "command",
                     super::RiskLevel::WorkspaceWrite,
                     Some(command)
                 ),
@@ -1162,7 +1162,7 @@ mod tests {
             assert_eq!(
                 policy.evaluate(
                     super::PermissionProfile::FullAccess,
-                    "shell_command",
+                    "command",
                     super::RiskLevel::WorkspaceWrite,
                     Some(command)
                 ),
@@ -1219,7 +1219,7 @@ mod tests {
         );
         assert_eq!(
             EvalApprove
-                .decide(&request("run_command", RiskLevel::Privileged))
+                .decide(&request("command", RiskLevel::Privileged))
                 .await,
             ApprovalDecision::Deny
         );
@@ -1271,10 +1271,10 @@ mod tests {
             exact_call_only: false,
         };
         for (tool, risk) in [
-            ("apply_patch", RiskLevel::WorkspaceWrite),
+            ("edit_file", RiskLevel::WorkspaceWrite),
             ("replace", RiskLevel::WorkspaceWrite),
-            ("run_command", RiskLevel::WorkspaceWrite),
-            ("shell_command", RiskLevel::WorkspaceWrite),
+            ("command", RiskLevel::WorkspaceWrite),
+            ("command", RiskLevel::WorkspaceWrite),
             ("read_file", RiskLevel::Safe),
         ] {
             assert_eq!(
@@ -1292,7 +1292,7 @@ mod tests {
         );
         assert_eq!(
             EvalApprove
-                .decide(&ordinary("apply_patch", RiskLevel::WorkspaceWrite))
+                .decide(&ordinary("edit_file", RiskLevel::WorkspaceWrite))
                 .await,
             ApprovalDecision::ApproveOnce
         );
@@ -1393,7 +1393,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::FullAccess,
-                "apply_patch",
+                "edit_file",
                 RiskLevel::WorkspaceWrite,
                 None
             ),
@@ -1522,7 +1522,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "run_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("open", &file)),
             ),
@@ -1606,7 +1606,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "apply_patch",
+                "edit_file",
                 RiskLevel::WorkspaceWrite,
                 None
             ),
@@ -1632,29 +1632,29 @@ mod tests {
                 Some(view(program, &args)),
             )
         };
-        assert_eq!(evaluate("run_command", "git", &["push"]), Requirement::Auto);
+        assert_eq!(evaluate("command", "git", &["push"]), Requirement::Auto);
         assert_eq!(
-            evaluate("shell_command", "sh", &["-c", "git push"]),
+            evaluate("command", "sh", &["-c", "git push"]),
             Requirement::Auto
         );
         assert_eq!(
-            evaluate("run_command", "git", &["push", "--force"]),
+            evaluate("command", "git", &["push", "--force"]),
             Requirement::Auto
         );
         assert_eq!(
-            evaluate("run_command", "git", &["reset", "--hard"]),
+            evaluate("command", "git", &["reset", "--hard"]),
             Requirement::Auto
         );
         assert_eq!(
             evaluate(
-                "run_command",
+                "command",
                 "git",
                 &["-c", "core.hooksPath=/tmp/evil", "status"]
             ),
             Requirement::NeedApproval
         );
         assert_eq!(
-            evaluate("run_command", "cargo", &["publish"]),
+            evaluate("command", "cargo", &["publish"]),
             Requirement::Auto,
             "publish stays sandbox-first: not Git's decision to make"
         );
@@ -1751,7 +1751,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("sh", &args)),
             ),
@@ -1796,7 +1796,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("cmd", &args)),
             ),
@@ -1812,7 +1812,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("sh", &args)),
             ),
@@ -1828,7 +1828,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("cmd", &args)),
             ),
@@ -1866,7 +1866,7 @@ mod tests {
         let dangerous = ["-c".to_string(), "rm -rf /tmp/x".to_string()];
         let safe = ["-c".to_string(), "cargo test".to_string()];
         let win_dangerous = ["/C".to_string(), "rm -rf /tmp/x".to_string()];
-        for tool in ["run_command", "shell_command", "command"] {
+        for tool in ["command", "command", "command"] {
             assert_eq!(
                 policy.evaluate(
                     PermissionProfile::RequestApproval,
@@ -1907,7 +1907,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "run_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("cargo", &build)),
             ),
@@ -1922,7 +1922,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::FullAccess,
-                "run_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(view("git", &push)),
             ),
@@ -2018,7 +2018,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::RequestApproval,
-                "apply_patch",
+                "edit_file",
                 RiskLevel::WorkspaceWrite,
                 None
             ),

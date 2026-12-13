@@ -2670,16 +2670,15 @@ mod tests {
     }
 
     #[test]
-    fn a_quoted_run_command_argument_is_the_declared_execution() {
+    fn a_quoted_command_argument_is_the_declared_execution() {
         let target = "python3 -c \"from pricing import quote_web, quote_store, quote_partner\"";
         let label = crate::executor::goal_verification::command_label(
-            "run_command",
+            "command",
             &serde_json::json!({
-                "program": "python3",
-                "args": ["-c", "from pricing import quote_web, quote_store, quote_partner"]
+                "command": "python3 -c \"from pricing import quote_web, quote_store, quote_partner\""
             }),
         )
-        .expect("a run_command has a label");
+        .expect("a command has a label");
         let requirements = [item(
             "R7",
             RequirementKind::Command,
@@ -2689,10 +2688,9 @@ mod tests {
         let accounts = [account("R7", AccountStatus::Done, "call_id:call-1")];
         let mut passed = [run(&label, true, 1, "call-1")];
         passed[0].argv = crate::executor::goal_verification::command_argv(
-            "run_command",
+            "command",
             &serde_json::json!({
-                "program": "python3",
-                "args": ["-c", "from pricing import quote_web, quote_store, quote_partner"]
+                "command": "python3 -c \"from pricing import quote_web, quote_store, quote_partner\""
             }),
         );
         let decision = accept_with(

@@ -4,36 +4,62 @@
 //! shell form used to be two tools (`run_command`, `shell_command`); choosing
 //! between them was a decision the model had to make on every command, and a
 //! real session got it wrong by putting a whole command line in `program`.
+//! Both retired forms are gone: no definition, no registry entry, no dispatch.
 //!
-//! The two legacy tools stay registered for historical sessions and explicit
-//! legacy agent definitions, but they are not advertised. This tool delegates
-//! to the same [`ShellCommandTool`] implementation, so the sandbox, approval,
-//! credential guards, background lifecycle and execution records are the same
-//! bytes on the same path — not a second executor.
+//! Hang-prone model patterns are refused up front (see
+//! [`super::shell_guard`]) so a bad agent command becomes a recoverable tool
+//! error instead of trapping the turn for minutes.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use leveler_execution::RiskLevel;
+use leveler_execution::{BackgroundTaskLifetime, RiskLevel};
 
-use super::shell_command::ShellCommandTool;
+use super::command_execution::CommandExecution;
+use super::shell_guard::{refuse_shell_script, refuse_shell_script_background};
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
+/// Cleanup boundary for a background command. This is the model-facing enum;
+/// [`BackgroundTaskLifetime`] is the execution-layer value.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BackgroundLifetimeInput {
+    Goal,
+    Runtime,
+    Session,
+    Persistent,
+}
+
+impl From<BackgroundLifetimeInput> for BackgroundTaskLifetime {
+    fn from(value: BackgroundLifetimeInput) -> Self {
+        match value {
+            BackgroundLifetimeInput::Goal => Self::Goal,
+            BackgroundLifetimeInput::Runtime => Self::Runtime,
+            BackgroundLifetimeInput::Session => Self::Session,
+            BackgroundLifetimeInput::Persistent => Self::Persistent,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
-// The fields are the published contract; execution maps the raw arguments onto
-// the shared shell implementation, so no field is read through this type.
-#[allow(dead_code)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// The complete command line. Pass one string, e.g. "go test ./..." or
     /// "git status --short && cargo test". This is the only required field.
-    #[schemars(required)]
-    command: Option<String>,
+    command: String,
     /// Working directory relative to the workspace root. Defaults to ".".
-    /// Accepts `workdir` as an alias for `cwd`.
-    #[serde(default, alias = "workdir")]
+    #[serde(default)]
     cwd: Option<String>,
+    /// Optional short note about what this command is for. It is recorded
+    /// nowhere and changes nothing about execution; the field exists because a
+    /// real model sends it and rejecting an inert note only costs a retry.
+    #[serde(default)]
+    #[allow(dead_code)]
+    reason: Option<String>,
     /// Execution deadline in seconds. A foreground call waits for the command
     /// until it exits or this deadline ends it; the deadline is counted from
     /// process start. A deadline up to the 120-second foreground ceiling ends
@@ -56,31 +82,29 @@ struct Input {
     /// creating session is deleted. `persistent` is the same as `runtime` and
     /// is the explicit name for a user-requested service.
     #[serde(default)]
-    background_lifetime: Option<super::run_command::BackgroundLifetimeInput>,
+    background_lifetime: Option<BackgroundLifetimeInput>,
 }
 
 pub struct CommandTool {
-    shell: ShellCommandTool,
+    commands: Arc<CommandExecution>,
 }
 
 impl CommandTool {
-    pub fn new(commands: std::sync::Arc<super::command_execution::CommandExecution>) -> Self {
-        Self {
-            shell: ShellCommandTool::new(commands),
-        }
+    pub fn new(commands: Arc<CommandExecution>) -> Self {
+        Self { commands }
     }
 
-    /// Map the one model-visible field onto the shared shell implementation.
-    /// No other field is repaired and no legacy call form is accepted here.
-    fn shell_input(input: &serde_json::Value) -> serde_json::Value {
-        let mut mapped = input.as_object().cloned().unwrap_or_default();
-        if let Some(command) = mapped.remove("command") {
-            mapped.insert("cmd".to_string(), command);
+    /// Goal/admission facts — `effect_id` and `escalate` — are evidence the
+    /// executor consumes, not process arguments. They are removed before the
+    /// closed input contract is parsed; the executor has already validated
+    /// and bound them.
+    fn execution_arguments(input: &serde_json::Value) -> serde_json::Value {
+        let mut mapped = input.clone();
+        if let Some(object) = mapped.as_object_mut() {
+            object.remove("effect_id");
+            object.remove("escalate");
         }
-        // The effect binding is a goal-layer fact; the executor consumes it
-        // before dispatch. It is not part of the process invocation.
-        mapped.remove("effect_id");
-        serde_json::Value::Object(mapped)
+        mapped
     }
 }
 
@@ -105,11 +129,11 @@ impl Tool for CommandTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        let mut schema = super::schema_of::<Input>();
-        // The legacy call forms name a different execution model. Carrying one
-        // beside `command` is ambiguous: the shell implementation reads only
-        // `command`, so a silently ignored `program`/`args`/`cmd` would change
-        // what the caller thought it authorized. Refuse the mixture.
+        let mut schema = super::closed_schema_of::<Input>();
+        // The retired call forms name a different execution model. Carrying
+        // one beside `command` is ambiguous: the shell implementation reads
+        // only `command`, so a silently ignored `program`/`args`/`cmd` would
+        // change what the caller thought it authorized. Refuse the mixture.
         if let Some(object) = schema.as_object_mut() {
             object.insert(
                 "not".to_string(),
@@ -126,10 +150,10 @@ impl Tool for CommandTool {
     }
 
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
-        let has_legacy = input.get("cmd").is_some()
+        let has_retired = input.get("cmd").is_some()
             || input.get("program").is_some()
             || input.get("args").is_some();
-        if has_legacy
+        if has_retired
             && input
                 .get("command")
                 .and_then(|value| value.as_str())
@@ -180,8 +204,17 @@ impl Tool for CommandTool {
     }
 
     fn approval_reason(&self, input: &serde_json::Value, context: &ToolContext) -> Option<String> {
-        self.shell
-            .approval_reason(&Self::shell_input(input), context)
+        if context.policy.unrestricted_execution() {
+            return None;
+        }
+        let input: Input = serde_json::from_value(Self::execution_arguments(input)).ok()?;
+        let guard = if input.background.unwrap_or(false) {
+            refuse_shell_script_background
+        } else {
+            refuse_shell_script
+        };
+        guard(input.command.trim())
+            .or_else(|| crate::workspace::cwd_approval_reason(context, input.cwd.as_deref()))
     }
 
     async fn command_grant_request(
@@ -189,9 +222,34 @@ impl Tool for CommandTool {
         input: &serde_json::Value,
         context: &ToolContext,
     ) -> Result<Option<leveler_core::GrantRequest>, String> {
-        self.shell
-            .command_grant_request(&Self::shell_input(input), context)
-            .await
+        if input
+            .get("env")
+            .is_some_and(|v| v.as_object().is_none_or(|vars| !vars.is_empty()))
+        {
+            return Ok(None);
+        }
+        let input: Input =
+            serde_json::from_value(Self::execution_arguments(input)).map_err(|e| e.to_string())?;
+        let root = context
+            .execution
+            .workspace
+            .as_ref()
+            .ok_or("no project resource is attached")?
+            .root();
+        let cwd = input
+            .cwd
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .map(|p| if p.is_absolute() { p } else { root.join(p) })
+            .unwrap_or_else(|| root.to_path_buf());
+        let (program, args) = leveler_execution::shell_invocation(input.command.trim());
+        leveler_execution::resolve_git_grant_with_environment(
+            &program,
+            &args,
+            &cwd,
+            &context.execution.environment,
+        )
+        .await
     }
 
     async fn execute(
@@ -200,15 +258,53 @@ impl Tool for CommandTool {
         context: ToolContext,
         cancellation: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        // The shared shell implementation phrases this for its own name. The
-        // model saw `command`, so name that field, not the retired alias.
-        if super::shell_guard::has_unsupported_env(&input) {
+        let unsupported_env = super::shell_guard::has_unsupported_env(&input);
+        let input: Input = super::parse_input(self.name(), Self::execution_arguments(&input))?;
+        if unsupported_env {
             return Ok(ToolOutput::error(
-                super::shell_guard::unsupported_env_guidance("command"),
+                super::shell_guard::unsupported_env_guidance(self.name()),
             ));
         }
-        self.shell
-            .execute(Self::shell_input(&input), context, cancellation)
+        let command = input.command.trim();
+        if command.is_empty() {
+            return Ok(ToolOutput::error("command must not be empty"));
+        }
+        let background = input.background.unwrap_or(false);
+        if !context.policy.unrestricted_execution() {
+            let guard = if background {
+                refuse_shell_script_background
+            } else {
+                refuse_shell_script
+            };
+            if let Some(reason) = guard(command) {
+                return Ok(ToolOutput::error(reason));
+            }
+        }
+        // A foreground command can still be moved to the background after the
+        // handoff threshold, and when that happens it keeps the boundary the
+        // caller chose. Rejecting the field here used to leave the caller no way
+        // to say "keep this service" about a command it had not yet classified.
+        let (program, args) = leveler_execution::shell_invocation(command);
+        if background {
+            let lifetime: BackgroundTaskLifetime = input
+                .background_lifetime
+                .map(BackgroundTaskLifetime::from)
+                .unwrap_or(BackgroundTaskLifetime::Goal);
+            return self
+                .commands
+                .start_background(&program, args, input.cwd.as_deref(), lifetime, context)
+                .await;
+        }
+        self.commands
+            .run_foreground_with_lifetime(
+                &program,
+                args,
+                input.cwd.as_deref(),
+                input.timeout_seconds,
+                input.background_lifetime.map(BackgroundTaskLifetime::from),
+                context,
+                cancellation,
+            )
             .await
     }
 }
@@ -233,11 +329,15 @@ mod tests {
         assert!(schema.pointer("/properties/command").is_some());
         assert!(
             schema.pointer("/properties/cmd").is_none(),
-            "the legacy shell field must not be advertised"
+            "the retired shell field must not be advertised"
         );
         assert!(
             schema.pointer("/properties/program").is_none(),
-            "the argv form must not be advertised"
+            "the retired argv form must not be advertised"
+        );
+        assert!(
+            schema.pointer("/properties/cwd").is_some(),
+            "cwd is part of the one command contract"
         );
     }
 
@@ -280,22 +380,22 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{out:?}");
-        assert!(out.content.contains("b"), "{out:?}");
+        assert!(out.content.contains('b'), "{out:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn a_legacy_field_name_is_refused_with_the_right_name() {
+    fn a_retired_field_name_is_refused_with_the_right_name() {
         let guidance = tool()
             .invalid_input_guidance(&serde_json::json!({"cmd": "ls -la"}))
-            .expect("cmd is a legacy field name");
+            .expect("cmd is a retired field name");
         assert!(guidance.contains("`command`"), "{guidance}");
         assert!(guidance.contains("nothing was executed"), "{guidance}");
         assert!(!guidance.contains("shell_command"), "{guidance}");
     }
 
     #[test]
-    fn a_mixed_legacy_shape_is_refused_instead_of_silently_ignored() {
+    fn a_mixed_retired_shape_is_refused_instead_of_silently_ignored() {
         let guidance = tool()
             .invalid_input_guidance(&serde_json::json!({
                 "command": "echo should-not-run",
@@ -308,7 +408,91 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mixed_legacy_shape_never_executes() {
+    async fn effect_id_and_escalate_are_evidence_not_process_arguments() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-effect-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let out = tool()
+            .execute(
+                serde_json::json!({
+                    "command": "echo effect-ok",
+                    "effect_id": "R4",
+                    "escalate": {"reason": "test fixture", "network": true},
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert!(out.content.contains("effect-ok"), "{out:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn cwd_and_redirection_work_with_spaces_and_unicode() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-unicode-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(dir.join("子 目录")).unwrap();
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let out = tool()
+            .execute(
+                serde_json::json!({
+                    "command": "printf '你好' > '文件.txt'",
+                    "cwd": "子 目录",
+                    "reason": "create the unicode fixture",
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("子 目录/文件.txt")).unwrap(),
+            "你好"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_field_is_refused_without_executing() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-unknown-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("must-not-exist");
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let mut registry = crate::registry::core_surface(&crate::tools::test_capabilities());
+        registry.register(std::sync::Arc::new(tool()));
+        let error = registry
+            .execute(
+                "command",
+                serde_json::json!({
+                    "command": format!("touch {}", marker.display()),
+                    "workdir": ".",
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("an undeclared field is a contract error");
+        let message = format!("{error}");
+        assert!(message.contains("workdir"), "{message}");
+        assert!(!marker.exists(), "nothing may execute: {message}");
+    }
+
+    #[tokio::test]
+    async fn a_mixed_retired_shape_never_executes() {
         let dir = std::env::temp_dir().join(format!(
             "leveler-command-mixed-{}",
             super::super::test_ordinal()

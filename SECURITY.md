@@ -480,10 +480,12 @@ authorization:
 These are deliberate boundaries, documented so they are not mistaken for
 oversights. Reports that only restate them will be closed as known.
 
-- **Shell reads are not filtered.** The file tools refuse sensitive paths
-  (`.env`, `.ssh`, `.aws`, key material), but `run_command`/`shell_command` can
-  read any file the OS sandbox allows — `cat .env` succeeds and its output
-  reaches the model. The sandbox confines *writes* and network, not reads. The
+- **Shell reads are not sandbox-confined.** The file tools refuse sensitive
+  paths (`.env`, `.ssh`, `.aws`, key material). The `command` tool's shell guard
+  also refuses literal credential-bearing paths outside Full access, but a
+  quoted or obfuscated path — and any command under Full access — can still
+  read what the OS sandbox allows, and its output reaches the model. The
+  sandbox confines *writes* and network, not reads. The
   runtime control namespace is the one deliberate exception: Seatbelt/bwrap
   hide `<home>/run/sockets`, and the access token is never readable from a
   confined command. Keep secrets out of workspaces you point an agent at, or

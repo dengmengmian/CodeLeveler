@@ -22,7 +22,7 @@ pub(crate) struct WorkspaceEditor;
 /// turns each into the right model-facing message (CAS staleness vs. a path
 /// that left the workspace), so every edit tool phrases it identically.
 pub(crate) enum Commit {
-    Written(Option<leveler_core::ResourceIdentity>),
+    Written,
     Stale,
     Rejected(String),
 }
@@ -184,8 +184,6 @@ impl WorkspaceEditor {
         #[cfg(not(windows))]
         let unique = unique_temp_name(resolved);
         let committed_permissions: Option<std::fs::Permissions>;
-        #[allow(unused_mut)]
-        let mut receipt = None;
         #[cfg(unix)]
         {
             let root = workspace.root().to_path_buf();
@@ -224,13 +222,7 @@ impl WorkspaceEditor {
             .await
             .map_err(|e| ToolError::Io(format!("join descriptor write: {e}")))?
             .map_err(|e| ToolError::Io(format!("descriptor-relative replace: {e}")))?;
-            committed_permissions = committed.map(|(permissions, metadata)| {
-                receipt = leveler_execution::resource_identity::filesystem_resource_from_metadata(
-                    resolved, &metadata,
-                )
-                .ok();
-                permissions
-            });
+            committed_permissions = committed.map(|(permissions, _metadata)| permissions);
         }
         #[cfg(windows)]
         {
@@ -337,7 +329,7 @@ impl WorkspaceEditor {
                     expected.as_bytes().to_vec(),
                     permissions,
                 );
-                Ok(Commit::Written(receipt))
+                Ok(Commit::Written)
             }
             None => Ok(Commit::Stale),
         }
@@ -505,15 +497,9 @@ impl WorkspaceEditor {
         let result: Result<(bool, Option<std::fs::Metadata>), ToolError> =
             create_plain_file(resolved, content, permissions).await;
         let outcome = match result {
-            Ok((true, metadata)) => {
+            Ok((true, _metadata)) => {
                 context.execution.checkpoint.record_absent(resolved);
-                let receipt = metadata.and_then(|metadata| {
-                    leveler_execution::resource_identity::filesystem_resource_from_metadata(
-                        resolved, &metadata,
-                    )
-                    .ok()
-                });
-                Ok(Commit::Written(receipt))
+                Ok(Commit::Written)
             }
             Ok((false, _)) => Ok(Commit::Stale),
             Err(e) => Err(e),
@@ -582,7 +568,7 @@ impl WorkspaceEditor {
             .await
             .map_err(|e| ToolError::Io(format!("join descriptor remove: {e}")))?
             .map_err(|e| ToolError::Io(format!("descriptor-relative remove: {e}")))?;
-            let Some((permissions, parent_metadata)) = permissions else {
+            let Some((permissions, _parent_metadata)) = permissions else {
                 drop(lock);
                 return Ok(Commit::Stale);
             };
@@ -592,12 +578,7 @@ impl WorkspaceEditor {
                 permissions,
             );
             drop(lock);
-            let receipt = leveler_execution::resource_identity::filesystem_resource_from_metadata(
-                resolved,
-                &parent_metadata,
-            )
-            .ok();
-            Ok(Commit::Written(receipt))
+            Ok(Commit::Written)
         }
         #[cfg(not(unix))]
         {
@@ -629,7 +610,7 @@ impl WorkspaceEditor {
                 permissions,
             );
             drop(lock);
-            Ok(Commit::Written(None))
+            Ok(Commit::Written)
         }
     }
 }

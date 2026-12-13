@@ -56,15 +56,13 @@ fn text(content: &str) -> MockResponse {
 
 fn patch_call(id: &str, path: &std::path::Path, old: &str, new: &str) -> MockResponse {
     let path = path.to_string_lossy().replace('\\', "/");
-    let patch =
-        format!("*** Begin Patch\n*** Update File: {path}\n@@\n-{old}\n+{new}\n*** End Patch");
     sse(&[
         serde_json::json!({
             "choices": [{"delta": {"tool_calls": [{
                 "index": 0,
                 "id": id,
                 "type": "function",
-                "function": {"name": "apply_patch", "arguments": serde_json::json!({"patch": patch}).to_string()},
+                "function": {"name": "edit_file", "arguments": serde_json::json!({"path": path, "old_text": old, "new_text": new}).to_string()},
             }]}}]
         })
         .to_string(),

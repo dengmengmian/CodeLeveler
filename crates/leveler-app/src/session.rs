@@ -588,12 +588,15 @@ impl Application {
     /// "what is the review doing". The tool is bound to this session and reads
     /// the live registry plus the durable rows; it can never name another
     /// session or change a review.
-    fn with_review_status_tool(
+    async fn with_review_status_tool(
         &self,
         engine: leveler_agent::coding::CodingRuntime,
         db: &leveler_storage::Database,
         session_id: &leveler_core::SessionId,
     ) -> leveler_agent::coding::CodingRuntime {
+        if !crate::review_live::session_has_reviews(&self.review_live, db, session_id).await {
+            return engine;
+        }
         let mut registry = (*engine.factory.registry).clone();
         registry.register(std::sync::Arc::new(
             crate::review_live::ReviewStatusTool::new(
@@ -1156,7 +1159,7 @@ impl Application {
         // A review is not a turn, so an ordinary agent cannot learn its state
         // from the turn it is in. This read-only tool answers from the live
         // review registry plus the durable rows, bound to THIS session.
-        let engine = self.with_review_status_tool(engine, &db, session_id);
+        let engine = self.with_review_status_tool(engine, &db, session_id).await;
         // Candidate extraction moved to the caller that owns a client
         // connection (`InteractiveRuntime`), because a pending candidate nobody
         // is told about is the same as none. Doing it here could only log.
@@ -1246,7 +1249,7 @@ impl Application {
         // A review is not a turn, so an ordinary agent cannot learn its state
         // from the turn it is in. This read-only tool answers from the live
         // review registry plus the durable rows, bound to THIS session.
-        let engine = self.with_review_status_tool(engine, &db, session_id);
+        let engine = self.with_review_status_tool(engine, &db, session_id).await;
         let goal = goal_from_content(&content);
         // See the note in `run_in_session_with_policy`: the notice belongs to
         // the layer with a client to notify.

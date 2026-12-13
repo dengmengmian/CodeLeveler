@@ -1,13 +1,13 @@
 //! Built-in tools (spec §18.3).
 
 pub mod applied_diff;
-mod apply_patch;
 mod blast_radius;
 mod browser;
 pub(crate) mod command_execution;
 pub(crate) use command_execution::CommandExecution;
 mod command;
 mod computer;
+mod delete_file;
 mod diagnostics;
 mod edit_file;
 mod find_files;
@@ -18,15 +18,12 @@ mod git;
 mod git_history;
 mod grep;
 mod list_files;
-mod locate_hint;
+mod move_file;
 mod native;
-pub mod patch;
 mod read_file;
 mod read_symbol;
 mod rules;
-mod run_command;
 mod secret_apply;
-mod shell_command;
 mod shell_guard;
 pub use shell_guard::refuse_shell_script;
 mod skills;
@@ -37,11 +34,11 @@ mod web_fetch;
 mod web_search;
 mod write_file;
 
-pub use apply_patch::ApplyPatchTool;
 pub use blast_radius::BlastRadiusTool;
 pub use browser::{BrowserActTool, BrowserInspectTool, BrowserTabTool};
 pub use command::CommandTool;
 pub use computer::{ComputerActTool, ComputerObserveTool};
+pub use delete_file::DeleteFileTool;
 pub use diagnostics::DiagnosticsTool;
 pub use edit_file::EditFileTool;
 pub use find_files::FindFilesTool;
@@ -52,15 +49,14 @@ pub use git::{GitDiffTool, GitStatusTool};
 pub use git_history::GitHistoryTool;
 pub use grep::GrepTool;
 pub use list_files::ListFilesTool;
+pub use move_file::MoveFileTool;
 pub use native::{NativeActionTool, NativeCapabilitiesTool, NativeVerifyTool};
 pub use read_file::ReadFileTool;
 pub use read_symbol::ReadSymbolTool;
 pub use rules::ReadProjectRulesTool;
-pub use run_command::RunCommandTool;
 pub use secret_apply::{
     SecretApplyTool, SecretGenerateTool, SecretInspectTool, record_secret_call_decision,
 };
-pub use shell_command::ShellCommandTool;
 pub use skills::{
     DELETE_SKILL_TOOL, DeleteSkillTool, LoadSkillTool, SAVE_SKILL_TOOL, SKILL_AUTHORING_TOOLS,
     SaveSkillTool, is_skill_definition_write, skill_authoring_preflight,
@@ -120,6 +116,21 @@ pub fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
         serde_json::to_value(schemars::schema_for!(T)).unwrap_or(serde_json::Value::Null);
     normalize_to_draft_2020_12(&mut schema);
     dereference(&mut schema);
+    schema
+}
+
+/// A schema whose input struct rejects fields it does not declare. The parser
+/// carries `#[serde(deny_unknown_fields)]` on the same struct, so the published
+/// contract and the accepted input are one shape: an undeclared field is an
+/// error, not silently dropped.
+pub fn closed_schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
+    let mut schema = schema_of::<T>();
+    if let Some(object) = schema.as_object_mut() {
+        object.insert(
+            "additionalProperties".to_string(),
+            serde_json::Value::Bool(false),
+        );
+    }
     schema
 }
 

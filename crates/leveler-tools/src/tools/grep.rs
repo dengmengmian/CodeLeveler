@@ -33,14 +33,16 @@ fn clip_line(line: &str) -> String {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// Regular expression to search for (or literal text when `literal` is set).
     pattern: String,
-    /// Directory or file to search, relative to the workspace. Defaults to ".".
+    /// Directory or file to search, relative to the workspace root (or an
+    /// absolute path). Defaults to ".".
     #[serde(default)]
     path: Option<String>,
     /// Optional glob restricting which files are searched, e.g. "*.rs".
-    #[serde(default, alias = "glob")]
+    #[serde(default)]
     include: Option<String>,
     /// Match `pattern` as literal text instead of a regular expression.
     #[serde(default)]
@@ -49,7 +51,7 @@ struct Input {
     #[serde(default)]
     ignore_case: bool,
     /// Maximum matching lines to return (default 100, hard cap 1000).
-    #[serde(default, alias = "max_results")]
+    #[serde(default)]
     limit: Option<usize>,
 }
 
@@ -71,7 +73,24 @@ impl Tool for GrepTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        super::closed_schema_of::<Input>()
+    }
+
+    fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
+        if input.get("glob").is_some() {
+            return Some(
+                "grep takes the file glob in `include`, not `glob` — nothing was searched."
+                    .to_string(),
+            );
+        }
+        if input.get("max_results").is_some() {
+            return Some(
+                "grep takes the result bound in `limit`, not `max_results` — nothing was \
+                 searched."
+                    .to_string(),
+            );
+        }
+        None
     }
 
     fn risk(&self) -> RiskLevel {
@@ -341,20 +360,21 @@ mod tests {
         assert!(out.content.len() < 700, "{} bytes", out.content.len());
     }
 
-    /// Old event-log calls carry `glob` and `max_results`. Replaying one must
-    /// keep their meaning rather than silently ignoring them.
+    /// The retired `glob` / `max_results` spellings are not second parameters.
+    /// A call carrying one is refused by name instead of silently ignoring it.
     #[tokio::test]
-    async fn the_historical_argument_names_still_bind() {
+    async fn the_retired_argument_names_are_refused() {
         let (_dir, ctx) = workspace();
-        let out = grep(&ctx, serde_json::json!({"pattern": "main", "glob": "*.md"})).await;
-        assert_eq!(out.content, "notes.md:1:main\n");
-
-        let out = grep(
-            &ctx,
+        for retired in [
+            serde_json::json!({"pattern": "main", "glob": "*.md"}),
             serde_json::json!({"pattern": "main", "max_results": 1}),
-        )
-        .await;
-        assert_eq!(out.content.lines().count(), 2, "{}", out.content);
+        ] {
+            let error = GrepTool
+                .execute(retired, ctx.clone(), CancellationToken::new())
+                .await
+                .expect_err("an undeclared field is a contract error");
+            assert!(format!("{error}").contains("unknown field"), "{error}");
+        }
     }
 
     /// A recursive search is not a side door around `load_skill`: an

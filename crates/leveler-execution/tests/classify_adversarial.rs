@@ -327,7 +327,7 @@ fn assisted_asks_for_a_deletion_it_cannot_place_in_the_workdir() {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         policy.evaluate(
             PermissionProfile::Assisted,
-            "shell_command",
+            "command",
             RiskLevel::WorkspaceWrite,
             Some(CommandView {
                 program,
@@ -384,7 +384,7 @@ fn assisted_still_auto_runs_ordinary_commands() {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         let requirement = policy.evaluate(
             PermissionProfile::Assisted,
-            "shell_command",
+            "command",
             RiskLevel::WorkspaceWrite,
             Some(CommandView {
                 program,

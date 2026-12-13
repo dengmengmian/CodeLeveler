@@ -480,8 +480,8 @@ fn structural_validation_refuses_each_bad_field() {
         ("dup-skill", yaml("dup-skill", "skills: [a, a]\n"), "twice"),
         ("unknown-tool", yaml("unknown-tool", "tools: [read_file, teleport]\n"), "unknown tool `teleport`"),
         ("empty-tools", yaml("empty-tools", "tools: []\n"), "empty"),
-        ("ro-write-tool", yaml("ro-write-tool", "tools: [apply_patch]\n"), "not read-only"),
-        ("ro-command", yaml("ro-command", "tools: [run_command]\n"), "not read-only"),
+        ("ro-write-tool", yaml("ro-write-tool", "tools: [edit_file]\n"), "not read-only"),
+        ("ro-command", yaml("ro-command", "tools: [command]\n"), "not read-only"),
         ("mcp-tool", "version: 1\nname: mcp-tool\ndescription: d\ncapability: writer\ntools: [mcp__github__push]\n".into(), "MCP"),
         ("ro-roots", yaml("ro-roots", "workspace:\n  write_roots: [web]\n"), "read_only agent cannot"),
         ("zero-rounds", yaml("zero-rounds", "budget:\n  max_rounds: 0\n"), "max_rounds"),
@@ -556,7 +556,7 @@ fn a_complete_manifest_resolves_every_field() {
     let fx = Fixture::new();
     fx.project_agent(
         "frontend-worker",
-        "version: 1\nname: frontend-worker\ndescription: React changes under web.\ncapability: scoped_writer\nmodel: deepseek/deepseek-v4-flash\nreasoning_effort: high\nskills: [repo-lint]\ntools: [read_file, grep, apply_patch, run_command]\nworkspace:\n  write_roots: [web/]\nbudget:\n  max_rounds: 40\n  max_duration_secs: 600\n",
+        "version: 1\nname: frontend-worker\ndescription: React changes under web.\ncapability: scoped_writer\nmodel: deepseek/deepseek-v4-flash\nreasoning_effort: high\nskills: [repo-lint]\ntools: [read_file, grep, edit_file, command]\nworkspace:\n  write_roots: [web/]\nbudget:\n  max_rounds: 40\n  max_duration_secs: 600\n",
         "Work on the frontend.",
     );
     let reg = fx.load();

@@ -30,7 +30,6 @@
 /// loudly a row is shown is the surface's own question.
 pub const BOOKKEEPING_TOOLS: &[&str] = &[
     "create_checkpoint",
-    "expand_tools",
     "get_task",
     "git_status",
     "list_files",
@@ -178,7 +177,7 @@ mod tests {
             "wait_task",
             "git_status",
             "create_checkpoint",
-            "expand_tools",
+            "update_plan",
             "spawn_agent",
         ] {
             assert!(!acts_on_answer(name, "{}"), "{name} is bookkeeping");

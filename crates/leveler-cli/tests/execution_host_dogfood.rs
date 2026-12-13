@@ -192,11 +192,14 @@ print('DOGFOOD_PROCESS_EXITED', flush=True)
 "#
     );
     let arguments = serde_json::json!({
-        "program": "python3", "args": ["-u", "-c", python],
+        "command": leveler_test_support::command_line(
+            "python3",
+            &["-u".to_string(), "-c".to_string(), python.to_string()],
+        ),
         "background": true, "background_lifetime": "persistent"
     });
     response(vec![
-        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-persistent", "function": {"name": "run_command", "arguments": arguments.to_string()}}]}}]}),
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-persistent", "function": {"name": "command", "arguments": arguments.to_string()}}]}}]}),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
     ])
 }

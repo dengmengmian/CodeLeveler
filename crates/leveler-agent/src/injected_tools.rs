@@ -9,9 +9,6 @@ use leveler_model::{ToolCall, ToolDefinition};
 /// Primary name for mid-turn clarification.
 pub(crate) const REQUEST_USER_INPUT_TOOL: &str = "request_user_input";
 
-/// Legacy alias kept for older prompts / transcripts; same Clarifier path.
-pub(crate) const ASK_USER_TOOL: &str = "ask_user";
-
 /// The first command word of an `effect` target when it names a tool the
 /// runtime itself executes.
 ///
@@ -38,7 +35,6 @@ pub(crate) fn control_tool_effect_target(target: &str) -> Option<&str> {
                 | DECLARE_INTENT_TOOL
                 | GET_GOAL_SCOPE_TOOL
                 | REQUEST_USER_INPUT_TOOL
-                | ASK_USER_TOOL
                 | SPAWN_AGENT_TOOL
                 | CLAIM_WRITE_SCOPE_TOOL
                 | REPORT_FINDING_TOOL
@@ -199,7 +195,7 @@ fn user_input_description() -> String {
 
 /// Whether `name` is a clarification tool (primary or legacy).
 pub(crate) fn is_user_input_tool(name: &str) -> bool {
-    name == REQUEST_USER_INPUT_TOOL || name == ASK_USER_TOOL
+    name == REQUEST_USER_INPUT_TOOL
 }
 
 /// Primary clarification tool definition.
@@ -229,7 +225,7 @@ pub const UPDATE_GOAL_TOOL: &str = "update_goal";
 pub(crate) fn is_lifecycle_tool(name: &str) -> bool {
     matches!(
         name,
-        UPDATE_GOAL_TOOL | "commit_task" | REQUEST_USER_INPUT_TOOL | ASK_USER_TOOL
+        UPDATE_GOAL_TOOL | "commit_task" | REQUEST_USER_INPUT_TOOL | DECLARE_INTENT_TOOL
     )
 }
 
@@ -296,7 +292,18 @@ pub(crate) fn unavailable_tool_message(name: &str, facts: &ToolSurfaceFacts) -> 
             return "This turn is read-only, so `commit_task` is unavailable.".to_string();
         }
     }
-    if name == "request_user_input" || name == ASK_USER_TOOL {
+    if name == DECLARE_INTENT_TOOL {
+        if facts.goal_mode {
+            return "This turn has no user message that can change the running goal's \
+                    lifecycle, so `declare_intent` is not available. Continue the work."
+                .to_string();
+        }
+        return "No running goal exists for this task, so `declare_intent` is not \
+                available in this turn. Answer the user's message directly; do not invent a \
+                goal."
+            .to_string();
+    }
+    if name == "request_user_input" {
         if facts.review_seat {
             return "A read-only review seat cannot ask the user.".to_string();
         }
@@ -691,10 +698,6 @@ pub(crate) fn parse_requirement_verification(
         .ok_or("verification arguments must be an object")?;
     let allowed = match tool {
         "command" => ["command", "cwd"].as_slice(),
-        // Historical declarations keep their recorded contract; the model is
-        // only offered the unified form.
-        "run_command" => ["program", "args", "cwd"].as_slice(),
-        "shell_command" => ["cmd", "cwd"].as_slice(),
         _ => return Err("verification tool must be command"),
     };
     if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -706,28 +709,6 @@ pub(crate) fn parse_requirement_verification(
     let fingerprint = match crate::executor::goal_verification::command_invocation(tool, arguments)
     {
         Some(fingerprint) => fingerprint,
-        None if tool == "run_command"
-            && fields
-                .get("program")
-                .and_then(serde_json::Value::as_str)
-                .is_none_or(|program| program.trim().is_empty()) =>
-        {
-            return Err(
-                "run_command verification needs a non-empty `arguments.program` (the executable \
-                 to run); put its arguments in `arguments.args`",
-            );
-        }
-        None if tool == "shell_command"
-            && fields
-                .get("cmd")
-                .and_then(serde_json::Value::as_str)
-                .is_none_or(|cmd| cmd.trim().is_empty()) =>
-        {
-            return Err(
-                "shell_command verification needs a non-empty `arguments.cmd` (the shell line \
-                 to run)",
-            );
-        }
         None if tool == "command"
             && fields
                 .get("command")
@@ -803,33 +784,6 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
         {"required": ["source_quote"], "properties": {"source_quote": {"type": "string"}}},
         {"required": ["source_span"]}
     ]);
-    let source_quote = serde_json::json!({
-        "type": ["string", "null"],
-        "description": "Verbatim span of a user message in this turn, an earlier message of this \
-                        same goal, or their answer to your question that states this change. \
-                        Whitespace differences are tolerated; paraphrases are not. Required: \
-                        write the quote, or `null` only when you use `source_span`."
-    });
-    let source_span = serde_json::json!({
-        "type": "object",
-        "description": "1-based inclusive line range of a user message that states this change: \
-                        the newest one, an earlier message of this same goal, or their answer. \
-                        Count only the text the user typed: a host-pinned objective block or any \
-                        other runtime notice is a separate message, not part of it. The runtime \
-                        extracts the original text itself, so punctuation width and line wrapping \
-                        cannot refuse a real user statement. The range is read from the newest \
-                        user message that has those lines; if you mean an older message whose \
-                        lines the newest one also covers, pass `source_quote` instead. Lines are \
-                        separated by newlines; a final trailing newline adds no line. Give either \
-                        `source_span` or `source_quote`, not both. Prefer this when exact \
-                        punctuation is easy to mistype.",
-        "properties": {
-            "start_line": {"type": "integer", "minimum": 1},
-            "end_line": {"type": "integer", "minimum": 1}
-        },
-        "required": ["start_line", "end_line"],
-        "additionalProperties": false
-    });
     let requirement_item = serde_json::json!({
         "type": "object",
         "properties": {
@@ -897,6 +851,29 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
         }],
         "additionalProperties": false
     });
+    // The long anchoring rule is stated once in the tool description. These
+    // two fields point back to it instead of paying for the same paragraph in
+    // both the add and the change shape.
+    let operation_source_quote = serde_json::json!({
+        "type": ["string", "null"],
+        "description": "Verbatim user span that states this change; `null` only when you use \
+                        `source_span`. Give either `source_span` or `source_quote`, not both. \
+                        The exact rule is in the tool description."
+    });
+    let operation_source_span = serde_json::json!({
+        "type": "object",
+        "description": "1-based inclusive line range of the user message that states this \
+                        change; the runtime extracts the text itself. Count only what the user \
+                        typed: a host-pinned objective block is a separate message. Give either \
+                        `source_span` or `source_quote`, not both. See the tool description \
+                        for the exact rule.",
+        "properties": {
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1}
+        },
+        "required": ["start_line", "end_line"],
+        "additionalProperties": false
+    });
     let operation_item = serde_json::json!({
         "type": "object",
         "properties": {
@@ -926,8 +903,8 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                 "type": "string",
                 "description": "As in `requirements[].cwd`; fixed in place once evidence exists."
             },
-            "source_quote": source_quote,
-            "source_span": source_span,
+            "source_quote": operation_source_quote,
+            "source_span": operation_source_span,
             "check": {
                 "type": "string",
                 "description": "An acceptance check covering it, copied exactly. Omit when none covers it."
@@ -1796,7 +1773,7 @@ pub(crate) fn parse_permission_request(
 }
 
 /// The command tools whose calls may carry an `escalate` retry.
-const ESCALATABLE_TOOLS: [&str; 3] = ["command", "shell_command", "run_command"];
+const ESCALATABLE_TOOLS: [&str; 1] = ["command"];
 
 /// Read the grant axes (`network` / `filesystem` / `full_access`) shared by
 /// `request_permissions` and a command's `escalate`. Returns the grants plus
@@ -2741,41 +2718,28 @@ mod tests {
         assert!(!durable.contains("release 17"));
     }
 
-    /// The refusal is the only feedback the model gets. It must name the
-    /// missing field instead of asking for "valid program or cmd".
+    /// A retired verification tool is not a runnable check. The refusal names
+    /// the one accepted tool instead of resurrecting the old shape.
     #[test]
-    fn a_run_command_verification_without_program_names_the_missing_field() {
-        let error = parse_requirement_verification(
-            &serde_json::json!({
-                "tool": "run_command",
-                "arguments": {"args": ["test", "./..."], "cwd": "."}
-            }),
-            "call-commit",
-        )
-        .expect_err("a command without program is not a runnable check");
-        assert!(error.contains("run_command"), "{error}");
-        assert!(error.contains("program"), "{error}");
-    }
-
-    #[test]
-    fn a_shell_command_verification_without_cmd_names_the_missing_field() {
-        let error = parse_requirement_verification(
-            &serde_json::json!({
-                "tool": "shell_command",
-                "arguments": {"cwd": "."}
-            }),
-            "call-commit",
-        )
-        .expect_err("a shell check without cmd is not a runnable check");
-        assert!(error.contains("shell_command"), "{error}");
-        assert!(error.contains("cmd"), "{error}");
+    fn a_retired_verification_tool_is_refused() {
+        for tool in ["run_command", "shell_command"] {
+            let error = parse_requirement_verification(
+                &serde_json::json!({
+                    "tool": tool,
+                    "arguments": {"program": "true", "cmd": "true"}
+                }),
+                "call-commit",
+            )
+            .expect_err("a retired tool cannot carry a check");
+            assert!(error.contains("must be command"), "{tool}: {error}");
+        }
     }
 
     #[test]
     fn registered_acceptance_input_produces_only_a_durable_identity() {
         let input = serde_json::json!({
-            "tool": "run_command",
-            "arguments": {"program": "./verify-release", "args": ["release 17"], "cwd": "backend"}
+            "tool": "command",
+            "arguments": {"command": "./verify-release 'release 17'", "cwd": "backend"}
         });
         let check = parse_requirement_verification(&input, "call-commit").unwrap();
         assert_eq!(check.registered_by, "call-commit");
@@ -2789,7 +2753,7 @@ mod tests {
             parse_requirement_verification(
                 &serde_json::json!({
                     "tool": "shell_command",
-                    "arguments": {"cmd": "test -f RELEASE", "program": "true"}
+                    "arguments": {"cmd": "test -f RELEASE"}
                 }),
                 "call-commit",
             )
@@ -3390,9 +3354,9 @@ mod tests {
     }
 
     #[test]
-    fn request_user_input_is_primary_with_ask_user_alias() {
+    fn request_user_input_is_the_only_user_input_tool() {
         assert!(is_user_input_tool(REQUEST_USER_INPUT_TOOL));
-        assert!(is_user_input_tool(ASK_USER_TOOL));
+        assert!(!is_user_input_tool("ask_user"));
         assert!(!is_user_input_tool("request_permissions"));
 
         let primary = request_user_input_tool_definition();
@@ -3501,14 +3465,9 @@ mod tests {
     fn escalation_is_advertised_on_command_tools_only() {
         let mut tools = vec![
             ToolDefinition {
-                name: "shell_command".to_string(),
+                name: "command".to_string(),
                 description: String::new(),
-                input_schema: serde_json::json!({"type":"object","properties":{"cmd":{"type":"string"}}}),
-            },
-            ToolDefinition {
-                name: "run_command".to_string(),
-                description: String::new(),
-                input_schema: serde_json::json!({"type":"object","properties":{"program":{"type":"string"}}}),
+                input_schema: serde_json::json!({"type":"object","properties":{"command":{"type":"string"}}}),
             },
             ToolDefinition {
                 name: "read_file".to_string(),
@@ -3529,13 +3488,13 @@ mod tests {
             assert_eq!(escalate["required"], serde_json::json!(["reason"]));
         }
         assert!(
-            tools[2].input_schema["properties"]
+            tools[1].input_schema["properties"]
                 .get("escalate")
                 .is_none(),
             "a read-only tool has nothing to escalate"
         );
         assert!(
-            tools[0].input_schema["properties"].get("cmd").is_some(),
+            tools[0].input_schema["properties"].get("command").is_some(),
             "augmenting the schema must not drop the tool's own fields"
         );
     }

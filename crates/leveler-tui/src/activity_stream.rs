@@ -858,7 +858,7 @@ fn disclosure_class(name: &str) -> DisclosureClass {
     };
     match entry.kind {
         // Task management shares the Execute kind but is not a shell command.
-        ToolKind::Execute if matches!(name, "run_command" | "shell_command") => {
+        ToolKind::Execute if matches!(name, "command" | "run_command" | "shell_command") => {
             DisclosureClass::Shell
         }
         ToolKind::Execute => DisclosureClass::Work,
@@ -1905,7 +1905,10 @@ fn edit_merge_key(call: &ToolCallBlock) -> (String, String, ToolStatus) {
 }
 
 fn is_shell_call(call: &ToolCallBlock) -> bool {
-    matches!(call.name.as_str(), "run_command" | "shell_command")
+    matches!(
+        call.name.as_str(),
+        "command" | "run_command" | "shell_command"
+    )
 }
 
 /// One visible tool call as a two-line unit:
@@ -4224,8 +4227,10 @@ fn append_call_detail(
     t: &UiText,
     out: &mut Vec<Line<'static>>,
 ) {
-    if matches!(call.name.as_str(), "run_command" | "shell_command")
-        && call.status == ToolStatus::Ok
+    if matches!(
+        call.name.as_str(),
+        "command" | "run_command" | "shell_command"
+    ) && call.status == ToolStatus::Ok
         && expanded
     {
         let mut lines = crate::tool_result::result_lines(call, theme, width, true, locale, t);

@@ -195,6 +195,22 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Important,
     },
     ToolTaxonomyEntry {
+        name: "delete_file",
+        kind: ToolKind::Write,
+        presentation_en: "Delete file",
+        presentation_zh: "删除文件",
+        read_only_default: false,
+        visibility: ActivityVisibility::Important,
+    },
+    ToolTaxonomyEntry {
+        name: "move_file",
+        kind: ToolKind::Write,
+        presentation_en: "Move file",
+        presentation_zh: "移动文件",
+        read_only_default: false,
+        visibility: ActivityVisibility::Important,
+    },
+    ToolTaxonomyEntry {
         name: "command",
         kind: ToolKind::Execute,
         presentation_en: "Run command",
@@ -351,14 +367,6 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         read_only_default: false,
         visibility: ActivityVisibility::Important,
     },
-    ToolTaxonomyEntry {
-        name: "expand_tools",
-        kind: ToolKind::Other,
-        presentation_en: "Expand Tools",
-        presentation_zh: "扩展工具",
-        read_only_default: true,
-        visibility: ActivityVisibility::Silent,
-    },
     // Virtual / injected agent tools (not always in the tool registry).
     // A goal declaration is not delegation: `commit_task` binds the running
     // turn to a durable goal and never creates a sub-agent. The label names the
@@ -501,7 +509,7 @@ pub fn activity_class(name: &str) -> ActivityClass {
         ToolKind::WebSearch => ActivityClass::Explore,
         ToolKind::Edit | ToolKind::Write => ActivityClass::Edit,
         // Task management shares the Execute kind but is not a shell command.
-        ToolKind::Execute if matches!(name, "run_command" | "shell_command") => {
+        ToolKind::Execute if matches!(name, "command" | "run_command" | "shell_command") => {
             ActivityClass::Shell
         }
         ToolKind::Plan | ToolKind::Goal | ToolKind::AskUser => ActivityClass::Interaction,
@@ -520,7 +528,7 @@ pub fn activity_class(name: &str) -> ActivityClass {
 /// the shared owner instead of letting the two drift.
 ///
 /// Shell probes (`ls`/`tree`/`find`/`pwd`/file-exists tests) demote to
-/// [`ActivityVisibility::Silent`] even though `run_command` is Important by default.
+/// [`ActivityVisibility::Silent`] even though `command` is Important by default.
 ///
 /// `update_goal` is goal lifecycle control: its call, its intermediate
 /// refusals and its "complete" claim are facts for the runtime, the durable

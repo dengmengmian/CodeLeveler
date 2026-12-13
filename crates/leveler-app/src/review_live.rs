@@ -39,6 +39,34 @@ const SETTLED_MAX: usize = 5;
 /// Total answer bound. A status read is context, not a report.
 const ANSWER_MAX_BYTES: usize = 12 * 1024;
 
+/// Whether this session has any review the status tool could report: a live
+/// review right now, or a durable row from an earlier one. A session with
+/// neither does not advertise the tool. A read failure answers `true` — the
+/// honest surface keeps a read-only status tool rather than hiding a fact on
+/// a storage error the turn itself will surface.
+pub(crate) async fn session_has_reviews(
+    live: &LiveReviews,
+    db: &Database,
+    session_id: &SessionId,
+) -> bool {
+    let running = {
+        let guard = live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get(session_id)
+            .is_some_and(|reviews| !reviews.is_empty())
+    };
+    if running {
+        return true;
+    }
+    ReviewRepository::new(db)
+        .list_for_session(session_id)
+        .await
+        .map(|rows| !rows.is_empty())
+        .unwrap_or(true)
+}
+
 pub(crate) struct ReviewStatusTool {
     live: LiveReviews,
     db: Database,

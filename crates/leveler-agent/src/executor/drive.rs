@@ -780,6 +780,23 @@ impl Executor {
     /// second opinion about the tool table.
     fn candidate_tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = self.projected_tool_registry().definitions();
+        // Background-task lifecycle tools are useful only where a task record
+        // exists. They are a lifecycle of the command primitive, not an
+        // always-on capability: a session that never started a background
+        // process should not pay 3.6 KB of schema or carry three tools it
+        // cannot use. A contended registry lock cannot prove absence, so it
+        // keeps the tools advertised rather than stranding a live task.
+        let has_background_tasks = match &self.background_tasks {
+            Some(tasks) => tasks
+                .try_has_tasks_for_scope(self.tool_context.session_scope())
+                .unwrap_or(true),
+            None => false,
+        };
+        if !has_background_tasks {
+            tools.retain(|tool| {
+                !matches!(tool.name.as_str(), "get_task" | "wait_task" | "kill_task")
+            });
+        }
         // Tools discovered during this turn (an external catalog that came up
         // mid-turn) join the surface before capability filtering below, so an
         // unexposed pack stays unexposed.
@@ -867,7 +884,14 @@ impl Executor {
         // pause, re-bound or cancel a goal. It is advertised whenever the turn
         // could own a goal — including a Chat turn, because the message that
         // continues a goal may be the one that starts this turn.
-        if self.depth == 0 && self.goal_binder().is_some() && !self.tool_context.policy.read_only {
+        // A lifecycle declaration only has meaning where a Goal exists or
+        // this turn's user message can change one. An ordinary Chat turn with
+        // no running goal does not carry a 3.7 KB control it cannot use.
+        let lifecycle_control = self.depth == 0
+            && self.goal_binder().is_some()
+            && !self.tool_context.policy.read_only
+            && (self.goal_mode() || self.policy.lifecycle_message);
+        if lifecycle_control {
             tools.push(declare_intent_tool_definition());
         }
         // A Chat turn can be delegated as a task. The model declares it; the
@@ -4938,7 +4962,7 @@ impl AgentHarness for Drive<'_> {
                         "你上一次的工具调用参数不是合法 JSON:{}。请重新发起同一个工具调用,\
                              确保 arguments 是严格合法的 JSON——字符串里的反斜杠写成 `\\\\`、\
                              换行写成 `\\n`,不要放裸换行或裸反斜杠。多行脚本请拆成单行,\
-                             或改用 write_file / apply_patch 之类不必在命令里塞长文本的工具。",
+                             或改用 write_file / edit_file 之类不必在命令里塞长文本的工具。",
                         e.message
                     ),
                     TranscriptOrigin::ProtocolRepair {
@@ -5008,7 +5032,7 @@ impl AgentHarness for Drive<'_> {
                     let feedback = Message::user(
                         "Your output hit the token limit while emitting a tool call — the \
                              call was NOT executed. Re-issue it smaller: split a large patch \
-                             into several apply_patch calls, or shorten the arguments.",
+                             into several edit_file calls, or shorten the arguments.",
                         TranscriptOrigin::ProtocolRepair {
                             repair: ProtocolRepairKind::TruncatedToolCall,
                         },
@@ -5710,21 +5734,12 @@ impl AgentHarness for Drive<'_> {
                 }
             };
             mark_web("scheduled", "pending");
-            // Hidden is not forbidden. A tool replaced by a simpler interface
-            // stays dispatchable so a historical transcript, a resumed session
-            // or an explicit legacy agent definition keeps working; only a tool
-            // this request could never obtain (an unexposed capability or a
-            // role-hidden tool) is refused here.
-            let hidden_compatibility_tool = self
-                .executor
-                .registry
-                .get(&call.name)
-                .is_some_and(|tool| !tool.model_visible());
+            // Dispatch is admission, not discovery: a tool this request did
+            // not advertise is refused. There is no hidden compatibility
+            // surface for a retired tool name.
             if !advertised.contains(&call.name)
-                && !hidden_compatibility_tool
                 && (self.executor.capabilities.is_some()
                     || crate::injected_tools::is_lifecycle_tool(&call.name))
-                && !(call.name == "ask_user" && advertised.contains("request_user_input"))
             {
                 // A revision-bound review removes live-worktree tools for a
                 // reason that is not capability disclosure. Telling the model
@@ -8926,7 +8941,7 @@ impl AgentHarness for Drive<'_> {
                         .push(super::goal_verification::VerificationRun {
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(matches!(call.name.as_str(), "shell_command" | "command")),
+                            shell: Some(call.name == "command"),
                             cwd: identity.cwd,
                             ok: !is_error,
                             exit_code: command_facts.exit_code,
@@ -8964,7 +8979,7 @@ impl AgentHarness for Drive<'_> {
                                 .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(matches!(call.name.as_str(), "shell_command" | "command")),
+                            shell: Some(call.name == "command"),
                             cwd: identity.cwd,
                             task_id: command_facts.started_task.clone(),
                             call_id: Some(call.id.as_str().to_string()),
@@ -11013,42 +11028,19 @@ fn capability_discovery_fact(inventory: &[(crate::capability::CapabilityId, usiz
 const COMMAND_HEARTBEAT_SECS: u64 = 3;
 
 /// The command line a heartbeat should name, or `None` if this call is not a
-/// long-running command tool (only those get a heartbeat). `shell_command`
-/// carries the line in `cmd`; `run_command` carries `program` plus `args`.
-/// Never fall back to the tool identifier: `run_command` is an internal name,
-/// not something a person reads as status.
+/// long-running command tool (only those get a heartbeat). The unified
+/// `command` tool carries the whole line in `command`; never fall back to the
+/// tool identifier, which is an internal name, not status a person reads.
 fn command_progress_label(registry: &ToolRegistry, call: &ToolCall) -> Option<String> {
     if !registry.runs_command(&call.name) {
         return None;
     }
-    let cmd = call
-        .arguments
-        .get("cmd")
-        .or_else(|| call.arguments.get("command"))
+    call.arguments
+        .get("command")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(cmd) = cmd {
-        return Some(cmd.to_string());
-    }
-    let program = call
-        .arguments
-        .get("program")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let mut label = program.to_string();
-    if let Some(args) = call
-        .arguments
-        .get("args")
-        .and_then(serde_json::Value::as_array)
-    {
-        for arg in args.iter().filter_map(serde_json::Value::as_str) {
-            label.push(' ');
-            label.push_str(arg);
-        }
-    }
-    Some(label)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// Whether a user-named artifact exists in this agent's workspace.
@@ -13165,10 +13157,8 @@ mod residual_budget_tests {
         let progress = ProgressLedger::default();
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "apply_patch".into(),
-            arguments: serde_json::json!({
-                "patch": "*** Begin Patch\n*** Update File: a.rs\n*** Update File: b.rs\n*** End Patch"
-            }),
+            name: "move_file".into(),
+            arguments: serde_json::json!({"from": "a.rs", "to": "b.rs"}),
         };
         let reason = file_budget_refusal(Some(1), 0, &call, &progress, &[]);
         assert!(
@@ -13182,10 +13172,8 @@ mod residual_budget_tests {
         with_a.merge_modified_paths(["a.rs"]);
         let reedit = ToolCall {
             id: ToolCallId::new("c2"),
-            name: "apply_patch".into(),
-            arguments: serde_json::json!({
-                "patch": "*** Begin Patch\n*** Update File: a.rs\n*** End Patch"
-            }),
+            name: "edit_file".into(),
+            arguments: serde_json::json!({"path": "a.rs", "old_text": "a", "new_text": "b"}),
         };
         assert_eq!(
             file_budget_refusal(Some(1), 1, &reedit, &with_a, &[]),
@@ -14431,11 +14419,11 @@ mod command_progress_label_tests {
     }
 
     #[test]
-    fn run_command_heartbeat_names_the_program_and_arguments() {
+    fn the_command_heartbeat_names_the_command_line() {
         let registry = default_registry();
         let call = tool_call(
-            "run_command",
-            serde_json::json!({"program": "cargo", "args": ["test", "-p", "leveler-app"]}),
+            "command",
+            serde_json::json!({"command": "cargo test -p leveler-app"}),
         );
         assert_eq!(
             command_progress_label(&registry, &call).as_deref(),
@@ -14444,11 +14432,11 @@ mod command_progress_label_tests {
     }
 
     #[test]
-    fn shell_command_heartbeat_keeps_the_shell_line() {
+    fn the_command_heartbeat_keeps_a_compound_shell_line() {
         let registry = default_registry();
         let call = tool_call(
-            "shell_command",
-            serde_json::json!({"cmd": "sleep 5; echo DONE"}),
+            "command",
+            serde_json::json!({"command": "sleep 5; echo DONE"}),
         );
         assert_eq!(
             command_progress_label(&registry, &call).as_deref(),
@@ -14459,7 +14447,7 @@ mod command_progress_label_tests {
     #[test]
     fn a_command_without_a_command_line_has_no_internal_name_label() {
         let registry = default_registry();
-        let call = tool_call("run_command", serde_json::json!({}));
+        let call = tool_call("command", serde_json::json!({}));
         assert_eq!(command_progress_label(&registry, &call), None);
         let read = tool_call("read_file", serde_json::json!({"path": "README.md"}));
         assert_eq!(command_progress_label(&registry, &read), None);

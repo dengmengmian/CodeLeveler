@@ -325,8 +325,8 @@ async fn cancel(client: &Arc<InProcessRuntimeClient>, session_id: &SessionId) {
 async fn switching_to_full_supersedes_the_pending_and_re_admits_under_full() {
     let server = MockServer::start(vec![
         tool_call_sse(
-            "run_command",
-            serde_json::json!({"program": "rm", "args": ["-rf", outside_path("supersede").to_string_lossy()], "reason": "cleanup"}),
+            "command",
+            serde_json::json!({"command": format!("rm -rf {}", outside_path("supersede").to_string_lossy())}),
         ),
         text("done"),
     ])
@@ -392,8 +392,8 @@ async fn switching_to_full_supersedes_the_pending_and_re_admits_under_full() {
 async fn a_stale_deny_after_the_switch_cannot_reach_the_runtime() {
     let server = MockServer::start(vec![
         tool_call_sse(
-            "run_command",
-            serde_json::json!({"program": "rm", "args": ["-rf", outside_path("stale-deny").to_string_lossy()]}),
+            "command",
+            serde_json::json!({"command": format!("rm -rf {}", outside_path("stale-deny").to_string_lossy())}),
         ),
         text("done"),
     ])
@@ -441,8 +441,8 @@ async fn a_stale_deny_after_the_switch_cannot_reach_the_runtime() {
 async fn a_reconnect_after_the_switch_restores_no_approval() {
     let server = MockServer::start(vec![
         tool_call_sse(
-            "run_command",
-            serde_json::json!({"program": "rm", "args": ["-rf", outside_path("flapping").to_string_lossy()]}),
+            "command",
+            serde_json::json!({"command": format!("rm -rf {}", outside_path("flapping").to_string_lossy())}),
         ),
         text("done"),
     ])
@@ -477,8 +477,8 @@ async fn a_reconnect_after_the_switch_restores_no_approval() {
 async fn flapping_between_auto_and_full_leaves_no_orphan_waiter() {
     let server = MockServer::start(vec![
         tool_call_sse(
-            "run_command",
-            serde_json::json!({"program": "rm", "args": ["-rf", outside_path("reconnect").to_string_lossy()]}),
+            "command",
+            serde_json::json!({"command": format!("rm -rf {}", outside_path("reconnect").to_string_lossy())}),
         ),
         text("done"),
     ])
@@ -599,8 +599,8 @@ fn outside_path(label: &str) -> std::path::PathBuf {
 async fn legacy_auto_still_asks_for_privilege_escalation() {
     // V1 Auto keeps its original behavior: privilege escalation asks.
     let server = MockServer::start(vec![tool_call_sse(
-        "run_command",
-        serde_json::json!({"program": "sudo", "args": ["rm", "-rf", "/tmp/x"]}),
+        "command",
+        serde_json::json!({"command": "sudo rm -rf /tmp/x"}),
     )])
     .await;
     let tmp = tempfile::tempdir().unwrap();
@@ -642,10 +642,7 @@ async fn legacy_auto_still_asks_for_privilege_escalation() {
 #[tokio::test]
 async fn effect_auto_asks_for_sudo_alone() {
     let server = MockServer::start(vec![
-        tool_call_sse(
-            "run_command",
-            serde_json::json!({"program": "sudo", "args": ["-n", "true"]}),
-        ),
+        tool_call_sse("command", serde_json::json!({"command": "sudo -n true"})),
         text("done"),
     ])
     .await;
@@ -681,8 +678,8 @@ async fn effect_auto_asks_for_a_real_deletion_even_when_wrapped() {
     let victim = tmp.path().join("victim.txt");
     std::fs::write(&victim, "x").unwrap();
     let server = MockServer::start(vec![tool_call_sse(
-        "run_command",
-        serde_json::json!({"program": "sudo", "args": ["rm", "-rf", victim.display().to_string()]}),
+        "command",
+        serde_json::json!({"command": format!("sudo rm -rf {}", victim.display())}),
     )])
     .await;
 

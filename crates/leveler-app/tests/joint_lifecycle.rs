@@ -60,6 +60,8 @@ fn tool_call(name: &str, arguments: serde_json::Value) -> MockResponse {
 }
 
 fn tool_call_with_id(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": id,
@@ -96,6 +98,8 @@ fn gated_tool_call(
     arguments: serde_json::Value,
 ) -> (MockResponse, Arc<tokio::sync::Notify>) {
     let release = Arc::new(tokio::sync::Notify::new());
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     (
         MockResponse::GatedSse {
             first: format!(
@@ -1341,7 +1345,7 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
                 Some(&turn_id),
                 leveler_engine::EngineEvent::ToolCallStarted {
                     call_id: "call-unknown".into(),
-                    name: "apply_patch".into(),
+                    name: "edit_file".into(),
                     arguments: "{}".into(),
                     parallel: false,
                     risk: None,
@@ -1446,7 +1450,7 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
             }
         });
         let (name, is_error, preview) = marker.expect("the acknowledged call is closed");
-        assert_eq!(name, "apply_patch", "the original tool identity is kept");
+        assert_eq!(name, "edit_file", "the original tool identity is kept");
         assert!(is_error);
         assert!(
             leveler_engine::is_user_acknowledged_crash_marker(&preview, is_error),
@@ -1493,7 +1497,7 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
                 matches!(
                     event,
                     leveler_engine::EngineEvent::ToolCallStarted { ref name, .. }
-                        if name == "apply_patch"
+                        if name == "edit_file"
                 )
             })
         })
@@ -1537,7 +1541,7 @@ async fn a_restarted_runtime_resumes_the_goal_and_accepts_its_earlier_check() {
                 "op": "add",
                 "kind": "command",
                 "text": "the verifier passes",
-                "target": "sh -c exit 0",
+                "target": "sh -c 'exit 0'",
                 "source_quote": OBJECTIVE
             }]
         }),
@@ -1763,7 +1767,7 @@ async fn a_compacted_transcript_still_resolves_the_earlier_check() {
                 "op": "add",
                 "kind": "command",
                 "text": "the verifier passes",
-                "target": "sh -c exit 0",
+                "target": "sh -c 'exit 0'",
                 "source_quote": OBJECTIVE
             }]
         }),

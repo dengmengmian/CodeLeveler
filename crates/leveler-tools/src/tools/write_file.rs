@@ -19,8 +19,10 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 use crate::workspace::{Commit, WorkspaceEditor};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
-    /// Path to the file, relative to the workspace root.
+    /// Path to the file, relative to the workspace root (an approved absolute
+    /// path is also accepted).
     path: String,
     /// The file's complete new contents.
     content: String,
@@ -43,7 +45,7 @@ impl Tool for WriteFileTool {
         "Write a file's complete contents, creating it if it does not exist. \
          `content` becomes the whole file — anything already there is replaced. \
          Use this to create a new file or to deliberately rewrite one end to \
-         end; use `apply_patch` to change part of an existing file. Overwriting \
+         end; use `edit_file` to change part of an existing file. Overwriting \
          a file that changed since you read it is refused. [REDACTED] in your \
          content is refused because it is the runtime's hidden-secret \
          placeholder; set allow_redacted_literal only when the user explicitly \
@@ -51,7 +53,18 @@ impl Tool for WriteFileTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        super::closed_schema_of::<Input>()
+    }
+
+    fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
+        if input.get("file_path").is_some() || input.get("target_file").is_some() {
+            return Some(
+                "write_file takes the file path in `path`, not `file_path`/`target_file` — \
+                 nothing was written."
+                    .to_string(),
+            );
+        }
+        None
     }
 
     fn risk(&self) -> RiskLevel {
@@ -196,7 +209,7 @@ impl Tool for WriteFileTool {
         };
 
         match commit {
-            Commit::Written(_) => {}
+            Commit::Written => {}
             Commit::Stale => {
                 return Ok(ToolOutput::error(format!(
                     "{} changed on disk while this write was being committed — \
@@ -467,13 +480,13 @@ mod tests {
         .await;
         assert!(!update.is_error, "{}", update.content);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
-        let patch = format!(
-            "*** Begin Patch\n*** Update File: {}\n@@\n-after\n+patched\n*** End Patch",
-            path.display()
-        );
-        let patched = super::super::apply_patch::ApplyPatchTool
+        let patched = super::super::edit_file::EditFileTool
             .execute(
-                serde_json::json!({"patch":patch}),
+                serde_json::json!({
+                    "path": path.display().to_string(),
+                    "old_text": "after\n",
+                    "new_text": "patched\n",
+                }),
                 ctx,
                 CancellationToken::new(),
             )

@@ -18,14 +18,16 @@ const DEFAULT_LIMIT: usize = 100;
 const HARD_LIMIT: usize = 1000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// Glob over file paths, e.g. `**/*.rs` or `Cargo.toml`.
     pattern: String,
-    /// Optional directory to search below. Defaults to the workspace root.
+    /// Optional directory to search below, relative to the workspace root (or
+    /// an absolute path). Defaults to the workspace root.
     #[serde(default)]
     path: Option<String>,
     /// Maximum results (default 100, hard cap 1000).
-    #[serde(default, alias = "max_results")]
+    #[serde(default)]
     limit: Option<usize>,
 }
 
@@ -47,7 +49,18 @@ impl Tool for FindFilesTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        super::closed_schema_of::<Input>()
+    }
+
+    fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
+        if input.get("max_results").is_some() {
+            return Some(
+                "find_files takes the result bound in `limit`, not `max_results` — nothing was \
+                 searched."
+                    .to_string(),
+            );
+        }
+        None
     }
 
     fn risk(&self) -> RiskLevel {
@@ -201,22 +214,20 @@ mod tests {
         assert!(out.content.contains("not a valid glob"), "{}", out.content);
     }
 
-    /// Old event-log calls carry `max_results`. Replaying one must keep its
-    /// bound rather than silently falling back to the default.
+    /// The retired `max_results` spelling is not a second parameter. A call
+    /// carrying it is refused by name instead of silently using the default.
     #[tokio::test]
-    async fn the_historical_max_results_name_still_binds() {
+    async fn the_retired_max_results_name_is_refused() {
         let (_dir, ctx) = workspace();
-        let out = find(
-            &ctx,
-            serde_json::json!({"pattern": "**/*", "max_results": 1}),
-        )
-        .await;
-        assert_eq!(out.content.lines().count(), 2, "{}", out.content);
-        assert!(
-            out.content.contains("more matches not shown"),
-            "{}",
-            out.content
-        );
+        let error = FindFilesTool
+            .execute(
+                serde_json::json!({"pattern": "**/*", "max_results": 1}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("an undeclared field is a contract error");
+        assert!(format!("{error}").contains("max_results"), "{error}");
     }
 
     /// `find_files` must not name an approval-bound skill file as an ordinary

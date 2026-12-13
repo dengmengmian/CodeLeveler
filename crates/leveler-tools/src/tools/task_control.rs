@@ -19,7 +19,7 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct TaskIdInput {
-    /// Task id returned by `run_command` with background=true.
+    /// Task id returned by `command` with background=true.
     task_id: String,
 }
 
@@ -846,7 +846,7 @@ impl Tool for GetTaskTool {
 
     fn description(&self) -> &'static str {
         "Get status and recent log of a background task started with \
-         run_command(background=true)."
+         command(background=true)."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -981,7 +981,7 @@ impl Tool for WaitTaskTool {
     }
 
     fn description(&self) -> &'static str {
-        "Wait on a background task started with run_command(background=true). \
+        "Wait on a background task started with command(background=true). \
          `until` decides what to wait for. `until: \"exit\"` (default) returns when the \
          task reaches a terminal status (exited/killed), when the bounded interval \
          expires, when the run is cancelled, or when the task has produced no output and \
@@ -1717,7 +1717,7 @@ mod tests {
 
     use super::*;
     use crate::tool::{Tool, ToolContext};
-    use crate::tools::RunCommandTool;
+    use crate::tools::CommandTool;
     use leveler_execution::{BackgroundTaskRegistry, PermissionProfile, Workspace};
     use leveler_test_support::git::{run, scratch_repo};
     use std::sync::Arc;
@@ -1747,11 +1747,10 @@ mod tests {
     async fn wait_interval_returns_running_as_ok_without_killing() {
         let dir = scratch_repo();
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
                 serde_json::json!({
-                    "program": "sleep",
-                    "args": ["30"],
+                    "command": "sleep 30",
                     "background": true,
                 }),
                 ctx.clone(),
@@ -1794,11 +1793,14 @@ mod tests {
     async fn explicit_reader_does_not_consume_default_readers_log() {
         let dir = scratch_repo();
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
-        let start = RunCommandTool::new(commands)
+        let start = CommandTool::new(commands)
             .execute(
-                serde_json::json!({"program":"sh", "args":["-c", "printf 'independent-reader\\n'"], "background":true}),
-                ctx.clone(), CancellationToken::new(),
-            ).await.unwrap();
+                serde_json::json!({"command":"printf 'independent-reader\\n'", "background":true}),
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
         let id = start
             .content
             .lines()
@@ -1900,8 +1902,8 @@ mod tests {
     async fn wait_does_not_return_on_output_while_the_task_still_runs() {
         let dir = scratch_repo();
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
-        let start = RunCommandTool::new(commands).execute(
-            serde_json::json!({"program":"sh", "args":["-c", "printf 'early-output\\n'; sleep 2; printf 'final-output\\n'"], "background":true}),
+        let start = CommandTool::new(commands).execute(
+            serde_json::json!({"command":"printf 'early-output\\n'; sleep 2; printf 'final-output\\n'", "background":true}),
             ctx.clone(), CancellationToken::new(),
         ).await.unwrap();
         let id = start
@@ -2788,9 +2790,9 @@ mod tests {
         ctx: &ToolContext,
         script: &str,
     ) -> String {
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
-                serde_json::json!({"program": "sh", "args": ["-c", script], "background": true}),
+                serde_json::json!({"command": script, "background": true}),
                 ctx.clone(),
                 CancellationToken::new(),
             )
@@ -2809,11 +2811,10 @@ mod tests {
     async fn repeated_wait_only_returns_new_log() {
         let dir = scratch_repo();
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
-        let start = RunCommandTool::new(commands)
+        let start = CommandTool::new(commands)
             .execute(
                 serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "printf 'once-only-marker\\n'; sleep 10"],
+                        "command": "printf 'once-only-marker\\n'; sleep 10",
                     "background": true,
                 }),
                 ctx.clone(),
@@ -2914,11 +2915,10 @@ mod tests {
         let dir = scratch_repo();
         let (mut ctx, reg, commands) = ctx_with_reg(dir.path());
         ctx.policy.tool_output_budget = crate::registry::MIN_TOOL_OUTPUT;
-        let start = RunCommandTool::new(commands)
+        let start = CommandTool::new(commands)
             .execute(
                 serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "printf '%020000dZ' 0"],
+                        "command": "printf '%020000dZ' 0",
                     "background": true,
                 }),
                 ctx.clone(),
@@ -2971,9 +2971,9 @@ mod tests {
         let (mut ctx, reg, commands) = ctx_with_reg(dir.path());
         ctx.policy.tool_output_budget = crate::registry::MIN_TOOL_OUTPUT;
         let ctx = ctx.with_command_write_constraints(Some(vec!["src".into()]), None, Vec::new());
-        let start = RunCommandTool::new(commands)
+        let start = CommandTool::new(commands)
             .execute(
-                serde_json::json!({"program":"sh", "args":["-c", "for i in 1 2 3 4 5 6; do touch outside-$i-$(printf '%0190d' 0) 2>/dev/null; done; printf '%02000dZ' 0; exit 1"], "background":true}),
+                serde_json::json!({"command": "for i in 1 2 3 4 5 6; do touch outside-$i-$(printf '%0190d' 0) 2>/dev/null; done; printf '%02000dZ' 0; exit 1", "background":true}),
                 ctx.clone(), CancellationToken::new(),
             ).await.unwrap();
         assert!(!start.is_error, "{}", start.content);
@@ -3065,11 +3065,10 @@ mod tests {
         let dir = scratch_repo();
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
 
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
                 serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "echo failing >&2; exit 3"],
+                        "command": "echo failing >&2; exit 3",
                     "background": true,
                 }),
                 ctx.clone(),
@@ -3127,11 +3126,10 @@ mod tests {
         run(dir.path(), &["commit", "-qm", "init"]);
 
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
                 serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "echo new > created.txt"],
+                        "command": "echo new > created.txt",
                     "background": true,
                 }),
                 ctx.clone(),
@@ -3212,11 +3210,10 @@ mod tests {
         run(dir.path(), &["commit", "-qm", "init"]);
 
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
                 serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "echo new > created.txt && echo changed > keep.txt"],
+                        "command": "echo new > created.txt && echo changed > keep.txt",
                     "background": true,
                 }),
                 ctx.clone(),
@@ -3282,17 +3279,13 @@ mod tests {
         let constrained =
             ctx.with_command_write_constraints(Some(vec!["src".to_string()]), None, Vec::new());
 
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
                 serde_json::json!({
-                    "program": "sh",
                     // The backgrounded sleep keeps the process group alive
                     // after the launcher's non-zero exit, so the wait takes the
                     // early-wake path instead of racing into it.
-                    "args": [
-                        "-c",
-                        "echo ok > src/lib.rs; (sleep 1 &); echo bad > outside.txt"
-                    ],
+                    "command": "echo ok > src/lib.rs; (sleep 1 &); echo bad > outside.txt",
                     "background": true,
                 }),
                 constrained.clone(),
@@ -3397,11 +3390,10 @@ mod tests {
         let constrained =
             ctx.with_command_write_constraints(Some(vec!["src".to_string()]), None, Vec::new());
 
-        let start = RunCommandTool::new(commands.clone())
+        let start = CommandTool::new(commands.clone())
             .execute(
                 serde_json::json!({
-                    "program": "sh",
-                    "args": ["-c", "echo patched > src/lib.rs"],
+                        "command": "echo patched > src/lib.rs",
                     "background": true,
                 }),
                 constrained.clone(),

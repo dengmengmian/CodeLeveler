@@ -40,6 +40,8 @@ fn sse(frames: Vec<String>) -> MockResponse {
 }
 
 fn tool_call_frame(id: &str, name: &str, arguments: serde_json::Value) -> String {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     serde_json::json!({
         "choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": id,
@@ -515,7 +517,11 @@ async fn a_cancelled_task_cannot_be_reopened_by_a_continuation_declaration() {
     // that through the structured contract. The runtime refuses it: the goal
     // is settled, so there is nothing to continue. The refusal is the authority
     // here — the client does not keyword-reject the message.
+    // The bounded first window consumes the plan and read rounds. The
+    // continuation declaration must be the NEXT model response after the
+    // cancellation, or the test would measure a different scripted round.
     let mut responses = interrupted_work();
+    responses.truncate(2);
     responses.push(declare_intent_frame(
         "c-continue",
         "继续",
@@ -1156,7 +1162,10 @@ async fn a_finished_background_command_is_evidence_after_resume() {
     } else {
         ("sh", vec!["-c", "exit 0"])
     };
-    let cited = format!("{program} {}", args.join(" "));
+    let cited = leveler_test_support::command_line(
+        program,
+        &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+    );
     let f = fixture(
         vec![
             sse(vec![

@@ -268,6 +268,33 @@ pub async fn drive_turn(
         _ => Vec::new(),
     };
 
+    // Whether this turn's user message can change an EXISTING goal's
+    // lifecycle. A fresh Goal turn opens one, so it has nothing to declare;
+    // a continuation, a resume that carries a new instruction, or a Chat
+    // message while a goal is running does. This is a typed fact from the
+    // input variant and the durable goal store, never a reading of the text.
+    let lifecycle_message = match &input {
+        TurnInput::Goal { continuing, .. } => *continuing,
+        TurnInput::Resume {
+            instruction,
+            goal_id,
+            ..
+        } => instruction.is_some() && goal_id.is_some(),
+        TurnInput::Content { .. } => !goals
+            .running_goals()
+            .await
+            .map_err(|error| match error {
+                leveler_engine::PortError::StaleOwnership(detail) => {
+                    seed_failure(EngineError::StaleOwnership(detail))
+                }
+                other => seed_failure(EngineError::Execution {
+                    detail: other.to_string(),
+                    model: None,
+                }),
+            })?
+            .is_empty(),
+    };
+
     let mut executor: Executor = factory
         .build(profile, task_text.as_deref())
         .await
@@ -293,6 +320,7 @@ pub async fn drive_turn(
         .with_execution_fence(fence)
         // Durable identity for a `/goal` declared while this Chat turn runs.
         .with_goal_binder(goals.clone())
+        .with_lifecycle_message(lifecycle_message)
         // What this goal already proved in earlier windows (resume / retry).
         .with_verification_facts(match &input {
             TurnInput::Goal { verification, .. } | TurnInput::Resume { verification, .. } => {
@@ -820,7 +848,7 @@ async fn collect_goal_verification(
                                 .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(matches!(name.as_str(), "shell_command" | "command")),
+                            shell: Some(name == "command"),
                             cwd: identity.cwd,
                             task_id: None,
                             call_id: Some(call_id),
@@ -885,7 +913,7 @@ async fn collect_goal_verification(
                     runs.push(VerificationRun {
                         label: identity.label,
                         argv: Some(identity.argv),
-                        shell: Some(matches!(name.as_str(), "shell_command" | "command")),
+                        shell: Some(name == "command"),
                         cwd: identity.cwd,
                         ok: !is_error,
                         exit_code,
@@ -921,7 +949,7 @@ async fn collect_goal_verification(
                                 .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
-                            shell: Some(matches!(name.as_str(), "shell_command" | "command")),
+                            shell: Some(name == "command"),
                             cwd: identity.cwd.or(existing_cwd),
                             task_id: task_by_call.get(&call_id).cloned().or(existing_task),
                             call_id: Some(call_id.clone()),
@@ -999,7 +1027,7 @@ fn background_result_run(
     Some(VerificationRun {
         label: identity.label,
         argv: Some(identity.argv),
-        shell: Some(matches!(name.as_str(), "shell_command" | "command")),
+        shell: Some(name == "command"),
         cwd: identity.cwd,
         ok: !is_error,
         exit_code,
@@ -1608,8 +1636,8 @@ mod background_result_run_tests {
     fn a_background_result_for_this_goals_call_becomes_a_run() {
         let calls = started(&[(
             "call-1",
-            "run_command",
-            serde_json::json!({"program":"cargo","args":["test"]}),
+            "command",
+            serde_json::json!({"command":"cargo test"}),
             7,
         )]);
         let run = background_result_run(&calls, "call-1", false, Some(0), 3).expect("run");
@@ -1625,8 +1653,8 @@ mod background_result_run_tests {
     fn a_failed_background_result_is_a_failed_run() {
         let calls = started(&[(
             "call-1",
-            "shell_command",
-            serde_json::json!({"cmd":"make e2e"}),
+            "command",
+            serde_json::json!({"command":"make e2e"}),
             2,
         )]);
         let run = background_result_run(&calls, "call-1", true, Some(1), 0).expect("run");
@@ -1639,8 +1667,8 @@ mod background_result_run_tests {
     fn another_goals_background_result_is_not_evidence() {
         let calls = started(&[(
             "call-1",
-            "run_command",
-            serde_json::json!({"program":"cargo","args":["test"]}),
+            "command",
+            serde_json::json!({"command":"cargo test"}),
             1,
         )]);
         assert!(background_result_run(&calls, "call-other", false, None, 0).is_none());
@@ -1714,8 +1742,8 @@ mod goal_verification_replay_tests {
         let turn_id = leveler_core::TurnId::new(turn.id);
         let started = EngineEvent::ToolCallStarted {
             call_id: call_id.into(),
-            name: "shell_command".into(),
-            arguments: serde_json::json!({"cmd": command}).to_string(),
+            name: "command".into(),
+            arguments: serde_json::json!({"command": command}).to_string(),
             parallel: false,
             risk: None,
             agent_id: None,
@@ -1734,7 +1762,7 @@ mod goal_verification_replay_tests {
             .unwrap();
         let finished = EngineEvent::ToolCallFinished {
             call_id: call_id.into(),
-            name: "shell_command".into(),
+            name: "command".into(),
             is_error,
             preview: preview.into(),
             agent_id: None,
@@ -2001,8 +2029,8 @@ mod goal_verification_replay_tests {
         // A second command after the update is sampled at 4.
         let started = EngineEvent::ToolCallStarted {
             call_id: "call-2".into(),
-            name: "shell_command".into(),
-            arguments: serde_json::json!({"cmd": "cargo build"}).to_string(),
+            name: "command".into(),
+            arguments: serde_json::json!({"command": "cargo build"}).to_string(),
             parallel: false,
             risk: None,
             agent_id: None,
@@ -2021,7 +2049,7 @@ mod goal_verification_replay_tests {
             .unwrap();
         let finished = EngineEvent::ToolCallFinished {
             call_id: "call-2".into(),
-            name: "shell_command".into(),
+            name: "command".into(),
             is_error: false,
             preview: "ok".into(),
             agent_id: None,
@@ -2216,9 +2244,9 @@ mod goal_verification_replay_tests {
         };
         append(EngineEvent::ToolCallStarted {
             call_id: call_id.into(),
-            name: "run_command".into(),
+            name: "command".into(),
             arguments: serde_json::json!({
-                "program": "sh", "args": ["run-tests.sh"], "background": true
+                "command": "sh run-tests.sh", "background": true
             })
             .to_string(),
             parallel: false,
@@ -2245,7 +2273,7 @@ mod goal_verification_replay_tests {
         .await;
         append(EngineEvent::ToolCallFinished {
             call_id: call_id.into(),
-            name: "run_command".into(),
+            name: "command".into(),
             is_error: false,
             preview: "started".into(),
             agent_id: None,

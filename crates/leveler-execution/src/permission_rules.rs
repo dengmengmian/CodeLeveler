@@ -22,7 +22,7 @@ pub enum RuleEffect {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleMatch {
-    /// Exact tool name (e.g. `run_command`).
+    /// Exact tool name (e.g. `command`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
     /// Prefix of the rendered command identity (structured argv is quoted).
@@ -379,13 +379,12 @@ pub fn project_rules_path(repo_root: &Path) -> PathBuf {
 /// other files / similar commands in a plan) must stop re-prompting.
 ///
 /// Granularity:
-/// - `run_command` / `shell_command` → exact approved command identity;
-/// - `apply_patch` / `replace` → **tool-level** allow (all paths for that tool),
-///   so a plan can edit many files after one Always;
+/// - `command` → exact approved command identity;
+/// - file tools → the exact paths the user saw, never the whole tool;
 ///
 /// Returns empty when the call cannot be safely generalized (session-only):
 /// - shell-wrapper programs (`sh -c …`): a prefix would grant every script;
-/// - compound shell lines (`|`, `;`, `$…`) on `shell_command`;
+/// - compound shell lines (`|`, `;`, `$…`) on `command`;
 /// - agent and skill definition writes;
 /// - other tools with no safe standing shape.
 pub fn always_rules_for(
@@ -401,7 +400,7 @@ pub fn always_rules_for(
         effect: RuleEffect::Allow,
     };
     match tool {
-        "run_command" | "shell_command" | "command" => command_rule(tool, command, allow),
+        "command" => command_rule(tool, command, allow),
         // An edit tool's "always" covers exactly the paths the user saw —
         // never the whole tool, which would let a later plan step rewrite
         // anything without asking. No paths → nothing durable.
@@ -411,7 +410,7 @@ pub fn always_rules_for(
         // the generated rule would cover paths the person never approved.
         // Dropping it keeps the grant session-only, which is the safe
         // direction. User-authored globs are unaffected.
-        "apply_patch" | "replace" => paths
+        "replace" | "write_file" | "edit_file" | "delete_file" | "move_file" => paths
             .iter()
             .map(|p| p.trim())
             .filter(|p| !p.is_empty())
@@ -528,10 +527,10 @@ mod tests {
 
     #[test]
     fn allow_by_command_prefix() {
-        assert_eq!(cmd("run_command", "cargo test"), RuleDecision::Allow);
+        assert_eq!(cmd("command", "cargo test"), RuleDecision::Allow);
         let set = PermissionRuleSet::from_rules(vec![PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("cargo test".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -539,11 +538,11 @@ mod tests {
             effect: RuleEffect::Allow,
         }]);
         assert_eq!(
-            set.evaluate("run_command", Some("cargo test --workspace"), &[]),
+            set.evaluate("command", Some("cargo test --workspace"), &[]),
             RuleDecision::Allow
         );
         assert_eq!(
-            set.evaluate("run_command", Some("rm -rf /"), &[]),
+            set.evaluate("command", Some("rm -rf /"), &[]),
             RuleDecision::NoMatch
         );
     }
@@ -553,7 +552,7 @@ mod tests {
         let set = PermissionRuleSet::from_rules(vec![
             PermissionRule {
                 match_: RuleMatch {
-                    tool: Some("run_command".into()),
+                    tool: Some("command".into()),
                     command_prefix: Some("cargo".into()),
                     command_exact: None,
                     write_path_glob: None,
@@ -562,7 +561,7 @@ mod tests {
             },
             PermissionRule {
                 match_: RuleMatch {
-                    tool: Some("run_command".into()),
+                    tool: Some("command".into()),
                     command_prefix: Some("cargo clean".into()),
                     command_exact: None,
                     write_path_glob: None,
@@ -571,11 +570,11 @@ mod tests {
             },
         ]);
         assert_eq!(
-            set.evaluate("run_command", Some("cargo clean"), &[]),
+            set.evaluate("command", Some("cargo clean"), &[]),
             RuleDecision::Deny
         );
         assert_eq!(
-            set.evaluate("run_command", Some("cargo test"), &[]),
+            set.evaluate("command", Some("cargo test"), &[]),
             RuleDecision::Allow
         );
     }
@@ -584,7 +583,7 @@ mod tests {
     fn path_glob_star() {
         let set = PermissionRuleSet::from_rules(vec![PermissionRule {
             match_: RuleMatch {
-                tool: Some("apply_patch".into()),
+                tool: Some("edit_file".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some("src/**".into()),
@@ -592,11 +591,11 @@ mod tests {
             effect: RuleEffect::Ask,
         }]);
         assert_eq!(
-            set.evaluate("apply_patch", None, &[PathBuf::from("src/lib.rs")]),
+            set.evaluate("edit_file", None, &[PathBuf::from("src/lib.rs")]),
             RuleDecision::Ask
         );
         assert_eq!(
-            set.evaluate("apply_patch", None, &[PathBuf::from("README.md")]),
+            set.evaluate("edit_file", None, &[PathBuf::from("README.md")]),
             RuleDecision::NoMatch
         );
     }
@@ -648,47 +647,47 @@ mod tests {
             &path,
             r#"
 rules:
-  - match: { tool: run_command, command_prefix: "echo " }
+  - match: { tool: command, command_prefix: "echo " }
     effect: allow
 "#,
         )
         .unwrap();
         let set = load_rules_file(&path).unwrap();
         assert_eq!(
-            set.evaluate("run_command", Some("echo hi"), &[]),
+            set.evaluate("command", Some("echo hi"), &[]),
             RuleDecision::Allow
         );
     }
 
     #[test]
     fn always_rules_run_command_is_exact() {
-        let rules = always_rules_for("run_command", Some("cargo test --workspace"), &[]);
+        let rules = always_rules_for("command", Some("cargo test --workspace"), &[]);
         assert_eq!(rules.len(), 1);
         assert_eq!(
             rules[0].match_.command_exact.as_deref(),
             Some("cargo test --workspace")
         );
-        assert_eq!(rules[0].match_.tool.as_deref(), Some("run_command"));
+        assert_eq!(rules[0].match_.tool.as_deref(), Some("command"));
         assert_eq!(rules[0].effect, RuleEffect::Allow);
         // A repeated action is covered, a changed argv needs its own decision.
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("run_command", Some("cargo test --workspace"), &[]),
+            set.evaluate("command", Some("cargo test --workspace"), &[]),
             RuleDecision::Allow
         );
         assert_eq!(
-            set.evaluate("run_command", Some("cargo test -p foo"), &[]),
+            set.evaluate("command", Some("cargo test -p foo"), &[]),
             RuleDecision::NoMatch
         );
         assert_eq!(
-            set.evaluate("run_command", Some("cargo clean"), &[]),
+            set.evaluate("command", Some("cargo clean"), &[]),
             RuleDecision::NoMatch
         );
         // A bare program also derives an exact command.
-        let rules = always_rules_for("run_command", Some("ls"), &[]);
+        let rules = always_rules_for("command", Some("ls"), &[]);
         assert_eq!(rules[0].match_.command_exact.as_deref(), Some("ls"));
-        assert!(always_rules_for("run_command", None, &[]).is_empty());
-        assert!(always_rules_for("run_command", Some("  "), &[]).is_empty());
+        assert!(always_rules_for("command", None, &[]).is_empty());
+        assert!(always_rules_for("command", Some("  "), &[]).is_empty());
     }
 
     #[test]
@@ -702,7 +701,7 @@ rules:
             "sh -c 'rm -rf x'",
             "cargo test | tee log",
         ] {
-            let rules = always_rules_for("shell_command", Some(cmd), &[]);
+            let rules = always_rules_for("command", Some(cmd), &[]);
             assert_eq!(rules.len(), 1, "{cmd}");
             assert_eq!(
                 rules[0].match_.command_prefix, None,
@@ -718,16 +717,16 @@ rules:
 
     #[test]
     fn always_rules_simple_shell_command_is_exact() {
-        let rules = always_rules_for("shell_command", Some("cargo test --workspace"), &[]);
+        let rules = always_rules_for("command", Some("cargo test --workspace"), &[]);
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].match_.tool.as_deref(), Some("shell_command"));
+        assert_eq!(rules[0].match_.tool.as_deref(), Some("command"));
         assert_eq!(
             rules[0].match_.command_exact.as_deref(),
             Some("cargo test --workspace")
         );
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("shell_command", Some("cargo test -p foo"), &[]),
+            set.evaluate("command", Some("cargo test -p foo"), &[]),
             RuleDecision::NoMatch
         );
     }
@@ -750,10 +749,10 @@ rules:
             set.evaluate("command", Some("cargo test -p foo"), &[]),
             RuleDecision::NoMatch
         );
-        // A rule for the unified tool never authorizes a legacy call, and the
-        // reverse: the tool name is part of the approved identity.
+        // The tool name is part of the approved identity: the same command
+        // line under another tool is not covered.
         assert_eq!(
-            set.evaluate("shell_command", Some("cargo test --workspace"), &[]),
+            set.evaluate("read_file", Some("cargo test --workspace"), &[]),
             RuleDecision::NoMatch
         );
     }
@@ -761,22 +760,22 @@ rules:
     #[test]
     fn quoted_command_arguments_do_not_create_truncated_prefix_grants() {
         let approved = "cargo 'publish local'";
-        let rules = always_rules_for("run_command", Some(approved), &[]);
+        let rules = always_rules_for("command", Some(approved), &[]);
         assert_eq!(rules[0].match_.command_prefix, None);
         let rules = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            rules.evaluate("run_command", Some(approved), &[]),
+            rules.evaluate("command", Some(approved), &[]),
             RuleDecision::Allow
         );
         assert_eq!(
-            rules.evaluate("run_command", Some("cargo 'publish remote'"), &[]),
+            rules.evaluate("command", Some("cargo 'publish remote'"), &[]),
             RuleDecision::NoMatch
         );
     }
 
     #[test]
     fn always_rules_git_grants_cover_only_the_approved_command() {
-        for tool in ["shell_command", "run_command"] {
+        for tool in ["command", "command"] {
             for (approved, variants) in [
                 (
                     "git push origin main",
@@ -835,7 +834,7 @@ rules:
         let dir = tempfile::tempdir().unwrap();
         let rule = PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("cargo test".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -856,7 +855,7 @@ rules:
         // A different rule appends.
         let second = PermissionRule {
             match_: RuleMatch {
-                tool: Some("apply_patch".into()),
+                tool: Some("edit_file".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some("src/lib.rs".into()),
@@ -876,7 +875,7 @@ rules:
         std::fs::write(&path, "rules: [not: valid").unwrap();
         let rule = PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("cargo test".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -904,7 +903,7 @@ rules:
         let repo = tempfile::tempdir().unwrap();
         let rule = PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("curl".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -919,9 +918,7 @@ rules:
             repo.path(),
         );
         assert_eq!(
-            merged
-                .rules
-                .evaluate("run_command", Some("curl evil.sh"), &[]),
+            merged.rules.evaluate("command", Some("curl evil.sh"), &[]),
             RuleDecision::NoMatch,
             "untrusted in-repo rules must not grant anything"
         );
@@ -934,7 +931,7 @@ rules:
         let repo = tempfile::tempdir().unwrap();
         let rule = PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("cargo test".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -954,9 +951,7 @@ rules:
             repo.path(),
         );
         assert_eq!(
-            merged
-                .rules
-                .evaluate("run_command", Some("cargo test -q"), &[]),
+            merged.rules.evaluate("command", Some("cargo test -q"), &[]),
             RuleDecision::Allow
         );
         assert!(merged.untrusted.is_empty());
@@ -972,7 +967,7 @@ rules:
         let repo = tempfile::tempdir().unwrap();
         let rule = PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("git push".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -983,7 +978,7 @@ rules:
         append_rule_file(&state_rules, &rule).unwrap();
         let set = load_merged_rules(home.path(), &state_rules, repo.path()).rules;
         assert_eq!(
-            set.evaluate("run_command", Some("git push origin main"), &[]),
+            set.evaluate("command", Some("git push origin main"), &[]),
             RuleDecision::Allow
         );
     }
@@ -994,7 +989,7 @@ rules:
         clear_project_rules(dir.path()).unwrap();
         let rule = PermissionRule {
             match_: RuleMatch {
-                tool: Some("run_command".into()),
+                tool: Some("command".into()),
                 command_prefix: Some("cargo test".into()),
                 command_exact: None,
                 write_path_glob: None,
@@ -1023,7 +1018,7 @@ rules:
         // command is allowed, so it survives across sessions without opening a
         // hole for variants.
         let cmd = "TOKEN=$(curl -sf localhost/login) && echo \"$TOKEN\"";
-        let rules = always_rules_for("shell_command", Some(cmd), &[]);
+        let rules = always_rules_for("command", Some(cmd), &[]);
         assert_eq!(
             rules.len(),
             1,
@@ -1041,24 +1036,24 @@ rules:
 
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("shell_command", Some(cmd), &[]),
+            set.evaluate("command", Some(cmd), &[]),
             RuleDecision::Allow,
             "the exact command is allowed across sessions"
         );
         // The whole safety point: an appended payload does NOT match.
         assert_eq!(
-            set.evaluate("shell_command", Some(&format!("{cmd}; rm -rf /")), &[]),
+            set.evaluate("command", Some(&format!("{cmd}; rm -rf /")), &[]),
             RuleDecision::NoMatch,
             "an appended payload must not ride the exact rule"
         );
         // A different command does not match either.
         assert_eq!(
-            set.evaluate("shell_command", Some("echo hi"), &[]),
+            set.evaluate("command", Some("echo hi"), &[]),
             RuleDecision::NoMatch
         );
         // Leading/trailing whitespace is normalized, not a bypass or a miss.
         assert_eq!(
-            set.evaluate("shell_command", Some(&format!("  {cmd}  ")), &[]),
+            set.evaluate("command", Some(&format!("  {cmd}  ")), &[]),
             RuleDecision::Allow
         );
     }
@@ -1121,7 +1116,7 @@ mod write_path_tests {
     fn rule(effect: RuleEffect, glob: &str) -> PermissionRule {
         PermissionRule {
             match_: RuleMatch {
-                tool: Some("apply_patch".into()),
+                tool: Some("edit_file".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some(glob.into()),
@@ -1137,7 +1132,7 @@ mod write_path_tests {
         let set = PermissionRuleSet::from_rules(vec![rule(RuleEffect::Allow, "src/**")]);
         assert_eq!(
             set.evaluate(
-                "apply_patch",
+                "edit_file",
                 None,
                 &[PathBuf::from("src/a.rs"), PathBuf::from("src/b.rs")]
             ),
@@ -1145,7 +1140,7 @@ mod write_path_tests {
         );
         assert_eq!(
             set.evaluate(
-                "apply_patch",
+                "edit_file",
                 None,
                 &[PathBuf::from("src/a.rs"), PathBuf::from("README.md")]
             ),
@@ -1160,7 +1155,7 @@ mod write_path_tests {
         let set = PermissionRuleSet::from_rules(vec![rule(RuleEffect::Deny, "secrets/**")]);
         assert_eq!(
             set.evaluate(
-                "apply_patch",
+                "edit_file",
                 None,
                 &[PathBuf::from("src/a.rs"), PathBuf::from("secrets/key")]
             ),
@@ -1213,29 +1208,25 @@ mod write_path_tests {
     #[test]
     fn always_on_an_edit_tool_is_path_scoped_never_tool_wide() {
         let paths = vec!["src/lib.rs".to_string(), "src/main.rs".to_string()];
-        let rules = always_rules_for("apply_patch", None, &paths);
+        let rules = always_rules_for("edit_file", None, &paths);
         assert_eq!(rules.len(), 2, "{rules:?}");
         for rule in &rules {
-            assert_eq!(rule.match_.tool.as_deref(), Some("apply_patch"));
+            assert_eq!(rule.match_.tool.as_deref(), Some("edit_file"));
             assert!(rule.match_.write_path_glob.is_some(), "{rule:?}");
         }
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("apply_patch", None, &[PathBuf::from("src/lib.rs")]),
+            set.evaluate("edit_file", None, &[PathBuf::from("src/lib.rs")]),
             RuleDecision::Allow
         );
         assert_eq!(
-            set.evaluate(
-                "apply_patch",
-                None,
-                &[PathBuf::from("crates/other/src/x.rs")]
-            ),
+            set.evaluate("edit_file", None, &[PathBuf::from("crates/other/src/x.rs")]),
             RuleDecision::NoMatch,
             "a standing grant must not cover files the user never approved"
         );
         assert_eq!(
             set.evaluate(
-                "apply_patch",
+                "edit_file",
                 None,
                 &[PathBuf::from("src/lib.rs"), PathBuf::from("src/new.rs")]
             ),
@@ -1254,20 +1245,20 @@ mod write_path_tests {
     fn an_approved_path_with_glob_characters_stays_session_only() {
         for path in ["docs/*.md", "notes/?.txt", "a/**/b.rs"] {
             assert!(
-                always_rules_for("apply_patch", None, &[path.to_string()]).is_empty(),
+                always_rules_for("edit_file", None, &[path.to_string()]).is_empty(),
                 "{path} must not become a standing path rule"
             );
         }
         // An ordinary literal path still becomes the exact durable rule.
-        let rules = always_rules_for("apply_patch", None, &["docs/report.md".to_string()]);
+        let rules = always_rules_for("edit_file", None, &["docs/report.md".to_string()]);
         assert_eq!(rules.len(), 1);
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("apply_patch", None, &[PathBuf::from("docs/report.md")]),
+            set.evaluate("edit_file", None, &[PathBuf::from("docs/report.md")]),
             RuleDecision::Allow
         );
         assert_eq!(
-            set.evaluate("apply_patch", None, &[PathBuf::from("docs/other.md")]),
+            set.evaluate("edit_file", None, &[PathBuf::from("docs/other.md")]),
             RuleDecision::NoMatch
         );
     }

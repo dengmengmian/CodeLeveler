@@ -234,15 +234,26 @@ impl CommandExecution {
         let Some(grant) = context.policy.resource_grant() else {
             return Ok(None);
         };
-        let Some(target) =
-            leveler_execution::approved_git_target(grant, program, args).map_err(ToolError::Io)?
+        let Some(git_argv) = leveler_execution::executed_git_command(program, args) else {
+            return Ok(None);
+        };
+        let Some((_, git_args)) = git_argv.split_first() else {
+            return Ok(None);
+        };
+        let Some(target) = leveler_execution::approved_git_target(grant, "git", git_args)
+            .map_err(ToolError::Io)?
         else {
             return Ok(None);
         };
-        leveler_execution::isolate_git_command(&target, args, cwd, &context.execution.environment)
-            .await
-            .map(Some)
-            .map_err(|reason| ToolError::Io(format!("frozen Git execution refused: {reason}")))
+        leveler_execution::isolate_git_command(
+            &target,
+            git_args,
+            cwd,
+            &context.execution.environment,
+        )
+        .await
+        .map(Some)
+        .map_err(|reason| ToolError::Io(format!("frozen Git execution refused: {reason}")))
     }
 
     /// A local `git push` destination is a mechanical write the workspace fence

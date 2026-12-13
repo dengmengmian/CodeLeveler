@@ -120,10 +120,13 @@ fn tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::new(id),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::new(id),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -271,6 +274,10 @@ async fn seed_dangling_call(
     name: &str,
     arguments: String,
 ) {
+    let parsed: serde_json::Value = serde_json::from_str(&arguments).unwrap_or_default();
+    let (name, parsed) = leveler_test_support::normalize_tool_call(name, parsed);
+    let name = name.as_str();
+    let arguments = parsed.to_string();
     let turn = crashed_turn(db, session, "user").await;
     let turn_id = TurnId::new(turn.id);
     let log = EventLog::new(db, session.clone());
@@ -301,6 +308,10 @@ async fn seed_pending_approval_call(
     name: &str,
     arguments: String,
 ) {
+    let parsed: serde_json::Value = serde_json::from_str(&arguments).unwrap_or_default();
+    let (name, parsed) = leveler_test_support::normalize_tool_call(name, parsed);
+    let name = name.as_str();
+    let arguments = parsed.to_string();
     let turn = crashed_turn(db, session, "user").await;
     let turn_id = TurnId::new(turn.id);
     let log = EventLog::new(db, session.clone());
@@ -532,7 +543,7 @@ async fn non_idempotent_dangling_tool_blocks_resume_without_replay() {
             leveler_engine::EngineError::RecoveryConfirmationRequired {
                 ref call_id,
                 ref tool
-            } if call_id == "c1" && tool == "apply_patch"
+            } if call_id == "c1" && tool == "edit_file"
         ),
         "resume must stop with the exact uncertain call, got {err}"
     );
@@ -631,7 +642,7 @@ async fn pending_approval_dangling_call_blocks_without_replay() {
         matches!(
             err,
             EngineError::RecoveryConfirmationRequired { ref call_id, ref tool }
-                if call_id == "c1" && tool == "apply_patch"
+                if call_id == "c1" && tool == "edit_file"
         ),
         "unexpected recovery error: {err:?}"
     );
@@ -681,7 +692,7 @@ async fn corrupt_arguments_on_mutating_call_still_require_confirmation() {
     assert!(matches!(
         err,
         EngineError::RecoveryConfirmationRequired { ref call_id, ref tool }
-            if call_id == "c1" && tool == "apply_patch"
+            if call_id == "c1" && tool == "edit_file"
     ));
 
     let events = recorded_events(&db, &session).await;
@@ -912,7 +923,7 @@ async fn the_turn_after_acknowledgement_tells_the_model_the_call_was_not_replaye
         .join("\n");
     for needle in [
         "Recovered after an interruption",
-        "run_command",
+        "command",
         "c1",
         "outcome unknown",
         "not replayed",
@@ -1011,14 +1022,14 @@ async fn chat_blocks_on_a_mutating_dangling_call_until_acknowledged() {
         matches!(
             &err,
             leveler_engine::EngineError::RecoveryConfirmationRequired { call_id, tool }
-                if call_id == "c1" && tool == "apply_patch"
+                if call_id == "c1" && tool == "edit_file"
         ),
         "unexpected error: {err:?}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("src/lib.rs")).unwrap(),
         "pub fn old() {}\n",
-        "the uncertain patch must not be replayed"
+        "the uncertain edit must not be replayed"
     );
 
     // After explicit acknowledgement the same chat proceeds.

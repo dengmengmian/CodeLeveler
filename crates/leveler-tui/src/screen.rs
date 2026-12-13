@@ -1835,16 +1835,18 @@ enum Category {
 /// Classify a tool by name into a coarse category for filtering.
 fn tool_category(name: &str) -> Category {
     let n = name.to_lowercase();
-    if n == "run_command" {
+    if n == "run_command" || n == "shell_command" || n == "command" {
         Category::Shell
     } else if ["read", "grep", "search", "find", "list", "symbol"]
         .iter()
         .any(|k| n.contains(k))
     {
         Category::Read
-    } else if ["write", "patch", "edit", "apply", "create", "delete"]
-        .iter()
-        .any(|k| n.contains(k))
+    } else if [
+        "write", "patch", "edit", "apply", "create", "delete", "move",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
     {
         Category::Write
     } else {

@@ -63,7 +63,7 @@ fn ordinary_commands_are_auto_in_every_auto_policy() {
             evaluate(
                 contract,
                 profile,
-                "shell_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(("cargo", &args))
             ),
@@ -84,7 +84,7 @@ fn dangerous_commands_keep_asking_in_the_legacy_auto_policies() {
             evaluate(
                 contract,
                 profile,
-                "run_command",
+                "command",
                 RiskLevel::WorkspaceWrite,
                 Some(("sudo", &args))
             ),
@@ -104,7 +104,7 @@ fn effect_auto_treats_a_wrapped_dangerous_shape_as_ordinary_work() {
         evaluate(
             PermissionContract::V2,
             PermissionProfile::Assisted,
-            "run_command",
+            "command",
             RiskLevel::WorkspaceWrite,
             Some(("sudo", &args))
         ),
@@ -126,7 +126,7 @@ fn full_is_identical_under_both_contracts() {
                 evaluate(
                     contract,
                     PermissionProfile::FullAccess,
-                    "run_command",
+                    "command",
                     risk,
                     Some(("rm", &["-rf".to_string(), "/".to_string()]))
                 ),

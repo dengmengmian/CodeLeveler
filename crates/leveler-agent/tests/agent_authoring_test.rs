@@ -344,7 +344,7 @@ async fn an_inconsistent_proposal_is_refused_before_anyone_is_asked() {
     let human = Human::new(ApprovalDecision::ApproveOnce);
     let mut proposal = reviewer_proposal("project");
     // "read-only reviewer" that asks for a write tool and a write scope.
-    proposal["tools"] = serde_json::json!(["read_file", "apply_patch"]);
+    proposal["tools"] = serde_json::json!(["read_file", "edit_file"]);
     let mut roots = reviewer_proposal("project");
     roots["name"] = serde_json::json!("roots-reviewer");
     roots["write_roots"] = serde_json::json!(["src"]);
@@ -368,7 +368,7 @@ async fn an_inconsistent_proposal_is_refused_before_anyone_is_asked() {
         .collect();
     assert_eq!(errors.len(), 3);
     assert!(errors.iter().all(|(_, e, _)| *e), "{errors:?}");
-    assert!(errors[0].2.contains("apply_patch"), "{}", errors[0].2);
+    assert!(errors[0].2.contains("not read-only"), "{}", errors[0].2);
     assert!(errors[1].2.contains("read_only"), "{}", errors[1].2);
     assert!(
         errors[2].2.contains("no-such-skill") && errors[2].2.contains("create the skill"),
@@ -389,7 +389,7 @@ async fn a_session_approval_does_not_carry_over_to_a_different_proposal() {
     let mut second = reviewer_proposal("user");
     second["name"] = serde_json::json!("global-writer");
     second["capability"] = serde_json::json!("writer");
-    second["tools"] = serde_json::json!(["read_file", "apply_patch", "run_command"]);
+    second["tools"] = serde_json::json!(["read_file", "edit_file", "command"]);
     env.run(
         PermissionProfile::Assisted,
         human.clone(),

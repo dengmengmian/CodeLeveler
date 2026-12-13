@@ -73,8 +73,8 @@ fn shell(id: &str, cmd: &str) -> ModelResponse {
             content: vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new(id),
-                    name: "shell_command".to_string(),
-                    arguments: serde_json::json!({ "cmd": cmd }),
+                    name: "command".to_string(),
+                    arguments: serde_json::json!({ "command": cmd }),
                 },
             }],
             route: None,

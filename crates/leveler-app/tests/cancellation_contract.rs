@@ -181,8 +181,8 @@ fn blocking_command(id: &str) -> MockResponse {
     sse(vec![
         tool_call_frame(
             id,
-            "run_command",
-            serde_json::json!({ "program": program, "args": args }),
+            "command",
+            serde_json::json!({ "command": leveler_test_support::command_line(&program, &args) }),
         ),
         finish_frame("tool_calls"),
     ])
@@ -392,8 +392,8 @@ async fn cancelling_a_turn_kills_its_running_command_tree_and_confirms_it() {
     let f = fixture(vec![sse(vec![
         tool_call_frame(
             "c-sleep",
-            "run_command",
-            serde_json::json!({ "program": "python3", "args": ["-c", parent] }),
+            "command",
+            serde_json::json!({ "command": leveler_test_support::command_line("python3", &["-c".to_string(), parent]) }),
         ),
         finish_frame("tool_calls"),
     ])])
@@ -491,8 +491,11 @@ async fn cancelling_a_turn_leaves_an_independent_background_task_running() {
         sse(vec![
             tool_call_frame(
                 "c-background",
-                "run_command",
-                serde_json::json!({ "program": program, "args": args, "background": true }),
+                "command",
+                serde_json::json!({
+                    "command": leveler_test_support::command_line(&program, &args),
+                    "background": true,
+                }),
             ),
             finish_frame("tool_calls"),
         ]),

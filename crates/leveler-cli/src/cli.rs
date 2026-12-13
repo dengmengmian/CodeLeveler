@@ -102,7 +102,7 @@ pub enum Command {
         /// Auto-approve risky actions for sessions owned by this daemon.
         #[arg(long)]
         auto_approve: bool,
-        /// Deny network access to run_command processes and network tools.
+        /// Deny network access to command processes and network tools.
         /// Desktop automation launched by computer_act runs outside the
         /// sandbox and is not bounded by this flag.
         #[arg(long = "deny-network", alias = "sandbox")]
@@ -310,7 +310,7 @@ pub enum Command {
         /// Base branch for the pull request.
         #[arg(long)]
         pr_base: Option<String>,
-        /// Deny network access to run_command processes and network tools
+        /// Deny network access to command processes and network tools
         /// (OS sandbox). Desktop automation launched by computer_act runs
         /// outside the sandbox and is not bounded.
         #[arg(long = "deny-network", alias = "sandbox")]

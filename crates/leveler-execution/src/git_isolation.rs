@@ -52,19 +52,52 @@ pub struct ApprovedCredential {
 /// Remote Git commands whose effect a frozen target can cover. Anything else
 /// keeps exact-call approval rather than widening the grant surface.
 pub(crate) fn git_remote_operation(program: &str, args: &[String]) -> Option<GitRemoteOperation> {
-    if std::path::Path::new(program)
+    let argv = executed_git_command(program, args)?;
+    match argv.get(1).map(String::as_str)? {
+        "fetch" => Some(GitRemoteOperation::Fetch),
+        "ls-remote" => Some(GitRemoteOperation::LsRemote),
+        "push" => Some(GitRemoteOperation::Push),
+        _ => None,
+    }
+}
+
+/// The one Git invocation a command call actually runs, with shell syntax
+/// recovered when the process is a platform shell wrapper.
+///
+/// A plain `git …` argv is returned as-is. `sh -c "git fetch origin"` (the
+/// unified `command` tool's execution) is accepted only when the parsed script
+/// is exactly one command, has no environment prefix and performs no shell
+/// write/redirect: then the Git effect and its credential are the same as the
+/// direct form. A compound line (`cd x && git fetch`, a pipeline, a redirect)
+/// returns `None`, so it keeps exact-call approval rather than inheriting a
+/// credential grant it cannot prove.
+pub fn executed_git_command(program: &str, args: &[String]) -> Option<Vec<String>> {
+    let direct = std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("git");
+    if direct {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push(program.to_string());
+        argv.extend(args.iter().cloned());
+        return Some(argv);
+    }
+    let commands = crate::executed_commands(program, args);
+    if !commands.complete || commands.env_prefixed || commands.shell_writes {
+        return None;
+    }
+    let [command] = commands.commands.as_slice() else {
+        return None;
+    };
+    let name = command.first()?;
+    if std::path::Path::new(name)
         .file_name()
         .and_then(|name| name.to_str())
         != Some("git")
     {
         return None;
     }
-    match args.first().map(String::as_str)? {
-        "fetch" => Some(GitRemoteOperation::Fetch),
-        "ls-remote" => Some(GitRemoteOperation::LsRemote),
-        "push" => Some(GitRemoteOperation::Push),
-        _ => None,
-    }
+    Some(command.clone())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,9 +236,9 @@ pub fn approved_git_target(
     let Some(operation) = git_remote_operation(program, args) else {
         return Ok(None);
     };
-    let mut argv = Vec::with_capacity(args.len() + 1);
-    argv.push(program.to_string());
-    argv.extend(args.iter().cloned());
+    let Some(argv) = executed_git_command(program, args) else {
+        return Ok(None);
+    };
     let Some(selection) = crate::git_effects::git_grant_selection(&argv) else {
         return Err("approved remote command lost its resolved shape".into());
     };

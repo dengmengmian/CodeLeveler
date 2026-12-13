@@ -78,7 +78,7 @@ export function isExplorationTool(name) {
 /** Whether this call is the runtime's edit family (its diff is canonical).
  * @param {string} name @returns {boolean} */
 export function isEditTool(name) {
-  return name === 'apply_patch' || name === 'write_file' || name === 'edit_file';
+  return name === 'write_file' || name === 'edit_file' || name === 'delete_file' || name === 'move_file';
 }
 
 /** @param {string} name @returns {boolean} */
@@ -433,7 +433,7 @@ export function failureLine(preview) {
 /** Whether a tool names a command/shell call, whose preview mixes runtime rows.
  * @param {string} name @returns {boolean} */
 export function isCommandTool(name) {
-  return name === 'run_command' || name === 'shell_command';
+  return name === 'command';
 }
 
 /** The preview a row renders: a command's output without the runtime's rows.

@@ -8,35 +8,22 @@ pub(crate) fn collect_scoped_paths_from_call(call: &ToolCall, out: &mut Vec<Stri
     if let Some(path) = call.arguments.get("path").and_then(|v| v.as_str()) {
         push_unique_path(out, path);
     }
-    if matches!(call.name.as_str(), "run_command" | "command")
+    if call.name == "move_file" {
+        for key in ["from", "to"] {
+            if let Some(path) = call.arguments.get(key).and_then(|v| v.as_str()) {
+                push_unique_path(out, path);
+            }
+        }
+    }
+    if call.name == "command"
         && let Some(cwd) = call.arguments.get("cwd").and_then(|v| v.as_str())
     {
         push_unique_path(out, cwd);
     }
-    if call.name == "apply_patch"
-        && let Some(patch) = call.arguments.get("patch").and_then(|v| v.as_str())
-    {
-        for path in patch_paths(patch) {
-            push_unique_path(out, &path);
-        }
-    }
     // Shell targets are visible to path rules and approval prompts (R004 F3):
     // absolute-looking literal words of the command are scoped paths too.
-    if call.name == "run_command"
-        && let Some(args) = call.arguments.get("args").and_then(|v| v.as_array())
-    {
-        for arg in args.iter().filter_map(|a| a.as_str()) {
-            if leveler_execution::looks_like_absolute_path_arg(arg) {
-                push_unique_path(out, arg);
-            }
-        }
-    }
-    if matches!(call.name.as_str(), "shell_command" | "command")
-        && let Some(cmd) = call
-            .arguments
-            .get("cmd")
-            .or_else(|| call.arguments.get("command"))
-            .and_then(|v| v.as_str())
+    if call.name == "command"
+        && let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str())
     {
         for word in leveler_execution::literal_command_words(cmd).unwrap_or_default() {
             if leveler_execution::looks_like_absolute_path_arg(&word) {
@@ -44,23 +31,6 @@ pub(crate) fn collect_scoped_paths_from_call(call: &ToolCall, out: &mut Vec<Stri
             }
         }
     }
-}
-
-pub(crate) fn patch_paths(patch: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    for line in patch.lines() {
-        for prefix in [
-            "*** Add File: ",
-            "*** Update File: ",
-            "*** Delete File: ",
-            "*** Move to: ",
-        ] {
-            if let Some(path) = line.strip_prefix(prefix) {
-                paths.push(path.trim().to_string());
-            }
-        }
-    }
-    paths
 }
 
 /// The patch's target files that fall outside `allowlist` (worker ownership).
@@ -98,20 +68,21 @@ pub(crate) fn mutation_targets(call: &ToolCall) -> Vec<String> {
 /// The paths a direct write tool would touch, unnormalized.
 fn write_targets(call: &ToolCall) -> Vec<String> {
     match call.name.as_str() {
-        "apply_patch" => {
-            let patch = call
-                .arguments
-                .get("patch")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            patch_paths(patch)
-        }
-        "replace" | "write_file" | "edit_file" => call
+        "replace" | "write_file" | "edit_file" | "delete_file" => call
             .arguments
             .get("path")
             .and_then(|v| v.as_str())
             .map(|p| vec![p.to_string()])
             .unwrap_or_default(),
+        "move_file" => {
+            let mut paths = Vec::new();
+            for key in ["from", "to"] {
+                if let Some(path) = call.arguments.get(key).and_then(|v| v.as_str()) {
+                    paths.push(path.to_string());
+                }
+            }
+            paths
+        }
         _ => Vec::new(),
     }
 }
@@ -185,60 +156,16 @@ pub(crate) fn git_capability_note(effects: &leveler_execution::CallGitEffects) -
 ///   so [`leveler_execution::classify_command`] can inspect the script body.
 ///   The original script is preserved as the final arg for grant identity.
 pub(crate) fn extract_command(call: &ToolCall) -> (Option<String>, Vec<String>) {
-    match call.name.as_str() {
-        "run_command" => {
-            let program = call
-                .arguments
-                .get("program")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            let mut args = call
-                .arguments
-                .get("args")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(program) = &program {
-                drop_duplicate_program_arg(program, &mut args);
-            }
-            (program, args)
-        }
-        "shell_command" | "command" => {
-            let cmd = call
-                .arguments
-                .get("cmd")
-                .or_else(|| call.arguments.get("command"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let (program, args) = shell_invocation_for_classification(cmd);
-            (Some(program), args)
-        }
-        _ => (None, Vec::new()),
+    if call.name != "command" {
+        return (None, Vec::new());
     }
-}
-
-/// Platform shell wrapper used for classification — the SAME single copy the
-/// tool executes with, so the classified shape can never drift from the
-/// executed shape.
-fn shell_invocation_for_classification(cmd: &str) -> (String, Vec<String>) {
-    leveler_execution::shell_invocation(cmd)
-}
-
-pub(crate) fn drop_duplicate_program_arg(program: &str, args: &mut Vec<String>) {
-    let Some(first) = args.first() else {
-        return;
-    };
-    let program_name = std::path::Path::new(program)
-        .file_name()
-        .and_then(|p| p.to_str())
-        .unwrap_or(program);
-    if first == program || first == program_name {
-        args.remove(0);
-    }
+    let cmd = call
+        .arguments
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let (program, args) = leveler_execution::shell_invocation(cmd);
+    (Some(program), args)
 }
 
 /// Command line for permission-rule matching and approval UI.
@@ -250,11 +177,10 @@ pub(crate) fn command_line_for_match(
     program: Option<&str>,
     args: &[String],
 ) -> Option<String> {
-    if matches!(call.name.as_str(), "shell_command" | "command") {
+    if call.name == "command" {
         return call
             .arguments
-            .get("cmd")
-            .or_else(|| call.arguments.get("command"))
+            .get("command")
             .and_then(|v| v.as_str())
             .map(String::from);
     }
@@ -307,8 +233,11 @@ mod tests {
     use super::*;
 
     fn approval_signature(tool: &str, program: Option<&str>, args: &[String]) -> String {
-        let arguments = if tool == "shell_command" {
-            serde_json::json!({"cmd": leveler_execution::shell_c_script(args).unwrap_or("")})
+        let arguments = if tool == "shell_command" || tool == "command" {
+            match leveler_execution::shell_c_script(args) {
+                Some(script) => serde_json::json!({"command": script}),
+                None => serde_json::json!({"program": program, "args": args}),
+            }
         } else {
             serde_json::json!({"program": program, "args": args})
         };
@@ -317,11 +246,66 @@ mod tests {
 
     use leveler_core::ToolCallId;
 
-    fn tool_call(name: &str, arguments: serde_json::Value) -> ToolCall {
+    /// Fixtures written before the command unification still spell the old
+    /// tool and argument names. The call under test is always the unified
+    /// `command` tool; this helper is a test-fixture translator, not a product
+    /// compatibility path (production has no retired-tool dispatch).
+    fn tool_call(name: &str, mut arguments: serde_json::Value) -> ToolCall {
+        let name = match name {
+            "run_command" | "shell_command" => "command",
+            other => other,
+        };
+        if name == "command" {
+            if let Some(cmd) = arguments.get("cmd").and_then(|v| v.as_str()) {
+                arguments = serde_json::json!({"command": cmd});
+            } else if let Some(program) = arguments.get("program").and_then(|v| v.as_str()) {
+                let args = arguments
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|args| {
+                        args.iter()
+                            .filter_map(|arg| arg.as_str())
+                            .map(shell_quote)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                let mut converted = serde_json::json!({
+                    "command": if args.is_empty() {
+                        program.to_string()
+                    } else {
+                        format!("{program} {args}")
+                    }
+                });
+                for key in [
+                    "cwd",
+                    "timeout_seconds",
+                    "background",
+                    "background_lifetime",
+                ] {
+                    if let Some(value) = arguments.get(key) {
+                        converted[key] = value.clone();
+                    }
+                }
+                arguments = converted;
+            }
+        }
         ToolCall {
             id: ToolCallId::new("t"),
             name: name.to_string(),
             arguments,
+        }
+    }
+
+    fn shell_quote(arg: &str) -> String {
+        if arg.is_empty()
+            || arg
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$' | '`'))
+        {
+            format!("'{}'", arg.replace('\'', "'\\''"))
+        } else {
+            arg.to_string()
         }
     }
 
@@ -332,10 +316,8 @@ mod tests {
     #[test]
     fn a_trailing_slash_directory_allowlist_entry_admits_the_subtree() {
         let call = tool_call(
-            "apply_patch",
-            serde_json::json!({
-                "patch": "*** Begin Patch\n*** Update File: src/output/mod.rs\n-a\n+b\n*** End Patch"
-            }),
+            "edit_file",
+            serde_json::json!({"path": "src/output/mod.rs", "old_text": "a", "new_text": "b"}),
         );
         assert!(
             write_targets_outside_allowlist(&call, &["src/output/".to_string()]).is_empty(),
@@ -444,10 +426,10 @@ mod tests {
             "must not collapse to shell wrapper flags: {sig}"
         );
         assert!(
-            sig.starts_with("shell_command:"),
-            "expected shell_command:{{hash}}, got {sig}"
+            sig.starts_with("command:"),
+            "expected command:{{hash}}, got {sig}"
         );
-        let expected = format!("shell_command:{}", action_fingerprint(&call));
+        let expected = format!("command:{}", action_fingerprint(&call));
         assert_eq!(sig, expected);
     }
 
@@ -603,14 +585,14 @@ mod tests {
         };
         let approved = command(&approved);
         let changed = command(&changed);
-        let rules = leveler_execution::always_rules_for("run_command", Some(&approved), &[]);
+        let rules = leveler_execution::always_rules_for("command", Some(&approved), &[]);
         let rules = leveler_execution::PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            rules.evaluate("run_command", Some(&approved), &[]),
+            rules.evaluate("command", Some(&approved), &[]),
             leveler_execution::RuleDecision::Allow
         );
         assert_eq!(
-            rules.evaluate("run_command", Some(&changed), &[]),
+            rules.evaluate("command", Some(&changed), &[]),
             leveler_execution::RuleDecision::NoMatch
         );
     }
@@ -622,10 +604,10 @@ mod tests {
         assert_eq!(
             sig,
             format!(
-                "run_command:{}",
+                "command:{}",
                 action_fingerprint(&tool_call(
-                    "run_command",
-                    serde_json::json!({"program":"sh", "args":args})
+                    "command",
+                    serde_json::json!({"command":"sh -c 'echo hi'"})
                 ))
             )
         );

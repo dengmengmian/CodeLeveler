@@ -177,12 +177,11 @@ fn spawn_background_response(nonce: &str) -> MockResponse {
          exit 7"
     );
     let arguments = serde_json::json!({
-        "program": "sh",
-        "args": ["-c", script],
+        "command": script,
         "background": true
     });
     sse(vec![
-        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-f21", "function": {"name": "run_command", "arguments": arguments.to_string()}}]}}]}),
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-f21", "function": {"name": "command", "arguments": arguments.to_string()}}]}}]}),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
     ])
 }
@@ -887,12 +886,11 @@ fn cancelling_a_goal_reaps_its_supervised_background_task() {
                 .session
                 .id;
             let arguments = serde_json::json!({
-                "program": "sh",
-                "args": ["-c", "echo READY; sleep 300"],
+                "command": "echo READY; sleep 300",
                 "background": true
             });
             mock.push(sse(vec![
-                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-cancel", "function": {"name": "run_command", "arguments": arguments.to_string()}}]}}]}),
+                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-cancel", "function": {"name": "command", "arguments": arguments.to_string()}}]}}]}),
                 serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
             ]))
             .await;
@@ -1006,8 +1004,7 @@ fn a_restarted_runtime_observes_and_stops_the_same_running_task() {
                 .session
                 .id;
             let arguments = serde_json::json!({
-                "program": "sh",
-                "args": ["-c", format!("echo READY {nonce}; sleep 300")],
+                "command": format!("echo READY {nonce}; sleep 300"),
                 "background": true,
                 // A host-owned lifetime survives the runtime generation; a
                 // goal-lifetime task is deliberately never adopted by its
@@ -1015,7 +1012,7 @@ fn a_restarted_runtime_observes_and_stops_the_same_running_task() {
                 "background_lifetime": "runtime"
             });
             mock.push(sse(vec![
-                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-live", "function": {"name": "run_command", "arguments": arguments.to_string()}}]}}]}),
+                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "spawn-live", "function": {"name": "command", "arguments": arguments.to_string()}}]}}]}),
                 serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
             ]))
             .await;

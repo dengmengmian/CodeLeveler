@@ -108,7 +108,7 @@ pub fn tool_capability(name: &str) -> Option<CapabilityId> {
         "list_agents" | "save_agent" | "delete_agent" | "save_skill" | "delete_skill" => {
             Some(CapabilityId::Authoring)
         }
-        "request_user_input" | "ask_user" => Some(CapabilityId::HostInteraction),
+        "request_user_input" => Some(CapabilityId::HostInteraction),
         "secret_apply" | "secret_inspect" | "secret_generate" => Some(CapabilityId::Secrets),
         "schedule_inspect" | "schedule_manage" => Some(CapabilityId::Schedule),
         name if name.starts_with("mcp__") => Some(CapabilityId::ExternalTools),

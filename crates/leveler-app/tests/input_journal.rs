@@ -38,6 +38,8 @@ fn sse(frames: Vec<String>) -> MockResponse {
 }
 
 fn tool_call(name: &str, arguments: serde_json::Value) -> MockResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": "call-tool",
@@ -1128,7 +1130,7 @@ async fn an_interrupted_turn_promotes_its_pending_append_into_the_next_turn() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
     let id = MessageId::new("promote-me");
     let mut admission = h.client.subscribe();
     h.client
@@ -1243,7 +1245,7 @@ async fn concurrent_clients_promote_once_into_one_next_turn() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
 
     let first = MessageId::new("client-a-append");
     let second = MessageId::new("client-b-append");
@@ -1516,7 +1518,7 @@ async fn a_withdrawn_append_is_not_promoted() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
     let id = MessageId::new("withdraw-me");
     let mut admission = h.client.subscribe();
     h.client
@@ -1604,7 +1606,7 @@ async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
 
     let id = MessageId::new("release-skill-append");
     let mut admission = h.client.subscribe();
@@ -1689,7 +1691,7 @@ async fn a_goal_scope_change_quotes_the_objective_from_an_earlier_turn() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
     h.client
         .send(ClientCommand::CancelCurrentTurn {
             session_id: h.session.clone(),
@@ -1767,7 +1769,7 @@ async fn multiple_appends_are_promoted_in_admission_order() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
     let first = MessageId::new("first-append");
     let second = MessageId::new("second-append");
     let mut admission = h.client.subscribe();
@@ -1852,7 +1854,7 @@ async fn an_exit_interrupt_keeps_the_append_for_the_next_turn() {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
     let id = MessageId::new("exit-kept-append");
     let mut admission = h.client.subscribe();
     let mut delivered = h.client.subscribe();

@@ -24,7 +24,6 @@ pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
     "blast_radius",
     "computer_observe",
     "diagnostics",
-    "expand_tools",
     "find_files",
     "find_references",
     "find_symbol",
@@ -48,17 +47,17 @@ pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
 ];
 
 /// Every tool name [`model_surface`] can build with every pack on and every
-/// handle present, plus the legacy names a stored agent definition may still
-/// name. The legacy command/edit tools stay dispatchable without being
-/// advertised; `definitions()` hides them. Harness controls are not in it.
+/// handle present. A stored agent definition naming anything else is invalid:
+/// a retired tool has no implementation to reach. Harness controls are not in
+/// it.
 pub const MODEL_SURFACE_TOOLS: &[&str] = &[
-    "apply_patch",
     "blast_radius",
     "browser_act",
     "browser_inspect",
     "browser_tab",
     "command",
     "computer_act",
+    "delete_file",
     "computer_observe",
     "diagnostics",
     "edit_file",
@@ -72,17 +71,16 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "kill_task",
     "list_files",
     "load_skill",
+    "move_file",
     "native_action",
     "native_capabilities",
     "native_verify",
     "read_file",
     "read_project_rules",
     "read_symbol",
-    "run_command",
     "secret_apply",
     "secret_generate",
     "secret_inspect",
-    "shell_command",
     "view_image",
     "wait_task",
     "web_fetch",
@@ -112,10 +110,6 @@ pub struct ToolRegistry {
     /// model request is both waste and a large synchronous frame inside a deep
     /// async turn; build once per registry and filter subsets from the cache.
     definitions_cache: std::sync::OnceLock<Vec<ToolDefinition>>,
-    /// An explicit legacy subset asked for a tool the default surface hides.
-    /// Dispatch already includes it; this only restores its definition so an
-    /// agent definition written against the old contract keeps its tools.
-    reveal_hidden: bool,
 }
 
 impl ToolRegistry {
@@ -137,7 +131,6 @@ impl ToolRegistry {
             tools: BTreeMap::new(),
             artifact_store: self.artifact_store.clone(),
             definitions_cache: std::sync::OnceLock::new(),
-            reveal_hidden: false,
         }
     }
 
@@ -151,11 +144,6 @@ impl ToolRegistry {
     /// subset contains. The subset's first `definitions()` call then filters a
     /// cached list instead of regenerating every JSON schema.
     fn inherit_definition_cache(&self, subset: &mut ToolRegistry) {
-        // A revealing subset needs definitions the default cache deliberately
-        // omitted; let it build its own list.
-        if subset.reveal_hidden {
-            return;
-        }
         let Some(all) = self.definitions_cache.get() else {
             return;
         };
@@ -248,14 +236,6 @@ impl ToolRegistry {
                 subset.register(tool.clone());
             }
         }
-        // A definition that explicitly names a hidden legacy tool keeps the
-        // contract it was written against. This is the compatibility door, not
-        // a second default surface.
-        subset.reveal_hidden = allowed.iter().any(|name| {
-            self.tools
-                .get(name)
-                .is_some_and(|tool| !tool.model_visible())
-        });
         self.inherit_definition_cache(&mut subset);
         subset
     }
@@ -329,7 +309,6 @@ impl ToolRegistry {
         let built: Vec<ToolDefinition> = self
             .tools
             .values()
-            .filter(|tool| self.reveal_hidden || tool.model_visible())
             .map(|t| ToolDefinition {
                 name: t.name().to_string(),
                 description: t.description().to_string(),
@@ -662,12 +641,12 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
     // would strand an undelivered rule section must not depend on a
     // capability flag.
     registry.register(Arc::new(tools::ReadProjectRulesTool));
-    // edit / write
+    // edit / write / delete / move: one host write path, one checkpoint and
+    // one staleness contract for every file operation.
     registry.register(Arc::new(tools::EditFileTool));
-    // The patch grammar stays dispatchable for historical sessions and
-    // explicit legacy definitions; the model-visible editor is `edit_file`.
-    registry.register(Arc::new(tools::ApplyPatchTool));
     registry.register(Arc::new(tools::WriteFileTool));
+    registry.register(Arc::new(tools::DeleteFileTool));
+    registry.register(Arc::new(tools::MoveFileTool));
     // Credential custody: the model can place a captured value, never read it.
     // The tools refuse when no vault is attached to the execution.
     registry.register(Arc::new(tools::SecretApplyTool));
@@ -675,12 +654,9 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
     // A host-generated credential: the model receives a reference and the
     // person receives an owner-only file. The value is never in the context.
     registry.register(Arc::new(tools::SecretGenerateTool));
-    // One model-visible command line. The two legacy forms stay registered so
-    // historical sessions and explicit legacy agent definitions dispatch; they
-    // are hidden from `definitions()` by `Tool::model_visible`.
-    registry.register(Arc::new(tools::CommandTool::new(commands.clone())));
-    registry.register(Arc::new(tools::RunCommandTool::new(commands.clone())));
-    registry.register(Arc::new(tools::ShellCommandTool::new(commands)));
+    // One model-visible command line. The retired argv and shell forms have
+    // no implementation, no registry entry and no dispatch path.
+    registry.register(Arc::new(tools::CommandTool::new(commands)));
     let tasks = &capabilities.background_tasks;
     registry.register(Arc::new(tools::GetTaskTool::new(tasks.clone())));
     registry.register(Arc::new(tools::WaitTaskTool::new(tasks.clone())));
@@ -869,9 +845,11 @@ mod tests {
             "grep",
             // project-rule retrieval lens (section-level read of AGENTS.md et al.)
             "read_project_rules",
-            // edit / write
+            // edit / write / delete / move
             "edit_file",
             "write_file",
+            "delete_file",
+            "move_file",
             // credential custody: the model can place a captured value, never
             // read it; the host can also generate one and hand the person a
             // private file
@@ -890,9 +868,8 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    /// The model gets one command interface. The argv and shell tools still
-    /// dispatch for historical sessions, but offering all three would recreate
-    /// the selection burden this surface exists to remove.
+    /// The model gets one command interface. The retired argv and shell tools
+    /// have no definition, registry entry or dispatch path.
     #[test]
     fn the_model_surface_advertises_one_command_tool() {
         let names: Vec<String> = core_surface(&crate::tools::test_capabilities())
@@ -906,17 +883,16 @@ mod tests {
         );
         assert!(
             !names.iter().any(|name| name == "run_command"),
-            "the argv tool must stay dispatchable but not advertised: {names:?}"
+            "the retired argv tool must not be advertised: {names:?}"
         );
         assert!(
             !names.iter().any(|name| name == "shell_command"),
-            "the legacy shell tool must stay dispatchable but not advertised: {names:?}"
+            "the retired shell tool must not be advertised: {names:?}"
         );
     }
 
-    /// The model edits through exact string replacement. `apply_patch` stays
-    /// dispatchable for historical sessions and explicit legacy definitions,
-    /// but two edit grammars on one surface is the burden this replaces.
+    /// The model edits through exact string replacement. The patch grammar is
+    /// retired: no definition, registry entry or dispatch path.
     #[test]
     fn the_model_surface_advertises_edit_file_not_apply_patch() {
         let names: Vec<String> = core_surface(&crate::tools::test_capabilities())
@@ -934,29 +910,25 @@ mod tests {
         );
     }
 
-    /// A hidden tool is still dispatchable, and an explicit legacy agent
-    /// definition that names it gets its definition back. Hiding is a default
-    /// surface decision, not a removal of the historical contract.
+    /// A retired tool has no registry entry and no dispatch path. An agent
+    /// definition that names it is invalid; a model call that uses it is an
+    /// unknown tool.
     #[tokio::test]
-    async fn a_hidden_legacy_command_still_dispatches_and_can_be_revealed() {
+    async fn a_retired_tool_has_no_registry_entry_or_dispatch() {
         let registry = core_surface(&crate::tools::test_capabilities());
-        assert!(
-            registry
-                .definitions()
-                .iter()
-                .all(|definition| definition.name != "run_command")
-        );
-        let revealed = registry.named_subset(&["run_command".to_string()]);
-        assert!(
-            revealed
-                .definitions()
-                .iter()
-                .any(|definition| definition.name == "run_command"),
-            "an explicit legacy definition must keep its tool"
-        );
+        for retired in ["run_command", "shell_command", "apply_patch"] {
+            assert!(registry.get(retired).is_none(), "{retired} must be gone");
+            assert!(
+                registry
+                    .named_subset(&[retired.to_string()])
+                    .definitions()
+                    .is_empty(),
+                "{retired} must not come back through an explicit subset"
+            );
+        }
 
         let dir = std::env::temp_dir().join(format!(
-            "leveler-legacy-dispatch-{}",
+            "leveler-retired-dispatch-{}",
             crate::tools::test_ordinal()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -965,18 +937,16 @@ mod tests {
             workspace,
             leveler_execution::PermissionProfile::Assisted,
         );
-        let (program, args) = leveler_test_support::echo_command("legacy-dispatch-ok");
-        let output = registry
+        let error = registry
             .execute(
                 "run_command",
-                serde_json::json!({"program": program, "args": args}),
+                serde_json::json!({"program": "echo", "args": ["gone"]}),
                 context,
                 tokio_util::sync::CancellationToken::new(),
             )
             .await
-            .unwrap();
-        assert!(!output.is_error, "{output:?}");
-        assert!(output.content.contains("legacy-dispatch-ok"), "{output:?}");
+            .expect_err("a retired tool is unknown");
+        assert!(matches!(error, ToolError::NotFound(_)), "{error}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1084,24 +1054,23 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == present), "missing {present}");
         }
-        // core 14 (the one command tool replaced the two legacy forms)
-        // + intel 5 + vcs 2 + web 2 + media 1 + skills 1 + browser 3
-        // + computer use 2 + native actions 3 = 33. The harness controls
+        // core 16 (one command tool; edit/write/delete/move) + intel 5 +
+        // vcs 2 + web 2 + media 1 + skills 1 + browser 3 + computer use 2 +
+        // native actions 3 = 35. The harness controls
         // (`update_plan` and the injected ones) are not in this count: they
         // are not a capability the host composes, so
         // `leveler_agent::register_harness_controls` adds them on top.
         // The broker trio (`secret_apply` / `secret_generate` /
         // `secret_inspect`) is core because custody must exist without any
         // optional pack.
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 35);
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
-    /// validated against. It must contain every tool a pack can build, plus
-    /// the legacy command names a definition may still legitimately name (the
-    /// tools stay dispatchable but are hidden from the default surface).
+    /// validated against. It contains exactly the tools this build can
+    /// construct; a retired name is not a legal definition.
     #[test]
-    fn the_known_tool_list_covers_every_built_tool_and_legacy_dispatch() {
+    fn the_known_tool_list_covers_every_built_tool_and_no_retired_name() {
         let built: Vec<String> =
             model_surface(CapabilityPacks::ALL, &configured_test_capabilities())
                 .definitions()
@@ -1115,14 +1084,14 @@ mod tests {
                 "built tool `{name}` is missing from MODEL_SURFACE_TOOLS: {known:?}"
             );
         }
-        for legacy in ["run_command", "shell_command", "apply_patch"] {
+        for retired in ["run_command", "shell_command", "apply_patch"] {
             assert!(
-                known.iter().any(|name| name == legacy),
-                "a legacy agent definition naming `{legacy}` must still validate"
+                !known.iter().any(|name| name == retired),
+                "a retired tool `{retired}` must not validate in an agent definition"
             );
             assert!(
-                !built.iter().any(|name| name == legacy),
-                "`{legacy}` must not be advertised on the default surface"
+                !built.iter().any(|name| name == retired),
+                "`{retired}` must not be advertised"
             );
         }
     }
@@ -1501,30 +1470,25 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ws = leveler_execution::Workspace::new(&dir).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
-        // `args` must be an array of strings; a string fails schema validation.
-        let err = reg
+        // `command` must be a string; a number fails schema validation.
+        let out = reg
             .execute(
-                "run_command",
-                serde_json::json!({"program": "echo", "args": "hi"}),
+                "command",
+                serde_json::json!({"command": 5}),
                 ctx,
                 CancellationToken::new(),
             )
             .await
-            .unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArguments { .. }));
+            .expect("a friendly tool error, not an infrastructure failure");
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.contains("command"), "{out:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Regression: a `run_command` call missing `program` must reach the tool and
-    /// return actionable guidance (steer to `shell_command`), not be rejected
-    /// upstream by schema validation with a bare "program is a required field".
-    /// This exercises the full registry path (schema validation → dispatch),
-    /// unlike the unit test that calls `RunCommandTool::execute` directly.
-    /// The production gate for the shape a real session produced: a correct
-    /// args array with no executable. The refusal must lead with the repair
-    /// (supply `program`), not steer to a different tool.
+    /// A call that still carries the retired argv shape is refused with the
+    /// one command contract, through the full registry path the model takes.
     #[tokio::test]
-    async fn run_command_args_only_gets_targeted_guidance_through_the_registry() {
+    async fn a_retired_command_shape_gets_targeted_guidance_through_the_registry() {
         let reg = default_registry();
         let dir =
             std::env::temp_dir().join(format!("leveler-argsonly-{}", crate::tools::test_ordinal()));
@@ -1533,80 +1497,47 @@ mod tests {
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
         let out = reg
             .execute(
-                "run_command",
-                serde_json::json!({"args": ["test", "./...", "-count=1"], "timeout_seconds": 120}),
+                "command",
+                serde_json::json!({"program": "go", "args": ["test", "./..."]}),
                 ctx,
                 CancellationToken::new(),
             )
             .await
-            .expect("a friendly tool error, not a schema rejection");
+            .expect("a friendly tool error, not a raw schema rejection");
         assert!(out.is_error, "{}", out.content);
         assert!(
-            out.content.contains("missing `program`"),
-            "the repair leads: {}",
-            out.content
-        );
-        assert!(
-            out.content.contains("\"program\": \"go\""),
-            "a concrete corrected call is shown: {}",
+            out.content.contains("`command`") && out.content.contains("nothing was executed"),
+            "the repair names the one field: {}",
             out.content
         );
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A patch document under `input` must come back as guidance that names
-    /// both fields, through the same registry path the model's call takes.
+    /// A retired tool name is unknown at dispatch. No compatibility door turns
+    /// it into the replacement call.
     #[tokio::test]
-    async fn apply_patch_misnamed_document_gets_targeted_guidance_through_the_registry() {
-        let reg = default_registry();
-        let dir = std::env::temp_dir().join(format!(
-            "leveler-patchinput-{}",
-            crate::tools::test_ordinal()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ws = leveler_execution::Workspace::new(&dir).unwrap();
-        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
-        let out = reg
-            .execute(
-                "apply_patch",
-                serde_json::json!({
-                    "input": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"
-                }),
-                ctx,
-                CancellationToken::new(),
-            )
-            .await
-            .expect("a friendly tool error, not a schema rejection");
-        assert!(out.is_error, "{}", out.content);
-        assert!(out.content.contains("`patch`"), "{}", out.content);
-        assert!(out.content.contains("`input`"), "{}", out.content);
-        assert!(!dir.join("a.txt").exists(), "guidance must not write");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn run_command_missing_program_steers_to_shell_command() {
+    async fn a_retired_tool_name_is_unknown_at_dispatch() {
         let reg = default_registry();
         let dir =
-            std::env::temp_dir().join(format!("leveler-noprog-{}", crate::tools::test_ordinal()));
+            std::env::temp_dir().join(format!("leveler-retired-{}", crate::tools::test_ordinal()));
         std::fs::create_dir_all(&dir).unwrap();
         let ws = leveler_execution::Workspace::new(&dir).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
-        let out = reg
-            .execute(
-                "run_command",
-                serde_json::json!({"cmd": "./admin-server --port 3001"}),
-                ctx,
-                CancellationToken::new(),
-            )
-            .await
-            .expect("missing program should be a friendly tool error, not a schema rejection");
-        assert!(out.is_error, "{}", out.content);
-        assert!(
-            out.content.contains("shell_command") && out.content.contains("program"),
-            "must steer to shell_command and name program: {}",
-            out.content
-        );
+        for retired in ["apply_patch", "run_command", "shell_command"] {
+            let error = reg
+                .execute(
+                    retired,
+                    serde_json::json!({"patch": "", "program": "echo", "cmd": "echo"}),
+                    ctx.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("retired tools are not dispatchable");
+            assert!(
+                matches!(error, ToolError::NotFound(_)),
+                "{retired}: {error}"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1635,17 +1566,18 @@ mod tests {
     #[test]
     fn builtin_tools_declare_their_effect_class() {
         let reg = default_registry();
-        for name in ["apply_patch", "write_file"] {
+        for name in ["edit_file", "write_file", "delete_file", "move_file"] {
             assert!(reg.mutates_files(name), "{name} must declare mutates_files");
             assert!(!reg.runs_command(name), "{name} does not run a command");
         }
-        for name in ["run_command", "shell_command"] {
-            assert!(reg.runs_command(name), "{name} must declare runs_command");
-            assert!(
-                !reg.mutates_files(name),
-                "{name} does not edit files itself"
-            );
-        }
+        assert!(
+            reg.runs_command("command"),
+            "command must declare runs_command"
+        );
+        assert!(
+            !reg.mutates_files("command"),
+            "command does not edit files itself"
+        );
         for name in ["read_file", "grep", "list_files", "update_plan"] {
             assert!(!reg.mutates_files(name), "{name} must not claim mutation");
             assert!(!reg.runs_command(name), "{name} must not claim command");

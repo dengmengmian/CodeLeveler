@@ -2261,8 +2261,8 @@ mod authorize_tests {
     fn grep_call() -> ToolCall {
         ToolCall {
             id: ToolCallId::new("g"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "grep", "args": ["-rn", "foo", "src"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "grep -rn foo src"}),
         }
     }
 
@@ -2550,10 +2550,10 @@ mod authorize_tests {
             let child = main
                 .child_for_role_on(role, Vec::new(), None)
                 .with_agent_id("unclaimed");
-            assert!(child.registry.mutates_files("apply_patch"));
+            assert!(child.registry.mutates_files("edit_file"));
             let action = call(
-                "apply_patch",
-                serde_json::json!({"patch":"*** Begin Patch\n*** Add File: full.txt\n+x\n*** End Patch"}),
+                "write_file",
+                serde_json::json!({"path":"full.txt", "content":"x\n"}),
             );
             match resolve(&child, &action).await {
                 PolicyResolution::Allow(policy) => assert!(policy.unrestricted_execution()),
@@ -2582,8 +2582,8 @@ mod authorize_tests {
             .unwrap();
         let call = ToolCall {
             id: ToolCallId::new("open-owned"),
-            name: "run_command".into(),
-            arguments: serde_json::json!({"program":"open", "args":["owned"]}),
+            name: "command".into(),
+            arguments: serde_json::json!({"command":"open owned"}),
         };
         let result = child
             .admit(
@@ -2673,8 +2673,8 @@ mod authorize_tests {
     fn rm_rf_call() -> ToolCall {
         ToolCall {
             id: ToolCallId::new("c"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "rm", "args": ["-rf", "/tmp/scratch"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf /tmp/scratch"}),
         }
     }
 
@@ -2891,7 +2891,7 @@ mod authorize_tests {
         assert_eq!(approver.asks(), 1);
 
         let mut changed = rm_rf_call();
-        changed.arguments["args"] = serde_json::json!(["-rf", "/tmp/other"]);
+        changed.arguments["command"] = serde_json::json!("rm -rf /tmp/other");
         executor
             .authorize(&changed, &mut fresh_session)
             .await
@@ -2977,8 +2977,8 @@ mod authorize_tests {
 
         let script = ToolCall {
             id: ToolCallId::new("c"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "sh", "args": ["-c", "rm -rf /tmp/x"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "sh -c 'rm -rf /tmp/x'"}),
         };
         executor.authorize(&script, &mut session).await.unwrap();
         assert_eq!(approver.asks(), 1);
@@ -3009,8 +3009,8 @@ mod authorize_tests {
         // A DIFFERENT script still asks — exact, not prefix.
         let other = ToolCall {
             id: ToolCallId::new("c2"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "sh", "args": ["-c", "rm -rf /tmp/y"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "sh -c 'rm -rf /tmp/y'"}),
         };
         executor.authorize(&other, &mut fresh).await.unwrap();
         assert_eq!(approver.asks(), 2, "a variant must not ride the exact rule");
@@ -3069,7 +3069,7 @@ mod authorize_tests {
         let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
         let deny_src = leveler_execution::PermissionRule {
             match_: leveler_execution::RuleMatch {
-                tool: Some("apply_patch".into()),
+                tool: Some("edit_file".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some("src/**".into()),
@@ -3083,10 +3083,8 @@ mod authorize_tests {
 
         let patch_src = ToolCall {
             id: ToolCallId::new("c"),
-            name: "apply_patch".to_string(),
-            arguments: serde_json::json!({
-                "patch": "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-old\n+new\n*** End Patch"
-            }),
+            name: "edit_file".to_string(),
+            arguments: serde_json::json!({"path": "src/lib.rs", "old_text": "old", "new_text": "new"}),
         };
         let err = executor
             .authorize(&patch_src, &mut session)
@@ -3096,10 +3094,8 @@ mod authorize_tests {
 
         let patch_readme = ToolCall {
             id: ToolCallId::new("c"),
-            name: "apply_patch".to_string(),
-            arguments: serde_json::json!({
-                "patch": "*** Begin Patch\n*** Update File: README.md\n@@\n-old\n+new\n*** End Patch"
-            }),
+            name: "edit_file".to_string(),
+            arguments: serde_json::json!({"path": "README.md", "old_text": "old", "new_text": "new"}),
         };
         executor
             .authorize(&patch_readme, &mut session)
@@ -3116,8 +3112,8 @@ mod authorize_tests {
 
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "rm", "args": ["-rf", "/tmp/x"], "cwd": "src"}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf /tmp/x", "cwd": "src"}),
         };
         executor.authorize(&call, &mut session).await.unwrap();
         let request = approver.last_request().unwrap();
@@ -3139,8 +3135,8 @@ mod authorize_tests {
 
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "shell_command".to_string(),
-            arguments: serde_json::json!({"cmd": "ls -la src/ 2>/dev/null; git ls-files"}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "ls -la src/ 2>/dev/null; git ls-files"}),
         };
         executor.authorize(&call, &mut session).await.unwrap();
         if let Some(req) = approver.last_request() {
@@ -3157,8 +3153,8 @@ mod authorize_tests {
 
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "shell_command".to_string(),
-            arguments: serde_json::json!({"cmd": "rm -rf /tmp/x && ls src/"}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf /tmp/x && ls src/"}),
         };
         executor.authorize(&call, &mut session).await.unwrap();
         assert_eq!(
@@ -3178,8 +3174,8 @@ mod authorize_tests {
 
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "rm", "args": ["-rf", "/tmp/x"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf /tmp/x"}),
         };
         executor.authorize(&call, &mut session).await.unwrap();
         assert_eq!(
@@ -3197,8 +3193,8 @@ mod authorize_tests {
 
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "ls", "args": ["-l"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "ls -l"}),
         };
         executor.authorize(&call, &mut session).await.unwrap();
         // `ls` may be auto-allowed outright; either way it must never be
@@ -3219,8 +3215,8 @@ mod authorize_tests {
 
         let call = ToolCall {
             id: ToolCallId::new("c"),
-            name: "run_command".to_string(),
-            arguments: serde_json::json!({"program": "rm", "args": ["-rf", "/tmp/x"]}),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf /tmp/x"}),
         };
         executor.authorize(&call, &mut session).await.unwrap();
         let summary = approver.last_request().unwrap().description;
@@ -3712,8 +3708,8 @@ mod authorize_tests {
             vec!["clean", "-fd"],
         ] {
             let action = call(
-                "run_command",
-                serde_json::json!({"program":"git","args":args}),
+                "command",
+                serde_json::json!({"command": format!("git {}", args.join(" "))}),
             );
             assert!(
                 matches!(resolve(&exec, &action).await, PolicyResolution::Allow(_)),
@@ -4260,18 +4256,18 @@ mod authorize_tests {
         // a stored credential still binds. The workdir selects which repository.
         for (arguments, root) in [
             (
-                serde_json::json!({"cmd":"git push origin main","workdir":"nested"}),
+                serde_json::json!({"command":"git push origin main","cwd":"nested"}),
                 nested.as_path(),
             ),
             (
-                serde_json::json!({"cmd":"git push origin main"}),
+                serde_json::json!({"command":"git push origin main"}),
                 dir.path(),
             ),
         ] {
-            let action = call("shell_command", arguments);
+            let action = call("command", arguments);
             let grant = exec
                 .registry
-                .get("shell_command")
+                .get("command")
                 .unwrap()
                 .command_grant_request(&action.arguments, &exec.tool_context)
                 .await
@@ -4288,12 +4284,12 @@ mod authorize_tests {
             assert_eq!(grant, direct);
         }
         let opaque = call(
-            "shell_command",
-            serde_json::json!({"cmd":"git fetch $REMOTE"}),
+            "command",
+            serde_json::json!({"command":"git fetch $REMOTE"}),
         );
         assert!(
             exec.registry
-                .get("shell_command")
+                .get("command")
                 .unwrap()
                 .command_grant_request(&opaque.arguments, &exec.tool_context)
                 .await
@@ -4303,12 +4299,12 @@ mod authorize_tests {
         );
         // The argv tool still resolves its target against the directory it runs in.
         let action = call(
-            "run_command",
-            serde_json::json!({"program":"git","args":["fetch","origin"],"cwd":"nested"}),
+            "command",
+            serde_json::json!({"command":"git fetch origin","cwd":"nested"}),
         );
         let request = exec
             .registry
-            .get("run_command")
+            .get("command")
             .unwrap()
             .command_grant_request(&action.arguments, &exec.tool_context)
             .await
@@ -4364,7 +4360,7 @@ mod authorize_tests {
             let grant = match resolve(&exec, &action).await {
                 PolicyResolution::Allow(_) => exec
                     .registry
-                    .get("run_command")
+                    .get("command")
                     .unwrap()
                     .command_grant_request(&action.arguments, &exec.tool_context)
                     .await
@@ -4456,12 +4452,127 @@ mod authorize_tests {
         .with_network_enforceable(network_enforceable)
     }
 
+    /// Fixtures written before the command/edit unification still spell the
+    /// old tool and argument names. The call under test is always the unified
+    /// tool; this helper is a test-fixture translator, not a product
+    /// compatibility path (production has no retired-tool dispatch).
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
+        let (name, arguments) = migrate_call(name.to_string(), arguments);
         ToolCall {
             id: ToolCallId::new("n"),
-            name: name.to_string(),
+            name,
             arguments,
         }
+    }
+
+    fn migrate_call(name: String, arguments: serde_json::Value) -> (String, serde_json::Value) {
+        let name = match name.as_str() {
+            "run_command" | "shell_command" => "command".to_string(),
+            "apply_patch" => "edit_file".to_string(),
+            _ => name,
+        };
+        let (name, arguments) = match name.as_str() {
+            "command" => {
+                let converted = if let Some(cmd) = arguments.get("cmd").and_then(|v| v.as_str()) {
+                    serde_json::json!({"command": cmd})
+                } else if let Some(program) = arguments.get("program").and_then(|v| v.as_str()) {
+                    let args = arguments
+                        .get("args")
+                        .and_then(|v| v.as_array())
+                        .map(|args| {
+                            args.iter()
+                                .filter_map(|arg| arg.as_str())
+                                .map(|arg| {
+                                    if arg.is_empty()
+                                        || arg.chars().any(|c| {
+                                            c.is_whitespace()
+                                                || matches!(c, '\'' | '"' | '\\' | '$' | '`')
+                                        })
+                                    {
+                                        format!("'{}'", arg.replace('\'', "'\\''"))
+                                    } else {
+                                        arg.to_string()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    let mut converted = serde_json::json!({
+                        "command": if args.is_empty() {
+                            program.to_string()
+                        } else {
+                            format!("{program} {args}")
+                        }
+                    });
+                    for key in [
+                        "cwd",
+                        "timeout_seconds",
+                        "background",
+                        "background_lifetime",
+                    ] {
+                        if let Some(value) = arguments.get(key) {
+                            converted[key] = value.clone();
+                        }
+                    }
+                    converted
+                } else {
+                    arguments.clone()
+                };
+                ("command".to_string(), converted)
+            }
+            "edit_file" | "write_file" if arguments.get("patch").is_some() => {
+                let patch = arguments
+                    .get("patch")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let mut lines = patch.lines().peekable();
+                let mut add: Option<(String, Vec<String>)> = None;
+                while let Some(line) = lines.next() {
+                    if let Some(path) = line.strip_prefix("*** Add File: ") {
+                        let mut body = Vec::new();
+                        while let Some(next) = lines.peek() {
+                            if next.starts_with("*** ") {
+                                break;
+                            }
+                            body.push(next.strip_prefix('+').unwrap_or(next).to_string());
+                            lines.next();
+                        }
+                        add = Some((path.trim().to_string(), body));
+                        break;
+                    }
+                }
+                match add {
+                    Some((path, body)) => {
+                        let mut content = body.join("\n");
+                        if !content.is_empty() {
+                            content.push('\n');
+                        }
+                        (
+                            "write_file".to_string(),
+                            serde_json::json!({"path": path, "content": content}),
+                        )
+                    }
+                    None => {
+                        let path = patch
+                            .lines()
+                            .find_map(|line| {
+                                line.strip_prefix("*** Update File: ")
+                                    .or_else(|| line.strip_prefix("*** Delete File: "))
+                            })
+                            .map(str::trim)
+                            .unwrap_or("src/lib.rs")
+                            .to_string();
+                        (
+                            "edit_file".to_string(),
+                            serde_json::json!({"path": path, "old_text": "a", "new_text": "b"}),
+                        )
+                    }
+                }
+            }
+            _ => (name, arguments),
+        };
+        (name, arguments)
     }
 
     async fn resolve(exec: &Executor, call: &ToolCall) -> leveler_execution::PolicyResolution {

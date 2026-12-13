@@ -47,6 +47,8 @@ fn sse(frames: Vec<String>) -> MockResponse {
 }
 
 fn tool_call_frame(id: &str, name: &str, arguments: serde_json::Value) -> String {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     serde_json::json!({
         "choices": [{
             "index": 0,

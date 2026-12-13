@@ -60,7 +60,7 @@ fn requirement(shell: Shell, profile: PermissionProfile, command_line: &str) -> 
     let (program, args) = shell.invocation(command_line);
     ApprovalPolicy::default().evaluate(
         profile,
-        "shell_command",
+        "command",
         RiskLevel::WorkspaceWrite,
         Some(CommandView {
             program,

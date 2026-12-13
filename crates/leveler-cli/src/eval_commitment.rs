@@ -81,7 +81,9 @@ impl CommitmentNudge {
                     let round = state.rounds.max(1);
                     state.plan_round.get_or_insert(round);
                 }
-                "apply_patch" | "replace" => state.edited = true,
+                "edit_file" | "write_file" | "delete_file" | "move_file" | "replace" => {
+                    state.edited = true;
+                }
                 _ => {}
             },
             _ => {}
@@ -153,7 +155,7 @@ mod tests {
         let n = nudge(2);
         n.observe(&AgentEvent::StreamAttemptStarted);
         n.observe(&call("update_plan"));
-        n.observe(&call("apply_patch"));
+        n.observe(&call("edit_file"));
         for _ in 0..10 {
             n.observe(&AgentEvent::StreamAttemptStarted);
         }

@@ -21,6 +21,7 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 use crate::workspace::{Commit, WorkspaceEditor};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// Path to the file, relative to the workspace root (an approved absolute
     /// path is also accepted).
@@ -66,7 +67,25 @@ impl Tool for EditFileTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        super::closed_schema_of::<Input>()
+    }
+
+    fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
+        if input.get("old_string").is_some() || input.get("new_string").is_some() {
+            return Some(
+                "edit_file takes `old_text` and `new_text`, not `old_string`/`new_string` — \
+                 nothing was written."
+                    .to_string(),
+            );
+        }
+        if input.get("file_path").is_some() || input.get("target_file").is_some() {
+            return Some(
+                "edit_file takes the file path in `path`, not `file_path`/`target_file` — \
+                 nothing was written."
+                    .to_string(),
+            );
+        }
+        None
     }
 
     fn risk(&self) -> RiskLevel {
@@ -80,6 +99,23 @@ impl Tool for EditFileTool {
     fn approval_reason(&self, input: &serde_json::Value, context: &ToolContext) -> Option<String> {
         let path = input.get("path")?.as_str()?;
         crate::workspace::path_approval_reason(context, path, true)
+    }
+
+    async fn grant_bindings(
+        &self,
+        input: &serde_json::Value,
+        context: &ToolContext,
+    ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+        use leveler_core::Capability::{FilesystemRead, FilesystemWrite};
+        let Some(path) = input.get("path").and_then(serde_json::Value::as_str) else {
+            return Ok(None);
+        };
+        let bindings = crate::workspace::filesystem_grant_bindings(
+            context,
+            path,
+            &[FilesystemRead, FilesystemWrite],
+        )?;
+        Ok((!bindings.is_empty()).then_some(bindings))
     }
 
     async fn execute(
@@ -175,7 +211,7 @@ impl Tool for EditFileTool {
         )
         .await?
         {
-            Commit::Written(_) => {}
+            Commit::Written => {}
             Commit::Stale => {
                 return Ok(ToolOutput::error(format!(
                     "{} changed on disk while this edit was being committed — nothing was \

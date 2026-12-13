@@ -11,7 +11,7 @@ import * as shared from '../../../packages/conversation-presentation/conversatio
 /** @type {Record<string,string>} */
 const toolNames={
  read_file:'查看文件',read:'查看文件',grep:'搜索文件内容',search:'搜索文件内容',glob:'查找文件',find_files:'查找文件',list_files:'查看目录',list_directory:'查看目录',
- bash:'运行命令',run_command:'运行命令',shell:'运行命令',shell_command:'运行命令',write_file:'写入文件',edit_file:'修改文件',apply_patch:'修改文件',
+ bash:'运行命令',command:'运行命令',run_command:'运行命令',shell:'运行命令',shell_command:'运行命令',write_file:'写入文件',edit_file:'修改文件',delete_file:'删除文件',move_file:'移动文件',apply_patch:'修改文件',
  web_search:'网页搜索',web_fetch:'网页获取',browser_navigate:'浏览网页',browser_click:'操作网页',browser_act:'操作网页',browser_inspect:'检查网页',browser_tab:'管理浏览器标签',
  load_skill:'使用技能',update_plan:'更新计划',request_user_input:'询问用户',spawn_agent:'创建子智能体',
  get_task:'查看任务',kill_task:'停止任务',wait_task:'等待任务',read_project_rules:'读取项目规则',
@@ -36,7 +36,7 @@ export function toolTarget(tool){try{const args=typeof tool.arguments==='string'
  * @param {ToolProjection} tool @returns {string} */
 export function toolFailureReason(tool){
   if(contractToolStatus(tool?.status??'')!=='failed') return '';
-  if(['run_command','shell_command','bash','shell'].includes(tool?.name??'')) return '';
+  if(['command','run_command','shell_command','bash','shell'].includes(tool?.name??'')) return '';
   const preview=typeof tool.preview==='string'?tool.preview:'';
   const line=preview.split(/\r?\n/).map(value=>value.trim()).find(Boolean);
   if(!line) return '';

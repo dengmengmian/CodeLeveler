@@ -119,7 +119,10 @@ impl ParsedOutput {
         let Some(preview) = call.preview.as_deref().filter(|p| !p.trim().is_empty()) else {
             return Self::default();
         };
-        if !matches!(call.name.as_str(), "run_command" | "shell_command") {
+        if !matches!(
+            call.name.as_str(),
+            "command" | "run_command" | "shell_command"
+        ) {
             let rows = preview
                 .lines()
                 .map(|line| DetailRow::Content(line.to_string()))

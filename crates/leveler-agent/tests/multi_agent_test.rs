@@ -246,10 +246,13 @@ fn spawn_call_default(id: &str, args: serde_json::Value) -> ContentPart {
 
 fn tool_call_part(id: &str, name: &str, args: serde_json::Value) -> ContentPart {
     ContentPart::ToolCall {
-        call: ToolCall {
-            id: ToolCallId::new(id),
-            name: name.to_string(),
-            arguments: args,
+        call: {
+            let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+            ToolCall {
+                id: ToolCallId::new(id),
+                name,
+                arguments,
+            }
         },
     }
 }
@@ -3407,9 +3410,7 @@ mod child_side_effects_are_recoverable {
             });
         let write = events
             .iter()
-            .position(
-                |e| matches!(e, ChildToolEvent::Started { name, .. } if name == "apply_patch"),
-            )
+            .position(|e| matches!(e, ChildToolEvent::Started { name, .. } if name == "edit_file"))
             .expect("the child's write must be recorded");
         assert!(
             grant < write,

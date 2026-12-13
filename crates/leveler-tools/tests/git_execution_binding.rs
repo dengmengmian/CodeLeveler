@@ -128,7 +128,7 @@ fn fixture(served: &Path, base: &str) -> std::path::PathBuf {
 
 async fn run(ctx: ToolContext, args: serde_json::Value) -> Result<(bool, String), String> {
     default_registry()
-        .execute("run_command", args, ctx, CancellationToken::new())
+        .execute("command", args, ctx, CancellationToken::new())
         .await
         .map(|output| (output.is_error, output.content))
         .map_err(|error| error.to_string())
@@ -181,12 +181,9 @@ async fn approved_git_grant_executes_against_the_frozen_target() {
     let ctx =
         ToolContext::with_environment(workspace, PermissionProfile::Assisted, test_environment())
             .with_resolved_policy(policy);
-    let (is_error, content) = run(
-        ctx,
-        serde_json::json!({"program":"git","args":["fetch","origin"]}),
-    )
-    .await
-    .expect("the frozen fetch must execute");
+    let (is_error, content) = run(ctx, serde_json::json!({"command":"git fetch origin"}))
+        .await
+        .expect("the frozen fetch must execute");
     assert!(!is_error, "frozen fetch failed: {content}");
     let paths = log.lock().unwrap().clone();
     assert!(!paths.is_empty(), "the server must have been contacted");
@@ -232,12 +229,7 @@ async fn mutated_remote_is_refused_before_any_request() {
     let ctx =
         ToolContext::with_environment(workspace, PermissionProfile::Assisted, test_environment())
             .with_resolved_policy(policy);
-    match run(
-        ctx,
-        serde_json::json!({"program":"git","args":["fetch","origin"]}),
-    )
-    .await
-    {
+    match run(ctx, serde_json::json!({"command":"git fetch origin"})).await {
         Err(reason) => assert!(
             reason.contains("resource binding refused"),
             "a changed remote must be refused by the binding: {reason}"
@@ -347,7 +339,7 @@ async fn background_git_cannot_use_an_approved_credential() {
         .with_resolved_policy(policy);
     let (is_error, content) = run(
         ctx,
-        serde_json::json!({"program":"git","args":["fetch","origin"],"background":true}),
+        serde_json::json!({"command":"git fetch origin","background":true}),
     )
     .await
     .expect("the refusal is a tool error, not a dispatch failure");
@@ -510,12 +502,9 @@ async fn authenticated_fetch_never_exposes_the_secret_to_any_observed_surface() 
     let ctx = ToolContext::with_environment(workspace, PermissionProfile::Assisted, environment)
         .with_resolved_policy(policy);
     let before = git_isolation_dirs();
-    let (is_error, content) = run(
-        ctx,
-        serde_json::json!({"program":"git","args":["fetch","origin"]}),
-    )
-    .await
-    .expect("the frozen fetch must execute");
+    let (is_error, content) = run(ctx, serde_json::json!({"command":"git fetch origin"}))
+        .await
+        .expect("the frozen fetch must execute");
     assert!(!is_error, "authenticated fetch failed: {content}");
 
     // The tool result and its command/argv cannot carry the value.

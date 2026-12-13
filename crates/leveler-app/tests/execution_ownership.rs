@@ -225,14 +225,13 @@ impl Gate {
                                 // Absolute: Auto and Restricted both run a literal
                                 // relative deletion inside the workspace directly, so only
                                 // a target outside it still produces an approval.
-                                "program": "rm",
-                                "args": ["-rf", outside_path()],
+                                "command": format!("rm -rf {}", outside_path().display()),
                                 "reason": "clean up"
                             });
                             serde_json::json!({"choices": [{
                                 "delta": {"tool_calls": [{
                                     "index": 0, "id": "call_1", "type": "function",
-                                    "function": {"name": "run_command", "arguments": arguments.to_string()}
+                                    "function": {"name": "command", "arguments": arguments.to_string()}
                                 }]},
                                 "finish_reason": "tool_calls"
                             }]})
@@ -814,7 +813,7 @@ async fn crashed_turn(app: &Application, session: &SessionId, dangling: bool) ->
             Some(&leveler_core::TurnId::new(turn.id)),
             leveler_engine::EngineEvent::ToolCallStarted {
                 call_id: "c1".into(),
-                name: "apply_patch".into(),
+                name: "edit_file".into(),
                 arguments: "{}".into(),
                 parallel: false,
                 risk: None,

@@ -328,7 +328,7 @@ async fn omitted_collaboration_is_goal() {
 }
 
 fn edit_response() -> MockResponse {
-    let call = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"edit","type":"function","function":{"name":"apply_patch","arguments":serde_json::json!({"patch":"*** Begin Patch\n*** Update File: seed.txt\n@@\n-seed\n+changed\n*** End Patch"}).to_string()}}]}}]}).to_string();
+    let call = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"edit","type":"function","function":{"name":"edit_file","arguments":serde_json::json!({"path":"seed.txt","old_text":"seed","new_text":"changed"}).to_string()}}]}}]}).to_string();
     let finish =
         serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}).to_string();
     MockResponse::sse(&[&call, &finish])

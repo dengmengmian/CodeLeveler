@@ -3352,11 +3352,13 @@ impl TranscriptState {
 
 /// A shell call that returned as soon as its process detached.
 fn shell_detached(call: &ToolCallBlock) -> bool {
-    matches!(call.name.as_str(), "run_command" | "shell_command")
-        && serde_json::from_str::<serde_json::Value>(&call.arguments)
-            .ok()
-            .and_then(|value| value.get("background").and_then(serde_json::Value::as_bool))
-            .unwrap_or(false)
+    matches!(
+        call.name.as_str(),
+        "command" | "run_command" | "shell_command"
+    ) && serde_json::from_str::<serde_json::Value>(&call.arguments)
+        .ok()
+        .and_then(|value| value.get("background").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
 }
 
 /// The background registry task this call's execution continues as, if any.
@@ -3367,7 +3369,10 @@ fn shell_detached(call: &ToolCallBlock) -> bool {
 /// same lifecycle, and the row must know either way. The arguments alone would
 /// miss the handoff and let the row keep claiming the start was the result.
 pub(crate) fn detached_task_id(call: &ToolCallBlock) -> Option<String> {
-    if !matches!(call.name.as_str(), "run_command" | "shell_command") {
+    if !matches!(
+        call.name.as_str(),
+        "command" | "run_command" | "shell_command"
+    ) {
         return None;
     }
     let preview = call.preview.as_deref()?;

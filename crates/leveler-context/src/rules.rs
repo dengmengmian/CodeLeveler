@@ -1363,7 +1363,7 @@ fn scoped_document_paths(path: &str, is_dir: bool) -> Vec<String> {
         dir = d.parent();
     }
     ancestors.reverse();
-    // A command CWD can itself be a directory (`run_command` with `cwd:
+    // A command CWD can itself be a directory (`command` with `cwd:
     // src/npc`), so its own AGENTS.md scopes the command; treating it as a file
     // skipped exactly the rule that governs the directory being worked in.
     if is_dir && !current.as_os_str().is_empty() {

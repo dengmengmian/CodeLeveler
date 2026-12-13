@@ -88,6 +88,35 @@ pub fn sleep_shell_line(seconds: u32) -> String {
     line
 }
 
+/// Render one executable and its arguments as the single command line the
+/// unified `command` tool takes. Quoting follows the platform shell, so a
+/// program path or argument containing spaces stays one word.
+pub fn command_line(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .map(quote_shell_word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_shell_word(word: &str) -> String {
+    if cfg!(windows) {
+        if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c == '"') {
+            format!("\"{}\"", word.replace('"', "\\\""))
+        } else {
+            word.to_string()
+        }
+    } else if word.is_empty()
+        || word
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$' | '`'))
+    {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    } else {
+        word.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -211,15 +211,14 @@ fn spawn_response_with_lifetime(
     lifetime: Option<&str>,
 ) -> MockResponse {
     let mut arguments = serde_json::json!({
-        "program": "sh",
-        "args": ["-c", script],
+        "command": script,
         "background": true
     });
     if let Some(lifetime) = lifetime {
         arguments["background_lifetime"] = serde_json::Value::String(lifetime.into());
     }
     sse(vec![
-        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": call_id, "function": {"name": "run_command", "arguments": arguments.to_string()}}]}}]}),
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": call_id, "function": {"name": "command", "arguments": arguments.to_string()}}]}}]}),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
     ])
 }

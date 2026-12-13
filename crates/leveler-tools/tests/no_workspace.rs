@@ -96,11 +96,7 @@ async fn no_workspace_refuses_real_fs_shell_and_elevation_without_inheriting_hom
             serde_json::json!({"path":"created.txt","content":"x"}),
         ),
         (
-            "run_command",
-            serde_json::json!({"program":"sh","args":["-c","touch escaped.txt"]}),
-        ),
-        (
-            "shell_command",
+            "command",
             serde_json::json!({"command":"touch escaped.txt"}),
         ),
         ("read_project_rules", serde_json::json!({})),

@@ -237,10 +237,13 @@ fn tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: leveler_core::ToolCallId::new(id),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: leveler_core::ToolCallId::new(id),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -345,10 +348,14 @@ fn says_and_calls(id: &str, value: &str, name: &str, args: serde_json::Value) ->
                     text: value.to_string(),
                 },
                 ContentPart::ToolCall {
-                    call: ToolCall {
-                        id: leveler_core::ToolCallId::new(id),
-                        name: name.to_string(),
-                        arguments: args,
+                    call: {
+                        let (name, arguments) =
+                            leveler_test_support::normalize_tool_call(name, args);
+                        ToolCall {
+                            id: leveler_core::ToolCallId::new(id),
+                            name,
+                            arguments,
+                        }
                     },
                 },
             ],

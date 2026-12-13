@@ -2,7 +2,7 @@
 //!
 //! Defines the [`Tool`] trait, a [`ToolRegistry`] that validates arguments
 //! against each tool's JSON schema before dispatch, and the built-in
-//! tools: `read_file`, `list_files`, `grep`, `apply_patch`, `run_command`,
+//! tools: `read_file`, `list_files`, `grep`, `edit_file`, `write_file`, `delete_file`, `move_file`, `command`,
 //! `git_status`, `git_diff`.
 #![forbid(unsafe_code)]
 

@@ -1587,42 +1587,16 @@ fn strip_trailing_note(command: &str) -> &str {
 
 /// The command a tool call actually asked to run, in one display string.
 ///
-/// Only the two command tools have one. Every other tool is not executable
-/// verification, so a call returns `None`. The display string is not an
-/// identity: use [`command_argv`] when argument boundaries decide whether two
-/// executions are the same command.
+/// Only `command` is executable verification. Every other tool is not, so a
+/// call returns `None`. The display string is not an identity: use
+/// [`command_argv`] when argument boundaries decide whether two executions are
+/// the same command.
 pub(crate) fn command_label(name: &str, arguments: &serde_json::Value) -> Option<String> {
-    match name {
-        "run_command" => {
-            let program = arguments.get("program")?.as_str()?.trim();
-            if program.is_empty() {
-                return None;
-            }
-            let args: Vec<&str> = arguments
-                .get("args")
-                .and_then(|value| value.as_array())
-                .map(|args| args.iter().filter_map(|arg| arg.as_str()).collect())
-                .unwrap_or_default();
-            Some(if args.is_empty() {
-                program.to_string()
-            } else {
-                format!("{program} {}", args.join(" "))
-            })
-        }
-        "shell_command" => {
-            let command = arguments
-                .get("cmd")
-                .or_else(|| arguments.get("command"))?
-                .as_str()?
-                .trim();
-            (!command.is_empty()).then(|| command.to_string())
-        }
-        "command" => {
-            let command = arguments.get("command")?.as_str()?.trim();
-            (!command.is_empty()).then(|| command.to_string())
-        }
-        _ => None,
+    if name != "command" {
+        return None;
     }
+    let command = arguments.get("command")?.as_str()?.trim();
+    (!command.is_empty()).then(|| command.to_string())
 }
 
 /// The two forms a command call has: a display label and the argv the process
@@ -1659,7 +1633,7 @@ pub(crate) fn command_identity(
 /// must not date a run to a directory the call never named.
 fn command_cwd(arguments: &serde_json::Value) -> Option<Option<String>> {
     use serde_json::Value;
-    let Some(raw) = arguments.get("cwd").or_else(|| arguments.get("workdir")) else {
+    let Some(raw) = arguments.get("cwd") else {
         return Some(None);
     };
     match raw {
@@ -1672,55 +1646,31 @@ fn command_cwd(arguments: &serde_json::Value) -> Option<Option<String>> {
 
 /// The execution identity of a command tool call, in argv form.
 ///
-/// `run_command` already carries an argv. `shell_command` carries a command
-/// line, so its words are split with shell quoting rules.
+/// `command` carries a command line, so its words are split with shell quoting
+/// rules.
 pub(crate) fn command_argv(name: &str, arguments: &serde_json::Value) -> Option<Vec<String>> {
-    match name {
-        "run_command" => {
-            let program = arguments.get("program")?.as_str()?.trim();
-            if program.is_empty() {
-                return None;
-            }
-            let mut argv = vec![program.to_string()];
-            if let Some(args) = arguments.get("args").and_then(|value| value.as_array()) {
-                argv.extend(
-                    args.iter()
-                        .filter_map(|arg| arg.as_str())
-                        .map(str::to_string),
-                );
-            }
-            Some(argv)
-        }
-        "shell_command" => {
-            let command = arguments
-                .get("cmd")
-                .or_else(|| arguments.get("command"))?
-                .as_str()?
-                .trim();
-            (!command.is_empty()).then(|| command_tokens(command))
-        }
-        "command" => {
-            let command = arguments.get("command")?.as_str()?.trim();
-            (!command.is_empty()).then(|| command_tokens(command))
-        }
-        _ => None,
+    if name != "command" {
+        return None;
     }
+    let command = arguments.get("command")?.as_str()?.trim();
+    (!command.is_empty()).then(|| command_tokens(command))
 }
 
 /// The command label of a process the runtime actually ran, when the result
 /// arrives from the process itself rather than from the call that started it.
 ///
-/// Uses the same rendering as a `run_command` call — `program arg arg` — so a
-/// cited command and its background result are compared as one command. A
-/// `shell_command` caller's argv is a shell invocation whose tokens contain the
-/// user's command, which is what [`cites`] matches on.
+/// Uses `program arg arg`, so a cited command and its background result are
+/// compared as one command.
 pub(crate) fn background_command_label(program: &str, args: &[String]) -> Option<String> {
     let program = program.trim();
     if program.is_empty() {
         return None;
     }
-    let arguments = serde_json::json!({ "program": program, "args": args });
-    command_label("run_command", &arguments)
+    Some(if args.is_empty() {
+        program.to_string()
+    } else {
+        format!("{program} {}", args.join(" "))
+    })
 }
 
 /// The argv of a process the runtime actually ran. The program and its
@@ -3849,20 +3799,17 @@ print(f'  text={len(t)}')
             command_label("command", &serde_json::json!({"command": "make ci"})),
             Some("make ci".to_string())
         );
+        assert_eq!(command_label("read_file", &serde_json::json!({})), None);
+        // Retired names have no command identity; they never execute.
         assert_eq!(
             command_label(
                 "run_command",
                 &serde_json::json!({"program": "go", "args": ["test", "./..."]})
             ),
-            Some("go test ./...".to_string())
+            None
         );
         assert_eq!(
             command_label("shell_command", &serde_json::json!({"cmd": "make ci"})),
-            Some("make ci".to_string())
-        );
-        assert_eq!(command_label("read_file", &serde_json::json!({})), None);
-        assert_eq!(
-            command_label("run_command", &serde_json::json!({"program": "  "})),
             None
         );
     }
@@ -3872,10 +3819,9 @@ print(f'  text={len(t)}')
     #[test]
     fn a_quoted_argument_matches_the_argv_the_process_received() {
         let arguments = serde_json::json!({
-            "program": "python3",
-            "args": ["-c", "from pricing import quote_web, quote_store, quote_partner"]
+            "command": "python3 -c \"from pricing import quote_web, quote_store, quote_partner\""
         });
-        let argv = command_argv("run_command", &arguments).expect("argv");
+        let argv = command_argv("command", &arguments).expect("argv");
         assert_eq!(
             argv,
             [
@@ -3885,7 +3831,7 @@ print(f'  text={len(t)}')
             ]
         );
         assert!(run_matches_command(
-            &command_label("run_command", &arguments).expect("label"),
+            &command_label("command", &arguments).expect("label"),
             Some(&argv),
             "python3 -c \"from pricing import quote_web, quote_store, quote_partner\""
         ));
@@ -3898,9 +3844,9 @@ print(f'  text={len(t)}')
     }
 
     #[test]
-    fn a_shell_command_identity_uses_shell_quoting() {
-        let arguments = serde_json::json!({"cmd": "python3 -c \"from pricing import x\""});
-        let argv = command_argv("shell_command", &arguments).expect("argv");
+    fn a_command_identity_uses_shell_quoting() {
+        let arguments = serde_json::json!({"command": "python3 -c \"from pricing import x\""});
+        let argv = command_argv("command", &arguments).expect("argv");
         assert_eq!(argv, ["python3", "-c", "from pricing import x"]);
         assert!(run_matches_command(
             "python3 -c 'from pricing import x'",

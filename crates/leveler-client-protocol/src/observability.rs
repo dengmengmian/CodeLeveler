@@ -49,8 +49,10 @@ pub fn classify_tool(name: &str) -> ObservationClass {
         "grep" | "find_files" | "find_symbol" | "find_references" | "blast_radius" => {
             ObservationClass::Search
         }
-        "apply_patch" | "edit_file" | "write_file" => ObservationClass::Edit,
-        "run_command" | "shell_command" => ObservationClass::Shell,
+        "edit_file" | "write_file" | "delete_file" | "move_file" | "replace" => {
+            ObservationClass::Edit
+        }
+        "command" => ObservationClass::Shell,
         _ if name.starts_with("mcp__") => ObservationClass::Tool,
         _ => ObservationClass::Tool,
     }

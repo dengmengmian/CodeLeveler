@@ -4,12 +4,12 @@ use leveler_app::event_bridge::EventBridge;
 use leveler_client_protocol::RuntimeEvent;
 use leveler_engine::EngineEvent;
 use leveler_execution::{PermissionProfile, Workspace};
-use leveler_tools::{Tool, ToolContext, tools::ApplyPatchTool};
+use leveler_tools::{Tool, ToolContext, tools::EditFileTool};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
-async fn w2_committed_move_diff_survives_bridge_and_wire_without_preview_truncation() {
+async fn w2_committed_edit_diff_survives_bridge_and_wire_without_preview_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let before = (0..180)
         .map(|i| format!("old-line-{i}\n"))
@@ -18,17 +18,13 @@ async fn w2_committed_move_diff_survives_bridge_and_wire_without_preview_truncat
         .map(|i| format!("new-line-{i}\n"))
         .collect::<String>();
     std::fs::write(dir.path().join("before.txt"), &before).unwrap();
-    let patch = format!(
-        "*** Begin Patch\n*** Update File: before.txt\n*** Move to: after.txt\n@@\n{}{}*** End Patch",
-        before
-            .lines()
-            .map(|l| format!("-{l}\n"))
-            .collect::<String>(),
-        after.lines().map(|l| format!("+{l}\n")).collect::<String>(),
-    );
-    let output = ApplyPatchTool
+    let output = EditFileTool
         .execute(
-            serde_json::json!({"patch": patch}),
+            serde_json::json!({
+                "path": "before.txt",
+                "old_text": before,
+                "new_text": after,
+            }),
             ToolContext::new(
                 Workspace::new(dir.path()).unwrap(),
                 PermissionProfile::FullAccess,
@@ -39,20 +35,19 @@ async fn w2_committed_move_diff_survives_bridge_and_wire_without_preview_truncat
         .await
         .unwrap();
     assert!(!output.is_error, "{}", output.content);
-    assert!(!dir.path().join("before.txt").exists());
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("after.txt")).unwrap(),
+        std::fs::read_to_string(dir.path().join("before.txt")).unwrap(),
         after
     );
     let confirmed = output.metadata["applied_diff"].as_str().unwrap();
-    assert!(confirmed.starts_with("--- a/before.txt\n+++ b/after.txt\n"));
+    assert!(confirmed.starts_with("--- a/before.txt\n+++ b/before.txt\n"));
     assert!(confirmed.contains("+new-line-179\n"));
     assert!(confirmed.len() > 4096);
     let (tx, mut rx) = broadcast::channel(8);
     let mut bridge = EventBridge::new(tx);
     bridge.forward(EngineEvent::ToolCallStarted {
-        call_id: "confirmed-move-1".into(),
-        name: "apply_patch".into(),
+        call_id: "confirmed-edit-1".into(),
+        name: "edit_file".into(),
         arguments: "untrusted request is not the confirmed diff".into(),
         parallel: false,
         risk: None,
@@ -60,8 +55,8 @@ async fn w2_committed_move_diff_survives_bridge_and_wire_without_preview_truncat
         model_step: Some(2),
     });
     bridge.forward(EngineEvent::ToolCallFinished {
-        call_id: "confirmed-move-1".into(),
-        name: "apply_patch".into(),
+        call_id: "confirmed-edit-1".into(),
+        name: "edit_file".into(),
         is_error: false,
         preview: "short preview".into(),
         agent_id: None,
@@ -82,7 +77,7 @@ async fn w2_committed_move_diff_survives_bridge_and_wire_without_preview_truncat
     let decoded: RuntimeEvent = serde_json::from_slice(&wire).unwrap();
     assert!(
         matches!(decoded, RuntimeEvent::ToolCallCompleted { id, applied_diff: Some(diff), preview, ok: true, .. }
-        if id.as_str() == "confirmed-move-1" && diff == confirmed && preview == "short preview")
+        if id.as_str() == "confirmed-edit-1" && diff == confirmed && preview == "short preview")
     );
 }
 
@@ -250,14 +245,21 @@ fn w5_w6_authoritative_cancel_freezes_wire_without_a_false_final() {
 }
 
 #[tokio::test]
-async fn w2_failed_patch_has_no_confirmed_diff_and_leaves_files_unchanged() {
+async fn w2_failed_edit_has_no_confirmed_diff_and_leaves_files_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("file.txt"), "actual\n").unwrap();
-    let output = ApplyPatchTool.execute(
-        serde_json::json!({"patch": "*** Begin Patch\n*** Update File: file.txt\n@@\n-invented\n+claimed\n*** End Patch"}),
-        ToolContext::new(Workspace::new(dir.path()).unwrap(), PermissionProfile::FullAccess).trust_all_definitions_for_tests(),
-        CancellationToken::new(),
-    ).await.unwrap();
+    let output = EditFileTool
+        .execute(
+            serde_json::json!({"path":"file.txt","old_text":"invented\n","new_text":"claimed\n"}),
+            ToolContext::new(
+                Workspace::new(dir.path()).unwrap(),
+                PermissionProfile::FullAccess,
+            )
+            .trust_all_definitions_for_tests(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
     assert!(output.is_error);
     assert!(output.metadata.get("applied_diff").is_none());
     assert_eq!(

@@ -10,13 +10,24 @@
 /// the turn (foreground wait on a process group) or silently comments out the
 /// health check. Surface a recoverable error so the agent retries correctly.
 pub fn refuse_shell_script(cmd: &str) -> Option<String> {
+    refuse_shell_script_with_job_control(cmd, true)
+}
+
+/// The guard for a call that is ALREADY starting as a supervised background
+/// task. Job-control backgrounding inside the script is not the foreground
+/// hang this guard exists for; credential and comment checks still apply.
+pub fn refuse_shell_script_background(cmd: &str) -> Option<String> {
+    refuse_shell_script_with_job_control(cmd, false)
+}
+
+fn refuse_shell_script_with_job_control(cmd: &str, job_control: bool) -> Option<String> {
     let cmd = cmd.trim();
     if cmd.is_empty() {
         return None;
     }
     #[cfg(not(windows))]
     {
-        if has_unix_job_control_background(cmd) {
+        if job_control && has_unix_job_control_background(cmd) {
             return Some(crate::recoverable::permission_refused(
                 "refused job-control backgrounding in a foreground shell tool \
                  (`cmd &`, `nohup`, `disown`). That pattern traps or orphans \
@@ -27,7 +38,7 @@ pub fn refuse_shell_script(cmd: &str) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        if has_windows_background_start(cmd) {
+        if job_control && has_windows_background_start(cmd) {
             return Some(crate::recoverable::permission_refused(
                 "refused Windows process detaching in a foreground shell tool \
                  (`start …`, `Start-Process`). Detached processes cannot be \
@@ -67,21 +78,9 @@ pub(crate) fn has_unsupported_env(input: &serde_json::Value) -> bool {
 pub(crate) fn unsupported_env_guidance(tool: &str) -> String {
     format!(
         "{tool} has no `env` field and applies no environment variables — the command was NOT \
-         run. Put the assignment in the command line when it needs one (shell_command with \
-         `FOO=bar command`), or configure the program through its own file or flags."
+         run. Put the assignment in the command line when it needs one (`FOO=bar command`), \
+         or configure the program through its own file or flags."
     )
-}
-
-/// If `program` is a shell wrapper and `args` carry a `-c`/`/C` script body,
-/// apply [`refuse_shell_script`] so `run_command(sh, ["-c", bad])` cannot bypass
-/// the `shell_command` guard.
-pub(crate) fn refuse_run_command_shell_bypass(program: &str, args: &[String]) -> Option<String> {
-    use leveler_execution::{is_shell_wrapper_program, shell_c_script};
-    if !is_shell_wrapper_program(program) {
-        return None;
-    }
-    let script = shell_c_script(args)?;
-    refuse_shell_script(script)
 }
 
 /// Byte offsets of `#` characters that a POSIX shell treats as comment
@@ -539,21 +538,6 @@ fn arg_touches_sensitive_path(arg: &str) -> bool {
     false
 }
 
-/// Per-argument variant for structured `run_command` argv: each arg is one
-/// path candidate (never token-split, so a prose `-m` message stays allowed —
-/// a multi-word string has no separator, hence no sensitive file name).
-pub(crate) fn refuse_sensitive_args(args: &[String]) -> Option<String> {
-    let hit = args.iter().map(|a| a.trim()).find(|a| {
-        !a.is_empty() && !a.contains(char::is_whitespace) && arg_touches_sensitive_path(a)
-    })?;
-    Some(crate::recoverable::permission_refused(&format!(
-        "refused a command argument pointing at a credential-bearing file \
-             (`{hit}`). .env*, key/cert files, .ssh/.aws paths and \
-             credentials.json require your explicit approval for this exact \
-             command; an approved call runs."
-    )))
-}
-
 /// Windows background/hang anti-patterns: cmd's `start` (segment-initial) and
 /// PowerShell `Start-Process` detach processes the foreground tool cannot
 /// reap — the Windows counterpart of Unix `&`/`nohup`. Not matched: `npm
@@ -718,10 +702,6 @@ mod tests {
             "# first\n# second\ncargo test -q",
         ] {
             assert!(refuse_shell_script(cmd).is_none(), "{cmd}");
-            assert!(
-                refuse_run_command_shell_bypass("sh", &["-c".into(), cmd.into()]).is_none(),
-                "{cmd}"
-            );
         }
         let error = refuse_shell_script("# first note\nsleep 1 # curl localhost")
             .expect("a later genuinely swallowed command must still be refused");
@@ -756,18 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn run_command_sh_c_cannot_bypass_guard() {
-        let err = refuse_run_command_shell_bypass("sh", &["-c".into(), HANG_ANTI_PATTERN.into()])
-            .expect("sh -c must be guarded");
-        // `.expect` already proves the bypass is guarded; the guidance string is
-        // Unix-specific (`background=true`) vs. the Windows `#`-comment refusal.
-        #[cfg(not(windows))]
-        assert!(err.contains("job-control"), "{err}");
-        #[cfg(windows)]
-        assert!(err.contains("comment"), "{err}");
-    }
-
-    #[test]
     fn refuses_sensitive_files_in_shell_strings() {
         for cmd in [
             "cat .env",
@@ -792,18 +760,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_sensitive_argv_paths_but_not_prose_args() {
-        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(refuse_sensitive_args(&s(&[".env"])).is_some());
-        assert!(refuse_sensitive_args(&s(&["rsa", "-in", "server.key"])).is_some());
-        assert!(refuse_sensitive_args(&s(&["--file=.env"])).is_some());
-        assert!(refuse_sensitive_args(&s(&["/home/u/.aws/config", "x"])).is_some());
-        // A prose arg mentioning .env is a message, not a path to it.
-        assert!(refuse_sensitive_args(&s(&["commit", "-m", "document .env handling"])).is_none());
-        assert!(refuse_sensitive_args(&s(&["build", "--release"])).is_none());
-    }
-
-    #[test]
     fn detects_windows_background_start_but_not_npm_start() {
         assert!(has_windows_background_start("start notepad.exe"));
         assert!(has_windows_background_start("cd x && start /B server.exe"));
@@ -813,13 +769,5 @@ mod tests {
         assert!(!has_windows_background_start("npm start"));
         assert!(!has_windows_background_start("npm run start && echo ok"));
         assert!(!has_windows_background_start("cargo build --release"));
-    }
-
-    #[test]
-    fn run_command_non_shell_is_not_scanned_as_script() {
-        assert!(
-            refuse_run_command_shell_bypass("python3", &["app.py".into()]).is_none(),
-            "argv form is not a shell script body"
-        );
     }
 }

@@ -120,13 +120,17 @@ impl ModelRuntime for Runtime {
                 Message::from_parts(
                     Role::Assistant,
                     vec![ContentPart::ToolCall {
-                        call: ToolCall {
-                            id: ToolCallId::new(format!(
-                                "call-{}",
-                                self.calls.load(Ordering::SeqCst)
-                            )),
-                            name: name.to_string(),
-                            arguments,
+                        call: {
+                            let (name, arguments) =
+                                leveler_test_support::normalize_tool_call(name, arguments);
+                            ToolCall {
+                                id: ToolCallId::new(format!(
+                                    "call-{}",
+                                    self.calls.load(Ordering::SeqCst)
+                                )),
+                                name,
+                                arguments,
+                            }
                         },
                     }],
                     None,

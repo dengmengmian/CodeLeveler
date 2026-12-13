@@ -10,6 +10,7 @@ description = "Test utilities: a scriptable mock OpenAI-compatible provider serv
 
 [dependencies]
 leveler-core = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]

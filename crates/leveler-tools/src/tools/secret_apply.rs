@@ -314,7 +314,7 @@ impl Tool for SecretApplyTool {
                 }
             };
             match commit {
-                Commit::Written(_) => {}
+                Commit::Written => {}
                 Commit::Stale => {
                     return Ok(ToolOutput::error(format!(
                         "{target} changed on disk while the secret was being written; \

@@ -528,7 +528,14 @@ pub struct BackgroundTaskRegistry {
     /// there cannot be the owner of a durable result.
     supervisor_unavailable: Arc<std::sync::atomic::AtomicBool>,
     retain_process_facts: bool,
-    hosted_monitors: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    hosted_monitors: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Cached session scopes read from the Execution Host archive. Reading the
+    /// archive is synchronous; request composition must not do it on every
+    /// model round. Two seconds is far shorter than a turn's edit/observe
+    /// cycle, and a task spawned by this generation is tracked in
+    /// `hosted_monitors` before this cache is consulted.
+    hosted_scope_cache:
+        Arc<std::sync::Mutex<Option<(std::time::Instant, std::collections::HashSet<String>)>>>,
     /// Goal spawn requests issued by this registry without a definitive reply.
     /// A durable active intent for one of these IDs is work this boot still owes.
     uncertain_goal_spawns: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -714,7 +721,8 @@ impl BackgroundTaskRegistry {
             execution_host: None,
             supervisor_unavailable: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             retain_process_facts: false,
-            hosted_monitors: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            hosted_monitors: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            hosted_scope_cache: Arc::new(std::sync::Mutex::new(None)),
             uncertain_goal_spawns: Arc::new(
                 std::sync::Mutex::new(std::collections::HashSet::new()),
             ),
@@ -1651,12 +1659,14 @@ impl BackgroundTaskRegistry {
         let owner = task.owner_scope.ok_or("hosted task has no session owner")?;
         let id = task.id;
         let monitors = self.hosted_monitors.clone();
-        if !monitors
-            .lock()
-            .map_err(|_| "hosted monitor lock poisoned")?
-            .insert(id.clone())
         {
-            return Ok(());
+            let mut monitored = monitors
+                .lock()
+                .map_err(|_| "hosted monitor lock poisoned")?;
+            if monitored.contains_key(&id) {
+                return Ok(());
+            }
+            monitored.insert(id.clone(), owner.clone());
         }
         let events = self.lifecycle_events.clone();
         // Do not retain the local registry's KillOnDrop through a remote monitor.
@@ -3538,6 +3548,56 @@ impl BackgroundTaskRegistry {
             registry: self.clone(),
             ids,
         }
+    }
+
+    /// Best-effort non-blocking answer to "does this session own any task
+    /// record (active or terminal)?". `None` means the registry lock was
+    /// contended; the caller must treat that as "cannot prove absence".
+    pub fn try_has_tasks_for_scope(&self, scope: &str) -> Option<bool> {
+        let Ok(st) = self.inner.try_lock() else {
+            return None;
+        };
+        if st
+            .tasks
+            .values()
+            .any(|task| task.owner_scope.as_deref() == Some(scope))
+        {
+            return Some(true);
+        }
+        // A supervised task's record lives in the Execution Host, not in this
+        // local map. The monitor registry carries its session owner while this
+        // generation watches it; after a restart the host archive is the
+        // durable fact. An unreadable archive cannot prove absence.
+        let Ok(monitored) = self.hosted_monitors.try_lock() else {
+            return None;
+        };
+        if monitored.values().any(|owner| owner == scope) {
+            return Some(true);
+        }
+        drop(monitored);
+        let Some(config) = &self.execution_host else {
+            return Some(false);
+        };
+        let now = std::time::Instant::now();
+        if let Ok(cache) = self.hosted_scope_cache.lock()
+            && let Some((read_at, scopes)) = cache.as_ref()
+            && now.duration_since(*read_at) < std::time::Duration::from_secs(2)
+        {
+            return Some(scopes.contains(scope));
+        }
+        let Ok(records) = crate::execution_host::HostRecords::read(&config.state_dir) else {
+            return None;
+        };
+        let scopes: std::collections::HashSet<String> = records
+            .tasks()
+            .iter()
+            .filter_map(|task| task.snapshot.owner_scope.clone())
+            .collect();
+        let found = scopes.contains(scope);
+        if let Ok(mut cache) = self.hosted_scope_cache.lock() {
+            *cache = Some((now, scopes));
+        }
+        Some(found)
     }
 
     /// Best-effort non-blocking scope inspection for diagnostics and tests.

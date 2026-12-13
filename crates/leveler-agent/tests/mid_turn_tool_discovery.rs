@@ -173,10 +173,13 @@ fn tool_call(name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::new(format!("call-{name}")),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::new(format!("call-{name}")),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,

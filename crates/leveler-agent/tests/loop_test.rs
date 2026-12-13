@@ -840,10 +840,13 @@ fn assistant_tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelRe
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::new(id),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::new(id),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -1054,7 +1057,7 @@ async fn executor_reads_patches_and_finishes() {
             _ => None,
         })
         .collect();
-    assert_eq!(tool_calls, vec!["read_file", "apply_patch"]);
+    assert_eq!(tool_calls, vec!["read_file", "edit_file"]);
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1300,7 +1303,7 @@ async fn revert_request_ends_with_one_summary_and_no_stall() {
     );
     let commands = events
         .iter()
-        .filter(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "run_command"))
+        .filter(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "command"))
         .count();
     assert_eq!(commands, 1, "only the revert command itself runs");
     // The single intervention is visible, not silent.
@@ -1873,9 +1876,9 @@ async fn dangerous_command_denied_is_fed_back_not_executed() {
     // The run_command result must be an error mentioning the denial.
     let denied = events.iter().any(|e| {
         matches!(e, leveler_agent::AgentEvent::ToolResult { name, is_error, preview, .. }
-            if name == "run_command" && *is_error && preview.contains("denied"))
+            if name == "command" && *is_error && preview.contains("denied"))
     });
-    assert!(denied, "expected a denied run_command result: {events:?}");
+    assert!(denied, "expected a denied command result: {events:?}");
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -3414,10 +3417,14 @@ fn assistant_tool_calls(calls: Vec<(&str, &str, serde_json::Value)>) -> ModelRes
             content: calls
                 .into_iter()
                 .map(|(id, name, args)| ContentPart::ToolCall {
-                    call: ToolCall {
-                        id: ToolCallId::new(id),
-                        name: name.to_string(),
-                        arguments: args,
+                    call: {
+                        let (name, arguments) =
+                            leveler_test_support::normalize_tool_call(name, args);
+                        ToolCall {
+                            id: ToolCallId::new(id),
+                            name,
+                            arguments,
+                        }
                     },
                 })
                 .collect(),
@@ -5511,10 +5518,8 @@ async fn single_patch_cannot_exceed_task_file_budget() {
     let runtime = Arc::new(MockRuntime::new(vec![
         assistant_tool_call(
             "c1",
-            "apply_patch",
-            serde_json::json!({
-                "patch": "*** Begin Patch\n*** Update File: src/a.rs\n pub fn a() {}\n+pub fn a2() {}\n*** End Patch\n*** Update File: src/b.rs\n pub fn b() {}\n+pub fn b2() {}\n*** End Patch"
-            }),
+            "move_file",
+            serde_json::json!({"from": "src/a.rs", "to": "src/b.rs"}),
         ),
         assistant_text("should not need a second round"),
     ]));
@@ -5558,11 +5563,11 @@ async fn single_patch_cannot_exceed_task_file_budget() {
     let b = std::fs::read_to_string(dir.join("src/b.rs")).unwrap();
     assert_eq!(
         a, "pub fn a() {}\n",
-        "over-budget multi-file patch must not write a"
+        "over-budget move must not remove the source"
     );
     assert_eq!(
         b, "pub fn b() {}\n",
-        "over-budget multi-file patch must not write b"
+        "over-budget move must not overwrite the destination"
     );
 
     std::fs::remove_dir_all(&dir).ok();
@@ -6418,7 +6423,7 @@ async fn request_user_input_routes_to_clarifier_like_ask_user() {
 }
 
 #[tokio::test]
-async fn legacy_ask_user_still_routes_to_clarifier() {
+async fn the_retired_ask_user_alias_is_not_a_tool() {
     let dir = std::env::temp_dir().join(format!(
         "leveler-agent-ask-{}",
         std::process::id() as u64 * 43 + 9
@@ -6451,7 +6456,10 @@ async fn legacy_ask_user_still_routes_to_clarifier() {
         .unwrap();
 
     assert_eq!(outcome.stop_reason, StopReason::Answered);
-    assert_eq!(asked.lock().unwrap().as_slice(), ["ask_user"]);
+    assert!(
+        asked.lock().unwrap().is_empty(),
+        "the retired alias must not reach the clarifier"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -132,10 +132,13 @@ fn tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::new(id),
-                    name: name.to_string(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::new(id),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -964,10 +967,9 @@ async fn progressive_initial_surface_inventory() {
         "read_project_rules",
         "edit_file",
         "write_file",
+        "delete_file",
+        "move_file",
         "command",
-        "get_task",
-        "wait_task",
-        "kill_task",
         "git_status",
         "git_diff",
         "update_plan",
@@ -978,6 +980,12 @@ async fn progressive_initial_surface_inventory() {
         assert!(
             initial.tools.iter().any(|tool| tool.name == required),
             "initial surface missing {required}"
+        );
+    }
+    for deferred in ["get_task", "wait_task", "kill_task"] {
+        assert!(
+            !initial.tools.iter().any(|tool| tool.name == deferred),
+            "a session with no background task must not carry {deferred}"
         );
     }
     for optional in [
@@ -1025,12 +1033,13 @@ async fn progressive_initial_surface_inventory() {
     // message of a session; hiding the only safe way to use it behind a
     // capability the model has not enabled yet would leave the model holding
     // a reference it cannot act on.
-    // 19 (was 23): the two command tools became one `command` on this generic
-    // executor fixture, and the three Secret Broker tools are capability-gated
-    // when no host opts them in. The application host default-actives
-    // `secrets` because a captured credential can arrive in the first message;
-    // this fixture models the generic mechanism, not that product choice.
-    assert_eq!(initial.tools.len(), 19, "pinned initial surface grew");
+    // 18 (was 23): the two command tools became one `command`, the patch tool
+    // became `edit_file`, the background-task trio is deferred until a task
+    // exists, and the three Secret Broker tools are capability-gated when no
+    // host opts them in. The application host default-actives `secrets`
+    // because a captured credential can arrive in the first message; this
+    // fixture models the generic mechanism, not that product choice.
+    assert_eq!(initial.tools.len(), 18, "pinned initial surface grew");
     // 7000 (was 6800): the Goal completion contract now carries the
     // mechanical `verification` evidence field the runtime checks. That is
     // ~100 tokens on a surface already pinned; the alternative — a completion

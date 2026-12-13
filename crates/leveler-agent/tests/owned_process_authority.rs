@@ -61,10 +61,13 @@ fn response(name: &str, args: serde_json::Value) -> ModelResponse {
             origin: None,
             role: Role::Assistant,
             content: vec![ContentPart::ToolCall {
-                call: ToolCall {
-                    id: ToolCallId::generate(),
-                    name: name.into(),
-                    arguments: args,
+                call: {
+                    let (name, arguments) = leveler_test_support::normalize_tool_call(name, args);
+                    ToolCall {
+                        id: ToolCallId::generate(),
+                        name,
+                        arguments,
+                    }
                 },
             }],
             route: None,
@@ -177,7 +180,7 @@ impl Harness {
             )
             .await
             .unwrap();
-        let (_, output) = tool_result(&events, "run_command");
+        let (_, output) = tool_result(&events, "command");
         let id = output
             .lines()
             .find_map(|line| line.strip_prefix("task_id: "))

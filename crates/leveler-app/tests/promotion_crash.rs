@@ -47,6 +47,8 @@ fn sse(frames: Vec<String>) -> MockResponse {
 }
 
 fn tool_call(name: &str, arguments: serde_json::Value) -> MockResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": "call-tool",
@@ -255,7 +257,7 @@ async fn child_normal(root: &Path) {
         })
         .await
         .unwrap();
-    wait_for_tool_start(&mut events, "shell_command").await;
+    wait_for_tool_start(&mut events, "command").await;
     let id = MessageId::new(PROMOTE_ID);
     let mut admission = client.subscribe();
     client

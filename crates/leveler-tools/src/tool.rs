@@ -1184,18 +1184,6 @@ pub trait Tool: Send + Sync {
         true
     }
 
-    /// Whether this tool belongs on the model-visible surface.
-    ///
-    /// Dispatch is intentionally wider than advertisement: a tool replaced by
-    /// a simpler interface stays registered so historical sessions, persisted
-    /// transcripts and explicit legacy agent definitions keep executing under
-    /// their original contract, while a fresh model never sees two ways to say
-    /// the same thing. A subset that explicitly names a legacy tool opts back
-    /// into its definition.
-    fn model_visible(&self) -> bool {
-        true
-    }
-
     /// The JSON Schema for this tool's arguments.
     fn input_schema(&self) -> serde_json::Value;
 

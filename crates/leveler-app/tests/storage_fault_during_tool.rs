@@ -87,6 +87,8 @@ fn text_response(text: &str) -> MockResponse {
 }
 
 fn tool_call_response(id: &str, name: &str, arguments: serde_json::Value) -> MockResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     MockResponse::sse(&[
         &serde_json::json!({
             "choices": [{"delta": {"tool_calls": [{
@@ -303,7 +305,7 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
                 .expect_err("the crash window must stop a new turn");
             assert!(
                 refusal.to_string().contains("call-locked")
-                    || refusal.to_string().contains("run_command")
+                    || refusal.to_string().contains("command")
                     || refusal.to_string().contains("恢复"),
                 "the refusal must name the interrupted call: {refusal}"
             );

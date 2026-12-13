@@ -1645,6 +1645,11 @@ pub struct TurnPolicy {
     /// The run ends only when the model explicitly calls
     /// `update_goal(complete|blocked)`. Going quiet does not finish it.
     pub goal_mode: bool,
+    /// This turn carries a user message that can change an existing goal's
+    /// lifecycle (a goal continuation, a resume with a new instruction, or a
+    /// Chat message while a goal is running). Computed by the turn builder
+    /// from typed input and durable goal state; never from message wording.
+    pub lifecycle_message: bool,
 
     // ── Delegation ──────────────────────────────────────────────────────────
     /// When false, `spawn_agent` is not advertised (delegation kill-switch).
@@ -1676,6 +1681,7 @@ impl Default for TurnPolicy {
             post_edit_action_throughput: PostEditThroughputMode::Off,
             reasoning_retention: ReasoningRetention::All,
             goal_mode: false,
+            lifecycle_message: false,
             allow_delegation: true,
             allow_host_input: true,
             max_concurrent_agents: DEFAULT_MAX_CONCURRENT_AGENTS,
@@ -2426,6 +2432,13 @@ impl Executor {
         self
     }
 
+    /// Stamp whether this turn carries a user message that can change a
+    /// running goal's lifecycle. The turn builder owns this fact.
+    pub(crate) fn with_lifecycle_message(mut self, on: bool) -> Self {
+        self.policy.lifecycle_message = on;
+        self
+    }
+
     /// Nesting depth of this drive. `0` is the top-level agent.
     ///
     /// `spawn_agent` sets `depth + 1` on the child it builds. A host that
@@ -2675,6 +2688,8 @@ impl Executor {
                 thinking_disabled: false,
                 // …the rest is inherited or deliberately reset for a child.
                 context_policy: self.policy.context_policy,
+                // A child has no user message of its own to interpret.
+                lifecycle_message: false,
                 reasoning_replay: self.policy.reasoning_replay,
                 // Sub-agents keep the static behavior in S3 v1: a child's
                 // transcript is short-lived and expansion evidence is a
@@ -4293,14 +4308,14 @@ mod ownership_authority_tests {
             !scoped
                 .request_tool_definitions()
                 .iter()
-                .any(|tool| tool.name == "apply_patch")
+                .any(|tool| tool.name == "edit_file")
         );
         exec.tool_context
             .policy
             .permission_profile()
             .set(leveler_execution::PermissionProfile::FullAccess);
         let full = exec.child_for_role_on(AgentRole::Explorer, vec![], None);
-        assert!(full.registry.get("apply_patch").is_some());
+        assert!(full.registry.get("edit_file").is_some());
         assert_eq!(
             full.registry.definitions().len(),
             exec.registry.definitions().len()
@@ -4392,8 +4407,8 @@ mod ownership_authority_tests {
                 ModelEvent::ToolCallCompleted {
                     call: leveler_model::ToolCall {
                         id: leveler_core::ToolCallId::new("write"),
-                        name: "apply_patch".into(),
-                        arguments: serde_json::json!({"patch":"*** Begin Patch\n*** Add File: owned.txt\nwritten\n*** End Patch"}),
+                        name: "write_file".into(),
+                        arguments: serde_json::json!({"path":"owned.txt", "content":"written\n"}),
                     },
                 }
             } else {
@@ -4687,8 +4702,8 @@ mod ownership_authority_tests {
         .with_permission_rules_path(Some(leveler_execution::project_rules_path(dir.path())));
         let call = leveler_model::ToolCall {
             id: leveler_core::ToolCallId::new("git-1"),
-            name: "shell_command".into(),
-            arguments: serde_json::json!({"cmd": "git commit -m test"}),
+            name: "command".into(),
+            arguments: serde_json::json!({"command": "git commit -m test"}),
         };
         let grants = crate::injected_tools::TurnPermissionGrants {
             network: false,
@@ -4734,8 +4749,8 @@ mod ownership_authority_tests {
         async fn resolve(executor: &Executor, ctx: &ToolContext, cmd: &str) -> (bool, WriteScope) {
             let call = leveler_model::ToolCall {
                 id: leveler_core::ToolCallId::new("git-cap"),
-                name: "shell_command".into(),
-                arguments: serde_json::json!({ "cmd": cmd }),
+                name: "command".into(),
+                arguments: serde_json::json!({ "command": cmd }),
             };
             match executor
                 .resolve_policy(&call, ctx, &CancellationToken::new())
@@ -5309,10 +5324,10 @@ mod ownership_authority_tests {
             .with_agent_id("child-1");
         let call = ToolCall {
             id: ToolCallId::new("c1"),
-            name: "apply_patch".into(),
+            name: "edit_file".into(),
             // Not a string — drive used to skip the fence when it could not
             // name target files. Empty authority must still refuse.
-            arguments: serde_json::json!({ "patch": ["not", "a", "string"] }),
+            arguments: serde_json::json!({ "path": ["not", "a", "string"] }),
         };
         let msg = child
             .refuse_unscoped_mutation(&call)

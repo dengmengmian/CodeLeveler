@@ -123,11 +123,15 @@ async fn read_still_observes_the_version_that_guards_a_later_edit() {
 
     std::fs::write(&path, "rewritten by someone else\n").unwrap();
 
-    let patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-alpha\n+beta\n*** End Patch\n";
-    let (is_error, content) = call(&ctx, "apply_patch", serde_json::json!({"patch": patch})).await;
+    let (is_error, content) = call(
+        &ctx,
+        "edit_file",
+        serde_json::json!({"path": "a.txt", "old_text": "alpha\n", "new_text": "beta\n"}),
+    )
+    .await;
     assert!(
         is_error,
-        "a patch built on a stale observation must be refused: {content}"
+        "an edit built on a stale observation must be refused: {content}"
     );
 }
 

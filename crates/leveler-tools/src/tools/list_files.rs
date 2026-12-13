@@ -19,8 +19,10 @@ const DEFAULT_LIMIT: usize = 1000;
 const HARD_LIMIT: usize = 5000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
-    /// Directory to list, relative to the workspace root. Defaults to ".".
+    /// Directory to list, relative to the workspace root (or an absolute
+    /// path). Defaults to ".".
     #[serde(default)]
     path: Option<String>,
     /// Maximum entries to return (default 1000, hard cap 5000).
@@ -44,7 +46,7 @@ impl Tool for ListFilesTool {
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        super::schema_of::<Input>()
+        super::closed_schema_of::<Input>()
     }
 
     fn risk(&self) -> RiskLevel {

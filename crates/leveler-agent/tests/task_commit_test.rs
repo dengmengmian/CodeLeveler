@@ -195,10 +195,14 @@ impl ModelRuntime for Runtime {
                 Message::from_parts(
                     Role::Assistant,
                     vec![ContentPart::ToolCall {
-                        call: ToolCall {
-                            id: leveler_core::ToolCallId::new(format!("call-{call}")),
-                            name: name.to_string(),
-                            arguments,
+                        call: {
+                            let (name, arguments) =
+                                leveler_test_support::normalize_tool_call(name, arguments);
+                            ToolCall {
+                                id: leveler_core::ToolCallId::new(format!("call-{call}")),
+                                name,
+                                arguments,
+                            }
                         },
                     }],
                     None,
@@ -5498,9 +5502,10 @@ async fn registered_requirement_checks_need_a_current_run_after_registration() {
     let objective =
         "Verify the database contains only initial data and uses the configured database.";
     let command = checker_call();
-    let mut registered = command.clone();
+    let (_, mut registered) =
+        leveler_test_support::normalize_tool_call("run_command", command.clone());
     registered.as_object_mut().unwrap().remove("reason");
-    let check = serde_json::json!({"tool": "run_command", "arguments": registered});
+    let check = serde_json::json!({"tool": "command", "arguments": registered});
     let complete = |call: &str| {
         Scripted::Tool(
             "update_goal",
@@ -5603,9 +5608,10 @@ async fn a_registered_check_completion_binds_its_latest_run_without_a_cited_id()
     let objective =
         "Verify the database contains only initial data and uses the configured database.";
     let command = checker_call();
-    let mut registered = command.clone();
+    let (_, mut registered) =
+        leveler_test_support::normalize_tool_call("run_command", command.clone());
     registered.as_object_mut().unwrap().remove("reason");
-    let check = serde_json::json!({"tool": "run_command", "arguments": registered});
+    let check = serde_json::json!({"tool": "command", "arguments": registered});
     let fx = fixture(
         vec![
             Scripted::Tool(
@@ -5677,8 +5683,13 @@ async fn a_workspace_change_after_acceptance_prevents_verified_delivery() {
                     "acceptance": ["The report assertion passes"],
                     "requirements": [{
                         "kind": "named", "text": "current report", "source_quote": "report is current",
-                        "verification": {"tool": "run_command", "arguments": {
-                            "program": checker_call()["program"], "args": checker_call()["args"]
+                        "verification": {"tool": "command", "arguments": {
+                            "command": leveler_test_support::normalize_tool_call(
+                                "run_command",
+                                checker_call(),
+                            )
+                            .1["command"]
+                                .clone()
                         }}
                     }]
                 }),

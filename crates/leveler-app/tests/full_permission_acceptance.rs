@@ -250,8 +250,8 @@ async fn full_rm_rf_does_not_ask() {
     std::fs::write(&victim, "x").unwrap();
     let (_root, observed) = run_case(
         PermissionProfile::FullAccess,
-        "run_command",
-        serde_json::json!({"program": "rm", "args": ["-rf", victim.display().to_string()]}),
+        "command",
+        serde_json::json!({"command": format!("rm -rf {}", victim.display())}),
         false,
     )
     .await;
@@ -266,8 +266,8 @@ async fn full_rm_rf_does_not_ask() {
 async fn full_git_reset_hard_does_not_ask() {
     let (_root, observed) = run_case(
         PermissionProfile::FullAccess,
-        "run_command",
-        serde_json::json!({"program": "git", "args": ["reset", "--hard"]}),
+        "command",
+        serde_json::json!({"command": "git reset --hard"}),
         true,
     )
     .await;
@@ -308,8 +308,8 @@ async fn full_process_kill_does_not_ask() {
 
     let (_root, observed) = run_case(
         PermissionProfile::FullAccess,
-        "run_command",
-        serde_json::json!({"program": "kill", "args": ["-TERM", pid.to_string()]}),
+        "command",
+        serde_json::json!({"command": format!("kill -TERM {}", pid)}),
         false,
     )
     .await;
@@ -359,8 +359,8 @@ async fn auto_dangerous_command_asks() {
     std::fs::write(&victim, "x").unwrap();
     let (_root, observed) = run_case(
         PermissionProfile::Assisted,
-        "run_command",
-        serde_json::json!({"program": "rm", "args": ["-rf", victim.display().to_string()]}),
+        "command",
+        serde_json::json!({"command": format!("rm -rf {}", victim.display())}),
         false,
     )
     .await;
@@ -372,8 +372,8 @@ async fn auto_dangerous_command_asks() {
 async fn auto_benign_command_does_not_ask() {
     let (_root, observed) = run_case(
         PermissionProfile::Assisted,
-        "run_command",
-        serde_json::json!({"program": "echo", "args": ["benign"]}),
+        "command",
+        serde_json::json!({"command": "echo benign"}),
         false,
     )
     .await;

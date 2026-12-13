@@ -39,7 +39,7 @@ impl ContentFingerprint {
 /// Fingerprints of files as the agent last saw them, so a write can tell whether
 /// the file changed underneath it.
 ///
-/// A model builds a patch from the contents it read. If a `run_command`, another
+/// A model builds a patch from the contents it read. If a `command`, another
 /// sub-agent, or the user rewrites that file in between, applying the patch would
 /// silently discard their change. Untracked files are never blocked: this only
 /// catches the read → outside-write → patch sequence.

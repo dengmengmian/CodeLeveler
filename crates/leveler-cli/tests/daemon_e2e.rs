@@ -3047,8 +3047,11 @@ async fn cancelled_unknown_tool_effect_is_not_replayed_after_sigkill_body() {
     let server = leveler_test_support::MockServer::start(vec![smoke_sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": call, "type": "function",
-            "function": {"name": "run_command", "arguments": serde_json::json!({
-                "program": "python3", "args": ["-c", script]
+            "function": {"name": "command", "arguments": serde_json::json!({
+                "command": leveler_test_support::command_line(
+                    "python3",
+                    &["-c".to_string(), script.to_string()],
+                )
             }).to_string()}
         }]}}]}),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
@@ -3383,8 +3386,11 @@ async fn recovered_unknown_tool_requires_reconciliation_without_replaying_effect
     let server = leveler_test_support::MockServer::start(vec![smoke_sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": call, "type": "function",
-            "function": {"name": "run_command", "arguments": serde_json::json!({
-                "program": "python3", "args": ["-c", script]
+            "function": {"name": "command", "arguments": serde_json::json!({
+                "command": leveler_test_support::command_line(
+                    "python3",
+                    &["-c".to_string(), script.to_string()],
+                )
             }).to_string()}
         }]}}]}),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),

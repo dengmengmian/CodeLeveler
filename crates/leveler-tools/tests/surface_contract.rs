@@ -36,27 +36,28 @@ fn every_core_primitive_is_present_in_every_composition() {
     for packs in [CapabilityPacks::NONE, CapabilityPacks::ALL] {
         let got = names(&model_surface(packs, &caps()));
         for primitive in [
-            "read_file",  // read
-            "list_files", // ls
-            "find_files", // find
-            "grep",       // grep
-            "edit_file",  // edit
-            "write_file", // write
-            "command",    // bash
+            "read_file",   // read
+            "list_files",  // ls
+            "find_files",  // find
+            "grep",        // grep
+            "edit_file",   // edit
+            "write_file",  // write
+            "delete_file", // delete
+            "move_file",   // move
+            "command",     // bash
         ] {
             assert!(
                 got.iter().any(|n| n == primitive),
                 "{primitive} missing from {packs:?}"
             );
         }
-        // The legacy command/edit tools remain dispatchable for historical
-        // sessions and explicit legacy definitions, but are not advertised.
+        // The retired command/edit tools have no implementation to dispatch.
         let registry = model_surface(packs, &caps());
-        for legacy in ["apply_patch", "run_command", "shell_command"] {
-            assert!(registry.get(legacy).is_some(), "{legacy} must dispatch");
+        for retired in ["apply_patch", "run_command", "shell_command"] {
+            assert!(registry.get(retired).is_none(), "{retired} must be gone");
             assert!(
-                !got.iter().any(|n| n == legacy),
-                "{legacy} must not be advertised"
+                !got.iter().any(|n| n == retired),
+                "{retired} must not be advertised"
             );
         }
     }
@@ -69,7 +70,6 @@ fn the_background_lifecycle_travels_with_the_command_primitive() {
     let registry = core_surface(&caps());
     let got = names(&registry);
     assert!(got.iter().any(|n| n == "command"));
-    assert!(registry.get("run_command").is_some());
     for lifecycle in ["get_task", "wait_task", "kill_task"] {
         assert!(
             got.iter().any(|n| n == lifecycle),
@@ -164,13 +164,90 @@ fn a_read_only_child_still_gets_the_read_primitives() {
         assert!(subset.get(readable).is_some(), "{readable} must survive");
     }
     for writable in [
-        "apply_patch",
         "edit_file",
         "write_file",
-        "run_command",
-        "shell_command",
+        "delete_file",
+        "move_file",
         "command",
     ] {
         assert!(subset.get(writable).is_none(), "{writable} must not");
     }
+}
+
+/// The L1 base tools publish a closed schema and parse with the same shape:
+/// an undeclared field is a contract error, never silently dropped.
+#[test]
+fn the_base_tool_schemas_are_closed() {
+    let registry = default_registry();
+    for name in [
+        "read_file",
+        "edit_file",
+        "write_file",
+        "delete_file",
+        "move_file",
+        "command",
+        "grep",
+        "find_files",
+        "list_files",
+    ] {
+        let definition = registry
+            .definitions()
+            .into_iter()
+            .find(|definition| definition.name == name)
+            .unwrap_or_else(|| panic!("{name} must be advertised"));
+        assert_eq!(
+            definition.input_schema["additionalProperties"],
+            serde_json::json!(false),
+            "{name} must publish a closed input object"
+        );
+    }
+}
+
+/// No model-visible definition can mention a retired tool as a usable call.
+/// Historical transcript rendering is a client concern, not a tool contract.
+#[test]
+fn no_model_visible_definition_names_a_retired_tool() {
+    for definition in default_registry().definitions() {
+        let text = format!("{} {}", definition.description, definition.input_schema);
+        for retired in ["apply_patch", "run_command", "shell_command"] {
+            assert!(
+                !text.contains(retired),
+                "{} must not reference retired tool `{retired}`",
+                definition.name
+            );
+        }
+    }
+}
+
+/// The file tools share one path vocabulary; only the command tool names a
+/// working directory, which is a different concept.
+#[test]
+fn the_file_tools_share_one_path_vocabulary() {
+    let registry = default_registry();
+    let definition = |name: &str| {
+        registry
+            .definitions()
+            .into_iter()
+            .find(|definition| definition.name == name)
+            .expect(name)
+    };
+    for name in ["read_file", "edit_file", "write_file", "delete_file"] {
+        let properties = definition(name).input_schema["properties"]
+            .as_object()
+            .cloned()
+            .expect("object schema");
+        assert!(properties.contains_key("path"), "{name} takes `path`");
+    }
+    let move_properties = definition("move_file").input_schema["properties"]
+        .as_object()
+        .cloned()
+        .expect("object schema");
+    assert!(move_properties.contains_key("from"));
+    assert!(move_properties.contains_key("to"));
+    let command_properties = definition("command").input_schema["properties"]
+        .as_object()
+        .cloned()
+        .expect("object schema");
+    assert!(command_properties.contains_key("cwd"));
+    assert!(!command_properties.contains_key("workdir"));
 }

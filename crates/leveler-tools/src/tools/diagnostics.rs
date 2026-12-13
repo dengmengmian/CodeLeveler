@@ -96,7 +96,7 @@ impl Tool for DiagnosticsTool {
         if !self.lsp.server_available(language) {
             return Ok(ToolOutput::ok(format!(
                 "(no language server available for {}; diagnostics unavailable — a full \
-                 build via run_command still works)\n",
+                 build via command still works)\n",
                 language.as_str()
             )));
         }

@@ -219,6 +219,8 @@ async fn a_client_stops_a_running_foreground_child() {
 }
 
 fn tool_call(name: &str, arguments: serde_json::Value) -> MockResponse {
+    let (name, arguments) = leveler_test_support::normalize_tool_call(name, arguments);
+    let name = name.as_str();
     sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0, "id": "call-tool",
@@ -328,7 +330,7 @@ async fn a_client_stops_one_running_command_and_the_turn_goes_on() {
     while tokio::time::Instant::now() < deadline && !(stop.is_some() && answered) {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match tokio::time::timeout(left, rx.recv()).await {
-            Ok(Ok(RuntimeEvent::ToolCallStarted { id, name, .. })) if name == "shell_command" => {
+            Ok(Ok(RuntimeEvent::ToolCallStarted { id, name, .. })) if name == "command" => {
                 call = Some(id.clone());
                 // The call is announced before it is admitted and executing;
                 // a stop in that window is refused, never silently dropped.

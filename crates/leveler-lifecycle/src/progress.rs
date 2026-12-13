@@ -97,7 +97,7 @@ pub struct ProgressLedger {
     /// token total without turning missing usage into a free call.
     #[serde(default)]
     pub cumulative_estimated_model_tokens: u64,
-    /// `run_command` / `shell_command` executions across the epoch.
+    /// `command` executions across the epoch.
     #[serde(default)]
     pub cumulative_commands: u32,
     /// Estimated model cost in micro-USD across the epoch.

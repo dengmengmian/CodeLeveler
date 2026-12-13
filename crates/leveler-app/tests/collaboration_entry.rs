@@ -725,8 +725,10 @@ fn slow_tool_call() -> MockResponse {
         ("sh", vec!["-c", "sleep 1"])
     };
     let arguments = serde_json::json!({
-        "program": program,
-        "args": args,
+        "command": leveler_test_support::command_line(
+            program,
+            &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+        ),
         "reason": "hold the turn open so the steer has a running turn to land in"
     });
     sse(vec![
@@ -734,7 +736,7 @@ fn slow_tool_call() -> MockResponse {
             "index": 0,
             "id": "c-slow",
             "type": "function",
-            "function": {"name": "run_command", "arguments": arguments.to_string()}
+            "function": {"name": "command", "arguments": arguments.to_string()}
         }]}}]})
         .to_string(),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string(),
@@ -900,8 +902,10 @@ fn long_tool_call(seconds: u32) -> MockResponse {
         ("sh", vec!["-c".to_string(), format!("sleep {seconds}")])
     };
     let arguments = serde_json::json!({
-        "program": program,
-        "args": args,
+        "command": leveler_test_support::command_line(
+            program,
+            &args,
+        ),
         "reason": "hold the turn open across the declaration window"
     });
     sse(vec![
@@ -909,7 +913,7 @@ fn long_tool_call(seconds: u32) -> MockResponse {
             "index": 0,
             "id": "c-hold",
             "type": "function",
-            "function": {"name": "run_command", "arguments": arguments.to_string()}
+            "function": {"name": "command", "arguments": arguments.to_string()}
         }]}}]})
         .to_string(),
         serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string(),
