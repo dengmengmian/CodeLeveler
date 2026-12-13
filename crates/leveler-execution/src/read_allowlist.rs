@@ -267,7 +267,7 @@ pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
         .and_then(|path| path.canonicalize().ok())
         .unwrap_or_else(|| git_dir.clone());
     let admin_grandparent = git_dir.parent().and_then(Path::parent);
-    if common != git_dir && admin_grandparent.as_deref() != Some(common.as_path()) {
+    if common != git_dir && admin_grandparent != Some(common.as_path()) {
         return roots;
     }
     roots.push(git_dir);
