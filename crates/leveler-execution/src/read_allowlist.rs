@@ -111,11 +111,23 @@ pub(crate) fn toolchain_read_roots(environment: &leveler_core::EnvSnapshot) -> V
             }
         }
     }
+    // `CARGO_HOME` and `GOPATH` are directories that hold BOTH toolchain
+    // caches and, at their root, files a read-only seat must not see
+    // (`credentials.toml` / `credentials` under `CARGO_HOME`, arbitrary user
+    // trees under `GOPATH`). Grant the specific children, never the root.
+    if let Some(cargo) = environment.var_os("CARGO_HOME").map(PathBuf::from) {
+        for relative in ["bin", "registry", "git"] {
+            push(&mut roots, Some(cargo.join(relative)));
+        }
+    }
+    if let Some(gopath) = environment.var_os("GOPATH").map(PathBuf::from) {
+        for relative in ["bin", "pkg/mod"] {
+            push(&mut roots, Some(gopath.join(relative)));
+        }
+    }
     for name in [
-        "CARGO_HOME",
         "RUSTUP_HOME",
         "GOROOT",
-        "GOPATH",
         "JAVA_HOME",
         "NVM_DIR",
         "PYENV_ROOT",
@@ -234,7 +246,12 @@ pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
         return roots;
     }
     // `commondir` names the shared repository the worktree borrows from. Its
-    // default is the git dir itself.
+    // default is the git dir itself. It is the same kind of pointer as the
+    // `.git` file, so it is not followed blindly: the common dir must be the
+    // git dir itself or the worktree admin directory's parent (the standard
+    // `<common>/worktrees/<name>` / `<common>/modules/<name>` layout). A
+    // `commondir` naming `/` or a credential store is refused with the whole
+    // metadata grant (fail closed).
     let common = std::fs::read_to_string(git_dir.join("commondir"))
         .ok()
         .map(|value| value.trim().to_string())
@@ -249,6 +266,10 @@ pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
         })
         .and_then(|path| path.canonicalize().ok())
         .unwrap_or_else(|| git_dir.clone());
+    let admin_grandparent = git_dir.parent().and_then(Path::parent);
+    if common != git_dir && admin_grandparent.as_deref() != Some(common.as_path()) {
+        return roots;
+    }
     roots.push(git_dir);
     if common != roots[0] {
         roots.push(common);
@@ -327,6 +348,38 @@ mod tests {
         assert!(roots.contains(&PathBuf::from("/home/u/.cargo/bin")));
     }
 
+    /// A custom `CARGO_HOME`/`GOPATH` is a credential-bearing directory at
+    /// its root; only the toolchain children are granted.
+    #[test]
+    fn a_custom_cargo_home_and_gopath_grant_only_toolchain_children() {
+        let home = Path::new("/home/u");
+        let roots = toolchain_read_roots(&env(
+            home,
+            vec![
+                ("CARGO_HOME".into(), "/home/u/custom-cargo".into()),
+                ("GOPATH".into(), "/home/u/custom-go".into()),
+            ],
+        ));
+        for denied in ["/home/u/custom-cargo", "/home/u/custom-go"] {
+            assert!(
+                !roots.iter().any(|root| root == Path::new(denied)),
+                "{denied} must not be granted whole: {roots:?}"
+            );
+        }
+        for granted in [
+            "/home/u/custom-cargo/bin",
+            "/home/u/custom-cargo/registry",
+            "/home/u/custom-cargo/git",
+            "/home/u/custom-go/bin",
+            "/home/u/custom-go/pkg/mod",
+        ] {
+            assert!(
+                roots.iter().any(|root| root == Path::new(granted)),
+                "{granted} must be granted: {roots:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_relative_path_entry_is_not_a_boundary() {
         let home = Path::new("/home/u");
@@ -375,6 +428,32 @@ mod tests {
         std::fs::create_dir_all(&secret).unwrap();
         std::os::unix::fs::symlink(&secret, worktree.join(".git")).unwrap();
         assert!(git_metadata_roots(&worktree).is_empty());
+    }
+
+    /// `commondir` is a pointer like `.git`; a self-consistent worktree that
+    /// points its common dir at an unrelated tree is refused.
+    #[test]
+    fn a_commondir_outside_the_admin_tree_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("repo.git");
+        let worktree = dir.path().join("tree");
+        std::fs::create_dir_all(common.join("worktrees/tree")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", common.join("worktrees/tree").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            common.join("worktrees/tree/gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(common.join("worktrees/tree/commondir"), "/\n").unwrap();
+        assert!(
+            git_metadata_roots(&worktree).is_empty(),
+            "a commondir outside the worktree admin tree must not be authorized"
+        );
     }
 
     #[test]

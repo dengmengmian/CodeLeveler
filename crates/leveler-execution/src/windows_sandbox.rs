@@ -263,7 +263,17 @@ pub enum WindowsSandboxError {
 pub fn assert_read_scope_spawn_allowed(confined: bool) -> Result<(), WindowsSandboxError> {
     #[cfg(windows)]
     {
-        if confined && !leveler_win_confine::appcontainer::appcontainer_supported() {
+        // The argv path can only run the AppContainer through the installed
+        // `leveler-confine.exe`. The probe requires both the launcher and a
+        // working profile/token path; a bare `appcontainer_supported()` would
+        // pass on a host where the launcher is missing, and the wrapper would
+        // then return the plain spawn.
+        if confined
+            && !matches!(
+                probe_sandbox_capabilities().read,
+                FsCapability::ReadRestricted
+            )
+        {
             return Err(WindowsSandboxError::ReadConfinementUnsupported);
         }
     }
@@ -424,6 +434,28 @@ mod tests {
             assert_intent_spawn_allowed(&read_only, false).is_ok(),
             installed
         );
+    }
+
+    /// A read-confined spawn is allowed exactly when the probe reports the
+    /// read-restricted backend the argv wrapper will actually use. The
+    /// launcher is part of that backend, so a host with AppContainer support
+    /// but no launcher must not pass the gate.
+    #[cfg(windows)]
+    #[test]
+    fn read_confinement_requires_the_launcher_and_the_probe() {
+        let allowed = assert_read_scope_spawn_allowed(true).is_ok();
+        let caps = probe_sandbox_capabilities();
+        assert_eq!(
+            allowed,
+            matches!(caps.read, FsCapability::ReadRestricted),
+            "the gate and the probe must agree"
+        );
+        if allowed {
+            assert!(
+                crate::windows_confine::launcher_path().is_some(),
+                "the AppContainer argv path needs the launcher"
+            );
+        }
     }
 
     #[cfg(not(windows))]
