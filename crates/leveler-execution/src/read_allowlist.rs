@@ -92,7 +92,7 @@ fn is_program_directory(path: &Path) -> bool {
             .is_some_and(|name| {
                 matches!(
                     name.to_ascii_lowercase().as_str(),
-                    "bin" | "sbin" | "scripts"
+                    "bin" | "sbin" | "scripts" | "shims"
                 )
             })
     }
@@ -112,10 +112,14 @@ fn is_program_directory(path: &Path) -> bool {
 /// all of `~/.cargo`).
 pub(crate) fn toolchain_read_roots(environment: &leveler_core::EnvSnapshot) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
+    // Compare against the resolved home: on macOS `/var` is a symlink to
+    // `/private/var`, and a canonical root would otherwise not equal the
+    // environment spelling.
     let home = environment
         .var_os("HOME")
         .or_else(|| environment.var_os_case_insensitive("USERPROFILE"))
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+        .map(|home| home.canonicalize().unwrap_or(home));
     let push = |roots: &mut Vec<PathBuf>, path: Option<PathBuf>| {
         if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
             roots.push(path);
@@ -303,6 +307,42 @@ pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// Whether a canonical root is too broad to be a toolchain grant: the user's
+/// home (or an ancestor of it), the filesystem root, or a credential store.
+/// Used for every root the host did not name as the task object, so a symlink
+/// in a toolchain directory cannot widen the allowlist to the home or a
+/// credential tree.
+fn is_broad_or_credential(path: &Path, home: Option<&Path>) -> bool {
+    if path == Path::new("/") {
+        return true;
+    }
+    if let Some(home) = home
+        && (path == home || home.starts_with(path))
+    {
+        return true;
+    }
+    const CREDENTIAL_COMPONENTS: &[&str] = &[
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube",
+        ".docker",
+        ".netrc",
+        ".git-credentials",
+        ".vault-token",
+    ];
+    if path.components().any(|component| {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        let name = name.to_string_lossy();
+        CREDENTIAL_COMPONENTS.contains(&name.as_ref()) || name == "credentials.toml"
+    }) {
+        return true;
+    }
+    path.to_string_lossy().contains("/.config/gcloud")
+}
+
 /// Canonical, existing, deduplicated roots for one read-confined spawn.
 ///
 /// Both the spelling the host named and its resolved path are kept when they
@@ -319,19 +359,39 @@ pub(crate) fn confined_read_roots(
             roots.push(path);
         }
     };
-    for root in task_roots
+    // Compare against the resolved home: on macOS `/var` is a symlink to
+    // `/private/var`, and a canonical root would otherwise not equal the
+    // environment spelling.
+    let home = environment
+        .var_os("HOME")
+        .or_else(|| environment.var_os_case_insensitive("USERPROFILE"))
+        .map(PathBuf::from)
+        .map(|home| home.canonicalize().unwrap_or(home));
+    let task_count = task_roots.len();
+    for (index, root) in task_roots
         .iter()
         .chain(extra_roots.iter())
         .chain(platform_read_roots().iter())
         .chain(toolchain_read_roots(environment).iter())
+        .enumerate()
     {
         // A path that does not exist cannot be read anyway; keeping it would
         // only produce a dead rule.
         if std::fs::symlink_metadata(root).is_err() {
             continue;
         }
+        let canonical = root.canonicalize().ok();
+        // The task object is named by the host and stays; every other source
+        // (toolchain, platform, scratch) must still resolve to a narrow root.
+        if index >= task_count
+            && canonical
+                .as_deref()
+                .is_none_or(|canonical| is_broad_or_credential(canonical, home.as_deref()))
+        {
+            continue;
+        }
         push(&mut roots, root.clone());
-        if let Ok(canonical) = root.canonicalize() {
+        if let Some(canonical) = canonical {
             push(&mut roots, canonical);
         }
     }
@@ -411,6 +471,76 @@ mod tests {
         assert!(roots.iter().any(|root| root == Path::new("/usr/bin")));
     }
 
+    /// pyenv/asdf/mise expose their tools through a `shims` directory.
+    #[test]
+    fn a_shims_directory_is_a_program_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::write(shims.join("python"), "#!/bin/sh\n").unwrap();
+        let roots = toolchain_read_roots(&env_with_path(
+            Path::new("/home/u"),
+            &shims.to_string_lossy(),
+        ));
+        assert!(
+            roots.iter().any(|root| root == &shims),
+            "a shims directory must be a toolchain root: {roots:?}"
+        );
+    }
+
+    /// A toolchain directory that is a symlink to the user's home must not
+    /// widen the allowlist to the whole home.
+    #[cfg(unix)]
+    #[test]
+    fn a_toolchain_symlink_to_home_is_not_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::os::unix::fs::symlink(&home, home.join(".rustup")).unwrap();
+        let roots = confined_read_roots(
+            &[workspace.clone()],
+            &[],
+            &env_with_path(&home, "/usr/bin:/bin"),
+        );
+        let home = home.canonicalize().unwrap();
+        assert!(
+            !roots
+                .iter()
+                .any(|root| root == &home || home.starts_with(root)),
+            "HOME must not enter the confined roots through a toolchain symlink: {roots:?}"
+        );
+        assert!(roots.contains(&workspace.canonicalize().unwrap()));
+    }
+
+    /// A toolchain directory that is a symlink into a credential store must
+    /// not grant that store.
+    #[cfg(unix)]
+    #[test]
+    fn a_toolchain_symlink_to_a_credential_dir_is_not_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(home.join(".cargo")).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join(".cargo/bin")).unwrap();
+        let roots = confined_read_roots(
+            &[workspace.clone()],
+            &[],
+            &env_with_path(&home, "/usr/bin:/bin"),
+        );
+        let ssh = home.join(".ssh").canonicalize().unwrap();
+        assert!(
+            !roots
+                .iter()
+                .any(|root| root == &ssh || ssh.starts_with(root) || root.starts_with(&ssh)),
+            "a credential store must not enter the confined roots: {roots:?}"
+        );
+        assert!(roots.contains(&workspace.canonicalize().unwrap()));
+    }
+
     /// The final allowlist (after canonicalization and platform/toolchain
     /// expansion) still contains no ancestor of a credential path.
     #[test]
@@ -429,6 +559,7 @@ mod tests {
             &env_with_path(&home, "/usr/bin:/bin"),
         );
         for denied in [home.join(".ssh"), home.join(".aws"), home.clone()] {
+            let denied = denied.canonicalize().unwrap();
             assert!(
                 !roots.iter().any(|root| denied.starts_with(root)),
                 "{} must not be reachable through the confined roots: {roots:?}",

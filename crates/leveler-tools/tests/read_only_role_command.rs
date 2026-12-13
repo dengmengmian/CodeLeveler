@@ -175,24 +175,31 @@ fn git_stdout(root: &Path, args: &[&str]) -> String {
 /// group. The command below starts a `sleep` in a NEW session (the same thing
 /// `setsid` does) and exits immediately; the runtime must terminate it when the
 /// command's own lifetime ends.
+///
+/// The escape is identified by a unique script path, never by the pid the
+/// child prints: under the Linux PID namespace that pid is namespace-local
+/// (`4`, for example), and probing it on the host would address an unrelated
+/// kernel process. `pgrep -f` sees the host-visible command line.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
     let repo = repo();
+    let marker = format!("leveler-escape-{}.sh", std::process::id());
+    let script = repo.path().join(&marker);
+    std::fs::write(&script, "sleep 40\n").unwrap();
     let ctx = context(repo.path(), PermissionProfile::FullAccess);
-    let line = "python3 -c \"import subprocess; p=subprocess.Popen(['sleep','40'], start_new_session=True); print(p.pid)\"";
-    let out = run(ctx, line).await;
+    let line = format!(
+        "python3 -c \"import subprocess; subprocess.Popen(['/bin/sh','{}'], start_new_session=True); print('ok')\"",
+        script.display()
+    );
+    let out = run(ctx, &line).await;
     assert!(!out.is_error, "{out:?}");
-    let pid: u32 = out
-        .content
-        .lines()
-        .find_map(|line| line.trim().parse().ok())
-        .unwrap_or_else(|| panic!("no child pid in output: {out:?}"));
+    assert!(out.content.contains("ok"), "{out:?}");
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
+        let alive = std::process::Command::new("pgrep")
+            .args(["-f", &script.display().to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -202,10 +209,10 @@ async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
             break;
         }
         if std::time::Instant::now() >= deadline {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &pid.to_string()])
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", &script.display().to_string()])
                 .status();
-            panic!("the detached child {pid} survived the command's lifetime");
+            panic!("the detached child running {marker} survived the command's lifetime");
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
