@@ -2496,6 +2496,12 @@ impl CommandRunner {
                         )));
                     }
                 }
+            } else {
+                return Err(ProcessError::SandboxPolicy(
+                    "read confinement needs HOME or USERPROFILE to identify the credential \
+                     stores; refusing to run with an unknown home boundary"
+                        .to_string(),
+                ));
             }
         }
 
@@ -9410,5 +9416,33 @@ mod managed_runner_tests {
             !roots.iter().any(|root| root == &home_canonical),
             "a derived git root must not widen the allowlist to home: {roots:?}"
         );
+    }
+
+    /// Without HOME/USERPROFILE the home guard cannot tell a workspace from
+    /// the user's credential tree. That is an unknown boundary, not an absent
+    /// one: the spawn must fail closed instead of silently dropping the guard.
+    #[tokio::test]
+    async fn a_read_confined_command_without_a_known_home_is_refused() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let environment = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
+            Vec::new(),
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        ));
+        let runner = CommandRunner::with_environment(environment);
+        let mut request = ProcessRequest::new(
+            "echo",
+            vec!["should-not-run".into()],
+            workspace.path().to_path_buf(),
+        );
+        request.write_scope = WriteScope::None;
+        request.read_scope = crate::ReadScope::confined([workspace.path().to_path_buf()]);
+        match runner.spawn(&request).await {
+            Err(ProcessError::SandboxPolicy(message)) => {
+                assert!(message.contains("HOME"), "{message}");
+            }
+            Err(other) => panic!("unexpected error: {other:?}"),
+            Ok(_) => panic!("a read-confined command without a known home must be refused"),
+        }
     }
 }
