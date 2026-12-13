@@ -817,7 +817,7 @@ mod tests {
     fn a_tail_rule_after_a_tool_result_keeps_system_authority() {
         let call = ToolCall {
             id: ToolCallId::new("c1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: serde_json::json!({"path": "a.rs"}),
         };
         let req = ModelRequest::new(
@@ -877,7 +877,7 @@ mod tests {
                         .map(|id| ContentPart::ToolCall {
                             call: ToolCall {
                                 id: ToolCallId::new(*id),
-                                name: "read_file".into(),
+                                name: "read".into(),
                                 arguments: serde_json::json!({}),
                             },
                         })

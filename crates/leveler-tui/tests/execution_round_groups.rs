@@ -110,7 +110,7 @@ fn start_read(s: &mut AppState, id: &str, path: &str, model_step: u32) {
         s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new(id),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: format!(r#"{{"path":"{path}"}}"#),
             parallel: false,
             model_step: Some(model_step),

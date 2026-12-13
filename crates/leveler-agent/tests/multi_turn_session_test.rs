@@ -1928,7 +1928,7 @@ fn tool_round_payloads(id: &str, pad: &str) -> [String; 2] {
         content: vec![ContentPart::ToolCall {
             call: ToolCall {
                 id: ToolCallId::new(id),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: serde_json::json!({"path": "src/lib.rs"}),
             },
         }],
@@ -2121,18 +2121,14 @@ async fn a_persisted_snapshot_carrying_an_orphan_does_not_poison_later_turns() {
     assert_every_request_pairs_tool_results(&requests[before..]);
 }
 
-/// One assistant turn calling `read_file` once per id — a parallel round.
+/// One assistant turn calling `read` once per id — a parallel round.
 fn tool_calls(ids: &[&str]) -> ModelResponse {
-    let mut response = tool_call(
-        ids[0],
-        "read_file",
-        serde_json::json!({"path": "src/lib.rs"}),
-    );
+    let mut response = tool_call(ids[0], "read", serde_json::json!({"path": "src/lib.rs"}));
     for id in &ids[1..] {
         response.message.content.push(ContentPart::ToolCall {
             call: ToolCall {
                 id: ToolCallId::new(*id),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: serde_json::json!({"path": "src/lib.rs"}),
             },
         });
@@ -2362,7 +2358,7 @@ async fn a_heavy_recent_tail_never_pushes_the_goal_request_past_capacity() {
 async fn resume_requires_a_fresh_read_before_patching_a_previously_observed_file() {
     let h = harness(vec![
         // First window: read, then answer.
-        tool_call("r1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        tool_call("r1", "read", serde_json::json!({"path": "src/lib.rs"})),
         text("read the file"),
         // Resumed window: try to patch without reading.
         tool_call(
@@ -2374,7 +2370,7 @@ async fn resume_requires_a_fresh_read_before_patching_a_previously_observed_file
         ),
         text("patch refused"),
         // Second resumed window: read first, then patch.
-        tool_call("r2", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        tool_call("r2", "read", serde_json::json!({"path": "src/lib.rs"})),
         tool_call(
             "w2",
             "apply_patch",

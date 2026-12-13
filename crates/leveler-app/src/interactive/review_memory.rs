@@ -54,7 +54,7 @@ impl Tool for ReviewMemoryTool {
         "Search cross-session memory for historical notes relevant to a business \
          question. Read-only and bounded: it returns a few topic excerpts with their \
          paths and modification times. Memory is historical context, not a current \
-         fact: read the full topic with `read_file`, and verify every claim against \
+         fact: read the full topic with `read`, and verify every claim against \
          the source, tests or the user's current request. A miss does NOT mean no \
          rule exists."
     }

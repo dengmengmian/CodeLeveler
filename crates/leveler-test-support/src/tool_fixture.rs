@@ -3,8 +3,8 @@
 //! The product has no retired-tool dispatch: `run_command`, `shell_command`
 //! and `apply_patch` are gone. The behavioral test corpus predates that
 //! unification and still expresses some fixtures in the old shape. This
-//! helper rewrites a fixture into the unified `command` / `edit_file` /
-//! `write_file` call *before* it enters the runtime, so the test exercises the
+//! helper rewrites a fixture into the unified `command` / `edit` /
+//! `write` call *before* it enters the runtime, so the test exercises the
 //! production tool rather than a compatibility path. New tests should spell
 //! the unified tools directly.
 
@@ -53,11 +53,11 @@ pub fn normalize_tool_call(name: &str, arguments: Value) -> (String, Value) {
         }
         "apply_patch" => {
             let Some(patch) = arguments.get("patch").and_then(Value::as_str) else {
-                return ("edit_file".to_string(), arguments);
+                return ("edit".to_string(), arguments);
             };
             if let Some((path, content)) = patch_add_file(patch) {
                 return (
-                    "write_file".to_string(),
+                    "write".to_string(),
                     json!({"path": path, "content": content}),
                 );
             }
@@ -65,7 +65,10 @@ pub fn normalize_tool_call(name: &str, arguments: Value) -> (String, Value) {
                 .lines()
                 .find_map(|line| line.strip_prefix("*** Delete File: "))
             {
-                return ("delete_file".to_string(), json!({"path": path.trim()}));
+                return (
+                    "command".to_string(),
+                    json!({"command": format!("rm {}", path.trim())}),
+                );
             }
             let path = patch
                 .lines()
@@ -123,12 +126,39 @@ pub fn normalize_tool_call(name: &str, arguments: Value) -> (String, Value) {
             let old_text = old_lines.join("\n");
             let new_text = new_lines.join("\n");
             (
-                "edit_file".to_string(),
+                "edit".to_string(),
                 json!({
                     "path": path,
                     "old_text": old_text,
                     "new_text": new_text,
                 }),
+            )
+        }
+        "delete_file" => {
+            let path = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            (
+                "command".to_string(),
+                json!({"command": format!("rm {path}")}),
+            )
+        }
+        "move_file" => {
+            let from = arguments
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let to = arguments
+                .get("to")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            (
+                "command".to_string(),
+                json!({"command": format!("mv {from} {to}")}),
             )
         }
         _ => (name.to_string(), arguments),

@@ -2401,7 +2401,7 @@ mod tests {
             RuntimeEvent::SubAgentActivity {
                 id: "agent-1".into(),
                 phase: "tool_started".into(),
-                tool: "list_files".into(),
+                tool: "ls".into(),
                 preview: r#"{"path":"."}"#.into(),
                 is_error: false,
             },
@@ -2447,7 +2447,7 @@ mod tests {
                 input_tokens: 10,
                 output_tokens: 2,
                 cached_input_tokens: 4,
-                tool: Some("read_file".into()),
+                tool: Some("read".into()),
                 elapsed_ms: 120,
                 investigations: Vec::new(),
             },

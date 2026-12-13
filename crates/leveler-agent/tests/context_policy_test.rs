@@ -148,7 +148,7 @@ fn thought_read(index: usize, thinking: &str) -> ModelResponse {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: ToolCallId::new(format!("read-{index}")),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: serde_json::json!({"path": "src/lib.rs"}),
                     },
                 },

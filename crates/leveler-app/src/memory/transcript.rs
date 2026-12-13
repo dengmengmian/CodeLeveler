@@ -141,7 +141,7 @@ mod tests {
     fn tool_results_recover_the_calling_tool_name() {
         let call = ToolCall {
             id: ToolCallId::new("call_1"),
-            name: "read_file".to_owned(),
+            name: "read".to_owned(),
             arguments: serde_json::json!({"path": "src/lib.rs"}),
         };
         let assistant = Message::from_parts(
@@ -172,12 +172,12 @@ mod tests {
                 TranscriptItem::Assistant {
                     text: "checking".to_owned(),
                     tool_calls: vec![TranscriptToolCall {
-                        name: "read_file".to_owned(),
+                        name: "read".to_owned(),
                         arguments: "{\"path\":\"src/lib.rs\"}".to_owned(),
                     }],
                 },
                 TranscriptItem::ToolResult {
-                    tool: "read_file".to_owned(),
+                    tool: "read".to_owned(),
                     content: "fn main() {}".to_owned(),
                     is_error: false,
                 },

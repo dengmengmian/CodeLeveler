@@ -421,13 +421,13 @@ impl MemoryAccessPolicy {
         self.record_read_inner(path, contents)
     }
 
-    pub(crate) fn write_file_typed_in_transaction(
+    pub(crate) fn write_typed_in_transaction(
         &self,
         path: &Path,
         contents: &[u8],
         transaction: &rusqlite::Transaction<'_>,
     ) -> MemoryAccessResult<MemoryWrite> {
-        self.write_file_inner_with_transaction(path, contents, Some(transaction))
+        self.write_inner_with_transaction(path, contents, Some(transaction))
     }
 
     fn root_for_scope(&self, scope: MemoryScope) -> &Path {
@@ -621,13 +621,13 @@ impl MemoryAccessPolicy {
 
     /// Ordinary writes hold the scope's state-database write lock while they
     /// publish, so they serialize with Dream commits instead of interleaving.
-    fn write_file_inner(&self, path: &Path, contents: &[u8]) -> MemoryAccessResult<MemoryWrite> {
+    fn write_inner(&self, path: &Path, contents: &[u8]) -> MemoryAccessResult<MemoryWrite> {
         let class = self.classify_path(path)?;
         let Some(scope) = class.scope() else {
             return Ok(MemoryWrite::Outside);
         };
         if !class.is_writable() {
-            return self.write_file_inner_with_transaction(path, contents, None);
+            return self.write_inner_with_transaction(path, contents, None);
         }
         self.validate_containment(path, class)?;
         let state_path = self.root_for_scope(scope).join("memory_state.sqlite");
@@ -646,12 +646,12 @@ impl MemoryAccessPolicy {
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(database_error)?;
-        let result = self.write_file_inner_with_transaction(path, contents, Some(&transaction))?;
+        let result = self.write_inner_with_transaction(path, contents, Some(&transaction))?;
         transaction.commit().map_err(database_error)?;
         Ok(result)
     }
 
-    fn write_file_inner_with_transaction(
+    fn write_inner_with_transaction(
         &self,
         path: &Path,
         contents: &[u8],
@@ -741,8 +741,8 @@ impl MemoryAccess for MemoryAccessPolicy {
             .map_err(|error| error.to_string())
     }
 
-    fn write_file(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String> {
-        self.write_file_inner(path, contents)
+    fn write(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String> {
+        self.write_inner(path, contents)
             .map_err(|error| error.to_string())
     }
 

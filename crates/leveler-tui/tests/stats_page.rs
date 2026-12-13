@@ -696,7 +696,7 @@ fn trace_refreshes_coalesce_and_land_while_busy() {
             &mut s,
             Action::Runtime(RuntimeEvent::ToolCallStarted {
                 id: leveler_client_protocol::ToolCallId::new("c1"),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: "{}".into(),
                 parallel: false,
                 model_step: None,

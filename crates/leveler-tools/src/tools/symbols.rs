@@ -189,7 +189,7 @@ pub(crate) fn extract_block(text: &str, line: usize, max_lines: usize) -> String
         // past the clip. Without a marker the model may treat the clip point as
         // the end of the definition.
         block.push_str(&format!(
-            "\n… [symbol body clipped after {max_lines} lines; use read_file \
+            "\n… [symbol body clipped after {max_lines} lines; use read \
              with start_line={} for the rest]",
             end + 2
         ));
@@ -232,7 +232,7 @@ mod tests {
             &block[block.len().saturating_sub(120)..]
         );
         assert!(
-            block.contains("read_file"),
+            block.contains("read"),
             "marker should point at the recovery tool: …{}",
             &block[block.len().saturating_sub(120)..]
         );

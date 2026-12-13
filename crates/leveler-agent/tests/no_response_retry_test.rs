@@ -303,7 +303,7 @@ impl PartialOutput {
             Self::Text => r#"{"choices":[{"delta":{"content":"partial answer"}}]}"#,
             Self::Reasoning => r#"{"choices":[{"delta":{"reasoning_content":"partial thought"}}]}"#,
             Self::ToolArguments => {
-                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_partial","function":{"name":"write_file","arguments":"{\"path\":"}}]}}]}"#
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_partial","function":{"name":"write","arguments":"{\"path\":"}}]}}]}"#
             }
         }
     }
@@ -672,7 +672,7 @@ async fn body_read_reasoning_only_retries_without_tool_json_repair() {
 #[tokio::test]
 async fn true_invalid_tool_json_retains_executor_protocol_repair() {
     let invalid = MockResponse::sse(&[
-        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_bad","function":{"name":"write_file","arguments":"{invalid"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_bad","function":{"name":"write","arguments":"{invalid"}}]}}]}"#,
         r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
     ]);
     let (server, result, events) = executor_with_responses(vec![invalid, completed_sse()]).await;

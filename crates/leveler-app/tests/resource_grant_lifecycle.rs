@@ -62,7 +62,7 @@ fn patch_call(id: &str, path: &std::path::Path, old: &str, new: &str) -> MockRes
                 "index": 0,
                 "id": id,
                 "type": "function",
-                "function": {"name": "edit_file", "arguments": serde_json::json!({"path": path, "old_text": old, "new_text": new}).to_string()},
+                "function": {"name": "edit", "arguments": serde_json::json!({"path": path, "old_text": old, "new_text": new}).to_string()},
             }]}}]
         })
         .to_string(),

@@ -1103,8 +1103,8 @@ fn read_call(id: &str) -> ModelResponse {
             role: Role::Assistant,
             content: vec![tool_call_part(
                 id,
-                "list_files",
-                serde_json::json!({"path": format!("./{id}")}),
+                "command",
+                serde_json::json!({"command": format!("ls ./{id}")}),
             )],
             route: None,
         },
@@ -2186,7 +2186,7 @@ async fn a_child_that_ignores_the_finalization_request_is_cut_at_the_hard_cap() 
                         ContentPart::Text {
                             text: "established: Linux root cause confirmed.".into(),
                         },
-                        tool_call_part("c1", "list_files", serde_json::json!({"path": "./a"})),
+                        tool_call_part("c1", "ls", serde_json::json!({"path": "./a"})),
                     ],
                     FinishReason::ToolCalls,
                 ),
@@ -2348,8 +2348,8 @@ async fn concurrent_spawns_emit_attributed_tool_activity() {
                     assistant_with(
                         vec![tool_call_part(
                             "cA",
-                            "list_files",
-                            serde_json::json!({"path": "."}),
+                            "command",
+                            serde_json::json!({"command": "ls ."}),
                         )],
                         FinishReason::ToolCalls,
                     ),
@@ -2362,8 +2362,8 @@ async fn concurrent_spawns_emit_attributed_tool_activity() {
                     assistant_with(
                         vec![tool_call_part(
                             "cB",
-                            "list_files",
-                            serde_json::json!({"path": "."}),
+                            "command",
+                            serde_json::json!({"command": "ls ."}),
                         )],
                         FinishReason::ToolCalls,
                     ),
@@ -2521,14 +2521,14 @@ async fn concurrent_spawns_emit_attributed_tool_activity() {
         assert!(
             activities.iter().any(|(aid, phase, tool)| aid == id
                 && phase == "tool_started"
-                && tool == "list_files"),
-            "child {id} must report list_files start: {activities:?}"
+                && tool == "command"),
+            "child {id} must report ls start: {activities:?}"
         );
         assert!(
             activities.iter().any(|(aid, phase, tool)| {
-                aid == id && phase == "tool_finished" && tool == "list_files"
+                aid == id && phase == "tool_finished" && tool == "command"
             }),
-            "child {id} must report list_files finish: {activities:?}"
+            "child {id} must report ls finish: {activities:?}"
         );
     }
     std::fs::remove_dir_all(&dir).ok();
@@ -2604,7 +2604,7 @@ async fn delegation_off_hides_spawn_agent_from_tool_list() {
         "spawn_agent must be absent when delegation is off: {names:?}"
     );
     assert!(
-        names.iter().any(|n| n == "read_file" || n == "list_files"),
+        names.iter().any(|n| n == "read" || n == "command"),
         "core tools should still be present: {names:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -2810,7 +2810,7 @@ mod named_agents {
         write_agent_dir(
             &dir,
             "narrow",
-            "capability: read_only\ntools: [read_file, grep]\n",
+            "capability: read_only\ntools: [read, grep]\n",
             "只读查。\n",
         );
 
@@ -2831,7 +2831,7 @@ mod named_agents {
             .expect("the child must have run");
         let child_tools = &tools[child];
         assert!(
-            child_tools.iter().any(|t| t == "read_file"),
+            child_tools.iter().any(|t| t == "read"),
             "declared tools must be present: {child_tools:?}"
         );
         assert!(
@@ -2843,7 +2843,7 @@ mod named_agents {
             "run_command",
             "shell_command",
             "replace",
-            "write_file",
+            "write",
         ] {
             assert!(
                 !child_tools.iter().any(|t| t == forbidden),
@@ -3057,8 +3057,8 @@ mod steering {
                 assistant_with(
                     vec![tool_call_part(
                         "c1",
-                        "list_files",
-                        serde_json::json!({"path": "."}),
+                        "command",
+                        serde_json::json!({"command": "ls ."}),
                     )],
                     FinishReason::ToolCalls,
                 ),
@@ -3209,7 +3209,7 @@ mod child_side_effects_are_recoverable {
                 assistant_with(
                     vec![tool_call_part(
                         "c1",
-                        "read_file",
+                        "read",
                         serde_json::json!({"path": "src/lib.rs"}),
                     )],
                     FinishReason::ToolCalls,
@@ -3257,7 +3257,7 @@ mod child_side_effects_are_recoverable {
                 _ => None,
             })
             .expect("the child's call must be recorded as started");
-        assert_eq!(started.1, "read_file");
+        assert_eq!(started.1, "read");
         assert!(
             !started.0.is_empty(),
             "the record must name WHICH agent made the call"
@@ -3265,7 +3265,7 @@ mod child_side_effects_are_recoverable {
         assert!(
             events.iter().any(|e| matches!(
                 e,
-                ChildToolEvent::Finished { name, .. } if name == "read_file"
+                ChildToolEvent::Finished { name, .. } if name == "read"
             )),
             "the child's call must also be closed, or it looks dangling forever"
         );
@@ -3294,7 +3294,7 @@ mod child_side_effects_are_recoverable {
                 assistant_with(
                     vec![tool_call_part(
                         "c1",
-                        "read_file",
+                        "read",
                         serde_json::json!({"path": "src/lib.rs"}),
                     )],
                     FinishReason::ToolCalls,
@@ -3410,7 +3410,7 @@ mod child_side_effects_are_recoverable {
             });
         let write = events
             .iter()
-            .position(|e| matches!(e, ChildToolEvent::Started { name, .. } if name == "edit_file"))
+            .position(|e| matches!(e, ChildToolEvent::Started { name, .. } if name == "edit"))
             .expect("the child's write must be recorded");
         assert!(
             grant < write,
@@ -4732,7 +4732,7 @@ async fn a_default_spawn_runs_in_background_and_settles_into_a_later_round() {
                             "files": ["b.txt"]
                         }),
                     ),
-                    tool_call_part("r1", "read_file", serde_json::json!({"path": "a.txt"})),
+                    tool_call_part("r1", "read", serde_json::json!({"path": "a.txt"})),
                 ],
                 FinishReason::ToolCalls,
             ),
@@ -5228,7 +5228,7 @@ async fn the_round_limit_exit_drains_running_children_instead_of_aborting() {
             assistant_with(
                 vec![tool_call_part(
                     "r1",
-                    "read_file",
+                    "read",
                     serde_json::json!({"path": "a.txt"}),
                 )],
                 FinishReason::ToolCalls,
@@ -5236,7 +5236,7 @@ async fn the_round_limit_exit_drains_running_children_instead_of_aborting() {
             assistant_with(
                 vec![tool_call_part(
                     "r2",
-                    "read_file",
+                    "read",
                     serde_json::json!({"path": "a.txt"}),
                 )],
                 FinishReason::ToolCalls,
@@ -5523,7 +5523,7 @@ async fn a_settlement_at_the_exit_drain_still_lands() {
             assistant_with(
                 vec![tool_call_part(
                     "r1",
-                    "read_file",
+                    "read",
                     serde_json::json!({"path": "a.txt"}),
                 )],
                 FinishReason::ToolCalls,
@@ -5531,7 +5531,7 @@ async fn a_settlement_at_the_exit_drain_still_lands() {
             assistant_with(
                 vec![tool_call_part(
                     "r2",
-                    "read_file",
+                    "read",
                     serde_json::json!({"path": "a.txt"}),
                 )],
                 FinishReason::ToolCalls,
@@ -7571,7 +7571,7 @@ async fn a_foreground_batch_that_errors_still_ends_its_children_for_the_host() {
                 assistant_with(
                     vec![tool_call_part(
                         "c1",
-                        "read_file",
+                        "read",
                         serde_json::json!({"path": "missing.txt"}),
                     )],
                     FinishReason::ToolCalls,

@@ -234,7 +234,7 @@ async fn a_real_goal_completion_carries_only_executions_that_happened() {
 
     assert!(turn.failure.is_none(), "the goal turn failed: {turn:?}");
     assert!(
-        turn.tools.iter().any(|tool| tool == "write_file"),
+        turn.tools.iter().any(|tool| tool == "write"),
         "the model must actually write the file: {:?}",
         turn.tools
     );

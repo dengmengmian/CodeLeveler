@@ -499,7 +499,7 @@ mod tests {
             let agent_id = (agent != "main").then(|| agent.to_string());
             emitter.emit(EngineEvent::ToolCallStarted {
                 call_id: format!("c{i}"),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: "{}".into(),
                 parallel: true,
                 risk: None,
@@ -510,7 +510,7 @@ mod tests {
                 exit_code: None,
                 stop: None,
                 call_id: format!("c{i}"),
-                name: "read_file".into(),
+                name: "read".into(),
                 is_error: false,
                 preview: "ok".into(),
                 agent_id,
@@ -546,7 +546,7 @@ mod tests {
             exit_code: None,
             stop: None,
             call_id: "c9".into(),
-            name: "read_file".into(),
+            name: "read".into(),
             is_error: false,
             preview: "ok".into(),
             agent_id: Some("agent-newton".into()),

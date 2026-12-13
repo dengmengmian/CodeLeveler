@@ -1419,18 +1419,18 @@ pub(crate) fn group_is_finished(group: &ToolGroupBlock) -> bool {
 }
 
 /// Edits render as a diff, which stays visible whatever the group's state.
-/// (`write_file` is kept by name so an out-of-taxonomy writer can never be
+/// (`write` is kept by name so an out-of-taxonomy writer can never be
 /// folded away as generic work.)
 fn group_has_edits(group: &ToolGroupBlock) -> bool {
     group.calls.iter().any(is_edit_call)
 }
 
 /// Edits are the exception everywhere: a diff is not a step toward the
-/// result, it IS the result. (`write_file` kept by name so an out-of-taxonomy
+/// result, it IS the result. (`write` kept by name so an out-of-taxonomy
 /// writer can never be folded away as generic work.)
 pub(crate) fn is_edit_call(c: &ToolCallBlock) -> bool {
     use crate::tool_taxonomy::ToolKind;
-    c.name == "write_file"
+    c.name == "write"
         || matches!(
             crate::tool_taxonomy::lookup(&c.name).map(|e| e.kind),
             Some(ToolKind::Edit | ToolKind::Write)
@@ -1861,7 +1861,7 @@ fn merge_runs(units: Vec<StreamUnit<'_>>) -> Vec<StreamUnit<'_>> {
 ///
 /// `applied_diff` is the only source that knows where a change LANDED; the
 /// arguments only say what was asked for. Reading the request first is how a
-/// `write_file` (whose argument is a path plus a body, not a patch) ended up
+/// `write` (whose argument is a path plus a body, not a patch) ended up
 /// with no target and no diff at all.
 fn edit_target_files(call: &ToolCallBlock) -> String {
     if let Some(diff) = call
@@ -1898,7 +1898,7 @@ fn mergeable_edit(call: &ToolCallBlock) -> bool {
 
 /// Merge identity: same tool, same touched files, same status. A different
 /// tool never merges — one node carries one action label, and calling a
-/// `write_file` "编辑文件" because an `apply_patch` came first is a lie about
+/// `write` "编辑文件" because an `apply_patch` came first is a lie about
 /// which tool ran.
 fn edit_merge_key(call: &ToolCallBlock) -> (String, String, ToolStatus) {
     (call.name.clone(), edit_target_files(call), call.status)
@@ -3702,7 +3702,7 @@ fn result_lines_for(
     vec![Line::from(spans)]
 }
 
-/// First non-empty content line of an Ok preview, with read_file's
+/// First non-empty content line of an Ok preview, with read's
 /// line-number gutter (`   12│foo`) stripped.
 fn first_content_line(call: &ToolCallBlock) -> Option<String> {
     let preview = call.preview.as_deref()?;
@@ -3716,7 +3716,7 @@ fn first_content_line(call: &ToolCallBlock) -> Option<String> {
     }
 }
 
-/// Strip a leading `<digits>│` gutter that read_file adds to every row. A tab
+/// Strip a leading `<digits>│` gutter that read adds to every row. A tab
 /// is also stripped: previews recorded before the visible anchor still exist.
 fn strip_line_gutter(line: &str) -> &str {
     let trimmed = line.trim_start();
@@ -4665,11 +4665,7 @@ mod tests {
     fn a_settled_tool_recedes_and_a_running_one_does_not() {
         let theme = Theme::dark();
         let running = styled_group(
-            vec![call(
-                "read_file",
-                r#"{"path":"target.rs"}"#,
-                ToolStatus::Running,
-            )],
+            vec![call("read", r#"{"path":"target.rs"}"#, ToolStatus::Running)],
             &theme,
         );
         assert_eq!(
@@ -4678,7 +4674,7 @@ mod tests {
             "work in flight wears the live ink: {running:?}"
         );
         let settled = styled_group(
-            vec![call("read_file", r#"{"path":"target.rs"}"#, ToolStatus::Ok)],
+            vec![call("read", r#"{"path":"target.rs"}"#, ToolStatus::Ok)],
             &theme,
         );
         assert_eq!(
@@ -4692,14 +4688,10 @@ mod tests {
     fn a_running_tool_accents_only_its_action_not_its_target() {
         let theme = Theme::dark();
         let lines = styled_group(
-            vec![call(
-                "read_file",
-                r#"{"path":"target.rs"}"#,
-                ToolStatus::Running,
-            )],
+            vec![call("read", r#"{"path":"target.rs"}"#, ToolStatus::Running)],
             &theme,
         );
-        let action = exploration_verb("read_file", Locale::Zh.text());
+        let action = exploration_verb("read", Locale::Zh.text());
         let action_fg = lines.iter().find_map(|line| {
             line.spans
                 .iter()
@@ -4717,11 +4709,7 @@ mod tests {
     fn failure_keeps_the_live_ink_and_the_error_glyph() {
         let theme = Theme::dark();
         let lines = styled_group(
-            vec![call(
-                "read_file",
-                r#"{"path":"broken.rs"}"#,
-                ToolStatus::Failed,
-            )],
+            vec![call("read", r#"{"path":"broken.rs"}"#, ToolStatus::Failed)],
             &theme,
         );
         assert_eq!(body_fg(&lines, "broken.rs"), Some(theme.ink(Ink::Active)));
@@ -4758,7 +4746,7 @@ mod tests {
     #[test]
     fn repeated_reads_report_operations_not_distinct_files() {
         let calls = (0..40)
-            .map(|_| call("read_file", r#"{"path":"README.md"}"#, ToolStatus::Ok))
+            .map(|_| call("read", r#"{"path":"README.md"}"#, ToolStatus::Ok))
             .collect();
         let g = group(calls);
         for (locale, expected) in [
@@ -4787,7 +4775,7 @@ mod tests {
         let calls: Vec<ToolCallBlock> = (0..4)
             .map(|i| {
                 call(
-                    "read_file",
+                    "read",
                     &format!(r#"{{"path":"f{i}.rs"}}"#),
                     ToolStatus::Running,
                 )
@@ -4805,13 +4793,7 @@ mod tests {
     #[test]
     fn live_read_burst_is_one_running_receipt() {
         let calls: Vec<ToolCallBlock> = (0..4)
-            .map(|i| {
-                call(
-                    "read_file",
-                    &format!(r#"{{"path":"f{i}.rs"}}"#),
-                    ToolStatus::Ok,
-                )
-            })
+            .map(|i| call("read", &format!(r#"{{"path":"f{i}.rs"}}"#), ToolStatus::Ok))
             .collect();
         let lines = render_group_text(&open_group(calls), 100, Locale::Zh);
         assert_eq!(lines.len(), 1, "one live receipt: {lines:?}");
@@ -4886,7 +4868,7 @@ mod tests {
     /// the reason.
     #[test]
     fn a_failed_read_still_reads_as_a_failure() {
-        let mut c = call("read_file", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
+        let mut c = call("read", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
         c.preview = Some("no such file".into());
         let lines = render_group_text(&group(vec![c]), 100, Locale::Zh);
         let text = lines.join("\n");
@@ -4970,12 +4952,12 @@ mod tests {
         );
     }
 
-    /// A new file is an edit: its contents are the change, and a `write_file`
+    /// A new file is an edit: its contents are the change, and a `write`
     /// used to render as one collapsed row with the diff nowhere on screen.
     #[test]
     fn a_created_file_shows_its_contents_inline() {
         let mut c = call(
-            "write_file",
+            "write",
             r#"{"path":"src/light.rs","content":"fn light() {}\n"}"#,
             ToolStatus::Ok,
         );
@@ -5040,13 +5022,7 @@ mod tests {
         let mut calls: Vec<ToolCallBlock> = (0..3)
             .map(|i| work(&format!(r#"{{"path":"p{i}.rs"}}"#), ToolStatus::Ok))
             .collect();
-        calls.extend((0..2).map(|i| {
-            call(
-                "list_files",
-                &format!(r#"{{"path":"d{i}"}}"#),
-                ToolStatus::Ok,
-            )
-        }));
+        calls.extend((0..2).map(|i| call("ls", &format!(r#"{{"path":"d{i}"}}"#), ToolStatus::Ok)));
         let lines = render_group_text(&group(calls), 100, Locale::Zh);
         let text = lines.join("\n");
         assert!(!text.contains("d0") && !text.contains("d1"), "{text}");
@@ -5071,13 +5047,7 @@ mod tests {
 
     fn reads(n: usize) -> Vec<ToolCallBlock> {
         (0..n)
-            .map(|i| {
-                call(
-                    "read_file",
-                    &format!(r#"{{"path":"f{i}.rs"}}"#),
-                    ToolStatus::Ok,
-                )
-            })
+            .map(|i| call("read", &format!(r#"{{"path":"f{i}.rs"}}"#), ToolStatus::Ok))
             .collect()
     }
 
@@ -5285,7 +5255,7 @@ mod tests {
         let mut bad_lsp = call("diagnostics", r#"{"path":"b.rs"}"#, ToolStatus::Failed);
         bad_lsp.preview = Some("no language server".into());
         let g = group(vec![
-            call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
             bad_grep,
             bad_lsp,
         ]);
@@ -5842,9 +5812,9 @@ mod tests {
     /// the sum: four 5s reads did not take 20s.
     #[test]
     fn group_duration_folds_a_parallel_burst_to_its_longest_member() {
-        let mut a = batched("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok, Some(7));
+        let mut a = batched("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok, Some(7));
         a.duration_ms = Some(5_000);
-        let mut b = batched("read_file", r#"{"path":"b.rs"}"#, ToolStatus::Ok, Some(7));
+        let mut b = batched("read", r#"{"path":"b.rs"}"#, ToolStatus::Ok, Some(7));
         b.duration_ms = Some(5_000);
         let mut c = call(
             "run_command",
@@ -5899,7 +5869,7 @@ mod tests {
     /// duration unknown rather than understated.
     #[test]
     fn group_duration_is_unknown_until_every_call_reports_one() {
-        let a = call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok);
+        let a = call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok);
         let mut b = call("grep", r#"{"pattern":"x"}"#, ToolStatus::Running);
         b.duration_ms = None;
         assert_eq!(group_duration_ms(&[&a, &b]), None);
@@ -5911,12 +5881,12 @@ mod tests {
     /// counted twice, in two scopes, one row apart.
     #[test]
     fn a_group_that_holds_a_run_counts_its_failures_where_they_happened() {
-        let mut bad_read = call("read_file", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
+        let mut bad_read = call("read", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
         bad_read.preview = Some("no such file".into());
         let mut bad_grep = call("grep", r#"{"pattern":"x"}"#, ToolStatus::Failed);
         bad_grep.preview = Some("invalid regex".into());
         let g = group(vec![
-            call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
             bad_read,
             bad_grep,
         ]);
@@ -5939,7 +5909,7 @@ mod tests {
     /// D: when everything failed, the group says so and so does every row.
     #[test]
     fn an_all_failed_mixed_group_still_reads_as_failed() {
-        let mut a = call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Failed);
+        let mut a = call("read", r#"{"path":"a.rs"}"#, ToolStatus::Failed);
         a.preview = Some("no such file".into());
         let mut b = call("grep", r#"{"pattern":"x"}"#, ToolStatus::Failed);
         b.preview = Some("invalid regex".into());
@@ -5986,7 +5956,7 @@ mod tests {
         );
         blocked.preview = Some(format!("{NETWORK_PERMISSION_REQUIRED} curl"));
         let g = group(vec![
-            call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
             blocked,
         ]);
         let lines = render_group_text(&g, 120, Locale::Zh);
@@ -6151,11 +6121,11 @@ mod tests {
     fn every_kind_of_tool_row_keeps_a_primary() {
         let theme = Theme::dark();
         let cases: &[(&str, &str)] = &[
-            ("read_file", r#"{"path":"src/main.rs"}"#),
+            ("read", r#"{"path":"src/main.rs"}"#),
             ("grep", r#"{"pattern":"foo"}"#),
-            ("find_files", r#"{"pattern":"*.rs"}"#),
+            ("find", r#"{"pattern":"*.rs"}"#),
             ("apply_patch", r#"{"path":"a.rs"}"#),
-            ("write_file", r#"{"path":"a.rs","content":"x"}"#),
+            ("write", r#"{"path":"a.rs","content":"x"}"#),
             ("run_command", r#"{"program":"cargo","args":["test"]}"#),
             ("run_command", r#"{"program":""}"#),
             ("shell_command", r#"{"cmd":""}"#),
@@ -6225,7 +6195,7 @@ mod tests {
     #[test]
     fn a_failed_child_keeps_its_mark_inside_a_run() {
         let mut calls = reads(2);
-        let mut bad = call("read_file", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
+        let mut bad = call("read", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
         bad.preview = Some("no such file".into());
         calls.push(bad);
         let text = render_group_text(&group(calls), 100, Locale::Zh).join("\n");
@@ -6285,12 +6255,7 @@ mod tests {
             batched("grep", r#"{"pattern":"b"}"#, ToolStatus::Ok, Some(1)),
         ];
         // A silent probe in the same burst renders no row, so it is not a child.
-        calls.push(batched(
-            "list_files",
-            r#"{"path":"d"}"#,
-            ToolStatus::Ok,
-            Some(1),
-        ));
+        calls.push(batched("ls", r#"{"path":"d"}"#, ToolStatus::Ok, Some(1)));
         let text = render_group_text(&group(calls), 100, Locale::Zh).join("\n");
         assert!(text.contains('2'), "{text}");
         assert!(
@@ -6322,8 +6287,8 @@ mod tests {
     #[test]
     fn a_batch_with_one_visible_member_is_a_plain_row() {
         let calls = vec![
-            batched("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok, Some(3)),
-            batched("list_files", r#"{"path":"d"}"#, ToolStatus::Ok, Some(3)),
+            batched("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok, Some(3)),
+            batched("ls", r#"{"path":"d"}"#, ToolStatus::Ok, Some(3)),
         ];
         let text = render_group_text(&group(calls), 100, Locale::Zh).join("\n");
         assert!(!text.contains("并行"), "{text}");
@@ -6424,7 +6389,7 @@ mod tests {
             r#"{"program":"rm","args":["-rf","stale"]}"#,
             ToolStatus::Running,
         );
-        let other = call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Running);
+        let other = call("read", r#"{"path":"a.rs"}"#, ToolStatus::Running);
         let id = gated.id.clone();
         let lines = render_group_awaiting(&open_group(vec![gated, other]), Some(&id));
         let gated_row = lines
@@ -6876,13 +6841,7 @@ mod tests {
     #[test]
     fn a_narrow_terminal_truncates_instead_of_panicking() {
         let calls: Vec<ToolCallBlock> = (0..12)
-            .map(|i| {
-                call(
-                    "read_file",
-                    &format!(r#"{{"path":"f{i}.rs"}}"#),
-                    ToolStatus::Ok,
-                )
-            })
+            .map(|i| call("read", &format!(r#"{{"path":"f{i}.rs"}}"#), ToolStatus::Ok))
             .collect();
         for width in [1usize, 3, 8, 20] {
             let lines = render_group_text(&open_group(calls.clone()), width, Locale::Zh);
@@ -6897,7 +6856,7 @@ mod tests {
         let calls: Vec<ToolCallBlock> = (0..7)
             .map(|i| {
                 batched(
-                    "read_file",
+                    "read",
                     &format!(r#"{{"path":"f{i}.rs"}}"#),
                     ToolStatus::Running,
                     Some(9),
@@ -6920,7 +6879,7 @@ mod tests {
         let mut calls: Vec<ToolCallBlock> = (0..3)
             .map(|i| {
                 batched(
-                    "read_file",
+                    "read",
                     &format!(r#"{{"path":"f{i}.rs"}}"#),
                     ToolStatus::Running,
                     Some(1),
@@ -6929,7 +6888,7 @@ mod tests {
             .collect();
         calls.extend((0..2).map(|i| {
             batched(
-                "list_files",
+                "ls",
                 &format!(r#"{{"path":"d{i}"}}"#),
                 ToolStatus::Running,
                 Some(1),
@@ -6994,11 +6953,7 @@ mod tests {
     /// fold's children step in one level.
     #[test]
     fn tool_activity_renders_at_the_transcript_baseline() {
-        let g = group(vec![call(
-            "read_file",
-            r#"{"path":"a.rs"}"#,
-            ToolStatus::Ok,
-        )]);
+        let g = group(vec![call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok)]);
         let lines = render_activity(
             &g,
             &Theme::no_color(),
@@ -7108,14 +7063,14 @@ mod tests {
     #[test]
     fn a_mixed_parallel_burst_is_one_bounded_live_area() {
         let mut calls = vec![
-            call("read_file", r#"{"path":"runtime.rs"}"#, ToolStatus::Running),
+            call("read", r#"{"path":"runtime.rs"}"#, ToolStatus::Running),
             call("grep", r#"{"pattern":"owner"}"#, ToolStatus::Running),
             call(
                 "run_command",
                 r#"{"program":"cargo","args":["check"]}"#,
                 ToolStatus::Running,
             ),
-            call("read_file", r#"{"path":"driver.rs"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"driver.rs"}"#, ToolStatus::Ok),
         ];
         for c in &mut calls {
             c.parallel = true;
@@ -7145,7 +7100,7 @@ mod tests {
             let mut calls: Vec<ToolCallBlock> = statuses
                 .iter()
                 .enumerate()
-                .map(|(i, st)| call("read_file", &format!(r#"{{"path":"f{i}.rs"}}"#), *st))
+                .map(|(i, st)| call("read", &format!(r#"{{"path":"f{i}.rs"}}"#), *st))
                 .collect();
             for c in &mut calls {
                 c.parallel = true;
@@ -7224,7 +7179,7 @@ mod tests {
         );
         failed.preview = Some("run_command is missing `program`".into());
         let g = group(vec![
-            call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
             failed,
             call("grep", r#"{"pattern":"x"}"#, ToolStatus::Running),
         ]);
@@ -7450,7 +7405,7 @@ mod tests {
         );
         failed.preview = Some("error: no such command".into());
         let g = group(vec![
-            call("read_file", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok),
             call("grep", r#"{"pattern":"x"}"#, ToolStatus::Ok),
             failed,
         ]);
@@ -7502,7 +7457,7 @@ mod tests {
         // parallel 5s reads did NOT take 20s) — show no group duration.
         let calls: Vec<ToolCallBlock> = (0..4)
             .map(|i| {
-                let mut c = parallel_call("read_file", &format!(r#"{{"path":"f{i}.rs"}}"#));
+                let mut c = parallel_call("read", &format!(r#"{{"path":"f{i}.rs"}}"#));
                 c.duration_ms = Some(5000);
                 c
             })
@@ -7597,7 +7552,7 @@ mod tests {
     #[test]
     fn a_batch_with_failures_names_them_on_its_header_and_keeps_each_row() {
         let mut calls: Vec<ToolCallBlock> = (0..6)
-            .map(|i| parallel_call("read_file", &format!(r#"{{"path":"f{i}.rs"}}"#)))
+            .map(|i| parallel_call("read", &format!(r#"{{"path":"f{i}.rs"}}"#)))
             .collect();
         for i in [1usize, 4] {
             calls[i].status = ToolStatus::Failed;
@@ -7628,11 +7583,7 @@ mod tests {
 
     #[test]
     fn a_finished_single_tool_drops_its_preview_row() {
-        let g = group(vec![call(
-            "read_file",
-            r#"{"path":"go.mod"}"#,
-            ToolStatus::Ok,
-        )]);
+        let g = group(vec![call("read", r#"{"path":"go.mod"}"#, ToolStatus::Ok)]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert_eq!(
             lines.len(),
@@ -7711,7 +7662,7 @@ mod tests {
     fn a_single_parallel_call_gets_no_concurrency_header() {
         // One parallel-safe call is not a batch; no header (needs ≥2).
         let g = group(vec![
-            parallel_call("read_file", r#"{"path":"a.rs"}"#),
+            parallel_call("read", r#"{"path":"a.rs"}"#),
             call("apply_patch", "{}", ToolStatus::Ok),
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
@@ -7722,13 +7673,13 @@ mod tests {
     }
 
     #[test]
-    fn silent_list_files_hidden_from_conversation() {
+    fn silent_ls_hidden_from_conversation() {
         let g = group(vec![
-            call("list_files", r#"{"path":"."}"#, ToolStatus::Ok),
-            call("list_files", r#"{"path":"cmd"}"#, ToolStatus::Ok),
+            call("ls", r#"{"path":"."}"#, ToolStatus::Ok),
+            call("ls", r#"{"path":"cmd"}"#, ToolStatus::Ok),
         ]);
         let lines = render_group_text(&g, 80, Locale::Zh);
-        // list_files is Silent — successful probes never reach Conversation.
+        // ls is Silent — successful probes never reach Conversation.
         assert!(lines.is_empty(), "{lines:?}");
     }
 
@@ -7816,13 +7767,9 @@ mod tests {
     #[test]
     fn exploration_burst_is_one_receipt_counting_by_kind() {
         let g = group(vec![
-            call(
-                "read_file",
-                r#"{"path":"PROJECT_RULES.md"}"#,
-                ToolStatus::Ok,
-            ),
+            call("read", r#"{"path":"PROJECT_RULES.md"}"#, ToolStatus::Ok),
             call("grep", r#"{"pattern":"dist"}"#, ToolStatus::Ok),
-            call("read_file", r#"{"path":"Makefile"}"#, ToolStatus::Ok),
+            call("read", r#"{"path":"Makefile"}"#, ToolStatus::Ok),
             call(
                 "grep",
                 r#"{"pattern":"build","path":"cmd"}"#,
@@ -7855,7 +7802,7 @@ mod tests {
     #[test]
     fn a_single_read_is_one_row_naming_its_file() {
         let g = group(vec![call(
-            "read_file",
+            "read",
             r#"{"path":"src/auth.go"}"#,
             ToolStatus::Ok,
         )]);
@@ -7873,7 +7820,7 @@ mod tests {
 
     #[test]
     fn ok_read_result_reports_its_size_on_one_row() {
-        let mut c = call("read_file", r#"{"path":"README.md"}"#, ToolStatus::Ok);
+        let mut c = call("read", r#"{"path":"README.md"}"#, ToolStatus::Ok);
         c.preview = Some("     1\u{2502}# 示例服务\n     2\u{2502}\n     3\u{2502}body".into());
         let g = group(vec![c]);
         let lines = render_group_text(&g, 100, Locale::Zh);
@@ -7997,7 +7944,7 @@ mod tests {
     fn expanding_a_read_brings_back_its_first_line() {
         // The preview is folded away, not thrown away. This fixture keeps the
         // legacy tab gutter so stored previews remain readable.
-        let mut c = call("read_file", r#"{"path":"README.md"}"#, ToolStatus::Ok);
+        let mut c = call("read", r#"{"path":"README.md"}"#, ToolStatus::Ok);
         c.preview = Some("     1\t# 示例服务\n     2\t\n     3\tbody".into());
         let mut g = group(vec![c]);
         g.display = crate::fold::DisplayMode::Expanded;
@@ -8071,7 +8018,7 @@ mod tests {
     #[test]
     fn important_edit_always_shown() {
         let g = group(vec![
-            call("list_files", r#"{"path":"."}"#, ToolStatus::Ok),
+            call("ls", r#"{"path":"."}"#, ToolStatus::Ok),
             call(
                 "apply_patch",
                 r#"{"patch":"*** Begin Patch\n*** Update File: internal/admin/web/web.go\n*** End Patch"}"#,
@@ -8086,7 +8033,7 @@ mod tests {
     #[test]
     fn failed_silent_tool_still_surfaces() {
         let g = group(vec![call(
-            "list_files",
+            "ls",
             r#"{"path":"missing"}"#,
             ToolStatus::Failed,
         )]);
@@ -8166,13 +8113,13 @@ mod tests {
     /// A search that failed for a real reason must say the real reason.
     ///
     /// The UI used to key its "guard denial" substitution off the tool NAME —
-    /// grep, find_files, list_files, git_status — and print
+    /// grep, find, ls, git_status — and print
     /// "已跳过：重复的检查无需再次执行" over whatever actually went wrong. That
     /// guard no longer exists in the runtime, so the sentence was invented: a
     /// bad regex read as a skipped duplicate check.
     #[test]
     fn a_search_that_really_failed_reports_its_real_error() {
-        for name in ["grep", "find_files", "list_files", "git_status"] {
+        for name in ["grep", "find", "ls", "git_status"] {
             let mut c = call(name, r#"{"pattern":"[unclosed"}"#, ToolStatus::Failed);
             c.preview = Some("regex parse error: unclosed character class".into());
             let mut g = group(vec![c]);
@@ -9335,7 +9282,7 @@ mod compact_command_tests {
     fn other_tool_rows_share_the_same_roles() {
         let theme = Theme::dark();
         let mut read = cmd(r#"{"path":"README.md"}"#, ToolStatus::Ok);
-        read.name = "read_file".into();
+        read.name = "read".into();
         read.duration_ms = Some(200);
         read.preview = Some("a\nb\n".into());
         let lines = lines_at(read, &theme, 100, 0);

@@ -81,7 +81,7 @@ impl CommitmentNudge {
                     let round = state.rounds.max(1);
                     state.plan_round.get_or_insert(round);
                 }
-                "edit_file" | "write_file" | "delete_file" | "move_file" | "replace" => {
+                "edit" | "write" | "delete_file" | "move_file" | "replace" => {
                     state.edited = true;
                 }
                 _ => {}
@@ -138,7 +138,7 @@ mod tests {
         n.observe(&call("update_plan"));
         for _ in 0..2 {
             n.observe(&AgentEvent::StreamAttemptStarted); // rounds 2-3
-            n.observe(&call("read_file"));
+            n.observe(&call("read"));
         }
         assert!(n.take_pending().is_empty(), "two quiet rounds is not three");
         n.observe(&AgentEvent::StreamAttemptStarted); // round 4
@@ -155,7 +155,7 @@ mod tests {
         let n = nudge(2);
         n.observe(&AgentEvent::StreamAttemptStarted);
         n.observe(&call("update_plan"));
-        n.observe(&call("edit_file"));
+        n.observe(&call("edit"));
         for _ in 0..10 {
             n.observe(&AgentEvent::StreamAttemptStarted);
         }

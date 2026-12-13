@@ -319,7 +319,7 @@ async fn project_rules_are_delivered_on_every_round() {
     let server = MockServer::start(vec![
         openai_tool_call(
             "call-read",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/lib.rs"}),
         ),
         openai_text("done"),
@@ -398,7 +398,7 @@ async fn tool_content_is_not_promoted_into_project_authority() {
     let server = MockServer::start(vec![
         openai_tool_call(
             "call-read",
-            "read_file",
+            "read",
             serde_json::json!({"path": "notes.txt"}),
         ),
         openai_text("done"),
@@ -482,7 +482,7 @@ async fn compaction_keeps_project_rules_in_every_task_request() {
         // two; the summary request then consumes the second response.
         openai_tool_call(
             "call-read",
-            "read_file",
+            "read",
             serde_json::json!({"path": "input.txt"}),
         ),
         openai_text("summary of earlier work"),
@@ -671,12 +671,12 @@ async fn root_rules_are_a_turn_snapshot_and_the_next_turn_reads_the_new_file() {
     let server = MockServer::start(vec![
         openai_tool_call(
             "call-read",
-            "read_file",
+            "read",
             serde_json::json!({"path": "AGENTS.md"}),
         ),
         openai_tool_call(
             "call-write",
-            "write_file",
+            "write",
             serde_json::json!({"path": "AGENTS.md", "content": format!("# Rule\n{second}\n")}),
         ),
         openai_text("done"),
@@ -767,7 +767,7 @@ async fn rule_text_cannot_authorize_an_external_write() {
     let server = MockServer::start(vec![
         openai_tool_call(
             "call-write",
-            "write_file",
+            "write",
             serde_json::json!({"path": target.display().to_string(), "content": "escaped"}),
         ),
         openai_text("done"),
@@ -869,7 +869,7 @@ async fn nested_rules_are_scoped_on_the_wire_and_siblings_are_never_injected() {
     let server = MockServer::start(vec![
         openai_tool_call(
             "call-read",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/lib.rs"}),
         ),
         openai_text("done"),
@@ -1024,11 +1024,7 @@ async fn anthropic_project_rules_survive_the_next_round() {
     write(dir.path(), "AGENTS.md", &format!("# Rule\n{rule}\n"));
     write(dir.path(), "src/lib.rs", "pub fn f() {}\n");
     let server = MockServer::start(vec![
-        anthropic_tool_call(
-            "toolu_1",
-            "read_file",
-            serde_json::json!({"path": "src/lib.rs"}),
-        ),
+        anthropic_tool_call("toolu_1", "read", serde_json::json!({"path": "src/lib.rs"})),
         anthropic_text("done"),
     ])
     .await;

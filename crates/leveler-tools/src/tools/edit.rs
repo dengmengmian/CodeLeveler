@@ -1,10 +1,10 @@
-//! `edit_file` — replace an exact piece of a file's text.
+//! `edit` — replace an exact piece of a file's text.
 //!
 //! The model-facing edit protocol shared by the comparison products: give the
 //! exact text to replace and the replacement, and require it to be unique
 //! unless every occurrence is intended. The whole call is planned and written
 //! through [`WorkspaceEditor`], so compare-and-swap, the write scope, the
-//! checkpoint and rollback are the same guarantees `apply_patch` had; only the
+//! checkpoint and rollback are the same guarantees the edit path always had; only the
 //! grammar is smaller.
 
 use std::path::PathBuf;
@@ -45,12 +45,12 @@ struct Input {
     allow_redacted_literal: bool,
 }
 
-pub struct EditFileTool;
+pub struct EditTool;
 
 #[async_trait]
-impl Tool for EditFileTool {
+impl Tool for EditTool {
     fn name(&self) -> &'static str {
-        "edit_file"
+        "edit"
     }
 
     fn description(&self) -> &'static str {
@@ -59,7 +59,7 @@ impl Tool for EditFileTool {
          enough surrounding lines to make it unique; a call with several \
          matches is refused with their line numbers. `new_text` may be empty to \
          delete. Nothing is written when any check fails. Overwriting a file \
-         that changed since you read it is refused. Use write_file to create a \
+         that changed since you read it is refused. Use write to create a \
          file or replace its whole contents. [REDACTED] in new_text is refused \
          because it is the runtime's hidden-secret placeholder; set \
          allow_redacted_literal only when the user explicitly asked for that \
@@ -73,14 +73,14 @@ impl Tool for EditFileTool {
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
         if input.get("old_string").is_some() || input.get("new_string").is_some() {
             return Some(
-                "edit_file takes `old_text` and `new_text`, not `old_string`/`new_string` — \
+                "edit takes `old_text` and `new_text`, not `old_string`/`new_string` — \
                  nothing was written."
                     .to_string(),
             );
         }
         if input.get("file_path").is_some() || input.get("target_file").is_some() {
             return Some(
-                "edit_file takes the file path in `path`, not `file_path`/`target_file` — \
+                "edit takes the file path in `path`, not `file_path`/`target_file` — \
                  nothing was written."
                     .to_string(),
             );
@@ -128,7 +128,7 @@ impl Tool for EditFileTool {
         if input.old_text.is_empty() {
             return Ok(ToolOutput::error(
                 "`old_text` must not be empty — nothing was written. Give the exact text to \
-                 replace; use write_file to create a file or rewrite it end to end.",
+                 replace; use write to create a file or rewrite it end to end.",
             ));
         }
 
@@ -159,7 +159,7 @@ impl Tool for EditFileTool {
             Ok(existing) => existing,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(ToolOutput::error(format!(
-                    "cannot edit missing file {} — nothing was written. Use write_file to create \
+                    "cannot edit missing file {} — nothing was written. Use write to create \
                      it.",
                     input.path
                 )));
@@ -396,7 +396,7 @@ async fn edit_memory_file(
         Ok(existing) => existing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(ToolOutput::error(format!(
-                "cannot edit missing memory file {} — nothing was written. Use write_file to \
+                "cannot edit missing memory file {} — nothing was written. Use write to \
                  create it.",
                 input.path
             )));
@@ -428,7 +428,7 @@ async fn edit_memory_file(
         }
         Err(reason) => return Ok(ToolOutput::error(reason)),
     }
-    match crate::memory_access::write_file(context, path, edit.updated.as_bytes()).await {
+    match crate::memory_access::write(context, path, edit.updated.as_bytes()).await {
         Ok(leveler_memory::MemoryWrite::Written { .. }) => {
             let hunks = super::applied_diff::whole_file_hunks(&existing, &edit.updated);
             let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });
@@ -458,8 +458,8 @@ mod tests {
     use super::*;
     use crate::tool::Tool;
 
-    fn tool() -> EditFileTool {
-        EditFileTool
+    fn tool() -> EditTool {
+        EditTool
     }
 
     async fn run_in(dir: &std::path::Path, input: serde_json::Value) -> ToolOutput {
@@ -646,7 +646,7 @@ mod tests {
         let workspace = leveler_execution::Workspace::new(dir.path()).unwrap();
         let context = ToolContext::new(workspace, leveler_execution::PermissionProfile::Assisted);
         // Observe the file, then let another writer change it. The tracker
-        // keys on the resolved path, exactly as read_file records it.
+        // keys on the resolved path, exactly as read records it.
         let observed = std::fs::canonicalize(&path).unwrap();
         context
             .execution

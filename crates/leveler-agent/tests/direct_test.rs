@@ -1495,9 +1495,9 @@ async fn delete_file_with_green_gates_and_no_understand_is_verified() {
 #[tokio::test]
 async fn top_level_goal_runs_until_terminal_past_the_old_model_round_budget() {
     let h = harness(vec![
-        tool_call("c1", "list_files", serde_json::json!({"path": "."})),
-        tool_call("c2", "list_files", serde_json::json!({"path": "src"})),
-        tool_call("c3", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        tool_call("c1", "command", serde_json::json!({"command": "ls ."})),
+        tool_call("c2", "command", serde_json::json!({"command": "ls src"})),
+        tool_call("c3", "read", serde_json::json!({"path": "src/lib.rs"})),
         tool_call(
             "g1",
             "update_goal",
@@ -1523,9 +1523,9 @@ async fn top_level_goal_runs_until_terminal_past_the_old_model_round_budget() {
 #[tokio::test]
 async fn bounded_eval_goal_still_stops_at_the_case_round_limit() {
     let h = harness(vec![
-        tool_call("c1", "list_files", serde_json::json!({"path": "."})),
-        tool_call("c2", "list_files", serde_json::json!({"path": "src"})),
-        tool_call("c3", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        tool_call("c1", "command", serde_json::json!({"command": "ls ."})),
+        tool_call("c2", "command", serde_json::json!({"command": "ls src"})),
+        tool_call("c3", "read", serde_json::json!({"path": "src/lib.rs"})),
     ])
     .await;
     let mut spec = spec(&h);
@@ -2382,7 +2382,7 @@ fn patch_add(id: &str, path: &str, line: &str) -> ModelResponse {
 }
 
 fn read_call_named(id: &str, path: &str) -> ModelResponse {
-    tool_call(id, "read_file", serde_json::json!({"path": path}))
+    tool_call(id, "read", serde_json::json!({"path": path}))
 }
 
 // ── R011-F2 / R013-F1: reviewer reach and observability ─────────────────────
@@ -2662,7 +2662,7 @@ async fn ceilinged_reviewer_is_bounded_and_keeps_partial_findings() {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: ToolCallId::new("r1"),
-                        name: "read_file".to_string(),
+                        name: "read".to_string(),
                         arguments: serde_json::json!({"path": "src/auth.rs"}),
                     },
                 },
@@ -2675,7 +2675,7 @@ async fn ceilinged_reviewer_is_bounded_and_keeps_partial_findings() {
     for i in 0..60 {
         responses.push(tool_call(
             &format!("r{}", i + 2),
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/auth.rs"}),
         ));
     }
@@ -3394,7 +3394,7 @@ async fn a_goal_task_longer_than_a_small_step_count_still_completes() {
         .map(|i| {
             tool_call(
                 &format!("r{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -3696,7 +3696,7 @@ async fn a_process_sentence_is_not_the_final_answer_when_tools_follow() {
     let h = harness(vec![
         prose_and_tools(
             "先看一下文件，还没结论。",
-            vec![("c1", "read_file", serde_json::json!({"path": "src/lib.rs"}))],
+            vec![("c1", "read", serde_json::json!({"path": "src/lib.rs"}))],
         ),
         tool_call(
             "g1",
@@ -3798,7 +3798,7 @@ async fn prose_beside_a_work_tool_does_not_end_the_turn() {
                     "update_goal",
                     serde_json::json!({"status": "complete", "summary": "read the library"}),
                 ),
-                ("c1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+                ("c1", "read", serde_json::json!({"path": "src/lib.rs"})),
             ],
         ),
         text("完整结论：核对过了，函数没变。"),
@@ -3984,7 +3984,7 @@ async fn harness_reviewer_uses_parent_residual_token_budget() {
         with_usage(
             tool_call(
                 "inspect",
-                "read_file",
+                "read",
                 serde_json::json!({"path": "src/auth.rs"}),
             ),
             59_980,
@@ -4618,7 +4618,7 @@ async fn a_goal_turn_cannot_complete_part_of_an_enumerated_scope() {
         declare_stages("d1"),
         tool_call(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
         ),
         tool_call(
@@ -4694,17 +4694,17 @@ async fn a_goal_turn_completes_when_every_named_deliverable_exists() {
         declare_stages("d1"),
         tool_call(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
         ),
         tool_call(
             "w2",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
         ),
         tool_call(
             "w3",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
         ),
         tool_call(
@@ -4775,7 +4775,7 @@ async fn a_refused_premature_completion_recovers_within_the_same_run() {
             ),
             tool_call(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             // Premature completion: claims the whole goal, accounts for one
@@ -4795,12 +4795,12 @@ async fn a_refused_premature_completion_recovers_within_the_same_run() {
             // The refusal was accepted as feedback: finish what is missing.
             tool_call(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
             ),
             tool_call(
                 "w3",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
             ),
             tool_call("v1", "run_command", verification_tool_call()),
@@ -5006,14 +5006,14 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
         tool_call("g1", "update_goal", accounting(&["R1"], "part 1")),
         tool_call(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
         ),
         // Second attempt: one fact changed; the verdict is different.
         tool_call("g2", "update_goal", accounting(&["R1", "R2"], "parts 1-2")),
         tool_call(
             "w2",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
         ),
         // Third attempt: another real fact changed; still one missing.
@@ -5024,7 +5024,7 @@ async fn a_changing_requirements_verdict_keeps_the_goal_recoverable() {
         ),
         tool_call(
             "w3",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
         ),
         // Fourth attempt: every mechanical fact holds. This must be reachable.
@@ -5213,7 +5213,7 @@ async fn unrelated_work_does_not_refill_the_recovery_grant() {
     let h = harness(vec![
         declare_stages("d1"),
         incomplete("g1"),
-        tool_call("c1", "list_files", serde_json::json!({"path": "."})),
+        tool_call("c1", "command", serde_json::json!({"command": "ls ."})),
         incomplete("g2"),
         incomplete("g3"),
         text("should not be reached"),
@@ -5395,7 +5395,7 @@ async fn a_false_delivery_claim_is_refused_until_the_work_and_check_exist() {
             ),
             tool_call(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             tool_call(
@@ -5415,12 +5415,12 @@ async fn a_false_delivery_claim_is_refused_until_the_work_and_check_exist() {
             ),
             tool_call(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
             ),
             tool_call(
                 "w3",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
             ),
             // The files exist now, but the user's script has not run: still refused.
@@ -5510,17 +5510,17 @@ async fn a_failed_acceptance_script_blocks_completion_until_it_really_passes() {
         vec![
             tool_call(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             tool_call(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-2.txt", "content": "wrong\n"}),
             ),
             tool_call(
                 "w3",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
             ),
             tool_call("v1", "run_command", verification_tool_call()),
@@ -5535,7 +5535,7 @@ async fn a_failed_acceptance_script_blocks_completion_until_it_really_passes() {
             ),
             tool_call(
                 "w4",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
             ),
             tool_call("v2", "run_command", verification_tool_call()),
@@ -5630,7 +5630,7 @@ async fn a_refused_completion_survives_a_process_restart_and_completes_on_resume
         ),
         tool_call(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
         ),
         tool_call(
@@ -5698,12 +5698,12 @@ async fn a_refused_completion_survives_a_process_restart_and_completes_on_resume
     let runtime2 = Arc::new(MockRuntime::new(vec![
         tool_call(
             "w2",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
         ),
         tool_call(
             "w3",
-            "write_file",
+            "write",
             serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
         ),
         tool_call("v1", "run_command", verification_tool_call()),
@@ -5853,7 +5853,7 @@ async fn a_compacted_context_still_owes_the_users_full_scope() {
             ),
             tool_call(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             tool_call(
@@ -5870,7 +5870,7 @@ async fn a_compacted_context_still_owes_the_users_full_scope() {
             ),
             tool_call(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
             ),
             // After the fold, the model again claims a narrowed scope.
@@ -5889,7 +5889,7 @@ async fn a_compacted_context_still_owes_the_users_full_scope() {
             ),
             tool_call(
                 "w3",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-3.txt", "content": "stage 3\n"}),
             ),
             tool_call("v1", "run_command", verification_tool_call()),

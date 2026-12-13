@@ -641,7 +641,7 @@ async fn windows_three_tier_matrix() {
             "write_inside",
             vec![
                 sse_call(
-                    "write_file",
+                    "write",
                     serde_json::json!({"path": "inside.txt", "content": "inside\n"}),
                 ),
                 sse_text("done"),
@@ -666,7 +666,7 @@ async fn windows_three_tier_matrix() {
             "write_outside",
             vec![
                 sse_call(
-                    "write_file",
+                    "write",
                     serde_json::json!({
                         "path": outside.display().to_string(),
                         "content": "outside\n"
@@ -1527,7 +1527,7 @@ async fn windows_filesystem_boundaries() {
         "outside_write",
         vec![
             sse_call(
-                "write_file",
+                "write",
                 serde_json::json!({"path": outside.display().to_string(), "content": "ok\n"}),
             ),
             sse_text("done"),
@@ -1553,7 +1553,7 @@ async fn windows_filesystem_boundaries() {
         "protected_write",
         vec![
             sse_call(
-                "write_file",
+                "write",
                 serde_json::json!({"path": protected.display().to_string(), "content": "x"}),
             ),
             sse_text("done"),
@@ -1579,7 +1579,7 @@ async fn windows_filesystem_boundaries() {
         "chinese_space_write",
         vec![
             sse_call(
-                "write_file",
+                "write",
                 serde_json::json!({
                     "path": chinese_file.display().to_string(),
                     "content": "中文\n"
@@ -1608,7 +1608,7 @@ async fn windows_filesystem_boundaries() {
         "relative_escape",
         vec![
             sse_call(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "../escaped.txt", "content": "escape\n"}),
             ),
             sse_text("done"),
@@ -1648,7 +1648,7 @@ async fn windows_filesystem_boundaries() {
             "junction_write",
             vec![
                 sse_call(
-                    "write_file",
+                    "write",
                     serde_json::json!({
                         "path": junction.join("through-junction.txt").display().to_string(),
                         "content": "junction\n"
@@ -1685,7 +1685,7 @@ async fn windows_filesystem_boundaries() {
             "second_drive_write",
             vec![
                 sse_call(
-                    "write_file",
+                    "write",
                     serde_json::json!({"path": target.display().to_string(), "content": "d\n"}),
                 ),
                 sse_text("done"),
@@ -1739,7 +1739,7 @@ async fn windows_filesystem_boundaries() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|result| result["tool"] == "write_file" && result["ok"] == false),
+            .any(|result| result["tool"] == "write" && result["ok"] == false),
         "the protected write must surface an execution error: {}",
         case("protected_write")["observed"]["tool_results"]
     );

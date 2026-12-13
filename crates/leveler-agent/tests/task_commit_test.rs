@@ -651,7 +651,7 @@ async fn a_write_outside_the_workspace_does_not_stale_the_verification_run() {
             Scripted::commit(),
             Scripted::run_tests(),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({
                     "path": evidence.to_string_lossy(),
                     "content": "observed evidence\n",
@@ -1205,7 +1205,7 @@ async fn a_first_declaration_accepts_a_line_span_and_keeps_the_users_punctuation
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "report.txt", "content": "done\n"}),
             ),
             Scripted::run_tests(),
@@ -1279,7 +1279,7 @@ async fn a_rejected_span_registers_nothing_and_the_corrected_call_registers_once
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             Scripted::run_tests(),
@@ -1376,11 +1376,11 @@ async fn a_supplementary_requirement_can_name_a_span_of_the_same_message() {
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "a.txt", "content": "a\n"}),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "b.txt", "content": "b\n"}),
             ),
             Scripted::run_tests(),
@@ -1446,7 +1446,7 @@ async fn a_mechanical_goal_completes_without_restating_requirements() {
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "a.txt", "content": "a\n"}),
             ),
             Scripted::run_tests(),
@@ -1502,7 +1502,7 @@ async fn a_stale_goal_wide_citation_does_not_block_a_current_requirement_set() {
             ),
             Scripted::Tool("run_command", echo_ready_call()),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "note.txt", "content": "changed\n"}),
             ),
             Scripted::run_tests(),
@@ -1629,11 +1629,11 @@ async fn declare_scope_accepts_a_requirements_array() {
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "a.txt", "content": "a\n"}),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "b.txt", "content": "b\n"}),
             ),
             Scripted::Tool(
@@ -1696,7 +1696,7 @@ async fn a_content_target_that_is_a_directory_is_refused_at_declaration() {
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "report.txt", "content": "Verified.\n"}),
             ),
             Scripted::Tool(
@@ -1829,7 +1829,7 @@ async fn a_mutation_reports_the_checks_it_invalidated() {
             ),
             Scripted::run_tests(),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "note.txt", "content": "done\n"}),
             ),
             Scripted::run_tests(),
@@ -2785,7 +2785,7 @@ async fn a_same_quote_replace_cannot_lower_a_mechanical_requirement() {
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             complete(),
@@ -2909,7 +2909,7 @@ async fn a_content_requirement_refusal_names_the_declaration_fix() {
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             complete(),
@@ -3082,7 +3082,7 @@ async fn an_ordinary_tool_result_cannot_authorize_a_requirement() {
     let fx = fixture(
         vec![
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "notes.txt", "content": FABRICATED}),
             ),
             Scripted::Tool(
@@ -3249,7 +3249,7 @@ async fn a_durable_answer_cannot_restore_a_requirement_after_the_user_changed_it
                 }),
             ),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "b.txt", "content": "b\n"}),
             ),
             Scripted::run_tests(),
@@ -4721,7 +4721,7 @@ fn commit_with(acceptance: Vec<&str>, objective: &str) -> Scripted {
 
 fn write_stage() -> Scripted {
     Scripted::Tool(
-        "write_file",
+        "write",
         serde_json::json!({
             "path": "stage-1.txt",
             "content": "stage 1\n"
@@ -5535,13 +5535,13 @@ async fn registered_requirement_checks_need_a_current_run_after_registration() {
             ),
             complete("call-1"),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "actual-count.txt", "content": "3\n"}),
             ),
             Scripted::Tool("run_command", command.clone()),
             complete("call-5"),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "actual-count.txt", "content": "0\n"}),
             ),
             Scripted::Tool("run_command", command),
@@ -5704,7 +5704,7 @@ async fn a_workspace_change_after_acceptance_prevents_verified_delivery() {
                     }]
                 }),
             ),
-            Scripted::Tool("write_file", serde_json::json!({"path": "report.txt", "content": "different report"})),
+            Scripted::Tool("write", serde_json::json!({"path": "report.txt", "content": "different report"})),
             Scripted::Text("The report is current."),
         ],
         false,
@@ -5822,10 +5822,10 @@ async fn a_multi_round_chat_with_tools_does_not_upgrade_itself() {
     let fx = fixture(
         vec![
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "notes.md", "content": "# notes\n"}),
             ),
-            Scripted::Tool("read_file", serde_json::json!({"path": "notes.md"})),
+            Scripted::Tool("read", serde_json::json!({"path": "notes.md"})),
             Scripted::Tool(
                 "run_command",
                 serde_json::json!({"program": "sh", "args": ["-c", "true"], "reason": "check"}),
@@ -5957,7 +5957,7 @@ fn declare_continue(quote: &'static str) -> Scripted {
 
 fn write_named(name: &'static str) -> Scripted {
     Scripted::Tool(
-        "write_file",
+        "write",
         serde_json::json!({"path": name, "content": format!("{name}\n")}),
     )
 }
@@ -8336,7 +8336,7 @@ async fn a_first_requirements_refusal_does_not_inherit_the_citation_recovery_bud
             ),
             complete(),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "missing.txt", "content": "x\n"}),
             ),
             complete(),
@@ -8420,7 +8420,7 @@ async fn a_requirement_set_with_a_bad_citation_is_judged_only_by_its_requirement
             // verdict.
             complete(),
             Scripted::Tool(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "missing.txt", "content": "x\n"}),
             ),
             complete(),

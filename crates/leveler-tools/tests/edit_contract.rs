@@ -24,9 +24,9 @@ fn workspace(name: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, ToolCont
 
 async fn call(ctx: &ToolContext, args: serde_json::Value) -> (bool, String) {
     let out = default_registry()
-        .execute("edit_file", args, ctx.clone(), CancellationToken::new())
+        .execute("edit", args, ctx.clone(), CancellationToken::new())
         .await
-        .expect("edit_file is registered");
+        .expect("edit is registered");
     (out.is_error, out.content)
 }
 

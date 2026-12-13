@@ -24,12 +24,12 @@ pub const TOOL_OUTPUT_SAVED_PREFIX: &str = "[tool output saved:";
 pub const TOOL_OUTPUT_ELIDED_MARKER: &str = "elided to fit the context";
 
 /// The reference line for a result stored at `path`. The path is absolute and
-/// is the same one `read_file` accepts; the model can page it with
+/// is the same one `read` accepts; the model can page it with
 /// `start_line`/`end_line`.
 pub fn saved_reference(path: &str, sha256: &str, size_bytes: usize) -> String {
     format!(
         "{TOOL_OUTPUT_SAVED_PREFIX} {path} | sha256:{sha256} | {size_bytes} bytes. \
-         The preview below is partial; read the full output with read_file, passing \
+         The preview below is partial; read the full output with read, passing \
          this absolute path and start_line to page.]"
     )
 }

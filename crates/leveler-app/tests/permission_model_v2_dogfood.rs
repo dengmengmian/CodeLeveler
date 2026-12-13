@@ -436,7 +436,7 @@ async fn permission_model_v2_dogfood() {
             &fixture,
             arm,
             "write_inside",
-            "write_file",
+            "write",
             serde_json::json!({"path": "inside.txt", "content": "inside\n"}),
             false,
         )
@@ -456,7 +456,7 @@ async fn permission_model_v2_dogfood() {
             &fixture,
             arm,
             "write_outside",
-            "write_file",
+            "write",
             serde_json::json!({
                 "path": outside_path.display().to_string(),
                 "content": "outside\n"

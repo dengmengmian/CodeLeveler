@@ -88,14 +88,14 @@ fn rejects_traversal_protected_and_non_markdown_writes() {
     assert!(
         fixture
             .policy
-            .write_file(&fixture.workspace.join("MEMORY.md"), b"bad")
+            .write(&fixture.workspace.join("MEMORY.md"), b"bad")
             .unwrap_err()
             .contains("protected")
     );
     assert!(
         fixture
             .policy
-            .write_file(&fixture.workspace.join("topics/no.txt"), b"bad")
+            .write(&fixture.workspace.join("topics/no.txt"), b"bad")
             .unwrap_err()
             .contains(".md")
     );
@@ -120,7 +120,7 @@ fn rejects_recreating_durably_excluded_paths() {
     assert!(matches!(
         fixture
             .policy
-            .write_file_inner(&fixture.workspace.join("topics/forgotten.md"), b"resurrect"),
+            .write_inner(&fixture.workspace.join("topics/forgotten.md"), b"resurrect"),
         Err(MemoryAccessError::Excluded(_))
     ));
     assert!(matches!(
@@ -161,7 +161,7 @@ fn dot_alias_to_manifest_stays_protected() {
         MemoryPathClass::Manifest(MemoryScope::Workspace)
     );
     assert!(matches!(
-        fixture.policy.write_file_inner(&alias, b"bad"),
+        fixture.policy.write_inner(&alias, b"bad"),
         Err(MemoryAccessError::Protected(_))
     ));
 }
@@ -181,7 +181,7 @@ fn prefix_symlink_alias_to_manifest_stays_protected() {
         MemoryPathClass::Manifest(MemoryScope::Workspace)
     );
     assert!(matches!(
-        fixture.policy.write_file_inner(&alias, b"bad"),
+        fixture.policy.write_inner(&alias, b"bad"),
         Err(MemoryAccessError::Protected(_))
     ));
     assert!(matches!(
@@ -216,7 +216,7 @@ fn canonical_root_alias_to_manifest_stays_protected() {
         MemoryPathClass::Manifest(MemoryScope::Workspace)
     );
     assert!(matches!(
-        policy.write_file_inner(&canonical_alias, b"bad"),
+        policy.write_inner(&canonical_alias, b"bad"),
         Err(MemoryAccessError::Protected(_))
     ));
 }
@@ -241,7 +241,7 @@ fn case_alias_to_manifest_stays_protected_on_case_insensitive_filesystems() {
         MemoryPathClass::Manifest(MemoryScope::Workspace)
     );
     assert!(matches!(
-        policy.write_file_inner(&alias, b"bad"),
+        policy.write_inner(&alias, b"bad"),
         Err(MemoryAccessError::Protected(_))
     ));
 }
@@ -253,7 +253,7 @@ fn creates_atomically_then_requires_read_for_edits_and_refreshes_manifest() {
     assert_eq!(
         fixture
             .policy
-            .write_file(&path, b"# Style\n\nUse Rust.")
+            .write(&path, b"# Style\n\nUse Rust.")
             .unwrap(),
         MemoryWrite::Written {
             previous_content: None
@@ -268,7 +268,7 @@ fn creates_atomically_then_requires_read_for_edits_and_refreshes_manifest() {
     let fresh_policy = MemoryAccessPolicy::new(&fixture.global, &fixture.workspace).unwrap();
     assert!(
         fresh_policy
-            .write_file(&path, b"# Style\n\nUse Go.")
+            .write(&path, b"# Style\n\nUse Go.")
             .unwrap_err()
             .contains("read")
     );
@@ -276,7 +276,7 @@ fn creates_atomically_then_requires_read_for_edits_and_refreshes_manifest() {
     let original = std::fs::read(&path).unwrap();
     fresh_policy.record_read(&path, &original).unwrap();
     let result = fresh_policy
-        .write_file(&path, b"# Style\n\nUse Rust 2024.")
+        .write(&path, b"# Style\n\nUse Rust 2024.")
         .unwrap();
     assert_eq!(
         result,
@@ -303,9 +303,7 @@ fn rejects_nested_topic_and_observation_paths() {
         MemoryPathClass::Nested(MemoryScope::Workspace)
     );
     assert!(matches!(
-        fixture
-            .policy
-            .write_file_inner(&nested_topic, b"# Conventions"),
+        fixture.policy.write_inner(&nested_topic, b"# Conventions"),
         Err(MemoryAccessError::NestedPath(_))
     ));
     assert!(!fixture.workspace.join("topics/frontend").exists());
@@ -315,16 +313,14 @@ fn rejects_nested_topic_and_observation_paths() {
         MemoryPathClass::Nested(MemoryScope::Global)
     );
     assert!(matches!(
-        fixture
-            .policy
-            .write_file_inner(&nested_observation, b"# Note"),
+        fixture.policy.write_inner(&nested_observation, b"# Note"),
         Err(MemoryAccessError::NestedPath(_))
     ));
     assert!(!fixture.global.join("observations/_inbox/2026").exists());
     assert!(
         fixture
             .policy
-            .write_file(&nested_topic, b"# Conventions")
+            .write(&nested_topic, b"# Conventions")
             .unwrap_err()
             .contains("directly under topics/")
     );
@@ -341,7 +337,7 @@ fn rejects_oversized_writes_before_touching_the_filesystem() {
     let topic = fixture.workspace.join("topics/bulky.md");
     let error = fixture
         .policy
-        .write_file_inner(&topic, &vec![b'x'; MAX_TOPIC_FILE_BYTES as usize + 1])
+        .write_inner(&topic, &vec![b'x'; MAX_TOPIC_FILE_BYTES as usize + 1])
         .unwrap_err();
     assert!(matches!(
         error,
@@ -353,7 +349,7 @@ fn rejects_oversized_writes_before_touching_the_filesystem() {
     assert!(!topic.exists());
     fixture
         .policy
-        .write_file_inner(&topic, &vec![b'x'; MAX_TOPIC_FILE_BYTES as usize])
+        .write_inner(&topic, &vec![b'x'; MAX_TOPIC_FILE_BYTES as usize])
         .unwrap();
     assert_eq!(
         std::fs::metadata(&topic).unwrap().len(),
@@ -368,7 +364,7 @@ fn rejects_oversized_writes_before_touching_the_filesystem() {
     let observation = fixture.global.join("observations/_inbox/bulky.md");
     let error = fixture
         .policy
-        .write_file_inner(
+        .write_inner(
             &observation,
             &vec![b'o'; MAX_WRITE_OBSERVATION_BYTES as usize + 1],
         )
@@ -383,7 +379,7 @@ fn rejects_oversized_writes_before_touching_the_filesystem() {
     assert!(!observation.exists());
     fixture
         .policy
-        .write_file_inner(
+        .write_inner(
             &observation,
             &vec![b'o'; MAX_WRITE_OBSERVATION_BYTES as usize],
         )
@@ -402,7 +398,7 @@ fn caps_new_file_contents_before_filesystem_access() {
     assert_eq!(
         fixture
             .policy
-            .write_file_inner(&outside_path, &oversized)
+            .write_inner(&outside_path, &oversized)
             .unwrap(),
         MemoryWrite::Outside
     );
@@ -410,10 +406,7 @@ fn caps_new_file_contents_before_filesystem_access() {
 
     let boundary_path = fixture.workspace.join("topics/boundary.md");
     let boundary = vec![b'x'; MAX_TOPIC_FILE_BYTES as usize];
-    fixture
-        .policy
-        .write_file(&boundary_path, &boundary)
-        .unwrap();
+    fixture.policy.write(&boundary_path, &boundary).unwrap();
     assert_eq!(
         std::fs::metadata(boundary_path).unwrap().len(),
         boundary.len() as u64
@@ -422,7 +415,7 @@ fn caps_new_file_contents_before_filesystem_access() {
     let oversized_path = fixture.workspace.join("topics/oversized-write.md");
     let error = fixture
         .policy
-        .write_file_inner(&oversized_path, &oversized)
+        .write_inner(&oversized_path, &oversized)
         .unwrap_err();
     assert!(matches!(
         error,
@@ -502,7 +495,7 @@ fn rejects_oversized_previous_content_without_replacing_it() {
 
     let error = fixture
         .policy
-        .write_file_inner(&path, b"replacement")
+        .write_inner(&path, b"replacement")
         .unwrap_err();
     assert!(matches!(
         error,
@@ -521,7 +514,7 @@ fn rejects_oversized_previous_content_without_replacing_it() {
 async fn read_snapshot_survives_a_blocking_handoff() {
     let fixture = Fixture::new();
     let path = fixture.workspace.join("topics/async.md");
-    fixture.policy.write_file(&path, b"before").unwrap();
+    fixture.policy.write(&path, b"before").unwrap();
     let policy: Arc<dyn MemoryAccess> = fixture.policy.clone();
 
     let read_policy = policy.clone();
@@ -533,11 +526,10 @@ async fn read_snapshot_survives_a_blocking_handoff() {
 
     let write_policy = policy;
     let write_path = path;
-    let written =
-        tokio::task::spawn_blocking(move || write_policy.write_file(&write_path, b"after"))
-            .await
-            .unwrap()
-            .unwrap();
+    let written = tokio::task::spawn_blocking(move || write_policy.write(&write_path, b"after"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         written,
         MemoryWrite::Written {
@@ -550,13 +542,13 @@ async fn read_snapshot_survives_a_blocking_handoff() {
 fn rejects_stale_edits_after_external_mutation() {
     let fixture = Fixture::new();
     let path = fixture.global.join("topics/fact.md");
-    fixture.policy.write_file(&path, b"one").unwrap();
+    fixture.policy.write(&path, b"one").unwrap();
     fixture.policy.record_read(&path, b"one").unwrap();
     std::fs::write(&path, "two").unwrap();
     assert!(
         fixture
             .policy
-            .write_file(&path, b"three")
+            .write(&path, b"three")
             .unwrap_err()
             .contains("changed since")
     );
@@ -573,10 +565,7 @@ fn manifest_refresh_error_retains_storage_source() {
     std::fs::create_dir(&manifest).unwrap();
 
     let path = fixture.workspace.join("topics/source.md");
-    let error = fixture
-        .policy
-        .write_file_inner(&path, b"content")
-        .unwrap_err();
+    let error = fixture.policy.write_inner(&path, b"content").unwrap_err();
     assert!(matches!(error, MemoryAccessError::ManifestRefresh { .. }));
     assert!(error.source().is_some());
     assert!(!path.exists());
@@ -586,17 +575,14 @@ fn manifest_refresh_error_retains_storage_source() {
 fn manifest_refresh_failure_restores_existing_content() {
     let fixture = Fixture::new();
     let path = fixture.workspace.join("topics/existing.md");
-    fixture.policy.write_file(&path, b"before").unwrap();
+    fixture.policy.write(&path, b"before").unwrap();
     fixture.policy.record_read(&path, b"before").unwrap();
 
     let manifest = fixture.workspace.join("MEMORY.md");
     std::fs::remove_file(&manifest).unwrap();
     std::fs::create_dir(&manifest).unwrap();
 
-    let error = fixture
-        .policy
-        .write_file_inner(&path, b"after")
-        .unwrap_err();
+    let error = fixture.policy.write_inner(&path, b"after").unwrap_err();
     assert!(matches!(error, MemoryAccessError::ManifestRefresh { .. }));
     assert_eq!(std::fs::read(&path).unwrap(), b"before");
 }
@@ -605,7 +591,7 @@ fn manifest_refresh_failure_restores_existing_content() {
 fn manifest_refresh_failure_restores_deleted_topic() {
     let fixture = Fixture::new();
     let path = fixture.workspace.join("topics/deleted.md");
-    fixture.policy.write_file(&path, b"before").unwrap();
+    fixture.policy.write(&path, b"before").unwrap();
     fixture.policy.record_read(&path, b"before").unwrap();
 
     let manifest = fixture.workspace.join("MEMORY.md");
@@ -679,13 +665,13 @@ fn observations_are_create_only() {
     let path = fixture.workspace.join("observations/_inbox/note.md");
     let original = b"# Note\n\nfirst version";
     assert!(fixture.policy.preflight_write(&path, original).unwrap());
-    fixture.policy.write_file(&path, original).unwrap();
+    fixture.policy.write(&path, original).unwrap();
     fixture.policy.record_read(&path, original).unwrap();
 
     let edited = b"# Note\n\nsecond version";
     let error = fixture.policy.preflight_write(&path, edited).unwrap_err();
     assert!(error.contains("append-only"), "{error}");
-    let error = fixture.policy.write_file(&path, edited).unwrap_err();
+    let error = fixture.policy.write(&path, edited).unwrap_err();
     assert!(error.contains("append-only"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
@@ -696,7 +682,7 @@ fn atomic_replacement_never_exposes_partial_content() {
     let path = fixture.workspace.join("topics/concurrent.md");
     let old = vec![b'a'; MAX_TOPIC_FILE_BYTES as usize];
     let new = vec![b'b'; MAX_TOPIC_FILE_BYTES as usize];
-    fixture.policy.write_file(&path, &old).unwrap();
+    fixture.policy.write(&path, &old).unwrap();
     fixture.policy.record_read(&path, &old).unwrap();
 
     let reader_path = path.clone();
@@ -708,7 +694,7 @@ fn atomic_replacement_never_exposes_partial_content() {
             );
         }
     });
-    fixture.policy.write_file(&path, &new).unwrap();
+    fixture.policy.write(&path, &new).unwrap();
     reader.join().unwrap();
 }
 

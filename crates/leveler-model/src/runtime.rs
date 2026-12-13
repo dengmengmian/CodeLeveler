@@ -185,7 +185,7 @@ mod stream_from_response_tests {
                     ContentPart::ToolCall {
                         call: ToolCall {
                             id: ToolCallId::new("c1"),
-                            name: "read_file".into(),
+                            name: "read".into(),
                             arguments: serde_json::json!({"path": "x"}),
                         },
                     },
@@ -203,7 +203,7 @@ mod stream_from_response_tests {
         assert!(matches!(events[0], ModelEvent::MessageStarted { .. }));
         assert!(matches!(&events[1], ModelEvent::TextDelta { delta } if delta == "hi"));
         assert!(
-            matches!(&events[2], ModelEvent::ToolCallCompleted { call } if call.name == "read_file")
+            matches!(&events[2], ModelEvent::ToolCallCompleted { call } if call.name == "read")
         );
         assert!(matches!(
             &events[4],

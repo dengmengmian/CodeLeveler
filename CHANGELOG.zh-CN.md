@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- **最小工具面。** 普通 Chat / Goal 默认执行面收敛为 `read`、`write`、`edit`、`command` 四个工具。`delete_file`、`move_file` 退役：删除与移动统一由 `command` 承载，继续受 Workspace Scope、审批与 Git snapshot 约束，但不复刻逐文件 CAS 与 no-clobber。`grep`、`find`、`ls`、`git_status`、`git_diff` 不再对普通会话广告，只保留给无法运行 `command` 的只读角色（Explorer / Reviewer / Investigator）。未新增 navigation 包或只读 Shell 别名。历史 transcript 仅保留显示用旧名称。 这五个工具的最终退役以 Windows 只读网络隔离为前提，当前标记为 BLOCKED；角色投影是阻塞状态下的实现，不是平台专属回退。
 - **桌面用户 Shell。** 输入框支持 `!command`。普通命令直接执行，显示真实输出、退出状态和停止操作；需要终端的命令打开现有集成终端，运行在 Runtime 持有的 PTY 上，退出后焦点回到输入框。两条路径都不产生模型请求。终端输入与字节不持久化；另一客户端只看到命令、cwd、状态和退出码。每个会话同时只有一个前台用户命令。
 - **审批完整性。** 审批决定现在必须声明所属 Session；Runtime 在同一把锁内校验归属并移除 waiter，跨 Session 答复、旧 id 和重放都会被拒绝，不会到达另一个会话。协议 minor 为 1.23；1.22 客户端升级前无法答复审批。
 - **前台恢复。** macOS 上 Runtime 被 SIGKILL 后，不再把非 PTY 前台子进程留给 launchd：Runtime 建立的孤儿守卫会终止其进程组。重启后未完成的前台执行投影为 `unknown`，不会显示 Running，也不会被重跑。客户端协议 schema 已重新生成。

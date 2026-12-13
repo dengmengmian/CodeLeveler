@@ -1060,7 +1060,7 @@ fn a_browser_run_reads_the_same_live_and_replayed() {
 fn read_started(id: &str, path: &str) -> RuntimeEvent {
     RuntimeEvent::ToolCallStarted {
         id: ToolCallId::new(id),
-        name: "read_file".into(),
+        name: "read".into(),
         arguments: serde_json::json!({ "path": path }).to_string(),
         parallel: false,
         model_step: None,

@@ -796,7 +796,7 @@ mod tests {
         let (db, session) = db_with_session().await;
         let repo = EventRepository::new(&db);
         for (event_type, payload) in [
-            ("tool_call_started", r#"{"name":"read_file"}"#),
+            ("tool_call_started", r#"{"name":"read"}"#),
             ("turn_started", "{}"),
             ("tool_call_started", r#"{"name":"grep"}"#),
         ] {

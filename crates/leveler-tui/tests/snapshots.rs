@@ -766,7 +766,7 @@ fn running_command_renders_as_progress_activity() {
 }
 
 #[test]
-fn list_files_scan_stays_out_of_conversation() {
+fn ls_scan_stays_out_of_conversation() {
     let mut state = opened_state();
     for (id, path) in [
         ("l1", "."),
@@ -778,7 +778,7 @@ fn list_files_scan_stays_out_of_conversation() {
             &mut state,
             Action::Runtime(RuntimeEvent::ToolCallStarted {
                 id: ToolCallId::new(id),
-                name: "list_files".into(),
+                name: "ls".into(),
                 arguments: format!(r#"{{"path":"{path}"}}"#),
                 parallel: false,
                 model_step: None,
@@ -830,7 +830,7 @@ fn list_files_scan_stays_out_of_conversation() {
     );
     assert!(
         !text.contains("✓ .") && !text.contains("列目录"),
-        "silent list_files activity must stay hidden: {text}"
+        "silent ls activity must stay hidden: {text}"
     );
     assert!(
         text.contains("web.go") || text.contains("编辑"),

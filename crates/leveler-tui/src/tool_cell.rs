@@ -100,7 +100,7 @@ pub(crate) fn is_guard_denied_name(name: &str) -> bool {
     // answer in English written for the model. Everything else fails for a
     // reason the user needs to read.
     //
-    // This list used to include grep / find_files / list_files / git_status,
+    // This list used to include grep / find / ls / git_status,
     // for an observe-dedup guard that no longer exists in the runtime. With the
     // guard gone the substitution had nothing behind it: a failed search was
     // handed the sentence "已跳过：重复的检查无需再次执行" in place of its actual
@@ -325,7 +325,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
     };
     let summary = match name {
         "command" | "run_command" | "shell_command" => execute_command_summary(name, &v, t),
-        "read_file" => {
+        "read" => {
             let path = compact_path_for_summary(&s("path"));
             match (
                 v.get("start_line").and_then(|x| x.as_u64()),
@@ -343,7 +343,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
                 format!("\"{}\"{}{path}", s("pattern"), t.grep_in)
             }
         }
-        "list_files" => {
+        "ls" => {
             let p = compact_path_for_summary(&s("path"));
             if p.is_empty() { ".".to_string() } else { p }
         }
@@ -351,7 +351,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
             let patch = patch_text_from_arguments(arguments);
             patch_summary_from_text(&patch, t)
         }
-        "replace" | "edit_file" => {
+        "replace" | "edit" => {
             let path = first_path_value(
                 &v,
                 &["path", "file", "file_path", "filepath", "target_file"],
@@ -362,7 +362,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
                 path
             }
         }
-        "write_file" => {
+        "write" => {
             let path = first_path_value(
                 &v,
                 &["path", "file", "file_path", "filepath", "target_file"],
@@ -394,7 +394,7 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
         // nothing, and the generic field walk below never reaches `question`.
         "request_user_input" | "ask_user" => user_input_summary(&v, t),
         "find_symbol" | "read_symbol" | "find_references" => s("symbol"),
-        "find_files" => s("pattern"),
+        "find" => s("pattern"),
         // A browser call acts on a URL, an element ref, a key or a tab. The
         // generic field walk below never reaches those keys, so the row would
         // otherwise have no target at all.
@@ -967,10 +967,10 @@ pub(crate) fn compact_tool_heading(
 fn noisy_success_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file"
-            | "list_files"
+        "read"
+            | "ls"
             | "grep"
-            | "find_files"
+            | "find"
             | "find_symbol"
             | "read_symbol"
             | "find_references"
@@ -1072,7 +1072,7 @@ pub(crate) fn tool_lines(
     if block.status != ToolStatus::Failed
         && matches!(
             block.name.as_str(),
-            "apply_patch" | "replace" | "edit_file" | "write_file"
+            "apply_patch" | "replace" | "edit" | "write"
         )
         && let Some(patch) = edit_patch_for(block)
     {
@@ -1266,8 +1266,8 @@ pub(crate) fn edit_patch_for(block: &ToolCallBlock) -> Option<String> {
     if block.name == "replace" {
         return replace_patch_from_arguments(&block.arguments);
     }
-    if block.name == "edit_file" {
-        return edit_file_patch_from_arguments(&block.arguments);
+    if block.name == "edit" {
+        return edit_patch_from_arguments(&block.arguments);
     }
     if block.status == ToolStatus::Running {
         let patch = patch_text_from_arguments(&block.arguments);
@@ -1276,11 +1276,11 @@ pub(crate) fn edit_patch_for(block: &ToolCallBlock) -> Option<String> {
     None
 }
 
-/// Synthesize an edit body from `edit_file` arguments (`path` / `old_text` /
+/// Synthesize an edit body from `edit` arguments (`path` / `old_text` /
 /// `new_text`) for a still-running call. A settled call renders its own
 /// `applied_diff`; drawing the request then would claim lines that may not
 /// have been written.
-fn edit_file_patch_from_arguments(arguments: &str) -> Option<String> {
+fn edit_patch_from_arguments(arguments: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
     let path = value.get("path")?.as_str()?;
     let old = value.get("old_text")?.as_str()?;
@@ -1485,7 +1485,7 @@ mod m1_tests {
     fn compact_heading_read_edit_run() {
         let read = compact_tool_heading(
             ToolStatus::Ok,
-            "read_file",
+            "read",
             r#"{"path":"src/lib.rs","start_line":1,"end_line":10}"#,
             Locale::En,
         );
@@ -1518,7 +1518,7 @@ mod m1_tests {
 
     #[test]
     fn presentation_labels_match_taxonomy() {
-        assert_eq!(tool_action_label("read_file"), "读取文件");
+        assert_eq!(tool_action_label("read"), "读取文件");
         assert_eq!(
             tool_action_label_for("run_command", Locale::En),
             "Run command"
@@ -1566,7 +1566,7 @@ mod m1_tests {
         );
         // A tool with one job keeps its own label.
         assert_eq!(
-            crate::tool_cell::tool_call_label("read_file", r#"{"path":"a.rs"}"#, Locale::Zh),
+            crate::tool_cell::tool_call_label("read", r#"{"path":"a.rs"}"#, Locale::Zh),
             "读取文件"
         );
         assert_eq!(
@@ -2403,7 +2403,7 @@ mod tests {
 
     /// The detail pane shows file content with its line numbers. A wrapped
     /// continuation starting at column 0 reads as another line of the file —
-    /// on a real `read_file` the pane showed `4 //   1. 仓库优先级：…数值` and
+    /// on a real `read` the pane showed `4 //   1. 仓库优先级：…数值` and
     /// then `小的先被占用；` hard against the left edge, which is not a line 5.
     /// The arguments block above it already indents its continuations.
     #[test]
@@ -2906,11 +2906,11 @@ mod tests {
     /// wording" treatment: the two bookkeeping tools that validate their own
     /// arguments, and nothing else.
     ///
-    /// This replaces a test that fed `list_files` the retired closeout guard's
+    /// This replaces a test that fed `ls` the retired closeout guard's
     /// English text and asserted a neutral "已跳过" in its place. That guard is
     /// gone from the runtime — the string it checked now exists nowhere but in
     /// the test — while the name-keyed substitution it protected went on
-    /// rewriting every real `grep` / `list_files` / `git_status` failure into a
+    /// rewriting every real `grep` / `ls` / `git_status` failure into a
     /// sentence about a duplicate check that never happened.
     #[test]
     fn only_plan_and_goal_failures_get_a_substituted_note() {
@@ -2973,8 +2973,8 @@ mod tests {
             assert!(!row.contains(refusal), "{row}");
         }
 
-        // list_files: a real failure, reported as itself and marked ✗.
-        let listing = render("list_files", "backend: no such directory");
+        // ls: a real failure, reported as itself and marked ✗.
+        let listing = render("ls", "backend: no such directory");
         assert!(listing.contains("no such directory"), "{listing}");
         assert!(
             listing.contains('✗'),
@@ -3181,7 +3181,7 @@ mod tests {
     #[test]
     fn tool_summary_compacts_absolute_project_paths() {
         let read = tool_summary(
-            "read_file",
+            "read",
             r#"{"path":"/Users/example/projects/sample-project/src/upstream/openaiCompatClient.ts","start_line":1,"end_line":20}"#,
         );
         assert_eq!(read, "src/upstream/openaiCompatClient.ts:1-20");
@@ -3193,7 +3193,7 @@ mod tests {
         assert_eq!(grep, r#""retry" 于 test/upstream.retry.test.ts"#);
 
         let root_file = tool_summary(
-            "read_file",
+            "read",
             r#"{"path":"/Users/example/projects/sample-project/package.json"}"#,
         );
         assert_eq!(root_file, "package.json");
@@ -3494,7 +3494,7 @@ index 1111111..2222222 100644
         let mut t = TranscriptState::new();
         t.push_tool_started(
             ToolCallId::new("w"),
-            "write_file".into(),
+            "write".into(),
             r#"{"path":"a.rs","content":"x"}"#.into(),
             false,
             0,
@@ -3503,7 +3503,7 @@ index 1111111..2222222 100644
         );
         t.push_tool_started(
             ToolCallId::new("r"),
-            "read_file".into(),
+            "read".into(),
             r#"{"path":"a.rs"}"#.into(),
             false,
             0,

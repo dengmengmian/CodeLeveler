@@ -515,12 +515,12 @@ async fn scenario_long_multitool(tool_rounds: usize) -> ScenarioResult {
         let resp = match i % 3 {
             0 => tool_round(
                 &format!("t{i}"),
-                "list_files",
+                "ls",
                 serde_json::json!({ "path": if i % 2 == 0 { "src" } else { "." } }),
             ),
             1 => tool_round(
                 &format!("t{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({
                     "path": "src/lib.rs",
                     "start_line": 1,
@@ -546,7 +546,7 @@ async fn scenario_long_multitool(tool_rounds: usize) -> ScenarioResult {
         &session_id,
         ClientCommand::SubmitMessage {
             session_id: session_id.clone(),
-            content: "请用 list_files / read_file / grep 多轮勘察 src，再给结论。".into(),
+            content: "请用 ls / read / grep 多轮勘察 src，再给结论。".into(),
             attachments: vec![],
         },
         Duration::from_secs(180),
@@ -602,7 +602,7 @@ async fn scenario_goal(n: usize) -> Vec<ScenarioResult> {
     for i in 0..n {
         responses.push(tool_round(
             &format!("g{i}"),
-            "list_files",
+            "ls",
             serde_json::json!({ "path": "." }),
         ));
         responses.push(tool_round(

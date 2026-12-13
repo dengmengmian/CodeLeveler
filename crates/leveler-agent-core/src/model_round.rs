@@ -1485,7 +1485,7 @@ mod retry_decision_tests {
                     .map(|id| leveler_model::ContentPart::ToolCall {
                         call: leveler_model::ToolCall {
                             id: leveler_core::ToolCallId::new(*id),
-                            name: "read_file".into(),
+                            name: "read".into(),
                             arguments: serde_json::json!({}),
                         },
                     })
@@ -2241,7 +2241,7 @@ mod reasoning_assembly_tests {
     async fn streamed_reasoning_is_assembled_before_text_and_tool_calls() {
         let call = ToolCall {
             id: leveler_core::ToolCallId::new("call_1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: serde_json::json!({"path": "src/lib.rs"}),
         };
         let runtime = ScriptedStreamRuntime {
@@ -2514,7 +2514,7 @@ mod reasoning_assembly_tests {
                 ModelEvent::ToolCallCompleted {
                     call: ToolCall {
                         id: leveler_core::ToolCallId::new("c1"),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: serde_json::json!({}),
                     },
                 },

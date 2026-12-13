@@ -86,13 +86,13 @@ async fn no_workspace_refuses_real_fs_shell_and_elevation_without_inheriting_hom
         &Capabilities::in_process(ctx.execution.environment.clone()),
     );
     for (name, args) in [
-        ("read_file", serde_json::json!({"path":secret})),
-        ("read_file", serde_json::json!({"path":"repo.txt"})),
-        ("list_files", serde_json::json!({})),
-        ("find_files", serde_json::json!({"pattern":"*"})),
+        ("read", serde_json::json!({"path":secret})),
+        ("read", serde_json::json!({"path":"repo.txt"})),
+        ("ls", serde_json::json!({})),
+        ("find", serde_json::json!({"pattern":"*"})),
         ("grep", serde_json::json!({"pattern":"SENTINEL"})),
         (
-            "write_file",
+            "write",
             serde_json::json!({"path":"created.txt","content":"x"}),
         ),
         (
@@ -133,7 +133,7 @@ async fn workspace_read_semantics_are_preserved() {
     let registry = core_surface(&Capabilities::in_process(ctx.execution.environment.clone()));
     let output = registry
         .execute(
-            "read_file",
+            "read",
             serde_json::json!({"path":"file.txt"}),
             ctx,
             CancellationToken::new(),

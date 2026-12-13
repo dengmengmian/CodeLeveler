@@ -131,7 +131,7 @@ fn open_recovery(s: &mut AppState) {
 #[test]
 fn recover_lists_every_interrupted_call_without_replaying_any() {
     let mut s = state(vec![
-        interrupted("call-a", "read_file"),
+        interrupted("call-a", "read"),
         UiInterruptedToolCall {
             call_id: "call-b".into(),
             tool: "run_command".into(),
@@ -140,7 +140,7 @@ fn recover_lists_every_interrupted_call_without_replaying_any() {
         },
         UiInterruptedToolCall {
             call_id: "call-c".into(),
-            tool: "write_file".into(),
+            tool: "write".into(),
             pending_approval: false,
             state: UiInterruptedCallState::Unknown,
         },
@@ -154,11 +154,11 @@ fn recover_lists_every_interrupted_call_without_replaying_any() {
     // whitespace to make the assertion about content rather than cell padding.
     let compact: String = painted.chars().filter(|c| !c.is_whitespace()).collect();
     for needle in [
-        "read_file",
+        "read",
         "call-a",
         "run_command",
         "call-b",
-        "write_file",
+        "write",
         "call-c",
         "已中断（结果未知）",
         "审批中被打断，操作未执行",
@@ -173,7 +173,7 @@ fn recover_lists_every_interrupted_call_without_replaying_any() {
 
 #[test]
 fn confirming_sends_only_the_acknowledgement() {
-    let mut s = state(vec![interrupted("call-a", "read_file")]);
+    let mut s = state(vec![interrupted("call-a", "read")]);
     open_recovery(&mut s);
 
     // Evidence rows cannot be selected; the cursor starts on cancel, so one
@@ -198,7 +198,7 @@ fn confirming_sends_only_the_acknowledgement() {
 
 #[test]
 fn cancelling_keeps_the_gate_and_the_evidence() {
-    let mut s = state(vec![interrupted("call-a", "read_file")]);
+    let mut s = state(vec![interrupted("call-a", "read")]);
     s.notification = None;
     let composer_before = s.composer.text().to_string();
 
@@ -260,7 +260,7 @@ fn recover_without_evidence_asks_the_runtime_before_saying_there_is_nothing() {
 
 #[test]
 fn a_snapshot_is_the_authority_for_the_evidence() {
-    let mut s = state(vec![interrupted("call-a", "read_file")]);
+    let mut s = state(vec![interrupted("call-a", "read")]);
     assert_eq!(s.interrupted_tool_calls.len(), 1);
     reduce(
         &mut s,
@@ -277,7 +277,7 @@ fn a_snapshot_is_the_authority_for_the_evidence() {
 #[test]
 fn the_acknowledgement_notice_names_the_runtime_count() {
     let mut s = state(vec![
-        interrupted("call-a", "read_file"),
+        interrupted("call-a", "read"),
         interrupted("call-b", "run_command"),
     ]);
     reduce(

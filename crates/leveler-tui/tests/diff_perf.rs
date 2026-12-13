@@ -194,7 +194,7 @@ fn install_edit(s: &mut AppState, diff: String) {
         s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: id.clone(),
-            name: "write_file".into(),
+            name: "write".into(),
             arguments: serde_json::json!({ "path": PATH, "content": "" }).to_string(),
             parallel: false,
             model_step: Some(0),

@@ -517,12 +517,12 @@ mod tests {
 
     #[test]
     fn a_round_without_web_calls_creates_no_batch() {
-        assert!(begin(1, &[call("c1", "read_file")]).is_none());
+        assert!(begin(1, &[call("c1", "read")]).is_none());
     }
 
     #[test]
     fn a_web_batch_tracks_only_web_slots_and_keeps_call_identity() {
-        let batch = begin(2, &[call("c1", "read_file"), call("c2", "web_fetch")])
+        let batch = begin(2, &[call("c1", "read"), call("c2", "web_fetch")])
             .expect("a web call creates a batch");
         assert!(batch.calls[0].is_none());
         let web = batch.calls[1].as_ref().expect("web slot");

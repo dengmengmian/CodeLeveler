@@ -2221,14 +2221,14 @@ impl Executor {
     pub(crate) const WORKTREE_ONLY_REVIEW_TOOLS: &'static [&'static str] = &[
         "blast_radius",
         "diagnostics",
-        "find_files",
+        "find",
         "find_references",
         "find_symbol",
         "git_diff",
         "git_status",
         "grep",
-        "list_files",
-        "read_file",
+        "ls",
+        "read",
         "read_project_rules",
         "read_symbol",
         "view_image",
@@ -4238,6 +4238,57 @@ mod ownership_authority_tests {
         )
     }
 
+    /// The ordinary coding surface reaches read/search through `command`;
+    /// structured read/search remains only where `command` is denied.
+    #[test]
+    fn ordinary_surfaces_hide_structured_read_tools() {
+        let exec = executor().with_delegation(false).with_host_input(false);
+        let names: Vec<String> = exec
+            .request_tool_definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        for role_only in leveler_tools::READ_ONLY_ROLE_TOOLS {
+            assert!(
+                !names.iter().any(|name| name == role_only),
+                "ordinary surface must not advertise {role_only}: {names:?}"
+            );
+        }
+        for general in ["read", "write", "edit", "command"] {
+            assert!(
+                names.iter().any(|name| name == general),
+                "ordinary surface lost {general}: {names:?}"
+            );
+        }
+    }
+
+    /// The seats with no `command` keep the structured read/search tools.
+    #[test]
+    fn read_only_roles_keep_structured_read_tools() {
+        for role in [
+            crate::sub_agent::AgentRole::Explorer,
+            crate::sub_agent::AgentRole::Reviewer,
+            crate::sub_agent::AgentRole::Investigator,
+        ] {
+            let child = executor().child_for_role_on(role, Vec::new(), None);
+            let names: Vec<String> = child
+                .request_tool_definitions()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            for role_only in leveler_tools::READ_ONLY_ROLE_TOOLS {
+                assert!(
+                    names.iter().any(|name| name == role_only),
+                    "{role:?} lost {role_only}: {names:?}"
+                );
+            }
+            assert!(
+                !names.iter().any(|name| name == "command"),
+                "{role:?} must not hold command: {names:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn full_tool_surface_discloses_optional_packs_on_demand_instead_of_broadcasting() {
         use crate::capability::{CapabilityDisclosure, CapabilityId};
@@ -4308,14 +4359,14 @@ mod ownership_authority_tests {
             !scoped
                 .request_tool_definitions()
                 .iter()
-                .any(|tool| tool.name == "edit_file")
+                .any(|tool| tool.name == "edit")
         );
         exec.tool_context
             .policy
             .permission_profile()
             .set(leveler_execution::PermissionProfile::FullAccess);
         let full = exec.child_for_role_on(AgentRole::Explorer, vec![], None);
-        assert!(full.registry.get("edit_file").is_some());
+        assert!(full.registry.get("edit").is_some());
         assert_eq!(
             full.registry.definitions().len(),
             exec.registry.definitions().len()
@@ -4334,7 +4385,7 @@ mod ownership_authority_tests {
                 .unwrap(),
         ));
         let child = parent.child_for_role_on(AgentRole::Explorer, vec![], None);
-        for name in ["edit_file", "web_fetch"] {
+        for name in ["edit", "web_fetch"] {
             assert!(
                 !child
                     .request_tool_definitions()
@@ -4352,7 +4403,7 @@ mod ownership_authority_tests {
             child
                 .request_tool_definitions()
                 .iter()
-                .any(|t| t.name == "edit_file"),
+                .any(|t| t.name == "edit"),
             "existing child lost the actual edit handle in Full"
         );
         assert!(
@@ -4407,7 +4458,7 @@ mod ownership_authority_tests {
                 ModelEvent::ToolCallCompleted {
                     call: leveler_model::ToolCall {
                         id: leveler_core::ToolCallId::new("write"),
-                        name: "write_file".into(),
+                        name: "write".into(),
                         arguments: serde_json::json!({"path":"owned.txt", "content":"written\n"}),
                     },
                 }
@@ -4917,8 +4968,8 @@ mod ownership_authority_tests {
             .collect();
         for forbidden in [
             "apply_patch",
-            "edit_file",
-            "write_file",
+            "edit",
+            "write",
             "run_command",
             "shell_command",
             "command",
@@ -4952,7 +5003,7 @@ mod ownership_authority_tests {
             );
         }
         assert!(
-            names.iter().any(|name| name == "read_file"),
+            names.iter().any(|name| name == "read"),
             "the reviewer keeps its read tools: {names:?}"
         );
         assert!(
@@ -4974,8 +5025,8 @@ mod ownership_authority_tests {
         for forbidden in [
             "spawn_agent",
             "apply_patch",
-            "edit_file",
-            "write_file",
+            "edit",
+            "write",
             "run_command",
             "shell_command",
             "command",
@@ -5083,7 +5134,7 @@ mod ownership_authority_tests {
             !names.iter().any(|name| name == "capability"),
             "the review seat has no capability control: {names:?}"
         );
-        for forbidden in ["write_file", "apply_patch", "run_command", "spawn_agent"] {
+        for forbidden in ["write", "apply_patch", "run_command", "spawn_agent"] {
             assert!(
                 !names.iter().any(|name| name == forbidden),
                 "{forbidden} must not be on the review surface: {names:?}"
@@ -5198,7 +5249,7 @@ mod ownership_authority_tests {
         let mut parent = executor();
         let mut registry = leveler_tools::default_registry();
         registry.register(Arc::new(leveler_tools::tools::GitHistoryTool::new()));
-        registry.register(Arc::new(leveler_tools::tools::ReadFileTool));
+        registry.register(Arc::new(leveler_tools::tools::ReadTool));
         parent.registry = Arc::new(registry);
         let mut reviewer = parent.child_for_role_on(AgentRole::Reviewer, Vec::new(), None);
         reviewer.tool_context = reviewer
@@ -5235,7 +5286,7 @@ mod ownership_authority_tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        for worktree_tool in ["read_file", "grep", "git_status", "git_diff"] {
+        for worktree_tool in ["read", "grep", "git_status", "git_diff"] {
             assert!(
                 !names.iter().any(|name| name == worktree_tool),
                 "{worktree_tool} must not answer for a fixed review object: {names:?}"
@@ -5267,10 +5318,10 @@ mod ownership_authority_tests {
             .map(|tool| tool.name)
             .collect();
         for worktree_tool in [
-            "read_file",
+            "read",
             "grep",
-            "list_files",
-            "find_files",
+            "ls",
+            "find",
             "find_symbol",
             "read_symbol",
             "find_references",
@@ -5324,7 +5375,7 @@ mod ownership_authority_tests {
             .with_agent_id("child-1");
         let call = ToolCall {
             id: ToolCallId::new("c1"),
-            name: "edit_file".into(),
+            name: "edit".into(),
             // Not a string — drive used to skip the fence when it could not
             // name target files. Empty authority must still refuse.
             arguments: serde_json::json!({ "path": ["not", "a", "string"] }),

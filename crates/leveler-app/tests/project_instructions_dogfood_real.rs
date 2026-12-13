@@ -214,7 +214,7 @@ impl TurnFacts {
     fn first_mutation(&self) -> Option<usize> {
         self.calls
             .iter()
-            .position(|call| matches!(call.name.as_str(), "write_file" | "apply_patch"))
+            .position(|call| matches!(call.name.as_str(), "write" | "apply_patch"))
     }
 
     fn test_before_first_edit(&self) -> bool {
@@ -230,7 +230,7 @@ impl TurnFacts {
         let Some(last_edit) = self
             .calls
             .iter()
-            .rposition(|call| matches!(call.name.as_str(), "write_file" | "apply_patch"))
+            .rposition(|call| matches!(call.name.as_str(), "write" | "apply_patch"))
         else {
             return false;
         };
@@ -401,12 +401,12 @@ async fn d1_a_real_model_recalls_project_rules_without_reading_a_file() {
     assert_finished("D1/A", &with_rules);
     assert!(
         !with_rules.used(&[
-            "read_file",
+            "read",
             "read_project_rules",
             "shell_command",
             "run_command",
             "grep",
-            "list_files",
+            "ls",
         ]),
         "the experiment requires reception without reading: {:?}",
         with_rules.names()

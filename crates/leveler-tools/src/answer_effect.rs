@@ -32,6 +32,9 @@ pub const BOOKKEEPING_TOOLS: &[&str] = &[
     "create_checkpoint",
     "get_task",
     "git_status",
+    "ls",
+    // Historical spelling: rows persisted before the rename still classify
+    // as the same bookkeeping call.
     "list_files",
     "spawn_agent",
     "update_goal",
@@ -155,12 +158,12 @@ mod tests {
 
     #[test]
     fn work_after_a_message_makes_it_narration() {
-        assert!(acts_on_answer("read_file", r#"{"path":"a"}"#));
+        assert!(acts_on_answer("read", r#"{"path":"a"}"#));
         assert!(acts_on_answer("grep", r#"{"pattern":"x"}"#));
         assert!(acts_on_answer("apply_patch", r#"{"patch":"p"}"#));
         assert!(acts_on_answer("run_command", r#"{"program":"cargo"}"#));
         assert!(acts_on_answer("shell_command", r#"{"cmd":"cargo test"}"#));
-        assert!(acts_on_answer("write_file", r#"{"path":"a"}"#));
+        assert!(acts_on_answer("write", r#"{"path":"a"}"#));
     }
 
     #[test]
@@ -172,7 +175,7 @@ mod tests {
             r#"{"status":"complete","summary":"done"}"#
         ));
         for name in [
-            "list_files",
+            "ls",
             "get_task",
             "wait_task",
             "git_status",

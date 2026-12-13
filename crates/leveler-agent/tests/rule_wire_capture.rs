@@ -102,7 +102,7 @@ async fn project_rules_reach_the_wire_and_stay_identical_across_rounds() {
     // requests in one turn, each captured by the loopback server.
     let server = MockServer::start(vec![
         MockResponse::sse(&[
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"path\":\"note.txt\"}"}}]}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
         ]),
         MockResponse::sse(&[

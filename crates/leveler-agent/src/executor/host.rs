@@ -601,6 +601,27 @@ impl Executor {
             })
             .flatten();
 
+        // Structured read/search is a role capability, not a general one.
+        // Only a seat that cannot run `command` may call it; every other
+        // surface uses `command`. The role boundary survives Full because
+        // Full changes authorization, not which capability class a seat is.
+        let read_only_role = self.depth > 0
+            && matches!(
+                self.agent_role,
+                crate::child_profile::AgentRole::Explorer
+                    | crate::child_profile::AgentRole::Reviewer
+                    | crate::child_profile::AgentRole::Investigator
+            );
+        if !read_only_role && leveler_tools::is_read_only_role_tool(&call.name) {
+            return PolicyResolution::Deny(PolicyDenial {
+                reason: format!(
+                    "`{}` is a structured read/search tool reserved for read-only roles; \
+                     this seat has `command`. Run the equivalent command instead.",
+                    call.name
+                ),
+            });
+        }
+
         // A review bound to a fixed historical object has no live-worktree
         // authority: those tools answer about a tree that is not the reviewed
         // object. This is a ROLE boundary, so Full does not lift it (the
@@ -1768,7 +1789,7 @@ impl Executor {
             ),
             Err(e) => (format!("tool error: {e}"), true, serde_json::Value::Null),
         };
-        // F6 SECURITY BOUNDARY. Every tool result — read_file, shell, browser,
+        // F6 SECURITY BOUNDARY. Every tool result — read, shell, browser,
         // web, MCP, git — passes through this one function exactly once, so
         // sanitizing here keeps concrete secret values out of the model's
         // context AND out of the provider request, instead of only scrubbing
@@ -1796,7 +1817,7 @@ impl Executor {
                 // File-content tools are the ones a patch is built from.
                 // Tell the model that the placeholder is not file bytes, so a
                 // later apply_patch is not anchored on text that never existed.
-                if matches!(call.name.as_str(), "read_file" | "grep") {
+                if matches!(call.name.as_str(), "read" | "grep") {
                     sanitized.push_str(&redaction_notice(found.len()));
                 }
             }
@@ -2141,7 +2162,7 @@ mod authorize_tests {
             "network admission = announcement barrier + approval durability"
         );
 
-        let read = call("read_file", serde_json::json!({"path": "note.txt"}));
+        let read = call("read", serde_json::json!({"path": "note.txt"}));
         assert!(
             exec.admit(
                 read,
@@ -2197,7 +2218,7 @@ mod authorize_tests {
         assert_eq!(approver.asks(), 1);
         assert!(executor.tool_context.policy.read_only);
         executor
-            .authorize(&read_file_call(), &mut HashSet::new())
+            .authorize(&read_call(), &mut HashSet::new())
             .await
             .unwrap();
         assert!(matches!(
@@ -2248,10 +2269,10 @@ mod authorize_tests {
         assert_eq!(approver.asks(), 0, "not a question for the user");
     }
 
-    fn read_file_call() -> ToolCall {
+    fn read_call() -> ToolCall {
         ToolCall {
             id: ToolCallId::new("r"),
-            name: "read_file".to_string(),
+            name: "read".to_string(),
             arguments: serde_json::json!({"path": "Cargo.toml"}),
         }
     }
@@ -2550,9 +2571,9 @@ mod authorize_tests {
             let child = main
                 .child_for_role_on(role, Vec::new(), None)
                 .with_agent_id("unclaimed");
-            assert!(child.registry.mutates_files("edit_file"));
+            assert!(child.registry.mutates_files("edit"));
             let action = call(
-                "write_file",
+                "write",
                 serde_json::json!({"path":"full.txt", "content":"x\n"}),
             );
             match resolve(&child, &action).await {
@@ -2678,10 +2699,10 @@ mod authorize_tests {
         }
     }
 
-    fn read_call(path: &str) -> ToolCall {
+    fn read_call_at(path: &str) -> ToolCall {
         ToolCall {
             id: ToolCallId::new("r"),
-            name: "read_file".to_string(),
+            name: "read".to_string(),
             arguments: serde_json::json!({"path": path}),
         }
     }
@@ -2696,7 +2717,7 @@ mod authorize_tests {
         let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
         let ask = leveler_execution::PermissionRule {
             match_: leveler_execution::RuleMatch {
-                tool: Some("read_file".into()),
+                tool: Some("read".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: None,
@@ -2708,7 +2729,7 @@ mod authorize_tests {
         let mut session = HashSet::new();
 
         executor
-            .authorize(&read_call("a.txt"), &mut session)
+            .authorize(&read_call_at("a.txt"), &mut session)
             .await
             .expect("the user approved the matching call");
         assert_eq!(
@@ -2732,7 +2753,7 @@ mod authorize_tests {
         let mut session = HashSet::new();
 
         executor
-            .authorize(&read_call("a.txt"), &mut session)
+            .authorize(&read_call_at("a.txt"), &mut session)
             .await
             .expect("the user approved the call");
         assert_eq!(
@@ -2754,7 +2775,7 @@ mod authorize_tests {
             rules
         });
         let mut full_session = HashSet::new();
-        full.authorize(&read_call("a.txt"), &mut full_session)
+        full.authorize(&read_call_at("a.txt"), &mut full_session)
             .await
             .unwrap();
         assert_eq!(full_approver.asks(), 0, "Full must not ask");
@@ -3055,7 +3076,7 @@ mod authorize_tests {
             .with_review_revision("0123456789abcdef0123456789abcdef01234567");
         let mut session = HashSet::new();
         let err = reviewer
-            .authorize(&read_call("a.txt"), &mut session)
+            .authorize(&read_call_at("a.txt"), &mut session)
             .await
             .unwrap_err();
         assert!(err.contains("固定版本"), "{err}");
@@ -3069,7 +3090,7 @@ mod authorize_tests {
         let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
         let deny_src = leveler_execution::PermissionRule {
             match_: leveler_execution::RuleMatch {
-                tool: Some("edit_file".into()),
+                tool: Some("edit".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some("src/**".into()),
@@ -3083,7 +3104,7 @@ mod authorize_tests {
 
         let patch_src = ToolCall {
             id: ToolCallId::new("c"),
-            name: "edit_file".to_string(),
+            name: "edit".to_string(),
             arguments: serde_json::json!({"path": "src/lib.rs", "old_text": "old", "new_text": "new"}),
         };
         let err = executor
@@ -3094,7 +3115,7 @@ mod authorize_tests {
 
         let patch_readme = ToolCall {
             id: ToolCallId::new("c"),
-            name: "edit_file".to_string(),
+            name: "edit".to_string(),
             arguments: serde_json::json!({"path": "README.md", "old_text": "old", "new_text": "new"}),
         };
         executor
@@ -3142,6 +3163,36 @@ mod authorize_tests {
         if let Some(req) = approver.last_request() {
             assert_ne!(req.risk, RiskLevel::Destructive, "cmd: {:?}", req.command);
         }
+    }
+
+    /// Structured read/search is a role capability. A seat with `command`
+    /// cannot reach it even by naming the tool directly; a read-only seat can.
+    #[tokio::test]
+    async fn structured_read_tools_are_denied_outside_read_only_roles() {
+        use leveler_execution::PolicyResolution;
+
+        let dir = tempfile::tempdir().unwrap();
+        let exec = executor_for(
+            dir.path(),
+            Arc::new(FixedApprover::new(ApprovalDecision::Deny)),
+        );
+        let grep = call("grep", serde_json::json!({"pattern": "needle"}));
+        match resolve(&exec, &grep).await {
+            PolicyResolution::Deny(denial) => {
+                assert!(denial.reason.contains("read-only roles"), "{denial:?}");
+            }
+            other => panic!("an ordinary seat must not reach grep: {other:?}"),
+        }
+
+        let explorer =
+            exec.child_for_role_on(crate::sub_agent::AgentRole::Explorer, Vec::new(), None);
+        let resolution = explorer
+            .resolve_policy(&grep, &explorer.tool_context, &CancellationToken::new())
+            .await;
+        assert!(
+            matches!(resolution, PolicyResolution::Allow(_)),
+            "an explorer must keep structured search: {resolution:?}"
+        );
     }
 
     #[tokio::test]
@@ -3243,7 +3294,7 @@ mod authorize_tests {
         exec.tool_context.policy.read_only = true;
         exec.tool_context.policy.command_write_allowlist = Some(Arc::new(Vec::new()));
         *exec.permission_rules.write().unwrap() = PermissionRuleSet::from_rules(
-            ["run_command", "write_file", "read_file", "save_agent"]
+            ["run_command", "write", "read", "save_agent"]
                 .iter()
                 .map(|name| PermissionRule {
                     match_: RuleMatch {
@@ -3256,10 +3307,10 @@ mod authorize_tests {
         );
         let actions = [
             call(
-                "write_file",
+                "write",
                 serde_json::json!({"path":"ordinary.txt","content":"x"}),
             ),
-            call("read_file", serde_json::json!({"path":"/tmp/.env"})),
+            call("read", serde_json::json!({"path":"/tmp/.env"})),
             call(
                 "run_command",
                 serde_json::json!({"program":"git","args":["fetch","https://unknown.example/repo"]}),
@@ -4326,7 +4377,7 @@ mod authorize_tests {
         std::fs::write(&target, "before").unwrap();
         let exec = resource_executor(dir.path(), PermissionProfile::Assisted, true);
         let action = call(
-            "write_file",
+            "write",
             serde_json::json!({"path":target,"content":"after"}),
         );
         match resolve(&exec, &action).await {
@@ -4468,7 +4519,7 @@ mod authorize_tests {
     fn migrate_call(name: String, arguments: serde_json::Value) -> (String, serde_json::Value) {
         let name = match name.as_str() {
             "run_command" | "shell_command" => "command".to_string(),
-            "apply_patch" => "edit_file".to_string(),
+            "apply_patch" => "edit".to_string(),
             _ => name,
         };
         let (name, arguments) = match name.as_str() {
@@ -4521,7 +4572,7 @@ mod authorize_tests {
                 };
                 ("command".to_string(), converted)
             }
-            "edit_file" | "write_file" if arguments.get("patch").is_some() => {
+            "edit" | "write" if arguments.get("patch").is_some() => {
                 let patch = arguments
                     .get("patch")
                     .and_then(|v| v.as_str())
@@ -4549,7 +4600,7 @@ mod authorize_tests {
                             content.push('\n');
                         }
                         (
-                            "write_file".to_string(),
+                            "write".to_string(),
                             serde_json::json!({"path": path, "content": content}),
                         )
                     }
@@ -4564,7 +4615,7 @@ mod authorize_tests {
                             .unwrap_or("src/lib.rs")
                             .to_string();
                         (
-                            "edit_file".to_string(),
+                            "edit".to_string(),
                             serde_json::json!({"path": path, "old_text": "a", "new_text": "b"}),
                         )
                     }
@@ -5029,7 +5080,7 @@ mod authorize_tests {
             .with_resource_grants(store.clone())
             .with_approver(approver.clone());
         let ordinary = call(
-            "write_file",
+            "write",
             serde_json::json!({"path":"ordinary.txt","content":"actual-auto-write"}),
         );
         let admitted = admit_resource(&executor, ordinary).await;
@@ -5288,7 +5339,7 @@ mod authorize_tests {
             .set(PermissionProfile::FullAccess);
         let child = parent.child_for_role_on(AgentRole::Reviewer, Vec::new(), None);
         let mut approved = HashSet::new();
-        for name in ["write_file", "apply_patch", "run_command"] {
+        for name in ["write", "apply_patch", "run_command"] {
             let refused = child
                 .admit(
                     call(name, serde_json::json!({})),
@@ -5302,7 +5353,7 @@ mod authorize_tests {
         }
         let read = child
             .admit(
-                call("read_file", serde_json::json!({"path": "x"})),
+                call("read", serde_json::json!({"path": "x"})),
                 child.tool_context.clone(),
                 false,
                 &mut approved,
@@ -5312,7 +5363,7 @@ mod authorize_tests {
         assert!(read.is_ok(), "a read tool is still part of the seat");
 
         let investigator = parent.child_for_role_on(AgentRole::Investigator, Vec::new(), None);
-        for name in ["write_file", "apply_patch", "run_command", "shell_command"] {
+        for name in ["write", "apply_patch", "run_command", "shell_command"] {
             let refused = investigator
                 .admit(
                     call(name, serde_json::json!({})),
@@ -5329,7 +5380,7 @@ mod authorize_tests {
         }
         let read = investigator
             .admit(
-                call("read_file", serde_json::json!({"path": "x"})),
+                call("read", serde_json::json!({"path": "x"})),
                 investigator.tool_context.clone(),
                 false,
                 &mut approved,

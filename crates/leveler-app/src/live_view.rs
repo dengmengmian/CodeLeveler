@@ -308,7 +308,7 @@ mod tests {
     fn a_running_calls_round_reaches_the_reconnect_snapshot() {
         let session_id = SessionId::new("s1");
         let views = LiveViews::default();
-        for (id, name) in [("a", "read_file"), ("b", "grep")] {
+        for (id, name) in [("a", "read"), ("b", "grep")] {
             views.apply(
                 &session_id,
                 &RuntimeEvent::ToolCallStarted {

@@ -37,7 +37,7 @@ fn condensed(source: &str) -> String {
 /// The executable half of a file: everything before the first `#[cfg(test)]`,
 /// with comment lines dropped.
 ///
-/// Both matter. A test may legitimately use `"read_file"` as a sample tool
+/// Both matter. A test may legitimately use `"read"` as a sample tool
 /// name, and prose next to a boundary usually has to say what the boundary
 /// keeps out — neither is the thing under test.
 fn production_code(source: &str) -> String {
@@ -55,7 +55,7 @@ fn production_code(source: &str) -> String {
 ///
 /// `leveler-model` speaks the model/tool protocol: `ToolDefinition`,
 /// `ToolCall`, `ToolResult`, `ToolChoice`. It used to carry a hardcoded
-/// behavioral table of coding tool names — `read_file`, `grep`,
+/// behavioral table of coding tool names — `read`, `grep`,
 /// `apply_patch`, `git_diff` and the rest, still including a `replace` that
 /// had already been deleted — so a change to the coding surface meant editing
 /// a foundation crate, and the table could disagree with the tools it
@@ -64,11 +64,11 @@ fn production_code(source: &str) -> String {
 #[test]
 fn the_model_foundation_holds_no_coding_tool_names() {
     const CODING_TOOL_NAMES: &[&str] = &[
-        "read_file",
-        "list_files",
-        "find_files",
+        "read",
+        "ls",
+        "find",
         "apply_patch",
-        "write_file",
+        "write",
         "run_command",
         "shell_command",
         "git_status",
@@ -138,7 +138,7 @@ fn the_registry_enforces_no_authorization_policy() {
 /// It carries the execution substrate this call is anchored to, the per-call
 /// authority, and the session identity. It used to carry a `ToolServices`
 /// facet holding the language-server pool, the browser runtime,
-/// the artifact store and the background task registry — so `read_file`
+/// the artifact store and the background task registry — so `read`
 /// was handed the browser and `grep` could start a language server. Every tool
 /// is constructed with the handles it uses instead.
 #[test]

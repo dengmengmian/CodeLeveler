@@ -410,7 +410,7 @@ pub fn always_rules_for(
         // the generated rule would cover paths the person never approved.
         // Dropping it keeps the grant session-only, which is the safe
         // direction. User-authored globs are unaffected.
-        "replace" | "write_file" | "edit_file" | "delete_file" | "move_file" => paths
+        "write" | "edit" => paths
             .iter()
             .map(|p| p.trim())
             .filter(|p| !p.is_empty())
@@ -583,7 +583,7 @@ mod tests {
     fn path_glob_star() {
         let set = PermissionRuleSet::from_rules(vec![PermissionRule {
             match_: RuleMatch {
-                tool: Some("edit_file".into()),
+                tool: Some("edit".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some("src/**".into()),
@@ -591,11 +591,11 @@ mod tests {
             effect: RuleEffect::Ask,
         }]);
         assert_eq!(
-            set.evaluate("edit_file", None, &[PathBuf::from("src/lib.rs")]),
+            set.evaluate("edit", None, &[PathBuf::from("src/lib.rs")]),
             RuleDecision::Ask
         );
         assert_eq!(
-            set.evaluate("edit_file", None, &[PathBuf::from("README.md")]),
+            set.evaluate("edit", None, &[PathBuf::from("README.md")]),
             RuleDecision::NoMatch
         );
     }
@@ -752,7 +752,7 @@ rules:
         // The tool name is part of the approved identity: the same command
         // line under another tool is not covered.
         assert_eq!(
-            set.evaluate("read_file", Some("cargo test --workspace"), &[]),
+            set.evaluate("read", Some("cargo test --workspace"), &[]),
             RuleDecision::NoMatch
         );
     }
@@ -855,7 +855,7 @@ rules:
         // A different rule appends.
         let second = PermissionRule {
             match_: RuleMatch {
-                tool: Some("edit_file".into()),
+                tool: Some("edit".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some("src/lib.rs".into()),
@@ -1116,7 +1116,7 @@ mod write_path_tests {
     fn rule(effect: RuleEffect, glob: &str) -> PermissionRule {
         PermissionRule {
             match_: RuleMatch {
-                tool: Some("edit_file".into()),
+                tool: Some("edit".into()),
                 command_prefix: None,
                 command_exact: None,
                 write_path_glob: Some(glob.into()),
@@ -1132,7 +1132,7 @@ mod write_path_tests {
         let set = PermissionRuleSet::from_rules(vec![rule(RuleEffect::Allow, "src/**")]);
         assert_eq!(
             set.evaluate(
-                "edit_file",
+                "edit",
                 None,
                 &[PathBuf::from("src/a.rs"), PathBuf::from("src/b.rs")]
             ),
@@ -1140,7 +1140,7 @@ mod write_path_tests {
         );
         assert_eq!(
             set.evaluate(
-                "edit_file",
+                "edit",
                 None,
                 &[PathBuf::from("src/a.rs"), PathBuf::from("README.md")]
             ),
@@ -1155,7 +1155,7 @@ mod write_path_tests {
         let set = PermissionRuleSet::from_rules(vec![rule(RuleEffect::Deny, "secrets/**")]);
         assert_eq!(
             set.evaluate(
-                "edit_file",
+                "edit",
                 None,
                 &[PathBuf::from("src/a.rs"), PathBuf::from("secrets/key")]
             ),
@@ -1208,25 +1208,25 @@ mod write_path_tests {
     #[test]
     fn always_on_an_edit_tool_is_path_scoped_never_tool_wide() {
         let paths = vec!["src/lib.rs".to_string(), "src/main.rs".to_string()];
-        let rules = always_rules_for("edit_file", None, &paths);
+        let rules = always_rules_for("edit", None, &paths);
         assert_eq!(rules.len(), 2, "{rules:?}");
         for rule in &rules {
-            assert_eq!(rule.match_.tool.as_deref(), Some("edit_file"));
+            assert_eq!(rule.match_.tool.as_deref(), Some("edit"));
             assert!(rule.match_.write_path_glob.is_some(), "{rule:?}");
         }
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("edit_file", None, &[PathBuf::from("src/lib.rs")]),
+            set.evaluate("edit", None, &[PathBuf::from("src/lib.rs")]),
             RuleDecision::Allow
         );
         assert_eq!(
-            set.evaluate("edit_file", None, &[PathBuf::from("crates/other/src/x.rs")]),
+            set.evaluate("edit", None, &[PathBuf::from("crates/other/src/x.rs")]),
             RuleDecision::NoMatch,
             "a standing grant must not cover files the user never approved"
         );
         assert_eq!(
             set.evaluate(
-                "edit_file",
+                "edit",
                 None,
                 &[PathBuf::from("src/lib.rs"), PathBuf::from("src/new.rs")]
             ),
@@ -1245,20 +1245,20 @@ mod write_path_tests {
     fn an_approved_path_with_glob_characters_stays_session_only() {
         for path in ["docs/*.md", "notes/?.txt", "a/**/b.rs"] {
             assert!(
-                always_rules_for("edit_file", None, &[path.to_string()]).is_empty(),
+                always_rules_for("edit", None, &[path.to_string()]).is_empty(),
                 "{path} must not become a standing path rule"
             );
         }
         // An ordinary literal path still becomes the exact durable rule.
-        let rules = always_rules_for("edit_file", None, &["docs/report.md".to_string()]);
+        let rules = always_rules_for("edit", None, &["docs/report.md".to_string()]);
         assert_eq!(rules.len(), 1);
         let set = PermissionRuleSet::from_rules(rules);
         assert_eq!(
-            set.evaluate("edit_file", None, &[PathBuf::from("docs/report.md")]),
+            set.evaluate("edit", None, &[PathBuf::from("docs/report.md")]),
             RuleDecision::Allow
         );
         assert_eq!(
-            set.evaluate("edit_file", None, &[PathBuf::from("docs/other.md")]),
+            set.evaluate("edit", None, &[PathBuf::from("docs/other.md")]),
             RuleDecision::NoMatch
         );
     }

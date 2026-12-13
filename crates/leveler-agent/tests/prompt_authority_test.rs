@@ -109,7 +109,7 @@ fn read(path: &str) -> ModelResponse {
             content: vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new("read-source"),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": path}),
                 },
             }],
@@ -125,6 +125,20 @@ fn executor(root: &std::path::Path, script: Arc<Script>) -> Executor {
         script,
         Arc::new(leveler_tools::default_registry()),
         ToolContext::new(Workspace::new(root).unwrap(), PermissionProfile::Assisted)
+            .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        4,
+    )
+    .with_delegation(false)
+}
+
+/// Like [`executor`], but unrestricted: a test that needs a real workspace
+/// mutation runs it through `command` without a permission prompt.
+fn executor_unrestricted(root: &std::path::Path, script: Arc<Script>) -> Executor {
+    Executor::new(
+        script,
+        Arc::new(leveler_tools::default_registry()),
+        ToolContext::new(Workspace::new(root).unwrap(), PermissionProfile::FullAccess)
             .trust_all_definitions_for_tests(),
         ModelRef::new("mock", "m"),
         4,
@@ -1309,7 +1323,7 @@ async fn a_changed_scoped_rule_replaces_its_block() {
         read("src/lib.rs"),
         tool_calls(vec![(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({
                 "path": "src/AGENTS.md",
                 "content": "# Source header\nbegin every file with `// v2-header`\n",
@@ -1356,13 +1370,13 @@ async fn a_deleted_scoped_rule_is_removed_from_the_live_context() {
         read("src/lib.rs"),
         tool_calls(vec![(
             "d1",
-            "apply_patch",
-            serde_json::json!({"patch": "*** Begin Patch\n*** Delete File: src/AGENTS.md\n*** End Patch"}),
+            "command",
+            serde_json::json!({"command": "rm src/AGENTS.md"}),
         )]),
         read("src/lib.rs"),
         answer("done"),
     ]);
-    executor(dir.path(), script.clone())
+    executor_unrestricted(dir.path(), script.clone())
         .run(
             "delete the source rule, then keep working",
             &mut |_| {},
@@ -1401,18 +1415,18 @@ async fn an_edit_pause_blocks_only_the_path_that_needs_the_rule() {
         tool_calls(vec![
             (
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/fresh.rs", "content": "pub fn fresh() -> i32 { 7 }\n"}),
             ),
             (
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "answers/answer.txt", "content": "done\n"}),
             ),
         ]),
         tool_calls(vec![(
             "w3",
-            "write_file",
+            "write",
             serde_json::json!({
                 "path": "src/fresh.rs",
                 "content": "// v1-header\npub fn fresh() -> i32 { 7 }\n",
@@ -1468,12 +1482,12 @@ async fn an_unreadable_scoped_rule_pauses_only_the_edit_that_needs_it() {
         tool_calls(vec![
             (
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/fresh.rs", "content": "pub fn fresh() -> i32 { 7 }\n"}),
             ),
             (
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "answers/answer.txt", "content": "done\n"}),
             ),
         ]),

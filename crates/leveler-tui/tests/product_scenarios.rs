@@ -232,7 +232,7 @@ fn s01_simple_edit() {
     tool(
         &mut s,
         "t1",
-        "read_file",
+        "read",
         "{\"path\":\"src/lib.rs\"}",
         true,
         "pub fn first_even(v: &[i32]) -> i32 {",
@@ -241,7 +241,7 @@ fn s01_simple_edit() {
     tool(
         &mut s,
         "t2",
-        "list_files",
+        "ls",
         r#"{"max_depth":3,"path":"."}"#,
         true,
         "src/lib.rs\nCargo.toml",
@@ -306,7 +306,7 @@ fn s02_multifile_and_s04_exploration_heavy() {
         tool(
             &mut s,
             &format!("r{i}"),
-            "read_file",
+            "read",
             &format!("{{\"path\":\"internal/pkg{i}/mod.go\"}}"),
             true,
             "package pkg\n\nfunc Refund(ctx context.Context, id string) error {",
@@ -385,7 +385,7 @@ fn s05_long_plan() {
     tool(
         &mut s,
         "t1",
-        "read_file",
+        "read",
         "{\"path\":\"pkg/yqlib/printer_test.go\"}",
         true,
         "func TestPrinter",
@@ -635,7 +635,7 @@ fn s03_long_task() {
         tool(
             &mut s,
             &format!("r{i}"),
-            "read_file",
+            "read",
             &format!("{{\"path\":\"internal/x{i}.go\"}}"),
             true,
             "package x",
@@ -793,19 +793,11 @@ fn s10_resume() {
 fn d01_which_tools_reach_the_activity_stream() {
     let mut s = opened("诊断：每种工具在活动流里如何呈现");
     say(&mut s, "a1", "开始。");
-    tool(
-        &mut s,
-        "t1",
-        "read_file",
-        "{\"path\":\"a.rs\"}",
-        true,
-        "x",
-        1,
-    );
+    tool(&mut s, "t1", "read", "{\"path\":\"a.rs\"}", true, "x", 1);
     tool(
         &mut s,
         "t2",
-        "list_files",
+        "ls",
         r#"{"max_depth":3,"path":"."}"#,
         true,
         "a.rs",

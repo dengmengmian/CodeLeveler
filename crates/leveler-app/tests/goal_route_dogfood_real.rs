@@ -224,7 +224,7 @@ async fn a_completed_goal_does_not_reclaim_the_next_ordinary_question() {
         goal_turn.failure
     );
     assert!(
-        goal_turn.used("write_file")
+        goal_turn.used("write")
             && (goal_turn.used("run_command") || goal_turn.used("shell_command")),
         "the goal turn must actually write and verify: {:?}",
         goal_turn.tools
@@ -451,7 +451,7 @@ async fn explicit_goal_still_works_and_ordinary_questions_stay_ordinary() {
         );
     }
     assert!(
-        work.used("write_file") || work.used("apply_patch"),
+        work.used("write") || work.used("apply_patch"),
         "the execution request must really edit files: {:?}",
         work.tools
     );

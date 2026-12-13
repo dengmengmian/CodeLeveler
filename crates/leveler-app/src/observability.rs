@@ -1182,7 +1182,7 @@ mod tests {
             &sid,
             EngineEvent::ToolCallStarted {
                 call_id: "c1".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: r#"{"path":"src/lib.rs","token":"SECRET"}"#.into(),
                 parallel: false,
                 risk: None,
@@ -1198,7 +1198,7 @@ mod tests {
                 exit_code: None,
                 stop: None,
                 call_id: "c1".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 is_error: false,
                 preview: "FILE BODY MUST NOT LEAK".into(),
                 agent_id: None,
@@ -1285,7 +1285,7 @@ mod tests {
                 .window
                 .iter()
                 .any(|r| r.class == ObservationClass::Read),
-            "read_file must classify as READ: {:?}",
+            "read must classify as READ: {:?}",
             loaded.window
         );
         // Contribution has to reach the trace, not merely compile. Without
@@ -1368,8 +1368,8 @@ mod tests {
 
         // 40+20+10+8 pairs plus 10 progress markers keeps the trace window busy.
         for i in 0..40 {
-            persist(&db, &sid, tool_start(&format!("r{i}"), "read_file")).await;
-            persist(&db, &sid, tool_end(&format!("r{i}"), "read_file", false)).await;
+            persist(&db, &sid, tool_start(&format!("r{i}"), "read")).await;
+            persist(&db, &sid, tool_end(&format!("r{i}"), "read", false)).await;
         }
         for i in 0..20 {
             persist(&db, &sid, tool_start(&format!("s{i}"), "grep")).await;
@@ -1400,15 +1400,11 @@ mod tests {
             "trace window must stay bounded: {}",
             loaded.window.len()
         );
-        assert_eq!(by_name(&loaded.tools, "read_file").calls, 40);
+        assert_eq!(by_name(&loaded.tools, "read").calls, 40);
         assert_eq!(by_name(&loaded.tools, "grep").calls, 20);
         assert_eq!(by_name(&loaded.tools, "apply_patch").calls, 10);
         assert_eq!(by_name(&loaded.tools, "run_command").calls, 8);
-        let window_reads = loaded
-            .window
-            .iter()
-            .filter(|r| r.title == "read_file")
-            .count();
+        let window_reads = loaded.window.iter().filter(|r| r.title == "read").count();
         assert!(
             window_reads < 40,
             "window must not contain every read: {window_reads}"
@@ -1422,23 +1418,23 @@ mod tests {
         let sid = SessionId::new(rec.id.clone());
         SessionRepository::new(&db).create(&rec).await.unwrap();
         let t0 = now();
-        let (ty, payload) = tool_start("a1", "read_file").to_row().unwrap();
+        let (ty, payload) = tool_start("a1", "read").to_row().unwrap();
         db.append(&sid, None, &ty, &payload, t0).await.unwrap();
-        let (ty, payload) = tool_end("a1", "read_file", false).to_row().unwrap();
+        let (ty, payload) = tool_end("a1", "read", false).to_row().unwrap();
         db.append(&sid, None, &ty, &payload, add_ms(t0, 50))
             .await
             .unwrap();
-        let (ty, payload) = tool_start("a2", "read_file").to_row().unwrap();
+        let (ty, payload) = tool_start("a2", "read").to_row().unwrap();
         db.append(&sid, None, &ty, &payload, add_ms(t0, 100))
             .await
             .unwrap();
-        let (ty, payload) = tool_end("a2", "read_file", false).to_row().unwrap();
+        let (ty, payload) = tool_end("a2", "read", false).to_row().unwrap();
         db.append(&sid, None, &ty, &payload, add_ms(t0, 200))
             .await
             .unwrap();
 
         let loaded = query_observability(&db, &sid, None, 0, 80).await.unwrap();
-        let read = by_name(&loaded.tools, "read_file");
+        let read = by_name(&loaded.tools, "read");
         assert_eq!(read.calls, 2);
         assert_eq!(read.total_ms, Some(150));
         assert_eq!(read.avg_ms, Some(75));
@@ -1475,9 +1471,9 @@ mod tests {
         let rec = SessionRecord::new("/repo", "open", "glm/5", now());
         let sid = SessionId::new(rec.id.clone());
         SessionRepository::new(&db).create(&rec).await.unwrap();
-        persist(&db, &sid, tool_start("open1", "read_file")).await;
+        persist(&db, &sid, tool_start("open1", "read")).await;
         let loaded = query_observability(&db, &sid, None, 0, 80).await.unwrap();
-        let read = by_name(&loaded.tools, "read_file");
+        let read = by_name(&loaded.tools, "read");
         assert_eq!(read.calls, 1);
         assert_eq!(read.succeeded, 0);
         assert_eq!(read.failed, 0);
@@ -1701,8 +1697,8 @@ mod tests {
         .await;
 
         for i in 0..40 {
-            persist(&db, &sid, tool_start(&format!("r{i}"), "read_file")).await;
-            persist(&db, &sid, tool_end(&format!("r{i}"), "read_file", false)).await;
+            persist(&db, &sid, tool_start(&format!("r{i}"), "read")).await;
+            persist(&db, &sid, tool_end(&format!("r{i}"), "read", false)).await;
         }
 
         persist(
@@ -1882,8 +1878,8 @@ mod tests {
             agent_start(&explorer, "Explorer", "explorer", "inspect"),
         )
         .await;
-        persist(&db, &sid, tool_start_by("e1", "read_file", &explorer)).await;
-        persist(&db, &sid, tool_end_by("e1", "read_file", &explorer)).await;
+        persist(&db, &sid, tool_start_by("e1", "read", &explorer)).await;
+        persist(&db, &sid, tool_end_by("e1", "read", &explorer)).await;
         persist(&db, &sid, agent_end(&explorer, "Explorer", true, "mapped")).await;
         persist(&db, &sid, tool_start("m1", "run_command")).await;
         persist(&db, &sid, tool_end("m1", "run_command", false)).await;
@@ -1941,15 +1937,15 @@ mod tests {
             let sid = SessionId::new(rec.id.clone());
             SessionRepository::new(&db).create(&rec).await.unwrap();
             for i in 0..6 {
-                persist(&db, &sid, tool_start(&format!("r{i}"), "read_file")).await;
-                persist(&db, &sid, tool_end(&format!("r{i}"), "read_file", false)).await;
+                persist(&db, &sid, tool_start(&format!("r{i}"), "read")).await;
+                persist(&db, &sid, tool_end(&format!("r{i}"), "read", false)).await;
             }
             persist(&db, &sid, tool_start("open", "grep")).await;
             sid
         };
         let db = Database::connect(&path).await.unwrap();
         let loaded = query_observability(&db, &sid, None, 0, 20).await.unwrap();
-        assert_eq!(by_name(&loaded.tools, "read_file").calls, 6);
+        assert_eq!(by_name(&loaded.tools, "read").calls, 6);
         assert_eq!(by_name(&loaded.tools, "grep").unfinished, 1);
         assert_eq!(by_name(&loaded.tools, "grep").succeeded, 0);
         assert_eq!(by_name(&loaded.tools, "grep").total_ms, None);

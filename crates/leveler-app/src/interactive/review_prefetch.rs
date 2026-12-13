@@ -159,7 +159,7 @@ pub(super) fn changed_symbol_relations(
          以下事实由本次审查对象的 diff 在本地生成，用于减少前几轮取数往返。\
          匹配是整词文本扫描，**不区分读取/写入**，也不覆盖动态调用、反射、\
          框架注入或生成代码；可能不完整。需要精确答案时继续使用 \
-         `find_references`/`read_file` 自行核对。\n\n",
+         `find_references`/`read` 自行核对。\n\n",
     );
     let mut rendered = 0usize;
     for symbol in &symbols {

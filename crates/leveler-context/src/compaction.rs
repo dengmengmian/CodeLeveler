@@ -898,7 +898,7 @@ mod summary_acceptance_tests {
         response.message.content.push(ContentPart::ToolCall {
             call: ToolCall {
                 id: leveler_core::ToolCallId::new("unexpected"),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: Default::default(),
             },
         });
@@ -1599,7 +1599,7 @@ mod span_tests {
         // reads. Calling that list "touched" made a live T8 run doubt its own
         // summary ("files touched ... but git status shows no changes") and
         // re-verify the repository instead of acting on what it had learned.
-        let mut call = assistant_call("c1", "read_file");
+        let mut call = assistant_call("c1", "read");
         if let ContentPart::ToolCall {
             call: ref mut inner,
         } = call.content[0]

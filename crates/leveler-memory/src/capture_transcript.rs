@@ -359,12 +359,12 @@ mod tests {
             items.push(TranscriptItem::Assistant {
                 text: format!("step {step}"),
                 tool_calls: vec![TranscriptToolCall {
-                    name: "read_file".to_owned(),
+                    name: "read".to_owned(),
                     arguments: format!("{{\"path\":\"src/file{step}.rs\"}}"),
                 }],
             });
             items.push(TranscriptItem::ToolResult {
-                tool: "read_file".to_owned(),
+                tool: "read".to_owned(),
                 content: "x".repeat(result_bytes),
                 is_error: false,
             });

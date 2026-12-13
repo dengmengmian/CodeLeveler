@@ -2169,7 +2169,7 @@ mod bridge_tests {
             &mut bridge,
             leveler_agent::AgentEvent::ToolCall {
                 id: "c1".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: "{}".into(),
                 parallel: false,
                 model_step: Some(3),
@@ -2811,7 +2811,7 @@ mod bridge_tests {
             &mut bridge,
             leveler_agent::AgentEvent::ToolCall {
                 id: "c1".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: String::new(),
                 parallel: false,
                 model_step: None,
@@ -3564,7 +3564,7 @@ mod projection_equivalence {
             EngineEvent::AssistantDelta {
                 text: "think".into(),
             },
-            tool_started("t1", "read_file", None),
+            tool_started("t1", "read", None),
         ]);
         assert_eq!(
             shapes,
@@ -3572,7 +3572,7 @@ mod projection_equivalence {
                 "msg_start",
                 "delta:think",
                 "msg_done",
-                "tool_start:t1:read_file:par=false"
+                "tool_start:t1:read:par=false"
             ]
         );
     }

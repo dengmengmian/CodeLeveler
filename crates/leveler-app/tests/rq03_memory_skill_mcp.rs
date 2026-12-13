@@ -333,7 +333,7 @@ async fn rq03_memory_skill_and_mcp_complete_one_business_audit() {
     );
 
     let memory_read = tools.iter().any(|(name, args)| {
-        (name == "read_file" || name == "list_files") && args.contains("codeleveler-ci-cd.md")
+        (name == "read" || name == "ls") && args.contains("codeleveler-ci-cd.md")
     });
     assert!(
         memory_read,

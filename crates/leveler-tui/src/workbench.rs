@@ -1898,7 +1898,7 @@ mod tests {
             34,
             crate::i18n::Locale::En,
             55,
-            team_with_usage(&[("a1", "explorer", "read_file", 158_000)]),
+            team_with_usage(&[("a1", "explorer", "read", 158_000)]),
             true,
         );
         let plan_row = row_of(&lines, "edit module");
@@ -1944,7 +1944,7 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         state.elapsed_secs = 55;
         state.token_input = 59_000;
-        state.team = team_with_usage(&[("a1", "explorer", "read_file", 158_000)]);
+        state.team = team_with_usage(&[("a1", "explorer", "read", 158_000)]);
         state.plan = Some(sample_plan());
         state.composer.insert_file_reference("probe", "probe.txt");
         state.transcript.push_user_shell_started(
@@ -2047,7 +2047,7 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         state.elapsed_secs = 55;
         state.token_input = 59_000;
-        state.team = team_with_usage(&[("a1", "explorer", "read_file", 158_000)]);
+        state.team = team_with_usage(&[("a1", "explorer", "read", 158_000)]);
         state.plan = Some(sample_plan());
         state.overlay = Some(crate::overlay::Overlay::Approval(Box::new(
             crate::overlay::ApprovalOverlay::new(UiApprovalRequest {
@@ -2197,7 +2197,7 @@ mod tests {
             30,
             crate::i18n::Locale::En,
             55,
-            team_with_usage(&[("a1", "explorer", "read_file", 0)]),
+            team_with_usage(&[("a1", "explorer", "read", 0)]),
             false,
         );
         let row = roster_row(&lines, "explorer task");
@@ -2211,7 +2211,7 @@ mod tests {
             30,
             crate::i18n::Locale::En,
             55,
-            team_with_usage(&[("a1", "explorer", "read_file", 362_000)]),
+            team_with_usage(&[("a1", "explorer", "read", 362_000)]),
             false,
         );
         let row = roster_row(&reported, "explorer task");
@@ -2260,7 +2260,7 @@ mod tests {
             30,
             crate::i18n::Locale::En,
             55,
-            team_with_usage(&[("a1", "explorer", "read_file", 362_000)]),
+            team_with_usage(&[("a1", "explorer", "read", 362_000)]),
             false,
         );
         // At this width the live phase keeps its place and the task caption is
@@ -2281,7 +2281,7 @@ mod tests {
             30,
             crate::i18n::Locale::En,
             55,
-            team_with_usage(&[("a1", "explorer", "read_file", 362_000)]),
+            team_with_usage(&[("a1", "explorer", "read", 362_000)]),
             false,
         );
         let row = roster_row(&wide, "waiting for model");
@@ -4733,7 +4733,7 @@ mod tests {
         let call = leveler_client_protocol::ToolCallId::new("t1");
         s.transcript.push_tool_started(
             call.clone(),
-            "read_file".into(),
+            "read".into(),
             r#"{"path":"README.md"}"#.into(),
             false,
             0,

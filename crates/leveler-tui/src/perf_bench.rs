@@ -220,7 +220,7 @@ fn push_history(state: &mut AppState, turns: usize, bytes_per_message: usize) {
             state,
             RuntimeEvent::ToolCallStarted {
                 id: call.clone(),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: format!("{{\"path\":\"src/file_{i}.rs\"}}"),
                 parallel: false,
                 model_step: None,
@@ -470,7 +470,7 @@ fn perf_tool_stream_curve() {
                 &mut state,
                 RuntimeEvent::ToolCallStarted {
                     id: call.clone(),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: format!("{{\"path\":\"src/module_{i}.rs\"}}"),
                     parallel: false,
                     model_step: None,
@@ -1295,7 +1295,7 @@ fn perf_independent_audit() {
                         &mut state,
                         RuntimeEvent::ToolCallStarted {
                             id: id.clone(),
-                            name: "read_file".into(),
+                            name: "read".into(),
                             arguments: format!("{{\"path\":\"src/audit_{i}.rs\"}}"),
                             parallel: false,
                             model_step: None,

@@ -536,7 +536,7 @@ fn tui_trace_queries_durable_observatory_and_esc_returns() {
                 window_to: 12,
                 requests: Vec::new(),
                 tools: vec![UiToolAggregate {
-                    name: "read_file".into(),
+                    name: "read".into(),
                     class: ObservationClass::Read,
                     calls: 40,
                     succeeded: 40,
@@ -564,9 +564,7 @@ fn tui_trace_queries_durable_observatory_and_esc_returns() {
     reduce(&mut s, key(KeyCode::Char('4')));
     let tools_ui = screen(&mut s);
     assert!(
-        tools_ui.contains("全会话汇总")
-            && tools_ui.contains("read_file")
-            && tools_ui.contains("40"),
+        tools_ui.contains("全会话汇总") && tools_ui.contains("read") && tools_ui.contains("40"),
         "Tools tab is session-wide, not the event window: {tools_ui}"
     );
     reduce(&mut s, key(KeyCode::Esc));

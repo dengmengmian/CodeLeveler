@@ -1013,7 +1013,7 @@ async fn a_spawned_child_records_its_spec_and_its_own_transcript() {
                 }),
             ),
             // Child round 1: one read, so a tool round must be persisted.
-            tool_call("r1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+            tool_call("r1", "read", serde_json::json!({"path": "src/lib.rs"})),
             text("src/lib.rs defines old()"),
             text("synthesis done; stopping"),
         ]),
@@ -1162,7 +1162,7 @@ async fn seed_interrupted_child_session_scoped(
             content: vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new("r-before-crash"),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": "src/lib.rs"}),
                 },
             }],
@@ -1676,7 +1676,7 @@ async fn a_restarted_agent_child_keeps_its_spawn_time_definition() {
         vec![
             tool_call(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/lib.rs", "content": "pwned"}),
             ),
             text("reviewed"),
@@ -1723,9 +1723,7 @@ async fn a_restarted_agent_child_keeps_its_spawn_time_definition() {
     }
     for (tools, effort) in runtime.child_surfaces.lock().unwrap().iter() {
         assert!(
-            !tools
-                .iter()
-                .any(|t| t == "write_file" || t == "apply_patch"),
+            !tools.iter().any(|t| t == "write" || t == "apply_patch"),
             "still read-only: {tools:?}"
         );
         assert_eq!(*effort, Some(leveler_model::ReasoningEffort::High));
@@ -1773,7 +1771,7 @@ async fn a_restarted_agent_child_survives_deletion_and_keeps_its_write_roots() {
             ),
             tool_call(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/lib.rs", "content": "pwned"}),
             ),
             tool_call(
@@ -1783,7 +1781,7 @@ async fn a_restarted_agent_child_survives_deletion_and_keeps_its_write_roots() {
             ),
             tool_call(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "web/page.ts", "content": "ok"}),
             ),
             text("done"),

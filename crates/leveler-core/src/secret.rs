@@ -2942,7 +2942,7 @@ mod tests {
     }
 
     #[test]
-    fn read_file_line_numbers_do_not_defeat_block_scalar_redaction() {
+    fn read_line_numbers_do_not_defeat_block_scalar_redaction() {
         for input in [
             "     1\u{2502}db_password: |\n     2\u{2502}  hunter2-abc\n     3\u{2502}  more-secret\n     4\u{2502}safe: yes\n",
             // Stored results from before the visible anchor still parse.

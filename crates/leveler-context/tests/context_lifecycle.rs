@@ -58,7 +58,7 @@ fn project_for_own(
 
 fn tools() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
-        name: "read_file".to_string(),
+        name: "read".to_string(),
         description: "read a file".to_string(),
         // The schema's own size is priced by `prompt_surface_budget`; this
         // fixture only needs a tool to exist for the route to be tool-bearing.
@@ -79,7 +79,7 @@ fn thought_round(index: usize, thinking: &str, result: &str) -> Vec<Message> {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: call_id.clone(),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: Default::default(),
                     },
                 },
@@ -439,7 +439,7 @@ fn tool_evidence_keeps_its_class_across_a_fold() {
         true,
     ));
     for index in 0..10 {
-        messages.push(call(&format!("f{index}"), "read_file"));
+        messages.push(call(&format!("f{index}"), "read"));
         messages.push(result(&format!("f{index}"), "bulk read output", false));
     }
     messages.push(call("c2", "run_command"));
@@ -758,7 +758,7 @@ fn contract_two_signed_block_stays_intact() {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: call_id.clone(),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: Default::default(),
                     },
                 },

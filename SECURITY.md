@@ -332,7 +332,7 @@ files: a symlink inside `references/` makes the package invalid rather than
 letting the approved manifest name bytes that can change behind the digest.
 
 `load_skill` and explicit skill invocations verify the package digest and
-deliver the procedure and a reference manifest. During that turn, `read_file`
+deliver the procedure and a reference manifest. During that turn, `read`
 can page a listed reference using the exact package version delivered to the
 model. The host rechecks current approval and serves only bytes from the
 verified package. If the package changed, the read identifies the requested

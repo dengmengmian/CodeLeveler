@@ -34,13 +34,13 @@ use leveler_test_support::{MockResponse, MockServer};
 /// background job, which the side-question contract forbids.
 const FORBIDDEN_ON_SIDE_SURFACE: &[&str] = &[
     "command",
-    "edit_file",
+    "edit",
     "run_command",
     "shell_command",
     "wait_task",
     "kill_task",
     "apply_patch",
-    "write_file",
+    "write",
     "create_checkpoint",
     "update_plan",
     "update_goal",
@@ -50,10 +50,10 @@ const FORBIDDEN_ON_SIDE_SURFACE: &[&str] = &[
 
 /// The observation primitives a side question must still be able to use.
 const REQUIRED_ON_SIDE_SURFACE: &[&str] = &[
-    "read_file",
+    "read",
     "grep",
-    "list_files",
-    "find_files",
+    "ls",
+    "find",
     "read_project_rules",
     "get_task",
 ];
@@ -432,7 +432,7 @@ async fn side_tool_activity_uses_only_btw_events() {
                     "id": "call_probe",
                     "type": "function",
                     "function": {
-                        "name": "read_file",
+                        "name": "read",
                         "arguments": serde_json::json!({"path": "probe.txt"}).to_string()
                     }
                 }]},
@@ -483,9 +483,9 @@ async fn side_tool_activity_uses_only_btw_events() {
         }
     }
 
-    assert_eq!(started, vec!["read_file"], "the side call announces itself");
+    assert_eq!(started, vec!["read"], "the side call announces itself");
     assert_eq!(finished.len(), 1, "and reports its own outcome");
-    assert_eq!(finished[0].0, "read_file");
+    assert_eq!(finished[0].0, "read");
     assert!(!finished[0].1, "a successful read is not an error");
     assert_eq!(
         main_tool_events, 0,

@@ -431,7 +431,7 @@ impl Workspace {
     /// The workspace-relative form of an already-resolved path.
     ///
     /// The root itself is `.` for the capability handle: an empty path is not
-    /// a valid component, and `list_files` defaults to the root.
+    /// a valid component, and `ls` defaults to the root.
     fn confined_relative<'a>(
         &self,
         resolved: &'a Path,
@@ -941,7 +941,7 @@ fn is_dotenv_target_path(path: &Path) -> bool {
         .is_some_and(|name| name == ".env" || name.starts_with(".env."))
 }
 
-/// File names that commonly hold credentials, denied at the workspace layer/// (`read_file`, `apply_patch`, …) and best-effort refused by the shell guard
+/// File names that commonly hold credentials, denied at the workspace layer/// (`read`, `apply_patch`, …) and best-effort refused by the shell guard
 /// so both layers enforce one rule set: `.env*`, key/cert material by
 /// extension, SSH private keys by conventional name, and well-known credential
 /// stores. Public halves (`id_rsa.pub`) stay allowed.
@@ -2004,7 +2004,7 @@ mod read_confinement_tests {
         );
     }
 
-    /// The default `list_files` path is `.`; a confined listing of the
+    /// The default `ls` path is `.`; a confined listing of the
     /// workspace ROOT must work, not fail on an empty relative path.
     #[test]
     fn a_confined_listing_of_the_workspace_root_lists_its_children() {

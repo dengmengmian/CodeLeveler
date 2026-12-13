@@ -252,7 +252,7 @@ fn c2_one_model_response_stays_one_round() {
     reconnect(
         &mut seen,
         vec![
-            active_tool("a", "read_file", r#"{"path":"README.md"}"#, 1_000, Some(2)),
+            active_tool("a", "read", r#"{"path":"README.md"}"#, 1_000, Some(2)),
             active_tool("b", "grep", r#"{"pattern":"TaskStatus"}"#, 1_000, Some(2)),
             active_tool("c", "shell_command", CMD, 1_000, Some(2)),
         ],
@@ -263,7 +263,7 @@ fn c2_one_model_response_stays_one_round() {
         vec![(
             Some(2),
             vec![
-                "read_file".to_string(),
+                "read".to_string(),
                 "grep".to_string(),
                 "shell_command".to_string()
             ]
@@ -286,7 +286,7 @@ fn c3_the_active_round_is_never_welded_onto_an_older_one() {
         &mut seen,
         vec![
             active_tool("late", "shell_command", CMD, 6_000, Some(2)),
-            active_tool("now", "read_file", r#"{"path":"README.md"}"#, 500, Some(3)),
+            active_tool("now", "read", r#"{"path":"README.md"}"#, 500, Some(3)),
         ],
     );
 
@@ -294,7 +294,7 @@ fn c3_the_active_round_is_never_welded_onto_an_older_one() {
         rounds(&seen),
         vec![
             (Some(2), vec!["shell_command".to_string()]),
-            (Some(3), vec!["read_file".to_string()]),
+            (Some(3), vec!["read".to_string()]),
         ],
         "two stated rounds stay two rounds: {:?}",
         rounds(&seen)
@@ -306,7 +306,7 @@ fn c3_the_active_round_is_never_welded_onto_an_older_one() {
 #[test]
 fn c4_live_reconnect_and_replay_state_the_same_round() {
     let calls = [
-        ("a", "read_file", r#"{"path":"a.md"}"#),
+        ("a", "read", r#"{"path":"a.md"}"#),
         ("b", "grep", r#"{"pattern":"x"}"#),
     ];
 

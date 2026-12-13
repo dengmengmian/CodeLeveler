@@ -267,7 +267,7 @@ async fn scoped_agents_rules_are_injected_after_reading_matching_path() {
     .trust_all_definitions_for_tests();
     let registry = Arc::new(default_registry());
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_text("done"),
     ]));
 
@@ -366,8 +366,8 @@ async fn scoped_rules_are_injected_at_most_once() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "src/a.rs"})),
-        assistant_tool_call("c2", "read_file", serde_json::json!({"path": "src/b.rs"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/a.rs"})),
+        assistant_tool_call("c2", "read", serde_json::json!({"path": "src/b.rs"})),
         assistant_text("done"),
     ]));
 
@@ -1011,7 +1011,7 @@ async fn executor_reads_patches_and_finishes() {
 
     // Script: read the file, apply a patch adding a function, then finish.
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_tool_call(
             "c2",
             "apply_patch",
@@ -1057,7 +1057,7 @@ async fn executor_reads_patches_and_finishes() {
             _ => None,
         })
         .collect();
-    assert_eq!(tool_calls, vec!["read_file", "edit_file"]);
+    assert_eq!(tool_calls, vec!["read", "edit"]);
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1149,7 +1149,7 @@ async fn goal_mode_read_only_first_round_is_not_followed_by_a_harness_edit_deman
     // Round 1 reads a file and nothing else; round 2 resolves the goal. Nothing
     // here asks the harness to intervene.
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_tool_call(
             "g1",
             "update_goal",
@@ -1905,13 +1905,35 @@ async fn a_long_chain_of_distinct_searches_is_never_refused() {
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let registry = Arc::new(default_registry());
 
-    // Five searches in a row, every one with different arguments.
+    // Five searches in a row, every one with different arguments. The
+    // ordinary coding surface reaches search through `command`; the
+    // structured `grep` tool is reserved for read-only roles.
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "grep", serde_json::json!({"pattern": "old"})),
-        assistant_tool_call("c2", "grep", serde_json::json!({"pattern": "fn"})),
-        assistant_tool_call("c3", "grep", serde_json::json!({"pattern": "pub"})),
-        assistant_tool_call("c4", "grep", serde_json::json!({"pattern": "other"})),
-        assistant_tool_call("c5", "grep", serde_json::json!({"pattern": "lib"})),
+        assistant_tool_call(
+            "c1",
+            "command",
+            serde_json::json!({"command": "grep -n old src/lib.rs"}),
+        ),
+        assistant_tool_call(
+            "c2",
+            "command",
+            serde_json::json!({"command": "grep -n fn src/lib.rs"}),
+        ),
+        assistant_tool_call(
+            "c3",
+            "command",
+            serde_json::json!({"command": "grep -n pub src/lib.rs"}),
+        ),
+        assistant_tool_call(
+            "c4",
+            "command",
+            serde_json::json!({"command": "grep -n other src/other.rs"}),
+        ),
+        assistant_tool_call(
+            "c5",
+            "command",
+            serde_json::json!({"command": "grep -n '}' src/lib.rs"}),
+        ),
         assistant_text("done"),
     ]));
 
@@ -1938,7 +1960,7 @@ async fn a_long_chain_of_distinct_searches_is_never_refused() {
         .iter()
         .filter(|e| {
             matches!(e, leveler_agent::AgentEvent::ToolResult { name, is_error: true, .. }
-                if name == "grep")
+                if name == "command")
         })
         .collect();
     assert!(
@@ -1947,7 +1969,9 @@ async fn a_long_chain_of_distinct_searches_is_never_refused() {
     );
     let ran = events
         .iter()
-        .filter(|e| matches!(e, leveler_agent::AgentEvent::ToolCall { name, .. } if name == "grep"))
+        .filter(
+            |e| matches!(e, leveler_agent::AgentEvent::ToolCall { name, .. } if name == "command"),
+        )
         .count();
     assert_eq!(ran, 5, "every search reached the tool: {events:?}");
 
@@ -1972,13 +1996,14 @@ async fn an_identical_repeat_is_not_refused() {
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let registry = Arc::new(default_registry());
 
-    // The IDENTICAL grep, over and over, returning the identical result.
+    // The IDENTICAL command search, over and over, returning the identical
+    // result.
     let mut script: Vec<_> = (0..8)
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "grep",
-                serde_json::json!({"pattern": "old"}),
+                "command",
+                serde_json::json!({"command": "grep -n old src/lib.rs"}),
             )
         })
         .collect();
@@ -2012,7 +2037,7 @@ async fn an_identical_repeat_is_not_refused() {
                 is_error: true,
                 preview,
                 ..
-            } if name == "grep" => Some(preview.as_str()),
+            } if name == "command" => Some(preview.as_str()),
             _ => None,
         })
         .collect();
@@ -2022,7 +2047,9 @@ async fn an_identical_repeat_is_not_refused() {
     );
     let ran = events
         .iter()
-        .filter(|e| matches!(e, leveler_agent::AgentEvent::ToolCall { name, .. } if name == "grep"))
+        .filter(
+            |e| matches!(e, leveler_agent::AgentEvent::ToolCall { name, .. } if name == "command"),
+        )
         .count();
     assert_eq!(ran, 8, "every repeat reached the tool: {events:?}");
 
@@ -2193,7 +2220,7 @@ async fn configured_token_budget_stops_before_another_model_request() {
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let runtime = Arc::new(UsageRuntime {
         responses: Mutex::new(VecDeque::from(vec![
-            assistant_tool_call("c1", "list_files", serde_json::json!({"path": "."})),
+            assistant_tool_call("c1", "ls", serde_json::json!({"path": "."})),
             assistant_text("must not be requested"),
         ])),
         requests: requests.clone(),
@@ -2264,7 +2291,7 @@ async fn configured_cost_budget_uses_profile_pricing_and_stops_before_next_reque
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let runtime = Arc::new(UsageRuntime {
         responses: Mutex::new(VecDeque::from(vec![
-            assistant_tool_call("c1", "list_files", serde_json::json!({"path": "."})),
+            assistant_tool_call("c1", "ls", serde_json::json!({"path": "."})),
             assistant_text("must not be requested"),
         ])),
         requests: requests.clone(),
@@ -2477,7 +2504,7 @@ async fn long_run_auto_compacts_when_over_budget() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -2989,7 +3016,7 @@ async fn readonly_work_no_longer_forces_a_terminal_plan() {
     script.extend((0..12).map(|i| {
         assistant_tool_call(
             &format!("r{i}"),
-            "read_file",
+            "read",
             serde_json::json!({"path": format!("f{}.txt", i % 2)}),
         )
     }));
@@ -3165,7 +3192,7 @@ async fn an_until_terminal_turn_is_not_cut_off_by_a_hidden_round_count() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -3230,7 +3257,7 @@ async fn bounded_continuation_still_stops_at_its_window() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -3287,7 +3314,7 @@ async fn a_bounded_window_above_one_hundred_rounds_is_the_hard_edge() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -3352,7 +3379,7 @@ async fn absolute_round_ceiling_terminates_a_busy_never_ending_loop() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -3536,8 +3563,8 @@ async fn multiple_read_tools_are_all_run_and_results_kept_in_call_order() {
     let runtime = Arc::new(RecordingRuntime {
         responses: Mutex::new(VecDeque::from(vec![
             assistant_tool_calls(vec![
-                ("c1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
-                ("c2", "list_files", serde_json::json!({"path": "."})),
+                ("c1", "read", serde_json::json!({"path": "src/lib.rs"})),
+                ("c2", "ls", serde_json::json!({"path": "."})),
                 ("c3", "grep", serde_json::json!({"pattern": "fn"})),
             ]),
             assistant_text("done"),
@@ -3686,7 +3713,7 @@ async fn goal_mode_continuation_resumes_real_work_and_still_requires_a_terminal(
     // Round 4: now it declares the terminal.
     let runtime = Arc::new(MockRuntime::new(vec![
         assistant_text("Phase 1 done; much of the task remains."),
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "note.txt"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "note.txt"})),
         assistant_text("Phase 2 notes; still finishing."),
         assistant_tool_call(
             "g1",
@@ -3725,7 +3752,7 @@ async fn goal_mode_continuation_resumes_real_work_and_still_requires_a_terminal(
         "each premature summary bought one continuation; the tool round reset the bound"
     );
     assert!(
-        tool_names.contains(&"read_file".to_string()),
+        tool_names.contains(&"read".to_string()),
         "the continuation drove real work, not another summary: {tool_names:?}"
     );
     assert_eq!(
@@ -4311,7 +4338,7 @@ async fn work_after_the_plan_block_repair_counts_and_a_confirmed_block_settles()
         ),
         assistant_tool_call(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "export.rs", "content": "fixed\n"}),
         ),
         assistant_tool_call(
@@ -5096,7 +5123,7 @@ async fn a_user_decision_block_after_work_following_the_answer_is_repaired() {
                 "options": ["payment_reversal", "voluntary_refund", "sales_return"]
             }),
         ),
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_tool_call(
             "g1",
             "update_goal",
@@ -5499,80 +5526,6 @@ async fn modified_files_budget_blocks_further_edits() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// One apply_patch that touches 2 new files must not land when max_modified_files=1
-/// (residual was 1; multi-file patch would oversell the task budget).
-#[tokio::test]
-async fn single_patch_cannot_exceed_task_file_budget() {
-    let dir = std::env::temp_dir().join(format!(
-        "leveler-multifile-budget-{}",
-        std::process::id() as u64 * 73 + 41
-    ));
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(dir.join("src/a.rs"), "pub fn a() {}\n").unwrap();
-    std::fs::write(dir.join("src/b.rs"), "pub fn b() {}\n").unwrap();
-    let workspace = Workspace::new(&dir).unwrap();
-    let tool_context =
-        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
-    let registry = Arc::new(default_registry());
-
-    let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call(
-            "c1",
-            "move_file",
-            serde_json::json!({"from": "src/a.rs", "to": "src/b.rs"}),
-        ),
-        assistant_text("should not need a second round"),
-    ]));
-
-    let mut events = Vec::new();
-    let outcome = Executor::new(
-        runtime,
-        registry,
-        tool_context,
-        ModelRef::new("mock", "m"),
-        10,
-    )
-    .with_step_limits(leveler_agent::StepLimits {
-        max_modified_files: Some(1),
-        ..Default::default()
-    })
-    .run(
-        "edit two files at once",
-        &mut |e| events.push(e),
-        &mut NoopSink,
-        CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-
-    let refused = events.iter().any(|e| {
-        matches!(
-            e,
-            AgentEvent::ToolResult {
-                is_error: true,
-                preview,
-                ..
-            } if preview.contains("file") || preview.contains("budget")
-        )
-    });
-    assert!(
-        refused || outcome.stop_reason == StopReason::BudgetExhausted,
-        "multi-file patch must hit task file budget; outcome={outcome:?} events={events:?}"
-    );
-    let a = std::fs::read_to_string(dir.join("src/a.rs")).unwrap();
-    let b = std::fs::read_to_string(dir.join("src/b.rs")).unwrap();
-    assert_eq!(
-        a, "pub fn a() {}\n",
-        "over-budget move must not remove the source"
-    );
-    assert_eq!(
-        b, "pub fn b() {}\n",
-        "over-budget move must not overwrite the destination"
-    );
-
-    std::fs::remove_dir_all(&dir).ok();
-}
-
 #[tokio::test]
 async fn duration_budget_stops_the_run_between_rounds() {
     let dir = std::env::temp_dir().join(format!(
@@ -5655,7 +5608,7 @@ async fn a_whole_file_write_outside_the_allowlist_is_rejected_before_running() {
     let runtime = Arc::new(MockRuntime::new(vec![
         assistant_tool_call(
             "c1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "docs/out.md", "content": "changed\n"}),
         ),
         assistant_text("giving up"),
@@ -5799,8 +5752,7 @@ async fn length_finished_tool_call_is_never_executed() {
     // overrunning past the cap still fails as Truncated, and none of the
     // partial calls ever executes.
     let truncated = || {
-        let mut call =
-            assistant_tool_call("c1", "read_file", serde_json::json!({"path": "readme.md"}));
+        let mut call = assistant_tool_call("c1", "read", serde_json::json!({"path": "readme.md"}));
         call.finish_reason = FinishReason::Length;
         call
     };
@@ -5946,7 +5898,7 @@ async fn unavailable_completeness_audit_does_not_downgrade_a_finished_answer() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("flow.txt"), "worker cleanup\n").unwrap();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "flow.txt"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "flow.txt"})),
         assistant_text("The flow and its terminal state are fully explained."),
         assistant_text("audit service returned non-JSON"),
     ]));
@@ -6084,7 +6036,7 @@ async fn auto_compaction_summarizes_the_elided_middle_with_the_model() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -7616,7 +7568,7 @@ async fn same_batch_parallel_read_then_plan_is_recorded_without_a_freshness_rule
     let runtime = Arc::new(MockRuntime::new(vec![
         plan_call("p1", &[("investigate", "in_progress")]),
         assistant_tool_calls(vec![
-            ("r1", "read_file", serde_json::json!({"path": "f0.txt"})),
+            ("r1", "read", serde_json::json!({"path": "f0.txt"})),
             (
                 "p2",
                 "update_plan",
@@ -7982,7 +7934,7 @@ async fn complex_task_allows_readonly_explore_before_plan() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "note.txt"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "note.txt"})),
         assistant_tool_call(
             "c2",
             "update_plan",
@@ -8024,10 +7976,7 @@ async fn complex_task_allows_readonly_explore_before_plan() {
             } if id == "c1"
         )
     });
-    assert!(
-        read_ok,
-        "read_file before plan must succeed; events={events:?}"
-    );
+    assert!(read_ok, "read before plan must succeed; events={events:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -8047,9 +7996,9 @@ async fn a_long_explore_keeps_the_whole_surface_and_earns_no_plan_advisory() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "a.txt"})),
-        assistant_tool_call("r2", "read_file", serde_json::json!({"path": "b.txt"})),
-        assistant_tool_call("r3", "read_file", serde_json::json!({"path": "a.txt"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "a.txt"})),
+        assistant_tool_call("r2", "read", serde_json::json!({"path": "b.txt"})),
+        assistant_tool_call("r3", "read", serde_json::json!({"path": "a.txt"})),
         assistant_tool_call("r4", "grep", serde_json::json!({"pattern": "a"})),
         assistant_tool_call(
             "p1",
@@ -8097,12 +8046,12 @@ async fn a_long_explore_keeps_the_whole_surface_and_earns_no_plan_advisory() {
         );
         let names: Vec<&str> = req.tools.iter().map(|t| t.name.as_str()).collect();
         for expected in [
-            "read_file",
-            "grep",
+            "read",
+            "command",
             "find_symbol",
             "find_references",
             "update_plan",
-            "edit_file",
+            "edit",
         ] {
             assert!(
                 names.contains(&expected),
@@ -8152,8 +8101,8 @@ async fn text_only_after_explore_does_not_force_plan_repair() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "a.txt"})),
-        assistant_tool_call("r2", "read_file", serde_json::json!({"path": "b.txt"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "a.txt"})),
+        assistant_tool_call("r2", "read", serde_json::json!({"path": "b.txt"})),
         assistant_text("I have enough context to describe the code."),
     ]));
     let executor = Executor::new(
@@ -8185,7 +8134,7 @@ async fn text_only_after_explore_does_not_force_plan_repair() {
     for (i, req) in requests.iter().enumerate() {
         assert_eq!(req.tool_choice, ToolChoice::Auto, "request {i}");
         assert!(
-            req.tools.iter().any(|t| t.name == "read_file"),
+            req.tools.iter().any(|t| t.name == "read"),
             "request {i} must keep navigation tools"
         );
         assert!(
@@ -8608,7 +8557,7 @@ async fn execution_context_is_current_bounded_and_not_persisted_as_history() {
             "update_plan",
             serde_json::json!({"plan":[{"step":"inspect","status":"in_progress"}]}),
         ),
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path":"input.txt"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path":"input.txt"})),
         assistant_tool_call(
             "p2",
             "update_plan",
@@ -9023,7 +8972,7 @@ async fn all_denied_rounds_count_as_no_progress_and_hard_stop() {
     let blocked = || {
         assistant_tool_call(
             "c1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "docs/out.md", "content": "changed\n"}),
         )
     };
@@ -9167,7 +9116,7 @@ async fn a_mixed_citation_and_denial_round_is_not_progress() {
         assistant_tool_calls(vec![
             (
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "docs/out.md", "content": "changed\n"}),
             ),
             (
@@ -9913,12 +9862,12 @@ async fn token_budget_binds_when_the_gateway_reports_no_usage() {
 
     // MockRuntime reports TokenUsage::default() (all zeros) for every round.
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c0", "read_file", serde_json::json!({"path": "src/g0.rs"})),
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "src/g1.rs"})),
-        assistant_tool_call("c2", "read_file", serde_json::json!({"path": "src/g2.rs"})),
-        assistant_tool_call("c3", "read_file", serde_json::json!({"path": "src/g3.rs"})),
-        assistant_tool_call("c4", "read_file", serde_json::json!({"path": "src/g4.rs"})),
-        assistant_tool_call("c5", "read_file", serde_json::json!({"path": "src/g5.rs"})),
+        assistant_tool_call("c0", "read", serde_json::json!({"path": "src/g0.rs"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/g1.rs"})),
+        assistant_tool_call("c2", "read", serde_json::json!({"path": "src/g2.rs"})),
+        assistant_tool_call("c3", "read", serde_json::json!({"path": "src/g3.rs"})),
+        assistant_tool_call("c4", "read", serde_json::json!({"path": "src/g4.rs"})),
+        assistant_tool_call("c5", "read", serde_json::json!({"path": "src/g5.rs"})),
         assistant_text("finished everything"),
     ]));
 
@@ -10051,7 +10000,7 @@ async fn stop_finish_with_tool_calls_executes_the_calls() {
             content: vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new("c1"),
-                    name: "read_file".to_string(),
+                    name: "read".to_string(),
                     arguments: serde_json::json!({"path": "src/lib.rs"}),
                 },
             }],
@@ -10125,7 +10074,7 @@ async fn length_truncated_tool_call_recovers_with_a_smaller_reissue() {
     };
     let runtime = Arc::new(MockRuntime::new(vec![
         truncated_call,
-        assistant_tool_call("c2", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("c2", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_text("done smaller"),
     ]));
 
@@ -10377,8 +10326,7 @@ async fn minimal_policy_disables_the_identical_result_loop_guard() {
     // The model re-reads the same file four rounds in a row. The loop guard
     // (a product heuristic) would deny the third; the minimal policy runs
     // them all. Termination still holds via the safety round ceiling.
-    let same_read =
-        || assistant_tool_call("c", "read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let same_read = || assistant_tool_call("c", "read", serde_json::json!({"path": "src/lib.rs"}));
     let runtime = Arc::new(MockRuntime::new(vec![
         same_read(),
         same_read(),
@@ -10423,7 +10371,7 @@ async fn minimal_policy_disables_the_identical_result_loop_guard() {
         .iter()
         .filter(|e| {
             matches!(e, leveler_agent::AgentEvent::ToolResult { name, is_error, .. }
-                if name == "read_file" && !*is_error)
+                if name == "read" && !*is_error)
         })
         .count();
     assert_eq!(ok_reads, 4, "all four identical reads must actually run");
@@ -10807,11 +10755,7 @@ async fn secret_values_never_reach_the_model_or_the_provider() {
     let registry = Arc::new(default_registry());
 
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call(
-            "c1",
-            "read_file",
-            serde_json::json!({"path": "credentials.env"}),
-        ),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "credentials.env"})),
         assistant_text("read the credentials file"),
     ]));
     let executor = Executor::new(
@@ -10873,11 +10817,7 @@ async fn source_code_mentioning_credentials_reaches_the_model_intact() {
     let registry = Arc::new(default_registry());
 
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call(
-            "c1",
-            "read_file",
-            serde_json::json!({"path": "src/creds.rs"}),
-        ),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/creds.rs"})),
         assistant_text("read it"),
     ]));
     Executor::new(
@@ -10998,7 +10938,7 @@ async fn human_denial_still_allows_workspace_tools() {
                 "filesystem": "unrestricted"
             }),
         ),
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "Cargo.toml"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "Cargo.toml"})),
         assistant_text("仓库里有 Cargo.toml，我改用本地文件继续。"),
     ]));
     let executor = Executor::new(
@@ -11248,7 +11188,7 @@ fn read_rounds(rounds: usize) -> VecDeque<ModelResponse> {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -11452,7 +11392,7 @@ async fn only_a_diverged_context_is_snapshotted() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -11522,7 +11462,7 @@ async fn context_trace_persists_the_context_every_round() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("src/f{i}.rs")}),
             )
         })
@@ -11576,7 +11516,7 @@ async fn scoped_rules_stay_out_of_the_durable_transcript() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "src/a.rs"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/a.rs"})),
         assistant_text("done"),
     ]));
     let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -11667,7 +11607,7 @@ async fn a_folds_summarization_is_recorded_as_a_compaction_call() {
         .map(|i| {
             assistant_tool_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": "src/lib.rs"}),
             )
         })
@@ -11752,8 +11692,8 @@ async fn token_admission_spends_exactly_what_the_records_say() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let runtime = Arc::new(UsageRuntime {
         responses: Mutex::new(VecDeque::from(vec![
-            assistant_tool_call("c1", "list_files", serde_json::json!({"path": "."})),
-            assistant_tool_call("c2", "list_files", serde_json::json!({"path": "."})),
+            assistant_tool_call("c1", "ls", serde_json::json!({"path": "."})),
+            assistant_tool_call("c2", "ls", serde_json::json!({"path": "."})),
             assistant_text("must not be requested"),
         ])),
         requests: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -11819,7 +11759,7 @@ async fn resumed_spend_continues_from_the_seeded_epoch_without_recounting() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let runtime = Arc::new(UsageRuntime {
         responses: Mutex::new(VecDeque::from(vec![
-            assistant_tool_call("c1", "list_files", serde_json::json!({"path": "."})),
+            assistant_tool_call("c1", "ls", serde_json::json!({"path": "."})),
             assistant_text("done"),
         ])),
         requests: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -12459,7 +12399,7 @@ async fn a_fix_bug_goal_may_complete_without_mutation_when_the_model_says_so() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_tool_call(
             "g1",
             "update_goal",
@@ -12519,9 +12459,9 @@ async fn a_complex_task_without_a_plan_can_still_edit_and_run() {
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("r1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("r1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_tool_call("r2", "grep", serde_json::json!({"pattern": "old"})),
-        assistant_tool_call("r3", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("r3", "read", serde_json::json!({"path": "src/lib.rs"})),
         // Round 4: an edit with no plan registered — must run.
         assistant_tool_call(
             "e1",
@@ -12614,7 +12554,7 @@ async fn a_long_novel_exploration_is_not_interrupted_by_a_progress_heuristic() {
         std::fs::write(dir.join(&name), format!("content {i}\n")).unwrap();
         responses.push(assistant_tool_call(
             &format!("r{i}"),
-            "read_file",
+            "read",
             serde_json::json!({"path": name}),
         ));
     }
@@ -12764,7 +12704,7 @@ async fn volatile_execution_state_trails_the_transcript_on_the_projected_wire() 
     )
     .trust_all_definitions_for_tests();
     let runtime = Arc::new(MockRuntime::new(vec![
-        assistant_tool_call("c1", "read_file", serde_json::json!({"path": "src/lib.rs"})),
+        assistant_tool_call("c1", "read", serde_json::json!({"path": "src/lib.rs"})),
         assistant_text("done"),
     ]));
     let executor = Executor::new(
@@ -12870,7 +12810,7 @@ async fn a_round_row_records_the_projection_s_reasoning_channel() {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: ToolCallId::new("c1"),
-                        name: "read_file".to_string(),
+                        name: "read".to_string(),
                         arguments: serde_json::json!({"path": "src/lib.rs"}),
                     },
                 },
@@ -12939,7 +12879,7 @@ async fn mixed_read_write_read_observes_the_edit_between_the_reads() {
     let registry = Arc::new(default_registry());
     let runtime = Arc::new(MockRuntime::new(vec![
         assistant_tool_calls(vec![
-            ("r1", "read_file", serde_json::json!({"path": "a.txt"})),
+            ("r1", "read", serde_json::json!({"path": "a.txt"})),
             (
                 "w1",
                 "apply_patch",
@@ -12947,7 +12887,7 @@ async fn mixed_read_write_read_observes_the_edit_between_the_reads() {
                     "patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-before\n+after\n*** End Patch"
                 }),
             ),
-            ("r2", "read_file", serde_json::json!({"path": "a.txt"})),
+            ("r2", "read", serde_json::json!({"path": "a.txt"})),
         ]),
         assistant_text("done"),
     ]));

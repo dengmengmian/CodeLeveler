@@ -1,8 +1,8 @@
-//! `list_files` — the `ls` primitive: the direct children of one directory.
+//! `ls` — the `ls` primitive: the direct children of one directory.
 //!
 //! Directory inspection, not repository search. It never descends and it hides
 //! nothing: what is in a directory is a fact about that directory, and
-//! `find_files` is the tool for looking across the tree.
+//! `find` is the tool for looking across the tree.
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -30,12 +30,12 @@ struct Input {
     limit: Option<usize>,
 }
 
-pub struct ListFilesTool;
+pub struct LsTool;
 
 #[async_trait]
-impl Tool for ListFilesTool {
+impl Tool for LsTool {
     fn name(&self) -> &'static str {
-        "list_files"
+        "ls"
     }
 
     fn description(&self) -> &'static str {
@@ -141,7 +141,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src/inner")).unwrap();
         std::fs::write(dir.path().join("src/inner/deep.rs"), "").unwrap();
         std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
-        let out = ListFilesTool
+        let out = LsTool
             .execute(serde_json::json!({}), ctx, CancellationToken::new())
             .await
             .unwrap();
@@ -159,7 +159,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
         std::fs::create_dir(dir.path().join("src")).unwrap();
         let ctx = ctx.with_workspace_confined_reads();
-        let out = ListFilesTool
+        let out = LsTool
             .execute(serde_json::json!({}), ctx, CancellationToken::new())
             .await
             .unwrap();
@@ -175,7 +175,7 @@ mod tests {
         // never descends into it anyway.
         let (dir, ctx) = workspace();
         std::fs::create_dir_all(dir.path().join("target/debug")).unwrap();
-        let out = ListFilesTool
+        let out = LsTool
             .execute(serde_json::json!({}), ctx, CancellationToken::new())
             .await
             .unwrap();
@@ -189,7 +189,7 @@ mod tests {
         for i in 0..30 {
             std::fs::write(dir.path().join(format!("f{i:05}.txt")), "").unwrap();
         }
-        let out = ListFilesTool
+        let out = LsTool
             .execute(
                 serde_json::json!({"limit": 10}),
                 ctx,
@@ -204,7 +204,7 @@ mod tests {
     async fn a_file_path_is_a_recoverable_error() {
         let (dir, ctx) = workspace();
         std::fs::write(dir.path().join("a.txt"), "").unwrap();
-        let out = ListFilesTool
+        let out = LsTool
             .execute(
                 serde_json::json!({"path": "a.txt"}),
                 ctx,

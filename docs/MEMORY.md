@@ -77,7 +77,7 @@ the global scope is available there.
 
 `MEMORY.md` is regenerated from the topic set. The index is bounded: it lists
 topic paths and one-line descriptions so a large store cannot crowd out the
-conversation. The agent reads a topic with the ordinary `read_file` tool before
+conversation. The agent reads a topic with the ordinary `read` tool before
 relying on it.
 
 ## What the agent sees

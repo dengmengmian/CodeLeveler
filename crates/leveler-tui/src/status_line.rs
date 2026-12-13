@@ -1670,7 +1670,7 @@ mod tests {
             crate::action::Action::Runtime(
                 leveler_client_protocol::RuntimeEvent::ToolCallStarted {
                     id: leveler_client_protocol::ToolCallId::new("r1"),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: r#"{"path":"a.rs"}"#.into(),
                     parallel: false,
                     model_step: None,

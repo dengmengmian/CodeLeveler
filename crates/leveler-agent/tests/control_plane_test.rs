@@ -107,7 +107,7 @@ fn read(path: &str) -> ModelResponse {
             content: vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new("read-source"),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path":path}),
                 },
             }],

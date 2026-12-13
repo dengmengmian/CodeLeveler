@@ -1468,10 +1468,10 @@ async fn btw_side_surface_is_read_only_and_excludes_harness_controls() {
             .collect();
         names.sort();
         for present in [
-            "read_file",
+            "read",
             "grep",
-            "list_files",
-            "find_files",
+            "ls",
+            "find",
             "read_project_rules",
             "get_task",
         ] {
@@ -1482,8 +1482,8 @@ async fn btw_side_surface_is_read_only_and_excludes_harness_controls() {
         }
         for forbidden in [
             "apply_patch",
-            "edit_file",
-            "write_file",
+            "edit",
+            "write",
             "command",
             "run_command",
             "shell_command",
@@ -1513,7 +1513,7 @@ async fn btw_side_surface_is_read_only_and_excludes_harness_controls() {
         // not a prompt the model is trusted to obey.
         let error = registry
             .execute(
-                "write_file",
+                "write",
                 serde_json::json!({"path": "created-by-btw.txt", "content": "x"}),
                 tool_context,
                 tokio_util::sync::CancellationToken::new(),
@@ -1538,7 +1538,7 @@ async fn btw_can_call_a_read_only_tool_without_touching_the_main_task() {
                     "id": "call_probe",
                     "type": "function",
                     "function": {
-                        "name": "read_file",
+                        "name": "read",
                         "arguments": serde_json::json!({"path": "probe.txt"}).to_string()
                     }
                 }]},
@@ -1830,8 +1830,8 @@ async fn btw_read_only_surface_stays_within_its_budget() {
         .collect();
     for forbidden in [
         "apply_patch",
-        "write_file",
-        "edit_file",
+        "write",
+        "edit",
         "command",
         "run_command",
         "shell_command",
@@ -1895,7 +1895,7 @@ async fn btw_projects_the_request_it_sends_including_its_tools() {
                         "id": "call_probe",
                         "type": "function",
                         "function": {
-                            "name": "read_file",
+                            "name": "read",
                             "arguments": serde_json::json!({"path": "probe.txt"}).to_string()
                         }
                     }]

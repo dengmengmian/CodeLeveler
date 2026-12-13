@@ -1,5 +1,5 @@
 //! `WorkspaceSearch` — one deterministic traversal, ignore rule set and match
-//! semantics beneath `list_files`, `find_files` and `grep`.
+//! semantics beneath `ls`, `find` and `grep`.
 //!
 //! The point of this module is that a call means the same thing on every
 //! machine. Nothing here shells out: no `git ls-files`, no `rg`, no `fd`. The

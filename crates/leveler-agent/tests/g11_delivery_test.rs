@@ -609,7 +609,7 @@ async fn post_settlement_work_keeps_the_delivery_duty() {
             "update_goal",
             serde_json::json!({"status": "complete", "summary": "Goal complete."}),
         ),
-        assistant_tool_call("r1", "list_files", serde_json::json!({"path": "."})),
+        assistant_tool_call("r1", "command", serde_json::json!({"command": "ls ."})),
         assistant_text(ANSWER),
     ])
     .await;
@@ -695,8 +695,8 @@ async fn a_trailing_result_note_accepts_without_another_command() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -740,8 +740,8 @@ async fn a_citation_repair_keeps_the_answer_from_the_refused_attempt() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -801,8 +801,8 @@ async fn repeated_citation_refusals_keep_the_first_answer() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -987,7 +987,7 @@ async fn a_block_that_stays_textless_after_the_delivery_request_keeps_the_warnin
                 "deliver_answer": true,
             }),
         ),
-        assistant_tool_call("r1", "list_files", serde_json::json!({"path": "."})),
+        assistant_tool_call("r1", "command", serde_json::json!({"command": "ls ."})),
     ])
     .await;
 
@@ -1157,8 +1157,8 @@ async fn an_explicit_revision_replaces_the_refused_answer() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -1207,8 +1207,8 @@ async fn a_revision_chain_delivers_the_last_explicit_revision() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -1264,8 +1264,8 @@ async fn an_undeclared_refusal_does_not_make_its_prose_the_answer() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -1310,8 +1310,8 @@ async fn progress_between_the_refused_answer_and_settlement_keeps_the_answer() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",
@@ -1327,8 +1327,8 @@ async fn progress_between_the_refused_answer_and_settlement_keeps_the_answer() {
         assistant_says_and_calls(
             "p1",
             "Checking the workspace once more.",
-            "list_files",
-            serde_json::json!({"path": "."}),
+            "command",
+            serde_json::json!({"command": "ls ."}),
         ),
         assistant_says_and_calls(
             "g2",
@@ -1414,8 +1414,8 @@ async fn a_refused_status_declaration_keeps_the_answer_it_declared() {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: ToolCallId::new("w1"),
-                        name: "list_files".to_string(),
-                        arguments: serde_json::json!({"path": "."}),
+                        name: "command".to_string(),
+                        arguments: serde_json::json!({"command": "ls ."}),
                     },
                 },
                 ContentPart::ToolCall {
@@ -1477,7 +1477,7 @@ async fn a_refusal_after_work_does_not_resurrect_the_pre_work_answer() {
             serde_json::json!({"plan": [{"step": "count the tracked files", "status": "completed"}]}),
         ),
         assistant_calls(&[
-            ("w1", "list_files", serde_json::json!({"path": "."})),
+            ("w1", "command", serde_json::json!({"command": "ls ."})),
             (
                 "g1",
                 "update_goal",
@@ -1518,8 +1518,8 @@ async fn a_refused_revision_is_not_delivered_when_the_goal_blocks() {
     let run = run_goal(vec![
         assistant_tool_call(
             "probe",
-            "run_command",
-            serde_json::json!({"program": "git", "args": ["--version"]}),
+            "command",
+            serde_json::json!({"command": "git --version"}),
         ),
         assistant_says_and_calls(
             "g1",

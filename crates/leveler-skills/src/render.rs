@@ -260,7 +260,7 @@ pub fn render_skill_package(detail: &SkillDetail) -> String {
     if !detail.references.is_empty() {
         s.push_str(
             "\n## References (content approved with this skill)\n\
-             Open only the files needed for the current task with `read_file` using \
+             Open only the files needed for the current task with `read` using \
              the absolute paths below. The host verifies each read against this skill version.\n",
         );
         for relative in &detail.references {

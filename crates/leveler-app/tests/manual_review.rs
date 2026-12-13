@@ -459,9 +459,9 @@ async fn a_manual_review_runs_persists_and_does_not_open_a_turn() {
         );
     }
     for forbidden in [
-        "write_file",
+        "write",
         "apply_patch",
-        "edit_file",
+        "edit",
         "command",
         "run_command",
         "shell_command",
@@ -1287,7 +1287,7 @@ async fn a_stale_running_row_settles_incomplete_on_list() {
 
 /// A commit-scoped review must read the committed tree, not the dirty
 /// worktree, and must refuse the live-worktree tools structurally. The test
-/// scripts a `git_history` read followed by a `read_file` call the host must
+/// scripts a `git_history` read followed by a `read` call the host must
 /// deny, so both halves are observable in the real wire transcript.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_commit_review_reads_that_tree_and_refuses_live_worktree_tools() {
@@ -1307,7 +1307,7 @@ async fn a_commit_review_reads_that_tree_and_refuses_live_worktree_tools() {
         sse(&[
             tool_call_frame(
                 "call_live_read",
-                "read_file",
+                "read",
                 serde_json::json!({"path": "src/billing.rs"}),
             ),
             finish_frame("tool_calls"),
@@ -1360,7 +1360,7 @@ async fn a_commit_review_reads_that_tree_and_refuses_live_worktree_tools() {
         names.contains(&"git_history"),
         "the revision-scoped tool must be advertised: {names:?}"
     );
-    for live_tool in ["read_file", "grep", "list_files", "git_status", "git_diff"] {
+    for live_tool in ["read", "grep", "ls", "git_status", "git_diff"] {
         assert!(
             !names.contains(&live_tool),
             "{live_tool} must not be offered for a fixed commit: {names:?}"
@@ -1652,8 +1652,8 @@ async fn a_reviewer_autonomously_investigates_and_synthesizes_structured_evidenc
     for forbidden in [
         "spawn_agent",
         "apply_patch",
-        "edit_file",
-        "write_file",
+        "edit",
+        "write",
         "command",
         "run_command",
         "shell_command",

@@ -332,14 +332,14 @@ fn non_command_tools_follow_the_same_risk_table() {
         RiskLevel::Network,
     ] {
         assert_eq!(
-            policy.evaluate(PermissionProfile::Assisted, "write_file", risk, None),
+            policy.evaluate(PermissionProfile::Assisted, "write", risk, None),
             Requirement::Auto,
             "{risk:?} is ordinary development under Auto"
         );
     }
     for risk in [RiskLevel::Destructive, RiskLevel::Privileged] {
         assert_eq!(
-            policy.evaluate(PermissionProfile::Assisted, "write_file", risk, None),
+            policy.evaluate(PermissionProfile::Assisted, "write", risk, None),
             Requirement::NeedApproval,
             "{risk:?} needs a decision under Auto"
         );
@@ -352,7 +352,7 @@ fn non_command_tools_follow_the_same_risk_table() {
         RiskLevel::Privileged,
     ] {
         assert_eq!(
-            policy.evaluate(PermissionProfile::FullAccess, "write_file", risk, None),
+            policy.evaluate(PermissionProfile::FullAccess, "write", risk, None),
             Requirement::Auto,
             "Full is never gated"
         );

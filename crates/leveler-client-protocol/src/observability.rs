@@ -43,15 +43,20 @@ impl ObservationClass {
 /// Classify a tool name for observatory presentation. Unknown → [`ObservationClass::Tool`].
 pub fn classify_tool(name: &str) -> ObservationClass {
     match name {
-        "read_file" | "list_files" | "read_symbol" | "read_project_rules" | "view_image" => {
+        "read" | "ls" | "read_symbol" | "read_project_rules" | "view_image" => {
             ObservationClass::Read
         }
-        "grep" | "find_files" | "find_symbol" | "find_references" | "blast_radius" => {
+        "grep" | "find" | "find_symbol" | "find_references" | "blast_radius" => {
             ObservationClass::Search
         }
-        "edit_file" | "write_file" | "delete_file" | "move_file" | "replace" => {
+        // Retired names remain classified so rows already persisted in a
+        // session still render; they are not part of the model surface.
+        "edit" | "write" | "edit_file" | "write_file" | "delete_file" | "move_file" | "replace" => {
             ObservationClass::Edit
         }
+        "read_file" => ObservationClass::Read,
+        "list_files" => ObservationClass::Read,
+        "find_files" => ObservationClass::Search,
         "command" => ObservationClass::Shell,
         _ if name.starts_with("mcp__") => ObservationClass::Tool,
         _ => ObservationClass::Tool,

@@ -127,7 +127,7 @@ mod tests {
         assert!(n.contains("remains active"), "{n}");
         assert!(n.contains("update_goal(complete|blocked)"), "{n}");
         for banned in [
-            "read_file",
+            "read",
             "apply_patch",
             "run_command",
             "plan item",
@@ -150,7 +150,7 @@ mod tests {
         assert!(n.contains("blocks"), "{n}");
         assert!(n.contains("your own declaration"), "{n}");
         for banned in [
-            "read_file",
+            "read",
             "apply_patch",
             "run_command",
             "update_goal",
@@ -181,7 +181,7 @@ mod tests {
         assert!(n.contains("still outstanding"), "{n}");
         assert!(n.contains("Do not narrow the user's scope"), "{n}");
         for banned in [
-            "read_file",
+            "read",
             "apply_patch",
             "run_command",
             "update_goal",
@@ -215,7 +215,7 @@ mod tests {
         assert!(n.contains("update_goal(blocked) again"), "{n}");
         assert!(n.contains("is accepted"), "{n}");
         for banned in [
-            "read_file",
+            "read",
             "apply_patch",
             "run_command",
             "you must complete",

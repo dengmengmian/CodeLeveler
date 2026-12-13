@@ -1,8 +1,8 @@
-//! `write_file` — the `write` primitive: materialize a complete file.
+//! `write` — the `write` primitive: materialize a complete file.
 //!
 //! Creating a file, and deliberately replacing one end to end, is a different
 //! model intent from changing part of one. That is why this is a primitive
-//! beside `apply_patch` rather than a convenience over it — and it is the only
+//! as the whole-file write half of the edit primitives — and it is the only
 //! reason. It goes through the same [`WorkspaceEditor`] as every other
 //! mutation, so the write scope, the compare-and-swap, the checkpoint and
 //! rollback are identical guarantees.
@@ -33,19 +33,19 @@ struct Input {
     allow_redacted_literal: bool,
 }
 
-pub struct WriteFileTool;
+pub struct WriteTool;
 
 #[async_trait]
-impl Tool for WriteFileTool {
+impl Tool for WriteTool {
     fn name(&self) -> &'static str {
-        "write_file"
+        "write"
     }
 
     fn description(&self) -> &'static str {
         "Write a file's complete contents, creating it if it does not exist. \
          `content` becomes the whole file — anything already there is replaced. \
          Use this to create a new file or to deliberately rewrite one end to \
-         end; use `edit_file` to change part of an existing file. Overwriting \
+         end; use `edit` to change part of an existing file. Overwriting \
          a file that changed since you read it is refused. [REDACTED] in your \
          content is refused because it is the runtime's hidden-secret \
          placeholder; set allow_redacted_literal only when the user explicitly \
@@ -59,7 +59,7 @@ impl Tool for WriteFileTool {
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
         if input.get("file_path").is_some() || input.get("target_file").is_some() {
             return Some(
-                "write_file takes the file path in `path`, not `file_path`/`target_file` — \
+                "write takes the file path in `path`, not `file_path`/`target_file` — \
                  nothing was written."
                     .to_string(),
             );
@@ -104,8 +104,7 @@ impl Tool for WriteFileTool {
         };
         if is_memory {
             let written =
-                crate::memory_access::write_file(&context, &memory_path, input.content.as_bytes())
-                    .await;
+                crate::memory_access::write(&context, &memory_path, input.content.as_bytes()).await;
             return match written {
                 Ok(leveler_memory::MemoryWrite::Written { previous_content }) => {
                     let verb = if previous_content.is_some() {
@@ -164,7 +163,7 @@ impl Tool for WriteFileTool {
             Some(existing) => {
                 // The decision to replace the whole file was made against what
                 // the model read. If the file moved on since, refuse — exactly
-                // as `apply_patch` does. A resumed window has no observation at
+                // as `edit` does. A resumed window has no observation at
                 // all; that is an unknown version, not a confirmed edit.
                 match context
                     .execution
@@ -304,9 +303,9 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let path = outside.path().join(".env");
         let input = serde_json::json!({"path":path,"content":"approved-fixture\n"});
-        assert!(WriteFileTool.approval_reason(&input, &ctx).is_some());
+        assert!(WriteTool.approval_reason(&input, &ctx).is_some());
         assert!(
-            super::super::read_file::ReadFileTool
+            super::super::read::ReadTool
                 .approval_reason(&input, &ctx)
                 .is_some()
         );
@@ -325,7 +324,7 @@ mod tests {
             "approved-fixture\n"
         );
         assert!(
-            WriteFileTool
+            WriteTool
                 .approval_reason(&serde_json::json!({"path":path,"content":"next"}), &ctx)
                 .is_some()
         );
@@ -460,7 +459,7 @@ mod tests {
         )
         .await;
         assert!(!create.is_error, "{}", create.content);
-        let read = super::super::read_file::ReadFileTool
+        let read = super::super::read::ReadTool
             .execute(
                 serde_json::json!({"path":path}),
                 ctx.clone(),
@@ -480,7 +479,7 @@ mod tests {
         .await;
         assert!(!update.is_error, "{}", update.content);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
-        let patched = super::super::edit_file::EditFileTool
+        let patched = super::super::edit::EditTool
             .execute(
                 serde_json::json!({
                     "path": path.display().to_string(),
@@ -592,7 +591,7 @@ mod tests {
     }
 
     async fn run(ctx: ToolContext, args: serde_json::Value) -> ToolOutput {
-        WriteFileTool
+        WriteTool
             .execute(args, ctx, CancellationToken::new())
             .await
             .unwrap()
@@ -702,7 +701,7 @@ mod alias_identity_tests {
             leveler_execution::PermissionProfile::Assisted,
             &[("a.txt", "one\n")],
         );
-        crate::tools::read_file::ReadFileTool
+        crate::tools::read::ReadTool
             .execute(
                 serde_json::json!({"path": "a.txt"}),
                 ctx.clone(),
@@ -711,7 +710,7 @@ mod alias_identity_tests {
             .await
             .unwrap();
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
-        let out = WriteFileTool
+        let out = WriteTool
             .execute(
                 serde_json::json!({"path": "./a.txt", "content": "replace\n"}),
                 ctx,
@@ -744,7 +743,7 @@ mod resume_observation_tests {
             &[("a.txt", "old\n")],
         );
         ctx.execution.file_state.set_require_observation(true);
-        let refused = WriteFileTool
+        let refused = WriteTool
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),
                 ctx.clone(),
@@ -767,7 +766,7 @@ mod resume_observation_tests {
         );
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "old\n");
 
-        let created = WriteFileTool
+        let created = WriteTool
             .execute(
                 serde_json::json!({"path": "new.txt", "content": "fresh\n"}),
                 ctx.clone(),
@@ -781,7 +780,7 @@ mod resume_observation_tests {
             created.content
         );
 
-        crate::tools::read_file::ReadFileTool
+        crate::tools::read::ReadTool
             .execute(
                 serde_json::json!({"path": "a.txt"}),
                 ctx.clone(),
@@ -789,7 +788,7 @@ mod resume_observation_tests {
             )
             .await
             .unwrap();
-        let allowed = WriteFileTool
+        let allowed = WriteTool
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),
                 ctx,

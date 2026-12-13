@@ -69,7 +69,7 @@ pub(crate) async fn preflight_write(
 
 /// Persist a memory file through the policy. Only call after
 /// [`preflight_write`] returned `Ok(true)`.
-pub(crate) async fn write_file(
+pub(crate) async fn write(
     context: &ToolContext,
     path: &Path,
     contents: &[u8],
@@ -79,7 +79,7 @@ pub(crate) async fn write_file(
     };
     let path = path.to_path_buf();
     let contents = contents.to_vec();
-    tokio::task::spawn_blocking(move || memory.0.write_file(&path, &contents))
+    tokio::task::spawn_blocking(move || memory.0.write(&path, &contents))
         .await
         .map_err(|error| format!("memory write task failed: {error}"))?
 }

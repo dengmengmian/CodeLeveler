@@ -59,12 +59,55 @@ pub struct ToolTaxonomyEntry {
 /// Completeness against `leveler_tools::default_registry()` is asserted in tests.
 pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
     ToolTaxonomyEntry {
+        name: "read",
+        kind: ToolKind::Read,
+        presentation_en: "Read file",
+        presentation_zh: "读取文件",
+        read_only_default: true,
+        visibility: ActivityVisibility::Normal,
+    },
+    // Historical spellings from sessions persisted before the surface was
+    // renamed. They are display vocabulary only: no model request can carry
+    // them, and no registry or dispatch path resolves them.
+    ToolTaxonomyEntry {
         name: "read_file",
         kind: ToolKind::Read,
         presentation_en: "Read file",
         presentation_zh: "读取文件",
         read_only_default: true,
         visibility: ActivityVisibility::Normal,
+    },
+    ToolTaxonomyEntry {
+        name: "list_files",
+        kind: ToolKind::ListDir,
+        presentation_en: "List Files",
+        presentation_zh: "列目录",
+        read_only_default: true,
+        visibility: ActivityVisibility::Silent,
+    },
+    ToolTaxonomyEntry {
+        name: "find_files",
+        kind: ToolKind::Search,
+        presentation_en: "Find files",
+        presentation_zh: "查找文件",
+        read_only_default: true,
+        visibility: ActivityVisibility::Normal,
+    },
+    ToolTaxonomyEntry {
+        name: "edit_file",
+        kind: ToolKind::Edit,
+        presentation_en: "Edit file",
+        presentation_zh: "编辑文件",
+        read_only_default: false,
+        visibility: ActivityVisibility::Important,
+    },
+    ToolTaxonomyEntry {
+        name: "write_file",
+        kind: ToolKind::Edit,
+        presentation_en: "Write file",
+        presentation_zh: "写入文件",
+        read_only_default: false,
+        visibility: ActivityVisibility::Important,
     },
     ToolTaxonomyEntry {
         name: "read_project_rules",
@@ -75,7 +118,7 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Normal,
     },
     ToolTaxonomyEntry {
-        name: "list_files",
+        name: "ls",
         kind: ToolKind::ListDir,
         presentation_en: "List Files",
         presentation_zh: "列目录",
@@ -91,7 +134,7 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Normal,
     },
     ToolTaxonomyEntry {
-        name: "find_files",
+        name: "find",
         kind: ToolKind::Search,
         presentation_en: "Find files",
         presentation_zh: "查找文件",
@@ -139,7 +182,7 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Normal,
     },
     ToolTaxonomyEntry {
-        name: "edit_file",
+        name: "edit",
         kind: ToolKind::Edit,
         presentation_en: "Edit file",
         presentation_zh: "编辑文件",
@@ -187,7 +230,7 @@ pub static BUILTIN_TAXONOMY: &[ToolTaxonomyEntry] = &[
         visibility: ActivityVisibility::Normal,
     },
     ToolTaxonomyEntry {
-        name: "write_file",
+        name: "write",
         kind: ToolKind::Edit,
         presentation_en: "Write file",
         presentation_zh: "写入文件",
@@ -448,7 +491,7 @@ pub fn lookup(name: &str) -> Option<&'static ToolTaxonomyEntry> {
 /// by default, and the activity stream uses it to merge a file's consecutive
 /// edits. Both must agree about what counts as an edit.
 pub fn is_edit_tool(name: &str) -> bool {
-    name == "write_file"
+    name == "write"
         || matches!(
             lookup(name).map(|entry| entry.kind),
             Some(ToolKind::Edit | ToolKind::Write)
@@ -735,7 +778,7 @@ mod tests {
     #[test]
     fn edits_writes_and_answers_are_durable_everything_else_is_process() {
         use super::{ResultLifetime::*, result_lifetime};
-        for name in ["apply_patch", "edit_file", "write_file", "ask_user"] {
+        for name in ["apply_patch", "edit", "write", "ask_user"] {
             if super::lookup(name).is_some() {
                 assert_eq!(result_lifetime(name), Durable, "{name}");
             }
@@ -743,7 +786,7 @@ mod tests {
         for name in [
             "run_command",
             "shell_command",
-            "read_file",
+            "read",
             "grep",
             "glob",
             "unknown_tool",
@@ -787,10 +830,7 @@ mod tests {
 
     #[test]
     fn mcp_and_unknown_fallback() {
-        assert_eq!(
-            presentation_label("mcp__fs__read_file", Locale::En),
-            "fs/read_file"
-        );
+        assert_eq!(presentation_label("mcp__fs__read", Locale::En), "fs/read");
         assert_eq!(
             presentation_label("custom_tool_x", Locale::En),
             "custom_tool_x"
@@ -801,7 +841,7 @@ mod tests {
     fn compact_line_includes_presentation_and_summary() {
         let line = compact_tool_line(
             "✓",
-            "read_file",
+            "read",
             r#"{"path":"src/lib.rs"}"#,
             Locale::En,
             |_n, _a| "src/lib.rs".to_string(),
@@ -842,11 +882,11 @@ mod tests {
     #[test]
     fn visibility_hides_list_and_promotes_writes() {
         assert_eq!(
-            activity_visibility("list_files", r#"{"path":"."}"#),
+            activity_visibility("ls", r#"{"path":"."}"#),
             ActivityVisibility::Silent
         );
         assert_eq!(
-            activity_visibility("read_file", r#"{"path":"a.rs"}"#),
+            activity_visibility("read", r#"{"path":"a.rs"}"#),
             ActivityVisibility::Normal
         );
         assert_eq!(
@@ -931,7 +971,7 @@ mod tests {
             ("run_command", r#"{"program":"cargo"}"#),
             ("shell_command", r#"{"cmd":"git status"}"#),
             ("shell_command", r#"{"cmd":"pwd"}"#),
-            ("read_file", r#"{"path":"a"}"#),
+            ("read", r#"{"path":"a"}"#),
         ] {
             assert_eq!(
                 is_silent_shell_probe(name, arguments),

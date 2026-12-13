@@ -27,7 +27,7 @@ pub trait MemoryAccess: std::fmt::Debug + Send + Sync {
     fn preflight_write(&self, path: &Path, contents: &[u8]) -> Result<bool, String>;
 
     /// Atomically create or replace a permitted memory file.
-    fn write_file(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String>;
+    fn write(&self, path: &Path, contents: &[u8]) -> Result<MemoryWrite, String>;
 
     /// Return both configured scope roots for prompt and UI metadata.
     fn scope_roots(&self) -> [PathBuf; 2];

@@ -799,10 +799,9 @@ mod tests {
         };
         for (tool, command, paths, persists) in [
             ("command", Some("cargo test"), &[][..], true),
-            ("edit_file", None, &["src/lib.rs"][..], true),
-            ("edit_file", None, &[][..], false),
-            ("write_file", None, &["src/lib.rs"][..], true),
-            ("delete_file", None, &["src/lib.rs"][..], true),
+            ("edit", None, &["src/lib.rs"][..], true),
+            ("edit", None, &[][..], false),
+            ("write", None, &["src/lib.rs"][..], true),
             ("save_agent", None, &[][..], false),
             ("delete_agent", None, &[][..], false),
         ] {

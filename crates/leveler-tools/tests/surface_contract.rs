@@ -29,31 +29,38 @@ fn names(registry: &leveler_tools::ToolRegistry) -> Vec<String> {
     registry.definitions().into_iter().map(|d| d.name).collect()
 }
 
-/// The seven primitives are always there. A host that can offer nothing else
-/// still offers these, because they are what a coding agent is.
+/// The four general execution primitives are always registered. A host that
+/// can offer nothing else still offers these, because they are what a coding
+/// agent is. Read/search tools remain registered for read-only roles but are
+/// not part of the general default surface (the agent's role projection owns
+/// that decision).
 #[test]
 fn every_core_primitive_is_present_in_every_composition() {
     for packs in [CapabilityPacks::NONE, CapabilityPacks::ALL] {
-        let got = names(&model_surface(packs, &caps()));
-        for primitive in [
-            "read_file",   // read
-            "list_files",  // ls
-            "find_files",  // find
-            "grep",        // grep
-            "edit_file",   // edit
-            "write_file",  // write
-            "delete_file", // delete
-            "move_file",   // move
-            "command",     // bash
-        ] {
+        let registry = model_surface(packs, &caps());
+        let got = names(&registry);
+        for primitive in ["read", "edit", "write", "command"] {
             assert!(
                 got.iter().any(|n| n == primitive),
                 "{primitive} missing from {packs:?}"
             );
         }
-        // The retired command/edit tools have no implementation to dispatch.
-        let registry = model_surface(packs, &caps());
-        for retired in ["apply_patch", "run_command", "shell_command"] {
+        if packs == CapabilityPacks::ALL {
+            for role_only in leveler_tools::READ_ONLY_ROLE_TOOLS {
+                assert!(
+                    registry.get(role_only).is_some(),
+                    "{role_only} must stay registered for read-only roles"
+                );
+            }
+        }
+        // The retired tools have no implementation to dispatch.
+        for retired in [
+            "apply_patch",
+            "run_command",
+            "shell_command",
+            "delete_file",
+            "move_file",
+        ] {
             assert!(registry.get(retired).is_none(), "{retired} must be gone");
             assert!(
                 !got.iter().any(|n| n == retired),
@@ -109,6 +116,8 @@ fn the_removed_and_demoted_tools_stay_off_the_surface() {
     for absent in [
         "expand_tools",
         "replace",
+        "delete_file",
+        "move_file",
         "create_checkpoint",
         "restore_checkpoint",
         "create_skill",
@@ -146,6 +155,8 @@ fn a_removed_tool_name_fails_closed() {
         "expand_tools",
         "browser_navigate",
         "browser_click",
+        "delete_file",
+        "move_file",
     ] {
         assert!(registry.get(gone).is_none(), "{gone} must not dispatch");
         assert!(
@@ -160,16 +171,10 @@ fn a_removed_tool_name_fails_closed() {
 #[test]
 fn a_read_only_child_still_gets_the_read_primitives() {
     let subset = default_registry().read_only_subset();
-    for readable in ["read_file", "list_files", "find_files", "grep"] {
+    for readable in ["read", "ls", "find", "grep"] {
         assert!(subset.get(readable).is_some(), "{readable} must survive");
     }
-    for writable in [
-        "edit_file",
-        "write_file",
-        "delete_file",
-        "move_file",
-        "command",
-    ] {
+    for writable in ["edit", "write", "command"] {
         assert!(subset.get(writable).is_none(), "{writable} must not");
     }
 }
@@ -179,17 +184,7 @@ fn a_read_only_child_still_gets_the_read_primitives() {
 #[test]
 fn the_base_tool_schemas_are_closed() {
     let registry = default_registry();
-    for name in [
-        "read_file",
-        "edit_file",
-        "write_file",
-        "delete_file",
-        "move_file",
-        "command",
-        "grep",
-        "find_files",
-        "list_files",
-    ] {
+    for name in ["read", "edit", "write", "command"] {
         let definition = registry
             .definitions()
             .into_iter()
@@ -209,7 +204,13 @@ fn the_base_tool_schemas_are_closed() {
 fn no_model_visible_definition_names_a_retired_tool() {
     for definition in default_registry().definitions() {
         let text = format!("{} {}", definition.description, definition.input_schema);
-        for retired in ["apply_patch", "run_command", "shell_command"] {
+        for retired in [
+            "apply_patch",
+            "run_command",
+            "shell_command",
+            "delete_file",
+            "move_file",
+        ] {
             assert!(
                 !text.contains(retired),
                 "{} must not reference retired tool `{retired}`",
@@ -231,19 +232,13 @@ fn the_file_tools_share_one_path_vocabulary() {
             .find(|definition| definition.name == name)
             .expect(name)
     };
-    for name in ["read_file", "edit_file", "write_file", "delete_file"] {
+    for name in ["read", "edit", "write"] {
         let properties = definition(name).input_schema["properties"]
             .as_object()
             .cloned()
             .expect("object schema");
         assert!(properties.contains_key("path"), "{name} takes `path`");
     }
-    let move_properties = definition("move_file").input_schema["properties"]
-        .as_object()
-        .cloned()
-        .expect("object schema");
-    assert!(move_properties.contains_key("from"));
-    assert!(move_properties.contains_key("to"));
     let command_properties = definition("command").input_schema["properties"]
         .as_object()
         .cloned()

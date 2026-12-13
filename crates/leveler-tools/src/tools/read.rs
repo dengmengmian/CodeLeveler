@@ -1,4 +1,4 @@
-//! `read_file` — the `read` primitive: a bounded window of one text file.
+//! `read` — the `read` primitive: a bounded window of one text file.
 //!
 //! The tool owns the model-facing contract (schema, rendering, paging copy).
 //! Everything filesystem-shaped belongs to
@@ -57,12 +57,12 @@ struct Input {
     end_line: Option<usize>,
 }
 
-pub struct ReadFileTool;
+pub struct ReadTool;
 
 #[async_trait]
-impl Tool for ReadFileTool {
+impl Tool for ReadTool {
     fn name(&self) -> &'static str {
-        "read_file"
+        "read"
     }
 
     fn description(&self) -> &'static str {
@@ -87,7 +87,7 @@ impl Tool for ReadFileTool {
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
         if input.get("offset").is_some() || input.get("limit").is_some() {
             return Some(
-                "read_file takes `start_line` (1-based first line) and `end_line` (inclusive \
+                "read takes `start_line` (1-based first line) and `end_line` (inclusive \
                  last line), not `offset`/`limit` — nothing was read. Example: \
                  {\"path\": \"src/lib.rs\", \"start_line\": 120, \"end_line\": 180}."
                     .to_string(),
@@ -95,7 +95,7 @@ impl Tool for ReadFileTool {
         }
         if input.get("file_path").is_some() || input.get("target_file").is_some() {
             return Some(
-                "read_file takes the file path in `path`, not `file_path`/`target_file` — \
+                "read takes the file path in `path`, not `file_path`/`target_file` — \
                  nothing was read."
                     .to_string(),
             );
@@ -155,7 +155,7 @@ impl Tool for ReadFileTool {
                 tokio::task::spawn_blocking(move || grant.read_reference(&reference, &trust));
             let bytes = tokio::select! {
                 biased;
-                _ = cancellation.cancelled() => return Ok(ToolOutput::error("read_file cancelled")),
+                _ = cancellation.cancelled() => return Ok(ToolOutput::error("read cancelled")),
                 result = checked => match result {
                     Ok(Ok(bytes)) => bytes,
                     Ok(Err(error)) => return Ok(ToolOutput::error(error)),
@@ -171,7 +171,7 @@ impl Tool for ReadFileTool {
             .await
             {
                 Ok(read) => Ok(ToolOutput::ok(render_result(read, max_bytes))),
-                Err(ReadError::Cancelled) => Ok(ToolOutput::error("read_file cancelled")),
+                Err(ReadError::Cancelled) => Ok(ToolOutput::error("read cancelled")),
                 Err(ReadError::Binary) => Ok(ToolOutput::error(
                     "the verified skill reference contains NUL bytes",
                 )),
@@ -241,13 +241,13 @@ impl Tool for ReadFileTool {
                     input.path
                 )));
             }
-            Err(ReadError::Cancelled) => return Ok(ToolOutput::error("read_file cancelled")),
+            Err(ReadError::Cancelled) => return Ok(ToolOutput::error("read cancelled")),
             Err(ReadError::Io(message)) => {
                 return Err(ToolError::Io(format!("read {}: {message}", input.path)));
             }
         };
 
-        // The observation this read took is what a later `apply_patch` checks
+        // The observation this read took is what a later `edit`/`write` checks
         // its precondition against.
         context
             .execution
@@ -324,7 +324,7 @@ mod tests {
     #[tokio::test]
     async fn reads_with_line_numbers() {
         let (ctx, dir) = ctx_with("a.txt", "one\ntwo\nthree\n").await;
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "a.txt"}),
                 ctx,
@@ -364,7 +364,7 @@ mod tests {
     #[tokio::test]
     async fn respects_line_range() {
         let (ctx, dir) = ctx_with("a.txt", "l1\nl2\nl3\nl4\n").await;
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "a.txt", "start_line": 2, "end_line": 3}),
                 ctx,
@@ -391,7 +391,7 @@ mod tests {
             content.push_str(&format!("l{i:06}-{}\n", "x".repeat(per_line - 9)));
         }
         let (ctx, dir) = ctx_with("big.txt", &content).await;
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "big.txt", "start_line": n - 5, "end_line": n}),
                 ctx,
@@ -419,7 +419,7 @@ mod tests {
             content.push_str(&format!("l{i:06}-{}\n", "x".repeat(per_line - 9)));
         }
         let (ctx, dir) = ctx_with("big.txt", &content).await;
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "big.txt"}),
                 ctx,
@@ -441,7 +441,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The registry caps every result at the per-turn budget. `read_file`
+    /// The registry caps every result at the per-turn budget. `read`
     /// must page at that same budget so its own marker is the only
     /// truncation the model sees: a `start_line=N` that points past a
     /// middle the central cap elided would make the model skip lines it
@@ -459,7 +459,7 @@ mod tests {
         ctx.policy.tool_output_budget = budget;
         let out = crate::default_registry()
             .execute(
-                "read_file",
+                "read",
                 serde_json::json!({"path": "big.txt"}),
                 ctx,
                 CancellationToken::new(),
@@ -504,7 +504,7 @@ mod tests {
             &"x".repeat(crate::registry::MAX_TOOL_OUTPUT * 2),
         )
         .await;
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "long.txt"}),
                 ctx,
@@ -525,7 +525,7 @@ mod tests {
     #[tokio::test]
     async fn missing_file_is_model_error() {
         let (ctx, dir) = ctx_with("a.txt", "x").await;
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "nope.txt"}),
                 ctx,
@@ -535,7 +535,7 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(
-            out.content.contains("file not found") && !out.content.contains("list_files"),
+            out.content.contains("file not found") && !out.content.contains("ls"),
             "missing file should be recoverable: {}",
             out.content
         );
@@ -549,7 +549,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let ws = leveler_execution::Workspace::new(&dir).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": "sub"}),
                 ctx,
@@ -559,7 +559,7 @@ mod tests {
             .unwrap();
         assert!(out.is_error, "directory must be a model-facing error");
         assert!(
-            out.content.contains("directory") && !out.content.contains("list_files"),
+            out.content.contains("directory") && !out.content.contains("ls"),
             "error should state the observed file type: {}",
             out.content
         );
@@ -571,7 +571,7 @@ mod tests {
         let (ctx, dir) = ctx_with("a.txt", "one\ntwo\n").await;
         let mut first = None;
         for attempt in 1..=4 {
-            let out = ReadFileTool
+            let out = ReadTool
                 .execute(
                     serde_json::json!({"path": "a.txt"}),
                     ctx.clone(),
@@ -605,7 +605,7 @@ mod tests {
 
         let ordinary =
             ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::FullAccess);
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": ".env"}),
                 ordinary,
@@ -617,7 +617,7 @@ mod tests {
 
         let review = ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::FullAccess)
             .with_confined_sensitive_reads();
-        let denied = ReadFileTool
+        let denied = ReadTool
             .execute(
                 serde_json::json!({"path": ".env"}),
                 review,
@@ -655,7 +655,7 @@ mod tests {
 
         let ordinary =
             ToolContext::new(ws.clone(), leveler_execution::PermissionProfile::FullAccess);
-        let allowed = ReadFileTool
+        let allowed = ReadTool
             .execute(
                 serde_json::json!({"path": outside_file.display().to_string()}),
                 ordinary,
@@ -668,7 +668,7 @@ mod tests {
         let review = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess)
             .with_confined_sensitive_reads()
             .with_workspace_confined_reads();
-        let denied = ReadFileTool
+        let denied = ReadTool
             .execute(
                 serde_json::json!({"path": outside_file.display().to_string()}),
                 review,
@@ -714,7 +714,7 @@ mod tests {
             ".leveler/skills/demo/SKILL.md",
             ".leveler/skills/demo/references/guide.md",
         ] {
-            let out = ReadFileTool
+            let out = ReadTool
                 .execute(
                     serde_json::json!({"path": path}),
                     ctx.clone(),
@@ -731,7 +731,7 @@ mod tests {
             assert!(!out.content.contains("APPROVED-GUIDE"));
         }
         // A script is an ordinary tool resource, not instruction content.
-        let script = ReadFileTool
+        let script = ReadTool
             .execute(
                 serde_json::json!({"path": ".leveler/skills/demo/scripts/run.sh"}),
                 ctx,
@@ -778,7 +778,7 @@ mod tests {
             leveler_execution::PermissionProfile::RequestApproval,
             environment,
         );
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": token.display().to_string()}),
                 restricted,
@@ -791,7 +791,7 @@ mod tests {
         assert!(!out.content.contains("TOKEN-CANARY"), "{}", out.content);
 
         let full = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess);
-        let allowed = ReadFileTool
+        let allowed = ReadTool
             .execute(
                 serde_json::json!({"path": token.display().to_string()}),
                 full,
@@ -840,7 +840,7 @@ mod tests {
             leveler_execution::PermissionProfile::RequestApproval,
             environment,
         );
-        let out = ReadFileTool
+        let out = ReadTool
             .execute(
                 serde_json::json!({"path": secret.display().to_string()}),
                 restricted,
@@ -853,7 +853,7 @@ mod tests {
         assert!(!out.content.contains("SECRET-CANARY"), "{}", out.content);
 
         let full = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess);
-        let allowed = ReadFileTool
+        let allowed = ReadTool
             .execute(
                 serde_json::json!({"path": secret.display().to_string()}),
                 full,

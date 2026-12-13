@@ -311,7 +311,7 @@ fn visual_disclosure_matrix() {
     tool(
         &mut s,
         "v2",
-        "read_file",
+        "read",
         r#"{"path":"resolver.go"}"#,
         true,
         "package resolver\nfunc x() {}",

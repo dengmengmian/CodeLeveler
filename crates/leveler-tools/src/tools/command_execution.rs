@@ -1,16 +1,10 @@
-//! `CommandExecution` — the one runtime behind both command primitives.
+//! `CommandExecution` — the one runtime behind the `command` tool.
 //!
-//! `run_command` (argv) and `shell_command` (a shell line) are two different
-//! model INTENTS and stay two tools, but there is one execution underneath:
-//! process launch, cwd resolution, the write scope the OS sandbox enforces,
-//! env scrubbing, the workspace-wide command gate, the pre-command snapshot
-//! and the mutation attribution/rollback that settles against it, output
-//! spilling, and the background task lifecycle.
-//!
-//! It used to live inside `run_command.rs`, so `shell_command` reached into
-//! the internals of the other tool for its own runtime — which made one tool
-//! look like the owner of the other. Neither owns it now; both are
-//! constructed with it.
+//! One execution path: process launch, cwd resolution, the write scope the OS
+//! sandbox enforces, env scrubbing, the workspace-wide command gate, the
+//! pre-command snapshot and the mutation attribution/rollback that settles
+//! against it, output spilling, and the background task lifecycle. The retired
+//! argv and shell tools are gone; no second dispatch path remains.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -732,8 +726,8 @@ impl CommandExecution {
                 // What this execution proves ran, stated by the layer that ran it.
                 // Every command tool funnels through here, so completion evidence
                 // reads one execution fact instead of guessing from tool names
-                // (HC-002 F1: the same `go build ./...` counted through
-                // `run_command` and vanished through `shell_command`).
+                // (HC-002 F1: the same `go build ./...` counted through one
+                // retired command tool and vanished through the other).
                 "executed_commands": executed_commands,
             }),
         };

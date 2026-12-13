@@ -452,7 +452,7 @@ fn shell_token_present(haystack_lower: &str, token: &str) -> bool {
 /// Best-effort refusal of commands that touch credential-bearing files
 /// (`cat .env`, `openssl rsa -in server.pem`, `~/.ssh/id_rsa`, …), so the
 /// command layer enforces the same product semantics as the workspace layer
-/// (`read_file(".env")` is already Denied). Token-based and quote-aware — a
+/// (`read(".env")` is already Denied). Token-based and quote-aware — a
 /// quoted prose string mentioning `.env` is not a path. This is a guard rail
 /// for the honest-model path, not a security boundary: the OS-level secret
 /// scrubbing and env_clear remain the hard line.

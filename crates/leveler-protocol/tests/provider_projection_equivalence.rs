@@ -23,7 +23,7 @@ const THINKING: &str = "read the file, then answer";
 
 fn tool() -> ToolDefinition {
     ToolDefinition {
-        name: "read_file".to_string(),
+        name: "read".to_string(),
         description: "read a file".to_string(),
         input_schema: serde_json::json!({"type": "object"}),
     }
@@ -54,7 +54,7 @@ fn unsigned_history() -> Vec<Message> {
                 ContentPart::ToolCall {
                     call: ToolCall {
                         id: ToolCallId::new("call-1"),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: serde_json::json!({"path": "src/lib.rs"}),
                     },
                 },
@@ -90,7 +90,7 @@ fn signed_history() -> Vec<Message> {
             ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new("call-1"),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": "src/lib.rs"}),
                 },
             },

@@ -4,7 +4,7 @@ use leveler_app::event_bridge::EventBridge;
 use leveler_client_protocol::RuntimeEvent;
 use leveler_engine::EngineEvent;
 use leveler_execution::{PermissionProfile, Workspace};
-use leveler_tools::{Tool, ToolContext, tools::EditFileTool};
+use leveler_tools::{Tool, ToolContext, tools::EditTool};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -18,7 +18,7 @@ async fn w2_committed_edit_diff_survives_bridge_and_wire_without_preview_truncat
         .map(|i| format!("new-line-{i}\n"))
         .collect::<String>();
     std::fs::write(dir.path().join("before.txt"), &before).unwrap();
-    let output = EditFileTool
+    let output = EditTool
         .execute(
             serde_json::json!({
                 "path": "before.txt",
@@ -47,7 +47,7 @@ async fn w2_committed_edit_diff_survives_bridge_and_wire_without_preview_truncat
     let mut bridge = EventBridge::new(tx);
     bridge.forward(EngineEvent::ToolCallStarted {
         call_id: "confirmed-edit-1".into(),
-        name: "edit_file".into(),
+        name: "edit".into(),
         arguments: "untrusted request is not the confirmed diff".into(),
         parallel: false,
         risk: None,
@@ -56,7 +56,7 @@ async fn w2_committed_edit_diff_survives_bridge_and_wire_without_preview_truncat
     });
     bridge.forward(EngineEvent::ToolCallFinished {
         call_id: "confirmed-edit-1".into(),
-        name: "edit_file".into(),
+        name: "edit".into(),
         is_error: false,
         preview: "short preview".into(),
         agent_id: None,
@@ -142,7 +142,7 @@ fn w1_completed_thought_wire_is_equivalent_in_live_and_durable_replay() {
 fn w3_wire_preserves_cross_round_tool_identity_and_error_boundary() {
     let started = |id: &str, step| EngineEvent::ToolCallStarted {
         call_id: id.into(),
-        name: "read_file".into(),
+        name: "read".into(),
         arguments: "{}".into(),
         parallel: false,
         risk: None,
@@ -151,7 +151,7 @@ fn w3_wire_preserves_cross_round_tool_identity_and_error_boundary() {
     };
     let finished = |id: &str, error| EngineEvent::ToolCallFinished {
         call_id: id.into(),
-        name: "read_file".into(),
+        name: "read".into(),
         is_error: error,
         preview: "receipt".into(),
         agent_id: None,
@@ -248,7 +248,7 @@ fn w5_w6_authoritative_cancel_freezes_wire_without_a_false_final() {
 async fn w2_failed_edit_has_no_confirmed_diff_and_leaves_files_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("file.txt"), "actual\n").unwrap();
-    let output = EditFileTool
+    let output = EditTool
         .execute(
             serde_json::json!({"path":"file.txt","old_text":"invented\n","new_text":"claimed\n"}),
             ToolContext::new(
@@ -304,7 +304,7 @@ async fn w2_large_confirmed_edit_is_not_silently_removed_by_a_diff_budget() {
     let content = (0..6000)
         .map(|i| format!("confirmed-line-{i}\n"))
         .collect::<String>();
-    let output = leveler_tools::tools::WriteFileTool
+    let output = leveler_tools::tools::WriteTool
         .execute(
             serde_json::json!({"path": "large.txt", "content": content}),
             ToolContext::new(
@@ -328,7 +328,7 @@ async fn w2_large_confirmed_edit_is_not_silently_removed_by_a_diff_budget() {
     assert!(confirmed.ends_with("+confirmed-line-5999\n"));
     let events = wire_projection(vec![EngineEvent::ToolCallFinished {
         call_id: "large-confirmed-edit".into(),
-        name: "write_file".into(),
+        name: "write".into(),
         is_error: false,
         preview: "short receipt".into(),
         agent_id: None,

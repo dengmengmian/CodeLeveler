@@ -322,7 +322,7 @@ async fn create_update_delete_write_through_the_runtime() {
 async fn a_contradictory_draft_is_refused_and_nothing_is_written() {
     let fx = Fixture::new().await;
     let mut contradiction = draft("ro-writer", UiAgentCapability::ReadOnly);
-    contradiction.tools = Some(vec!["read_file".into(), "apply_patch".into()]);
+    contradiction.tools = Some(vec!["read".into(), "apply_patch".into()]);
     let (ok, error) = mutate(
         &fx,
         ClientCommand::CreateAgent {

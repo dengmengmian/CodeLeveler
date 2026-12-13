@@ -2326,7 +2326,7 @@ impl Application {
         // This runs for EVERY profile. `read_only_subset` keeps observe-class
         // tools whose own risk is `Safe`, which is a mechanical property of
         // the tool, not a permission decision: no `wait_task`, `run_command`,
-        // `kill_task`, `apply_patch`, `write_file` or `update_plan` can be in
+        // `kill_task`, `apply_patch`, `write` or `update_plan` can be in
         // it, whatever `mode` says.
         let registry = registry.read_only_subset();
         let definitions = registry.definitions();

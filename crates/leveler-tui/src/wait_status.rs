@@ -581,7 +581,7 @@ mod tests {
         state.activity = Some("正在汇总审计结果".into());
         state.transcript.push_tool_started(
             ToolCallId::new("r1"),
-            "read_file".into(),
+            "read".into(),
             serde_json::json!({ "path": "README.md" }).to_string(),
             false,
             0,

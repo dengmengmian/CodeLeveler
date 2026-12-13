@@ -456,7 +456,7 @@ async fn restart(f: Fixture) -> Fixture {
 /// no fabricated user message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_steer_admitted_during_goal_recovery_is_delivered_in_the_continuation() {
-    let (gated, release) = gated_tool_call("read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let (gated, release) = gated_tool_call("read", serde_json::json!({"path": "src/lib.rs"}));
     let f = fixture(
         vec![
             gateway_failure(),
@@ -529,7 +529,7 @@ async fn a_steer_admitted_during_goal_recovery_is_delivered_in_the_continuation(
 /// provider request; the saved revision is what the continuation carries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edit_saved_during_goal_recovery_replaces_the_original_steer() {
-    let (gated, release) = gated_tool_call("read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let (gated, release) = gated_tool_call("read", serde_json::json!({"path": "src/lib.rs"}));
     let f = fixture(
         vec![
             gateway_failure(),
@@ -595,7 +595,7 @@ async fn an_edit_saved_during_goal_recovery_replaces_the_original_steer() {
 /// any request, including the recovery window that follows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_withdrawn_steer_does_not_come_back_in_a_recovery_window() {
-    let (gated, release) = gated_tool_call("read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let (gated, release) = gated_tool_call("read", serde_json::json!({"path": "src/lib.rs"}));
     let f = fixture(
         vec![
             gateway_failure(),
@@ -642,7 +642,7 @@ async fn a_withdrawn_steer_does_not_come_back_in_a_recovery_window() {
 /// that cancellation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelling_the_task_during_goal_recovery_does_not_restart_it() {
-    let (gated, _release) = gated_tool_call("read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let (gated, _release) = gated_tool_call("read", serde_json::json!({"path": "src/lib.rs"}));
     let f = fixture(
         vec![gateway_failure(), gated, text("must not run")],
         leveler_agent::CollaborationMode::Goal,
@@ -771,7 +771,7 @@ async fn a_completion_is_withdrawn_when_admitted_input_is_still_pending() {
 /// pending input is preserved, not silently delivered to an unrelated task.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_exhausted_recovery_budget_preserves_the_pending_steer() {
-    let (gated, release) = gated_tool_call("read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let (gated, release) = gated_tool_call("read", serde_json::json!({"path": "src/lib.rs"}));
     let f = fixture(
         vec![
             gated,
@@ -1029,7 +1029,7 @@ async fn a_late_old_window_terminal_does_not_rewrite_the_running_window() {
             "reason": "start the acceptance check in the background"
         }),
     );
-    let (gated, release) = gated_tool_call("read_file", serde_json::json!({"path": "src/lib.rs"}));
+    let (gated, release) = gated_tool_call("read", serde_json::json!({"path": "src/lib.rs"}));
     let f = fixture(
         vec![
             start,
@@ -1345,7 +1345,7 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
                 Some(&turn_id),
                 leveler_engine::EngineEvent::ToolCallStarted {
                     call_id: "call-unknown".into(),
-                    name: "edit_file".into(),
+                    name: "edit".into(),
                     arguments: "{}".into(),
                     parallel: false,
                     risk: None,
@@ -1450,7 +1450,7 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
             }
         });
         let (name, is_error, preview) = marker.expect("the acknowledged call is closed");
-        assert_eq!(name, "edit_file", "the original tool identity is kept");
+        assert_eq!(name, "edit", "the original tool identity is kept");
         assert!(is_error);
         assert!(
             leveler_engine::is_user_acknowledged_crash_marker(&preview, is_error),
@@ -1497,7 +1497,7 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
                 matches!(
                     event,
                     leveler_engine::EngineEvent::ToolCallStarted { ref name, .. }
-                        if name == "edit_file"
+                        if name == "edit"
                 )
             })
         })

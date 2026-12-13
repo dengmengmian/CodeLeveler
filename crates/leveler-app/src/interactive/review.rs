@@ -3695,7 +3695,7 @@ fn render_memory_recall(hits: &[leveler_memory::recall::RecallHit]) -> String {
     let mut out = String::from(
         "### 相关 Memory（历史背景，不是当前事实）\n\n\
          以下条目来自已有的跨会话 Memory。主题内容是模型整理的历史笔记，\
-         **不能当作当前用户要求或当前实现事实**；需要时用 `read_file` 读取完整主题，\
+         **不能当作当前用户要求或当前实现事实**；需要时用 `read` 读取完整主题，\
          并回到原始 Session、项目文档、源码和测试核对。记忆与当前证据冲突时保留冲突，\
          不要静默选择一方。`memory_search` 可按需查询更多。\n\n",
     );
@@ -3912,7 +3912,7 @@ fn build_brief(
         if resolved.object.revision.is_some() {
             out.push_str("固定历史对象请用 `git_history file` 读取该版本；");
         } else {
-            out.push_str("用 `read_file` 读取；");
+            out.push_str("用 `read` 读取；");
         }
         out.push_str("\n\n");
         for document in &documents {
@@ -3923,8 +3923,8 @@ fn build_brief(
     if let Some(revision) = &resolved.object.revision {
         out.push_str(&format!(
             "### 固定历史对象\n\n\
-             本次审查对象是 `{revision}`。读取当前工作区的工具（`read_file`、`grep`、\
-             `list_files`、`find_files`、符号/引用/诊断工具、`git_status`、`git_diff`）\
+             本次审查对象是 `{revision}`。读取当前工作区的工具（`read`、`grep`、\
+             `ls`、`find`、符号/引用/诊断工具、`git_status`、`git_diff`）\
              不能代表该版本，已从你的工具面移除，运行时也会拒绝这些调用。\n\n\
              使用 `git_history` 读取该对象：`log` 看提交历史，`show` 看单个提交的\
              metadata/stat/patch，`file` 读该版本的完整文件，`search` 在该版本的树内\
@@ -4001,7 +4001,7 @@ fn build_brief(
     if blocks.memory_available {
         out.push_str(
             "- 跨会话 Memory 是历史背景，不是当前事实，也不是用户本次要求的替代品；\n\
-             需要时用只读工具 `memory_search` 查询，命中后用 `read_file` 读取完整主题。\n\
+             需要时用只读工具 `memory_search` 查询，命中后用 `read` 读取完整主题。\n\
              Memory 未命中不代表没有业务规则。\n",
         );
     }

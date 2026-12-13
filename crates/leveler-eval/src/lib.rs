@@ -1353,9 +1353,9 @@ pub struct TrajectorySignals {
     pub ttff_ms: Option<u64>,
     /// Longest inter-feedback silent gap in ms. `None` if <2 feedback events.
     pub max_silent_ms: Option<u64>,
-    /// Read-class tool calls (read_file / read_symbol). Exploration metric.
+    /// Read-class tool calls (read / read_symbol). Exploration metric.
     pub read_calls: u32,
-    /// Search-class tool calls (grep / find_files / find_symbol / list_files /
+    /// Search-class tool calls (grep / find / find_symbol / ls /
     /// find_references / locate_hint). Exploration metric.
     pub search_calls: u32,
     /// `apply_patch` invocations (attempted, regardless of outcome).
@@ -1392,7 +1392,7 @@ pub struct TrajectorySignals {
     ///
     /// **Path touch, not evidence coverage.** These count files the run got
     /// *some* successful result for. They do not prove the returned text
-    /// contained the lines that matter: `read_file` with no range asks for the
+    /// contained the lines that matter: `read` with no range asks for the
     /// whole file, and a byte ceiling can still return a prefix. Proving that
     /// needs the returned range ([`read_coverage::returned_range`], which
     /// requires the full result text) and, for evidence-level claims, a case

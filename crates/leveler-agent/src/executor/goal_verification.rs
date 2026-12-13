@@ -3799,7 +3799,7 @@ print(f'  text={len(t)}')
             command_label("command", &serde_json::json!({"command": "make ci"})),
             Some("make ci".to_string())
         );
-        assert_eq!(command_label("read_file", &serde_json::json!({})), None);
+        assert_eq!(command_label("read", &serde_json::json!({})), None);
         // Retired names have no command identity; they never execute.
         assert_eq!(
             command_label(

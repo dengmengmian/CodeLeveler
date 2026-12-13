@@ -236,7 +236,7 @@ fn tool_call(name: &str, arguments: serde_json::Value) -> MockResponse {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_steer_sent_during_a_chat_turn_reaches_the_conversation() {
     let (_tmp, _server, client, session) = client_with(vec![
-        tool_call("list_files", serde_json::json!({"path": "."})),
+        tool_call("ls", serde_json::json!({"path": "."})),
         text("noted"),
         text("noted"),
     ])

@@ -577,7 +577,7 @@ fn build_prompt_index(storage: &MemoryStorage, config: MemoryConfig) -> Result<A
          Durable notes from earlier sessions. Treat them as historical context, not as the \
          current plan: verify recalled paths, commands and repository facts with live tools, \
          and prefer current evidence when memory and the workspace disagree. The index below \
-         is generated and bounded; read a topic file with `read_file` before relying on its \
+         is generated and bounded; read a topic file with `read` before relying on its \
          facts. Do not edit `MEMORY.md` — it is regenerated. When the user asks you to \
          remember something durable, write it to a Markdown file directly under the scope \
          root's `topics/` directory with the ordinary file tools; read an existing topic \

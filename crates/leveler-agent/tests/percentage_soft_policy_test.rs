@@ -116,7 +116,7 @@ fn read(index: usize, path: &str) -> ModelResponse {
             vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: ToolCallId::new(format!("read-{index}")),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": path}),
                 },
             }],

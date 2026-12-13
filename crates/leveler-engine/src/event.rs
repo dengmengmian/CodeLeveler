@@ -1616,7 +1616,7 @@ mod contract_tests {
                 exit_code: None,
                 stop: None,
                 call_id: "c".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 is_error: false,
                 preview: "source".into(),
                 agent_id: None,
@@ -1906,7 +1906,7 @@ mod contract_tests {
 
     #[test]
     fn legacy_tool_started_without_risk_remains_readable_and_unknown() {
-        let payload = r#"{"type":"tool_call_started","payload":{"call_id":"c1","name":"read_file","arguments":"{}"}}"#;
+        let payload = r#"{"type":"tool_call_started","payload":{"call_id":"c1","name":"read","arguments":"{}"}}"#;
         assert!(matches!(
             EngineEvent::from_payload(payload).unwrap(),
             EngineEvent::ToolCallStarted { risk: None, .. }
@@ -1920,7 +1920,7 @@ mod contract_tests {
     fn tool_started_keeps_its_model_step_and_a_legacy_row_stays_unknown() {
         let event = EngineEvent::ToolCallStarted {
             call_id: "c1".into(),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: "{}".into(),
             parallel: false,
             risk: None,
@@ -1936,7 +1936,7 @@ mod contract_tests {
             }
         ));
 
-        let legacy = r#"{"type":"tool_call_started","payload":{"call_id":"c1","name":"read_file","arguments":"{}"}}"#;
+        let legacy = r#"{"type":"tool_call_started","payload":{"call_id":"c1","name":"read","arguments":"{}"}}"#;
         assert!(matches!(
             EngineEvent::from_payload(legacy).unwrap(),
             EngineEvent::ToolCallStarted {

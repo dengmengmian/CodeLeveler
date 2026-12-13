@@ -1678,7 +1678,7 @@ mod background_result_run_tests {
     /// cannot enter the command evidence.
     #[test]
     fn a_non_command_call_has_no_run() {
-        let calls = started(&[("call-1", "read_file", serde_json::json!({"path":"a"}), 1)]);
+        let calls = started(&[("call-1", "read", serde_json::json!({"path":"a"}), 1)]);
         assert!(background_result_run(&calls, "call-1", false, None, 0).is_none());
     }
 }

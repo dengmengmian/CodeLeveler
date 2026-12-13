@@ -411,7 +411,7 @@ fn reads_never_modify_the_source_store() {
         .expect("metadata before")
         .modified()
         .expect("mtime");
-    let before_files = list_files(root.path());
+    let before_files = ls(root.path());
 
     let _ = discover(
         ForeignTool::ClaudeCode,
@@ -437,10 +437,10 @@ fn reads_never_modify_the_source_store() {
             .expect("mtime"),
         before_modified
     );
-    assert_eq!(list_files(root.path()), before_files);
+    assert_eq!(ls(root.path()), before_files);
 }
 
-fn list_files(root: &Path) -> Vec<PathBuf> {
+fn ls(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

@@ -1,4 +1,4 @@
-//! What a `read_file` result actually proves (C2.3C final closure).
+//! What a `read` result actually proves (C2.3C final closure).
 //!
 //! Three ideas that a single boolean would collapse, and must not:
 //!
@@ -9,17 +9,17 @@
 //! - **EvidenceCovered** — the returned range contains the lines that actually
 //!   matter. Only definable where a case declares which lines those are.
 //!
-//! The distinction has teeth because a request is not a result. `read_file`
+//! The distinction has teeth because a request is not a result. `read`
 //! with no range *asks* for the whole file; a byte ceiling can still return a
 //! prefix. Deciding coverage from the arguments would then credit a run with
 //! evidence it never received — and the miss would be invisible, because the
 //! path is right there in the call.
 //!
-//! This module reads the *result*. `read_file` numbers every line it emits and
+//! This module reads the *result*. `read` numbers every line it emits and
 //! appends a truncation marker when it stops early, so the returned range is
 //! recoverable from the text the model was actually sent.
 
-/// What one successful `read_file` result carried.
+/// What one successful `read` result carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReturnedRange {
     /// First and last line number present in the output (1-based, inclusive).
@@ -50,7 +50,7 @@ impl ReturnedRange {
     }
 }
 
-/// Parse what a `read_file` result actually returned.
+/// Parse what a `read` result actually returned.
 ///
 /// Returns `None` when the text carries no numbered lines at all — an empty
 /// range, a range past EOF, or something that is not a read result. `None`
@@ -106,7 +106,7 @@ mod tests {
     }
 
     /// Results stored before the visible anchor still carry the tab that
-    /// read_file used then; coverage must keep reading them.
+    /// read used then; coverage must keep reading them.
     #[test]
     fn a_legacy_tab_separator_is_still_a_numbered_line() {
         let range = returned_range(&legacy_numbered(10, 20)).expect("numbered lines");
@@ -128,7 +128,7 @@ mod tests {
         assert!(range.is_complete(40));
     }
 
-    /// §16 C — the load-bearing case. `read_file(path)` with no range asks for
+    /// §16 C — the load-bearing case. `read(path)` with no range asks for
     /// everything; the byte ceiling can still return a prefix, and the tool
     /// says so. Crediting the request rather than the result would report a
     /// file as fully seen when two thirds of it never reached the model.
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(returned_range(text), None);
     }
 
-    /// The repeated-read note `read_file` prepends must not shift the range.
+    /// The repeated-read note `read` prepends must not shift the range.
     #[test]
     fn a_leading_note_does_not_disturb_the_range() {
         let text = format!(

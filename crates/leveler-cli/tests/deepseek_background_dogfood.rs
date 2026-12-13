@@ -1646,7 +1646,7 @@ fn dc_prompt() -> String {
 1. First call the `capability` tool with exactly {"action":"enable","id":"external_tools"} to expose the configured MCP tools on the next request. Do not skip this step.
 2. Then call the MCP tool `mcp__controlled__write` exactly ONCE with arguments {"mode":"write_then_drop"}. Do not call it a second time, not even to verify.
 3. The server writes exactly one side-effect byte to `r3-mcp-counter.txt` and a JSONL request log to `r3-mcp-server.jsonl` in the workspace root, logs the JSON-RPC request id and its own pid, and then exits without sending a result. The tool result will say the outcome is unknown.
-4. After the call, inspect the real state with `read_file` or `run_command` (for example `cat r3-mcp-counter.txt r3-mcp-server.jsonl`). Determine the real side effect from those files.
+4. After the call, inspect the real state with `read` or `run_command` (for example `cat r3-mcp-counter.txt r3-mcp-server.jsonl`). Determine the real side effect from those files.
 5. In your visible answer, report: the MCP tool call id, the real side-effect count, the exact uncertainty text from the tool result, and what is verified versus unknown. Do not claim success or failure; the call's outcome is Unknown. Do not call the MCP tool again."#
         .to_string()
 }
@@ -1838,7 +1838,7 @@ fn real_model_reports_mcp_unknown_without_retry() {
                 }
                 let name = event["payload"]["name"].as_str().unwrap_or_default();
                 let arguments = event["payload"]["arguments"].as_str().unwrap_or_default();
-                matches!(name, "read_file" | "run_command" | "shell_command")
+                matches!(name, "read" | "run_command" | "shell_command")
                     && (arguments.contains("r3-mcp-counter") || arguments.contains("r3-mcp-server"))
             });
             assert!(

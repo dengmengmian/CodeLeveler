@@ -2656,7 +2656,7 @@ mod export_tests {
         let call = leveler_client_protocol::ToolCallId::new("call-export");
         s.transcript.push_tool_started(
             call.clone(),
-            "read_file".into(),
+            "read".into(),
             r#"{"path":"src/lib.rs"}"#.into(),
             false,
             0,
@@ -2686,10 +2686,7 @@ mod export_tests {
             "the English export must not mix in Chinese section headings: {md}"
         );
         // The structured evidence is preserved, not translated away.
-        assert!(
-            md.contains("read_file") && md.contains("call-export"),
-            "{md}"
-        );
+        assert!(md.contains("read") && md.contains("call-export"), "{md}");
 
         s.locale = crate::i18n::Locale::Zh;
         let zh = build_export_markdown(&s);
@@ -2749,7 +2746,7 @@ mod export_tests {
         let id = leveler_client_protocol::ToolCallId::new("call-1");
         s.transcript.push_tool_started(
             id.clone(),
-            "read_file".into(),
+            "read".into(),
             r#"{"path":"src/lib.rs"}"#.into(),
             false,
             0,
@@ -2771,7 +2768,7 @@ mod export_tests {
             !md.contains(crate::i18n::Locale::En.text().export_tools),
             "the Chinese export must not use the English Tools heading: {md}"
         );
-        assert!(md.contains("read_file"), "{md}");
+        assert!(md.contains("read"), "{md}");
         assert!(md.contains("call-1"), "{md}");
         assert!(md.contains("退出码 0"), "{md}");
         assert!(md.contains(&artifact.display().to_string()), "{md}");
@@ -2979,7 +2976,7 @@ mod copy_diff_tests {
     fn write(s: &mut AppState, id: &str, path: &str, after: &str, applied: Option<String>) {
         s.transcript.push_tool_started(
             ToolCallId::new(id),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({ "path": path, "content": after }).to_string(),
             false,
             0,
@@ -3023,7 +3020,7 @@ mod copy_diff_tests {
         let mut s = state();
         s.transcript.push_tool_started(
             ToolCallId::new("e1"),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({ "path": "src/main.rs", "content": SRC }).to_string(),
             false,
             0,

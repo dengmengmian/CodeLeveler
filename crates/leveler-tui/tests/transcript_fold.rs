@@ -223,12 +223,12 @@ fn tool_failed(s: &mut AppState, id: &str, preview: &str) {
 }
 
 fn read(s: &mut AppState, id: &str, path: &str) {
-    tool_started(s, id, "read_file", &format!(r#"{{"path":"{path}"}}"#));
+    tool_started(s, id, "read", &format!(r#"{{"path":"{path}"}}"#));
     tool_completed(s, id);
 }
 
 fn read_in_round(s: &mut AppState, id: &str, path: &str, step: u32) {
-    tool_started_in_round(s, id, "read_file", &format!(r#"{{"path":"{path}"}}"#), step);
+    tool_started_in_round(s, id, "read", &format!(r#"{{"path":"{path}"}}"#), step);
     tool_completed(s, id);
 }
 
@@ -781,7 +781,7 @@ fn tool_group_6_a_failed_member_is_counted_and_reachable() {
     let mut s = opened();
     read(&mut s, "t1", "a.rs");
     read(&mut s, "t2", "b.rs");
-    tool_started(&mut s, "t3", "read_file", r#"{"path":"missing.rs"}"#);
+    tool_started(&mut s, "t3", "read", r#"{"path":"missing.rs"}"#);
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallCompleted {
@@ -1255,7 +1255,7 @@ fn interrupted_reasoning_retains_interruption_without_a_header() {
     reasoning_start(&mut s);
     reasoning(&mut s, "半句话");
     // A boundary without a completion freezes the segment as interrupted.
-    tool_started_in_round(&mut s, "t1", "read_file", r#"{"path":"a.rs"}"#, 1);
+    tool_started_in_round(&mut s, "t1", "read", r#"{"path":"a.rs"}"#, 1);
     tool_completed(&mut s, "t1");
     let item = thought_index(&s);
     toggle_fold(&mut s, item);
@@ -1309,7 +1309,7 @@ fn single_explore_2_a_lone_search_restores_query_and_result_on_disclosure() {
 
 /// SINGLE-EXPLORE-3: one List shows its target with the List verb.
 ///
-/// A SUCCESSFUL `list_files` is `Silent` by design — it never enters
+/// A SUCCESSFUL `ls` is `Silent` by design — it never enters
 /// Conversation at all — so the visible instance is a failed scan, whose target
 /// is exactly what the reader needs.
 #[test]
@@ -1318,7 +1318,7 @@ fn single_explore_3_a_failed_list_restores_target_on_disclosure() {
     tool_started_in_round(
         &mut s,
         "l1",
-        "list_files",
+        "ls",
         r#"{"path":"backend/internal/modules/sourcing"}"#,
         1,
     );
@@ -1708,7 +1708,7 @@ fn group_item(group: &leveler_tui::transcript::ToolGroupBlock) -> Value {
     if !visible.is_empty()
         && visible
             .iter()
-            .all(|call| matches!(&call.name[..], "apply_patch" | "write_file" | "edit_file"))
+            .all(|call| matches!(&call.name[..], "apply_patch" | "write" | "edit"))
         && let Some(diff) = edit_diff_item(&visible)
     {
         return diff;

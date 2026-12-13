@@ -363,7 +363,7 @@ async fn spawn_once(repo: &Repo, args: serde_json::Value, child: Vec<ModelRespon
 
 const MUTATING: &[&str] = &[
     "apply_patch",
-    "write_file",
+    "write",
     "run_command",
     "shell_command",
     "claim_write_scope",
@@ -436,7 +436,7 @@ async fn a_read_only_agent_cannot_write_even_if_it_tries() {
         serde_json::json!({"agent": "ro", "task": CHILD}),
         vec![calls(vec![(
             "w1",
-            "write_file",
+            "write",
             serde_json::json!({"path": "src/lib.rs", "content": "pwned"}),
         )])],
     )
@@ -562,7 +562,7 @@ async fn declared_tools_narrow_the_toolset_and_keep_harness_controls() {
     let repo = Repo::new();
     repo.agent(
         "narrow",
-        "capability: read_only\ntools: [read_file, grep]\n",
+        "capability: read_only\ntools: [read, grep]\n",
         "x",
     );
     let r = spawn_once(
@@ -572,19 +572,19 @@ async fn declared_tools_narrow_the_toolset_and_keep_harness_controls() {
     )
     .await;
     let tools = &r.child_requests()[0].tools;
-    for present in ["read_file", "grep", "update_plan", "report_finding"] {
+    for present in ["read", "grep", "update_plan", "report_finding"] {
         assert!(
             tools.iter().any(|t| t == present),
             "{present} missing: {tools:?}"
         );
     }
-    for absent in ["list_files", "find_files", "git_diff"] {
+    for absent in ["ls", "find", "git_diff"] {
         assert!(
             !tools.iter().any(|t| t == absent),
             "{absent} not declared: {tools:?}"
         );
     }
-    assert_eq!(r.started().unwrap().4.tools, vec!["read_file", "grep"]);
+    assert_eq!(r.started().unwrap().4.tools, vec!["read", "grep"]);
 }
 
 #[tokio::test]
@@ -594,7 +594,7 @@ async fn a_declared_tool_this_session_lacks_makes_the_agent_unavailable() {
     // does not compose (no search key).
     repo.agent(
         "searcher",
-        "capability: writer\ntools: [read_file, web_search]\n",
+        "capability: writer\ntools: [read, web_search]\n",
         "x",
     );
     let r = spawn_once(
@@ -635,12 +635,12 @@ async fn a_scoped_writer_spawn_scope_must_lie_inside_the_definitions_write_roots
         vec![
             calls(vec![(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "web/app.ts", "content": "new ts\n"}),
             )]),
             calls(vec![(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/lib.rs", "content": "pwned\n"}),
             )]),
         ],
@@ -678,7 +678,7 @@ async fn a_writer_cannot_claim_outside_its_write_roots() {
             )]),
             calls(vec![(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/lib.rs", "content": "pwned\n"}),
             )]),
             calls(vec![(
@@ -688,7 +688,7 @@ async fn a_writer_cannot_claim_outside_its_write_roots() {
             )]),
             calls(vec![(
                 "w2",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "web/new.ts", "content": "ok\n"}),
             )]),
         ],
@@ -845,7 +845,7 @@ async fn the_declared_round_budget_bounds_the_child() {
         .map(|i| {
             calls(vec![(
                 Box::leak(format!("r{i}").into_boxed_str()),
-                "read_file",
+                "read",
                 serde_json::json!({"path": "a.txt"}),
             )])
         })
@@ -879,12 +879,12 @@ async fn editing_the_definition_mid_run_does_not_change_the_running_child() {
         vec![
             calls(vec![(
                 "r1",
-                "read_file",
+                "read",
                 serde_json::json!({"path": "src/lib.rs"}),
             )]),
             calls(vec![(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "src/lib.rs", "content": "pwned\n"}),
             )]),
         ],
@@ -904,11 +904,7 @@ async fn editing_the_definition_mid_run_does_not_change_the_running_child() {
     assert!(child.len() >= 2);
     for req in &child {
         assert!(req.blob.contains("V1_INSTRUCTIONS") && !req.blob.contains("V2_INSTRUCTIONS"));
-        assert!(
-            !req.tools.iter().any(|t| t == "write_file"),
-            "{:?}",
-            req.tools
-        );
+        assert!(!req.tools.iter().any(|t| t == "write"), "{:?}", req.tools);
     }
     assert_eq!(repo.read("src/lib.rs").as_deref(), Some("rust\n"));
 

@@ -3992,7 +3992,7 @@ mod disclosure_tests {
         // own per-call disclosure instead (see `command_row_tests`).
         finished_tool(s, "a1", "web_search", r#"{"query":"cargo test"}"#);
         s.transcript.push_user("q2".into());
-        finished_tool(s, "b1", "read_file", r#"{"path":"a.rs"}"#);
+        finished_tool(s, "b1", "read", r#"{"path":"a.rs"}"#);
         s.transcript.push_user("q3".into());
         finished_tool(s, "c1", "grep", r#"{"pattern":"x"}"#);
         s.transcript.push_user("tail".into());
@@ -4124,7 +4124,7 @@ mod disclosure_tests {
             &mut s,
             Action::Runtime(RuntimeEvent::ToolCallStarted {
                 id: ToolCallId::new("t1"),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: r#"{"path":"a.rs"}"#.into(),
                 parallel: false,
                 model_step: None,
@@ -4161,7 +4161,7 @@ mod disclosure_tests {
             s.transcript.begin_assistant(id.clone());
             s.transcript.append_assistant(&id, long);
             s.transcript.finish_assistant(&id);
-            finished_tool(&mut s, tool, "read_file", r#"{"path":"a.rs"}"#);
+            finished_tool(&mut s, tool, "read", r#"{"path":"a.rs"}"#);
         }
         let (lines, hits) = s.conversation_lines_and_hits(80);
         assert!(
@@ -4400,7 +4400,7 @@ mod disclosure_tests {
             finished_tool(
                 &mut s,
                 &format!("g{i}"),
-                if i % 3 == 0 { "grep" } else { "read_file" },
+                if i % 3 == 0 { "grep" } else { "read" },
                 &format!(r#"{{"path":"f{i}.rs"}}"#),
             );
         }

@@ -1271,11 +1271,11 @@ mod tests {
             exact_call_only: false,
         };
         for (tool, risk) in [
-            ("edit_file", RiskLevel::WorkspaceWrite),
+            ("edit", RiskLevel::WorkspaceWrite),
             ("replace", RiskLevel::WorkspaceWrite),
             ("command", RiskLevel::WorkspaceWrite),
             ("command", RiskLevel::WorkspaceWrite),
-            ("read_file", RiskLevel::Safe),
+            ("read", RiskLevel::Safe),
         ] {
             assert_eq!(
                 EvalApprove.decide(&ordinary(tool, risk)).await,
@@ -1292,7 +1292,7 @@ mod tests {
         );
         assert_eq!(
             EvalApprove
-                .decide(&ordinary("edit_file", RiskLevel::WorkspaceWrite))
+                .decide(&ordinary("edit", RiskLevel::WorkspaceWrite))
                 .await,
             ApprovalDecision::ApproveOnce
         );
@@ -1393,7 +1393,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::FullAccess,
-                "edit_file",
+                "edit",
                 RiskLevel::WorkspaceWrite,
                 None
             ),
@@ -1606,7 +1606,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::Assisted,
-                "edit_file",
+                "edit",
                 RiskLevel::WorkspaceWrite,
                 None
             ),
@@ -2009,7 +2009,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::RequestApproval,
-                "read_file",
+                "read",
                 RiskLevel::Safe,
                 None
             ),
@@ -2018,7 +2018,7 @@ mod tests {
         assert_eq!(
             policy.evaluate(
                 PermissionProfile::RequestApproval,
-                "edit_file",
+                "edit",
                 RiskLevel::WorkspaceWrite,
                 None
             ),

@@ -146,7 +146,7 @@ fn parallel_reads() -> ModelResponse {
     let call = |id: &str, path: &str| ContentPart::ToolCall {
         call: ToolCall {
             id: leveler_core::ToolCallId::new(id),
-            name: "read_file".to_string(),
+            name: "read".to_string(),
             arguments: serde_json::json!({"path": path}),
         },
     };

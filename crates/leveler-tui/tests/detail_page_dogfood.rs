@@ -459,15 +459,12 @@ fn dogfood_sub_agent_detail_page() {
             &mut s,
             child_activity(
                 "tool_started",
-                "read_file",
+                "read",
                 r#"{"path":"public-order.css"}"#,
                 false,
             ),
         );
-        runtime(
-            &mut s,
-            child_activity("tool_finished", "read_file", "ok", false),
-        );
+        runtime(&mut s, child_activity("tool_finished", "read", "ok", false));
     }
     for _ in 0..9 {
         runtime(
@@ -529,10 +526,7 @@ fn dogfood_sub_agent_detail_page() {
         !running.contains("run_command"),
         "no raw tool spam:\n{running}"
     );
-    assert!(
-        !running.contains("read_file"),
-        "no raw tool spam:\n{running}"
-    );
+    assert!(!running.contains("read"), "no raw tool spam:\n{running}");
     for line in running.lines() {
         assert!(
             !(line.contains('●') && line.contains('✓')),

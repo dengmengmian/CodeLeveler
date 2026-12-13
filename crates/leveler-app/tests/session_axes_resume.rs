@@ -206,7 +206,7 @@ async fn a_side_question_has_only_base_observation_tools() {
         )
         .await
         .unwrap();
-    assert!(registry.get("read_file").is_some());
+    assert!(registry.get("read").is_some());
     assert!(
         registry
             .definitions()
@@ -236,14 +236,14 @@ async fn full_side_question_keeps_the_observe_only_surface_with_unrestricted_aut
     // Full is not downgraded to an approval flow: this is the permission
     // contract, and narrowing the surface must not touch it.
     assert!(ctx.policy.unrestricted_execution());
-    assert!(registry.get("read_file").is_some());
+    assert!(registry.get("read").is_some());
     assert!(registry.get("get_task").is_some());
     // A lifecycle-bound or mutating tool is not part of the side surface, so
     // Full access cannot add it back.
     for name in [
         "apply_patch",
-        "edit_file",
-        "write_file",
+        "edit",
+        "write",
         "command",
         "run_command",
         "wait_task",

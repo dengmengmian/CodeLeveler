@@ -1051,7 +1051,7 @@ mod tests {
         req.thinking_disabled = thinking_disabled;
         if with_tools {
             req.tools = vec![ToolDefinition {
-                name: "read_file".into(),
+                name: "read".into(),
                 description: "read a file".into(),
                 input_schema: serde_json::json!({"type": "object"}),
             }];
@@ -1108,7 +1108,7 @@ mod tests {
             content.push(ContentPart::ToolCall {
                 call: ToolCall {
                     id: leveler_core::ToolCallId::new(id),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": "x"}),
                 },
             });
@@ -2608,7 +2608,7 @@ mod tests {
         let mut req = ModelRequest::new(ModelRef::new("deepseek", "deepseek-flash"), transcript);
         req.control_context = control;
         req.tools = vec![ToolDefinition {
-            name: "read_file".into(),
+            name: "read".into(),
             description: "read".into(),
             input_schema: serde_json::json!({"type":"object"}),
         }];
@@ -2621,7 +2621,7 @@ mod tests {
             vec![ContentPart::ToolCall {
                 call: ToolCall {
                     id: leveler_core::ToolCallId::new("c1"),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": "src/lib.rs"}),
                 },
             }],

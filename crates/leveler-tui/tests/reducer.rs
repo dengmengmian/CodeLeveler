@@ -224,7 +224,7 @@ fn output_tool_opens_the_saved_artifact_instead_of_the_preview() {
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new("call-1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: "{}".into(),
             parallel: false,
             model_step: Some(1),
@@ -232,7 +232,7 @@ fn output_tool_opens_the_saved_artifact_instead_of_the_preview() {
         }),
     );
     let preview = format!(
-        "[tool output saved: {} | sha256:abc | 17 bytes. The preview below is partial; read the full output with read_file, passing this absolute path and start_line to page.]\nHEAD…TAIL",
+        "[tool output saved: {} | sha256:abc | 17 bytes. The preview below is partial; read the full output with read, passing this absolute path and start_line to page.]\nHEAD…TAIL",
         artifact.display()
     );
     reduce(
@@ -1011,14 +1011,14 @@ fn btw_tool_error_is_visible_and_the_turn_still_finishes() {
         &mut s,
         Action::Runtime(RuntimeEvent::BtwToolStarted {
             call_id: ToolCallId::new("tce"),
-            tool: "read_file".into(),
+            tool: "read".into(),
         }),
     );
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::BtwToolFinished {
             call_id: ToolCallId::new("tce"),
-            tool: "read_file".into(),
+            tool: "read".into(),
             is_error: true,
             elapsed_ms: 3,
         }),
@@ -1026,7 +1026,7 @@ fn btw_tool_error_is_visible_and_the_turn_still_finishes() {
     reduce(&mut s, Action::Runtime(RuntimeEvent::BtwCompleted));
 
     let text = rendered(&mut s, 100, 40);
-    assert!(text.contains("read_file · 3ms"), "{text}");
+    assert!(text.contains("read · 3ms"), "{text}");
     assert_eq!(s.btw.turns[0].tools[0].state, BtwToolState::Error);
     assert_eq!(s.btw.turns[0].state, BtwTurnState::Done);
 }
@@ -1359,7 +1359,7 @@ fn ctrl_o_expands_only_the_latest_tool_group() {
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new("a1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"old.rs"}"#.into(),
             parallel: false,
             model_step: None,
@@ -1465,7 +1465,7 @@ fn ctrl_o_toggles_the_latest_tool_group_even_while_analysis_streams() {
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new("t1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"a.rs"}"#.into(),
             parallel: false,
             model_step: None,
@@ -2524,7 +2524,7 @@ fn interim_narration_does_not_satisfy_the_completion_footer() {
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new("t1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"worker.go"}"#.into(),
             parallel: false,
             model_step: None,
@@ -2749,7 +2749,7 @@ fn plan_bookkeeping_does_not_rescue_narration_before_real_work() {
     let mut s = opened();
     answer(&mut s, "m-progress", "我先看看 worker.go。");
     tool_call(&mut s, "p1", "update_plan", r#"{"plan":"start"}"#);
-    tool_call(&mut s, "r1", "read_file", r#"{"path":"worker.go"}"#);
+    tool_call(&mut s, "r1", "read", r#"{"path":"worker.go"}"#);
     reduce(&mut s, Action::Runtime(RuntimeEvent::TurnCompleted));
     assert_eq!(
         last_turn_end(&s).status,
@@ -2765,7 +2765,7 @@ fn plan_bookkeeping_does_not_rescue_narration_before_real_work() {
 fn plan_bookkeeping_after_a_late_answer_keeps_it() {
     let mut s = opened();
     answer(&mut s, "m-progress", "先看代码。");
-    tool_call(&mut s, "r1", "read_file", r#"{"path":"a"}"#);
+    tool_call(&mut s, "r1", "read", r#"{"path":"a"}"#);
     answer(&mut s, "m-final", "改好了，两处都通过验证。");
     tool_call(&mut s, "p1", "update_plan", r#"{"plan":"done"}"#);
     reduce(&mut s, Action::Runtime(RuntimeEvent::TurnCompleted));
@@ -4783,7 +4783,7 @@ fn ctrl_t_toggles_tools_screen() {
 #[test]
 fn tools_screen_navigates_and_esc_returns() {
     let mut s = opened();
-    tool_started(&mut s, "t1", "read_file", "a.rs");
+    tool_started(&mut s, "t1", "read", "a.rs");
     tool_completed(&mut s, "t1", true);
     tool_started(&mut s, "t2", "run_command", "cargo test");
     tool_completed(&mut s, "t2", true);
@@ -6607,7 +6607,7 @@ fn slash_collab_plan_sets_collaboration_without_touching_permission() {
 #[test]
 fn tools_screen_filter_narrows_to_shell() {
     let mut s = opened();
-    tool_started(&mut s, "t1", "read_file", "a.rs");
+    tool_started(&mut s, "t1", "read", "a.rs");
     tool_completed(&mut s, "t1", true);
     tool_started(&mut s, "t2", "run_command", "cargo test");
     tool_completed(&mut s, "t2", true);
@@ -7280,7 +7280,7 @@ fn activity_clears_when_the_tool_completes() {
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new("t1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"src/lib.rs"}"#.into(),
             parallel: false,
             model_step: None,
@@ -8061,7 +8061,7 @@ fn a_new_model_step_opens_a_new_thought_history_keeps_the_old() {
         &mut s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new("t1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: "{}".into(),
             parallel: false,
             model_step: None,
@@ -11892,7 +11892,7 @@ fn tool(s: &mut AppState, id: &str) {
         s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: ToolCallId::new(id),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"a.rs"}"#.into(),
             parallel: false,
             model_step: None,
@@ -13020,7 +13020,7 @@ fn an_agent_detail_shows_its_bounds_and_instructions() {
     let mut entry = agent_entry("frontend-worker", UiAgentSource::Project);
     entry.capability = Some(leveler_client_protocol::UiAgentCapability::ScopedWriter);
     entry.write_roots = vec!["web".into()];
-    entry.tools = Some(vec!["read_file".into(), "apply_patch".into()]);
+    entry.tools = Some(vec!["read".into(), "apply_patch".into()]);
     entry.model = Some("deepseek/deepseek-v4-pro".into());
     reduce(
         &mut s,
@@ -13045,7 +13045,7 @@ fn an_agent_detail_shows_its_bounds_and_instructions() {
         "frontend-worker",
         "scoped_writer",
         "web",
-        "read_file, apply_patch",
+        "read, apply_patch",
         "deepseek/deepseek-v4-pro",
         "/repo/.leveler/agents/frontend-worker",
         "Frontend only.",
@@ -15614,7 +15614,7 @@ fn a_review_card_shows_the_real_investigations_it_launched() {
             input_tokens: 10,
             output_tokens: 2,
             cached_input_tokens: 4,
-            tool: Some("read_file".into()),
+            tool: Some("read".into()),
             elapsed_ms: 120,
             investigations: vec![leveler_client_protocol::UiReviewInvestigation {
                 id: "agent-1".into(),
@@ -16146,7 +16146,7 @@ fn a_running_review_leaves_the_execution_to_its_native_child() {
             input_tokens: 0,
             output_tokens: 0,
             cached_input_tokens: 0,
-            tool: Some("read_file".into()),
+            tool: Some("read".into()),
             elapsed_ms: 65_000,
             investigations: Vec::new(),
         }),

@@ -813,7 +813,7 @@ async fn crashed_turn(app: &Application, session: &SessionId, dangling: bool) ->
             Some(&leveler_core::TurnId::new(turn.id)),
             leveler_engine::EngineEvent::ToolCallStarted {
                 call_id: "c1".into(),
-                name: "edit_file".into(),
+                name: "edit".into(),
                 arguments: "{}".into(),
                 parallel: false,
                 risk: None,

@@ -69,7 +69,7 @@ fn tool(name: &str) -> ToolDefinition {
 }
 
 fn tools() -> Vec<ToolDefinition> {
-    let mut tools = vec![tool("read_file"), tool("apply_patch"), tool("run_command")];
+    let mut tools = vec![tool("read"), tool("apply_patch"), tool("run_command")];
     tools.sort_by(|a, b| a.name.cmp(&b.name));
     tools
 }
@@ -196,7 +196,7 @@ fn cases() -> Vec<Case> {
                 shared_user.clone(),
                 Message::from_parts(
                     Role::Assistant,
-                    vec![tool_call("c1", "read_file", "src/lib.rs")],
+                    vec![tool_call("c1", "read", "src/lib.rs")],
                     None,
                 ),
                 tool_result("c1", "pub fn value() -> i32 { 1 }"),
@@ -215,7 +215,7 @@ fn cases() -> Vec<Case> {
                 ContentPart::Reasoning {
                     text: "the file defines value()".into(),
                 },
-                tool_call("c1", "read_file", "src/lib.rs"),
+                tool_call("c1", "read", "src/lib.rs"),
             ],
             None,
         ),
@@ -313,7 +313,7 @@ fn cases() -> Vec<Case> {
             let mut transcript = resumed.clone();
             transcript.push(Message::from_parts(
                 Role::Assistant,
-                vec![tool_call("c2", "read_file", "src/lib.rs")],
+                vec![tool_call("c2", "read", "src/lib.rs")],
                 None,
             ));
             transcript.push(tool_result("c2", "pub fn value() -> i32 { 1 }"));

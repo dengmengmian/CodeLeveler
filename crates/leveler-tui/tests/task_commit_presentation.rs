@@ -159,7 +159,7 @@ fn a_rejected_commit_changes_nothing() {
 #[test]
 fn an_ordinary_tool_never_marks_a_task() {
     let mut state = state();
-    tool_started(&mut state, "c1", "read_file", r#"{"path":"a.rs"}"#);
+    tool_started(&mut state, "c1", "read", r#"{"path":"a.rs"}"#);
     tool_completed(&mut state, "c1", true);
 
     assert!(!state.goal_mode_active);

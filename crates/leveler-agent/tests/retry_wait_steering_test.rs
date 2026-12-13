@@ -162,7 +162,7 @@ async fn a_steer_during_retry_backoff_is_delivered_to_the_next_round() {
         calls: Mutex::new(0),
         responses: Mutex::new(
             vec![
-                tool_call("c1", "read_file", serde_json::json!({"path": "note.txt"})),
+                tool_call("c1", "read", serde_json::json!({"path": "note.txt"})),
                 text("done"),
             ]
             .into(),
@@ -251,7 +251,7 @@ async fn a_retry_after_tool_execution_does_not_repeat_the_side_effect() {
             vec![
                 tool_call(
                     "c1",
-                    "write_file",
+                    "write",
                     serde_json::json!({"path": "written.txt", "content": "once"}),
                 ),
                 text("done"),

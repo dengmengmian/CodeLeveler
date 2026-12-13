@@ -528,7 +528,7 @@ fn case_workspace(case_id: &str, pid: u32, execution: u64, repetition: u32) -> s
 /// A benchmark keeps its answer key on the same machine as the thing it is
 /// grading: case definitions with their hidden relevant/impact paths, the
 /// hidden acceptance scripts, the pristine fixture a workspace was cloned
-/// from, and this run's own event log. `read_file` already refuses paths
+/// from, and this run's own event log. `read` already refuses paths
 /// outside the workspace — but an eval run was observed reaching all of it
 /// with `cat`, `git -C`, `python3` and `sqlite3` after finding the host path,
 /// which is what a tool-layer guard cannot prevent.
@@ -1018,7 +1018,7 @@ async fn run_eval_case(
         // injected defect, or walk up to the source suite and read case metadata with
         // its hidden relevant/impact/distractor paths. Observed: an N6 run
         // followed exactly that path (`git remote -v` → `git -C <src> show` →
-        // listing the suite source). `read_file` refuses paths outside the workspace;
+        // listing the suite source). `read` refuses paths outside the workspace;
         // `shell_command` does not, so the breadcrumb has to go rather than
         // the guard being trusted to hold.
         let _ = git(&["remote", "remove", "origin"]);

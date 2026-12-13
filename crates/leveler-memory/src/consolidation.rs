@@ -1169,7 +1169,7 @@ impl ConsolidationStore {
                     }
                     let outcome = self
                         .access
-                        .write_file_typed_in_transaction(&path, content.as_bytes(), &transaction)
+                        .write_typed_in_transaction(&path, content.as_bytes(), &transaction)
                         .map_err(|error| ConsolidationError::Access(Box::new(error)))?;
                     if matches!(outcome, crate::access::MemoryWrite::Outside) {
                         return Err(ConsolidationError::Access(Box::new(

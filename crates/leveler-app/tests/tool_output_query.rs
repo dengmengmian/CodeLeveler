@@ -244,7 +244,7 @@ async fn the_runtime_serves_the_full_recorded_result_and_its_artifacts() {
         sse(vec![
             tool_call_frame(
                 SMALL_CALL_ID,
-                "read_file",
+                "read",
                 serde_json::json!({"path": "hello.txt"}),
             ),
             finish_frame("tool_calls"),

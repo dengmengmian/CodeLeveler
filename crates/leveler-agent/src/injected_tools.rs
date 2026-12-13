@@ -3470,14 +3470,14 @@ mod tests {
                 input_schema: serde_json::json!({"type":"object","properties":{"command":{"type":"string"}}}),
             },
             ToolDefinition {
-                name: "read_file".to_string(),
+                name: "read".to_string(),
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
             },
         ];
         advertise_escalation(&mut tools);
 
-        for tool in tools.iter().filter(|t| t.name != "read_file") {
+        for tool in tools.iter().filter(|t| t.name != "read") {
             let escalate = tool.input_schema["properties"]
                 .get("escalate")
                 .unwrap_or_else(|| panic!("{} must advertise escalate", tool.name));

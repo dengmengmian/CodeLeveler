@@ -136,11 +136,7 @@ fn interrupted_work() -> Vec<MockResponse> {
             finish_frame("tool_calls"),
         ]),
         sse(vec![
-            tool_call_frame(
-                "c-read",
-                "read_file",
-                serde_json::json!({"path": "src/lib.rs"}),
-            ),
+            tool_call_frame("c-read", "read", serde_json::json!({"path": "src/lib.rs"})),
             finish_frame("tool_calls"),
         ]),
         sse(vec![

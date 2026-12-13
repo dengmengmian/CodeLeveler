@@ -2619,7 +2619,7 @@ async fn checkpoint_restore_keeps_one_conversation_through_resync_and_resume() {
         },
         leveler_engine::EngineEvent::ToolCallStarted {
             call_id: "abandoned-tool".into(),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"ignored-fixture.txt"}"#.into(),
             parallel: false,
             risk: None,
@@ -2628,7 +2628,7 @@ async fn checkpoint_restore_keeps_one_conversation_through_resync_and_resume() {
         },
         leveler_engine::EngineEvent::ToolCallFinished {
             call_id: "abandoned-tool".into(),
-            name: "read_file".into(),
+            name: "read".into(),
             is_error: false,
             preview: "abandoned tool result".into(),
             agent_id: None,

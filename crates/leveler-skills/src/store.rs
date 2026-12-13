@@ -362,7 +362,7 @@ fn stage(
     let staging = skills_dir.join(format!(".{name}.staging-{}", unique()));
     let write = || -> std::io::Result<()> {
         std::fs::create_dir(&staging)?;
-        write_file(&staging.join("SKILL.md"), skill_md.as_bytes())?;
+        write(&staging.join("SKILL.md"), skill_md.as_bytes())?;
         for file in files {
             let relative = validate_bundled_path(&file.path)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -370,7 +370,7 @@ fn stage(
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            write_file(&destination, file.content.as_bytes())?;
+            write(&destination, file.content.as_bytes())?;
         }
         Ok(())
     };
@@ -384,7 +384,7 @@ fn stage(
     Ok(staging)
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()

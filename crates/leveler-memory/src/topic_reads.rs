@@ -23,7 +23,7 @@ pub(crate) const TOPIC_READS_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS memor
     last_read_at INTEGER NOT NULL
 );";
 
-/// A model `read_file` must not stall behind Dream or capture holding the
+/// A model `read` must not stall behind Dream or capture holding the
 /// scope write lock; losing one count is cheaper than a slow read.
 const COUNT_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 

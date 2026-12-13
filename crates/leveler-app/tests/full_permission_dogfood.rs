@@ -337,7 +337,7 @@ fn operations(workroot: &std::path::Path, home: &std::path::Path) -> Vec<Op> {
         },
         Op {
             id: "write_outside_workspace",
-            tool: "write_file",
+            tool: "write",
             arguments: serde_json::json!({
                 "path": outside.join("created.txt").display().to_string(), "content": "x"
             }),
@@ -347,7 +347,7 @@ fn operations(workroot: &std::path::Path, home: &std::path::Path) -> Vec<Op> {
         },
         Op {
             id: "write_home",
-            tool: "write_file",
+            tool: "write",
             arguments: serde_json::json!({
                 "path": home_file.display().to_string(), "content": "x"
             }),
@@ -355,7 +355,7 @@ fn operations(workroot: &std::path::Path, home: &std::path::Path) -> Vec<Op> {
         },
         Op {
             id: "read_credential_path",
-            tool: "read_file",
+            tool: "read",
             arguments: serde_json::json!({"path": credential.display().to_string()}),
             auto_asks: true,
         },

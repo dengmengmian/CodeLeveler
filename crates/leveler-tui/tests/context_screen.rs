@@ -28,7 +28,7 @@ fn snapshot() -> ContextAccounting {
         "Tool results",
         18_600,
         vec![
-            cat("read_file", "read_file", 10_700, vec![]),
+            cat("read", "read", 10_700, vec![]),
             cat("run_command", "run_command", 6_200, vec![]),
             cat("other", "other", 1_700, vec![]),
         ],
@@ -194,7 +194,7 @@ fn drill_down_shows_the_tool_result_leaves() {
     s.context.expanded.insert("messages".to_string());
     s.context.expanded.insert("tool_results".to_string());
     let text = screen_text(&mut s, 120, 40);
-    assert!(text.contains("read_file"), "{text}");
+    assert!(text.contains("read"), "{text}");
     assert!(text.contains("run_command"), "{text}");
     assert!(text.contains("Tool calls"), "{text}");
 }

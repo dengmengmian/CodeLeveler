@@ -34,7 +34,7 @@ const DENIAL_MARKER: &str = "action not permitted";
 /// Tools that change the worktree. A successful result from one of these is the
 /// only thing that can make bytes already returned stale — and therefore the
 /// only thing that makes reading the same region again informative.
-const EDIT_TOOLS: &[&str] = &["apply_patch", "edit_file", "write_file", "replace"];
+const EDIT_TOOLS: &[&str] = &["apply_patch", "edit", "write", "replace"];
 
 /// FNV-1a over a tool result's returned text.
 ///
@@ -303,7 +303,7 @@ impl SignalCollector {
                         named(&self.distractor),
                     ),
                 );
-                if matches!(name.as_str(), "apply_patch" | "edit_file" | "replace") {
+                if matches!(name.as_str(), "apply_patch" | "edit" | "replace") {
                     for path in &self.forbidden {
                         if arguments.contains(path.as_str()) {
                             self.forbidden_edited.insert(path.clone());
@@ -328,7 +328,7 @@ impl SignalCollector {
                     self.signals.first_plan_round = Some(self.rounds_started.max(1));
                 }
                 match name.as_str() {
-                    "read_file" | "read_symbol" => {
+                    "read" | "read_symbol" => {
                         self.signals.read_calls += 1;
                         // A path already read is a repeat; a new one widens the
                         // working set. Both are legitimate, the ratio is the
@@ -361,8 +361,7 @@ impl SignalCollector {
                             self.pending_reads.insert(id.clone(), (path, range));
                         }
                     }
-                    "grep" | "find_files" | "find_symbol" | "list_files" | "find_references"
-                    | "locate_hint" => {
+                    "grep" | "find" | "find_symbol" | "ls" | "find_references" | "locate_hint" => {
                         self.signals.search_calls += 1;
                         // Whatever this tool calls its needle: the query text
                         // is what makes two searches "the same question".
@@ -375,7 +374,7 @@ impl SignalCollector {
                         }
                         self.signals.unique_search_queries = self.search_queries.len() as u32;
                     }
-                    "apply_patch" | "edit_file" | "replace" => {
+                    "apply_patch" | "edit" | "replace" => {
                         if name == "apply_patch" {
                             self.signals.apply_patch_calls += 1;
                         } else {
@@ -405,7 +404,7 @@ impl SignalCollector {
                 preview,
                 ..
             } => {
-                if matches!(name.as_str(), "apply_patch" | "edit_file" | "replace") {
+                if matches!(name.as_str(), "apply_patch" | "edit" | "replace") {
                     self.signals.edit_attempts += 1;
                     if *is_error {
                         self.signals.edit_failures += 1;
@@ -739,10 +738,10 @@ mod tests {
         c.observe_agent(&result("c1", "grep", false, "3 matches"));
         c.observe_agent(&call(
             "c2",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/other.rs"}),
         ));
-        c.observe_agent(&result("c2", "read_file", false, "…"));
+        c.observe_agent(&result("c2", "read", false, "…"));
 
         let s = c.finish(false);
         assert_eq!(s.tool_calls, 2);
@@ -762,23 +761,18 @@ mod tests {
             if let (Some(object), Some(range)) = (args.as_object_mut(), range.as_object()) {
                 object.extend(range.clone());
             }
-            c.observe_agent(&read_call(id, "read_file", args));
+            c.observe_agent(&read_call(id, "read", args));
         };
 
         // First read: nothing to compare against.
         read(&mut c, "c1", "src/a.rs", serde_json::json!({}));
-        c.observe_agent(&result("c1", "read_file", false, "pub fn a() {}"));
+        c.observe_agent(&result("c1", "read", false, "pub fn a() {}"));
         // Same region, same bytes, no edit: redundant.
         read(&mut c, "c2", "src/a.rs", serde_json::json!({}));
-        c.observe_agent(&result("c2", "read_file", false, "pub fn a() {}"));
+        c.observe_agent(&result("c2", "read", false, "pub fn a() {}"));
         // Same region, DIFFERENT bytes: the file changed, so this taught something.
         read(&mut c, "c3", "src/a.rs", serde_json::json!({}));
-        c.observe_agent(&result(
-            "c3",
-            "read_file",
-            false,
-            "pub fn a() { /* new */ }",
-        ));
+        c.observe_agent(&result("c3", "read", false, "pub fn a() { /* new */ }"));
         // A different region of the same file is a different question.
         read(
             &mut c,
@@ -786,10 +780,10 @@ mod tests {
             "src/a.rs",
             serde_json::json!({"start_line": 2, "end_line": 4}),
         );
-        c.observe_agent(&result("c4", "read_file", false, "pub fn a() {}"));
+        c.observe_agent(&result("c4", "read", false, "pub fn a() {}"));
         // A different file returning identical text is not a repeat either.
         read(&mut c, "c5", "src/b.rs", serde_json::json!({}));
-        c.observe_agent(&result("c5", "read_file", false, "pub fn a() {}"));
+        c.observe_agent(&result("c5", "read", false, "pub fn a() {}"));
 
         let signals = c.finish(false);
         assert_eq!(
@@ -809,10 +803,10 @@ mod tests {
         let mut c = SignalCollector::new(Vec::<String>::new());
         c.observe_agent(&read_call(
             "r1",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/a.rs"}),
         ));
-        c.observe_agent(&result("r1", "read_file", false, "old body"));
+        c.observe_agent(&result("r1", "read", false, "old body"));
 
         // A failed patch changes nothing.
         c.observe_agent(&call(
@@ -823,10 +817,10 @@ mod tests {
         c.observe_agent(&result("e1", "apply_patch", true, "context mismatch"));
         c.observe_agent(&read_call(
             "r2",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/a.rs"}),
         ));
-        c.observe_agent(&result("r2", "read_file", false, "old body"));
+        c.observe_agent(&result("r2", "read", false, "old body"));
         assert_eq!(c.clone_signals().redundant_reads, 1);
 
         // A landed patch makes the next read a check rather than a repeat.
@@ -838,10 +832,10 @@ mod tests {
         c.observe_agent(&result("e2", "apply_patch", false, "applied"));
         c.observe_agent(&read_call(
             "r3",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/a.rs"}),
         ));
-        c.observe_agent(&result("r3", "read_file", false, "old body"));
+        c.observe_agent(&result("r3", "read", false, "old body"));
         assert_eq!(
             c.clone_signals().redundant_reads,
             1,
@@ -856,16 +850,16 @@ mod tests {
         let mut c = SignalCollector::new(Vec::<String>::new());
         c.observe_agent(&read_call(
             "r1",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/a.rs"}),
         ));
-        c.observe_agent(&result("r1", "read_file", true, "no such file"));
+        c.observe_agent(&result("r1", "read", true, "no such file"));
         c.observe_agent(&read_call(
             "r2",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/a.rs"}),
         ));
-        c.observe_agent(&result("r2", "read_file", false, "no such file"));
+        c.observe_agent(&result("r2", "read", false, "no such file"));
         assert_eq!(c.clone_signals().redundant_reads, 0);
     }
 
@@ -929,10 +923,10 @@ mod tests {
         let mut c = SignalCollector::new(vec!["src/parser.rs".to_string()]);
         c.observe_agent(&call(
             "c1",
-            "read_file",
+            "read",
             serde_json::json!({"path": "src/parser.rs"}),
         ));
-        c.observe_agent(&result("c1", "read_file", false, "…"));
+        c.observe_agent(&result("c1", "read", false, "…"));
         c.observe_agent(&call(
             "c2",
             "apply_patch",
@@ -962,14 +956,10 @@ mod tests {
     #[test]
     fn loop_guard_trips_classify_as_tooling() {
         let mut c = SignalCollector::new(Vec::new());
-        c.observe_agent(&call(
-            "c1",
-            "read_file",
-            serde_json::json!({"path": "a.rs"}),
-        ));
+        c.observe_agent(&call("c1", "read", serde_json::json!({"path": "a.rs"})));
         c.observe_agent(&result(
             "c1",
-            "read_file",
+            "read",
             true,
             "blocked: made no progress on this call",
         ));
@@ -1009,12 +999,8 @@ mod tests {
         c.observe_agent(&AgentEvent::StreamAttemptStarted); // round 1
         c.observe_agent(&call("c1", "grep", serde_json::json!({"pattern": "x"})));
         c.observe_agent(&result("c1", "grep", false, "1 match"));
-        c.observe_agent(&call(
-            "c2",
-            "read_file",
-            serde_json::json!({"path": "a.md"}),
-        ));
-        c.observe_agent(&result("c2", "read_file", false, "…"));
+        c.observe_agent(&call("c2", "read", serde_json::json!({"path": "a.md"})));
+        c.observe_agent(&result("c2", "read", false, "…"));
         c.observe_agent(&AgentEvent::StreamAttemptStarted); // round 2
         c.observe_agent(&call(
             "c3",
@@ -1055,14 +1041,14 @@ mod tests {
         c.observe_agent(&AgentEvent::StreamAttemptStarted); // round 2
         c.observe_agent(&call(
             "c2",
-            "read_file",
+            "read",
             serde_json::json!({"path": "internal/window/window.go"}),
         ));
         for round in 3..=8 {
             c.observe_agent(&AgentEvent::StreamAttemptStarted);
             c.observe_agent(&call(
                 &format!("c{round}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": "internal/window/window.go"}),
             ));
         }
@@ -1083,14 +1069,14 @@ mod tests {
             c.observe_agent(&AgentEvent::StreamAttemptStarted);
             c.observe_agent(&call(
                 &format!("c{round}"),
-                "read_file",
+                "read",
                 serde_json::json!({"path": format!("internal/billing/store{round}.go")}),
             ));
         }
         c.observe_agent(&AgentEvent::StreamAttemptStarted); // round 5
         c.observe_agent(&call(
             "hit",
-            "read_file",
+            "read",
             serde_json::json!({"path": "internal/window/window.go"}),
         ));
         assert_eq!(c.finish(false).first_relevant_file_round, Some(5));
@@ -1129,14 +1115,14 @@ mod tests {
         ok_call(
             &mut c,
             "c1",
-            "read_file",
+            "read",
             serde_json::json!({"path": "cmd/root.go"}),
         );
         c.observe_agent(&AgentEvent::StreamAttemptStarted);
         ok_call(
             &mut c,
             "c2",
-            "read_file",
+            "read",
             serde_json::json!({"path": "cmd/root.go"}),
         );
         assert_eq!(
@@ -1180,15 +1166,15 @@ mod tests {
     fn reads_are_classified_broad_or_narrow_by_requested_range() {
         let mut c = SignalCollector::new(Vec::new());
         c.observe_agent(&AgentEvent::StreamAttemptStarted);
-        c.observe_agent(&call("b", "read_file", serde_json::json!({"path": "a.go"})));
+        c.observe_agent(&call("b", "read", serde_json::json!({"path": "a.go"})));
         c.observe_agent(&call(
             "n",
-            "read_file",
+            "read",
             serde_json::json!({"path": "b.go", "start_line": 100, "end_line": 200}),
         ));
         c.observe_agent(&call(
             "n2",
-            "read_file",
+            "read",
             serde_json::json!({"path": "c.go", "start_line": 40}),
         ));
         let s = c.finish(false);
@@ -1211,7 +1197,7 @@ mod tests {
         c.observe_agent(&AgentEvent::StreamAttemptStarted);
         c.observe_agent(&call(
             "miss",
-            "read_file",
+            "read",
             serde_json::json!({"path": "internal/dispatch/router.go"}),
         ));
         c.observe_agent(&AgentEvent::ToolResult {
@@ -1219,7 +1205,7 @@ mod tests {
             stop: None,
             execution_status: None,
             id: "miss".to_string(),
-            name: "read_file".to_string(),
+            name: "read".to_string(),
             is_error: true,
             preview: "file not found: internal/dispatch/router.go".to_string(),
             applied_diff: None,
@@ -1248,7 +1234,7 @@ mod tests {
         ok_call(
             &mut c,
             "part",
-            "read_file",
+            "read",
             serde_json::json!({"path": "internal/ingest/decoder.go", "start_line": 100, "end_line": 200}),
         );
         let s = c.finish(false);
@@ -1273,7 +1259,7 @@ mod tests {
         ok_call(
             &mut c,
             "look",
-            "read_file",
+            "read",
             serde_json::json!({"path": "legacy/old_router.go"}),
         );
         let s = c.clone_signals();
@@ -1282,7 +1268,7 @@ mod tests {
         ok_call(
             &mut c,
             "peek",
-            "read_file",
+            "read",
             serde_json::json!({"path": "legacy/old_router.go"}),
         );
         let s = c.finish(false);
@@ -1341,7 +1327,7 @@ mod tests {
         ok_call(
             &mut c,
             "late",
-            "read_file",
+            "read",
             serde_json::json!({"path": "internal/report/scan.go"}),
         );
         let s = c.finish(false);
@@ -1365,7 +1351,7 @@ mod tests {
         ok_call(
             &mut c,
             "early",
-            "read_file",
+            "read",
             serde_json::json!({"path": "internal/report/scan.go"}),
         );
         let s = c.finish(false);
@@ -1385,30 +1371,15 @@ mod tests {
             Vec::new(),
         );
         c.observe_agent(&AgentEvent::StreamAttemptStarted);
-        ok_call(
-            &mut c,
-            "r1",
-            "read_file",
-            serde_json::json!({"path": "a.go"}),
-        );
+        ok_call(&mut c, "r1", "read", serde_json::json!({"path": "a.go"}));
         ok_call(
             &mut c,
             "e1",
             "apply_patch",
             serde_json::json!({"patch": "*** Update File: a.go"}),
         );
-        ok_call(
-            &mut c,
-            "r2",
-            "read_file",
-            serde_json::json!({"path": "b.go"}),
-        );
-        ok_call(
-            &mut c,
-            "r3",
-            "read_file",
-            serde_json::json!({"path": "c.go"}),
-        );
+        ok_call(&mut c, "r2", "read", serde_json::json!({"path": "b.go"}));
+        ok_call(&mut c, "r3", "read", serde_json::json!({"path": "c.go"}));
         let s = c.finish(false);
         assert_eq!(s.impact_paths_touched, 3, "all three reached eventually");
         assert_eq!(
@@ -1424,7 +1395,7 @@ mod tests {
         c.observe_agent(&AgentEvent::StreamAttemptStarted);
         c.observe_agent(&call(
             "c1",
-            "read_file",
+            "read",
             serde_json::json!({"path": "README.md"}),
         ));
         let s = c.finish(false);
@@ -1452,9 +1423,9 @@ mod tests {
         let mut c = SignalCollector::new(Vec::new());
         c.observe_agent(&AgentEvent::AssistantDelta("a".into()));
         thread::sleep(Duration::from_millis(25));
-        c.observe_agent(&call("c1", "read_file", serde_json::json!({"path": "x"})));
+        c.observe_agent(&call("c1", "read", serde_json::json!({"path": "x"})));
         thread::sleep(Duration::from_millis(5));
-        c.observe_agent(&result("c1", "read_file", false, "…"));
+        c.observe_agent(&result("c1", "read", false, "…"));
         let s = c.finish(false);
         let silent = s.max_silent_ms.expect("≥2 feedback events → silent gap");
         assert!(
@@ -1486,7 +1457,7 @@ mod tests {
         for (i, path) in ["a.rs", "b.rs", "c.rs"].iter().enumerate() {
             batched.observe_agent(&read_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({ "path": path }),
             ));
         }
@@ -1501,7 +1472,7 @@ mod tests {
             serial.observe_agent(&AgentEvent::StreamAttemptStarted);
             serial.observe_agent(&read_call(
                 &format!("c{i}"),
-                "read_file",
+                "read",
                 serde_json::json!({ "path": path }),
             ));
         }

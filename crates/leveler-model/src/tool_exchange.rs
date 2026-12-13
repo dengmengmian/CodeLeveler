@@ -122,7 +122,7 @@ mod tests {
                 .map(|id| ContentPart::ToolCall {
                     call: ToolCall {
                         id: ToolCallId::new(*id),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: serde_json::json!({}),
                     },
                 })

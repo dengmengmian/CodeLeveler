@@ -1499,7 +1499,7 @@ mod tests {
                 Some(&turn_id),
                 EngineEvent::ToolCallStarted {
                     call_id: call_id.into(),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: "{\"path\":\"README.md\"}".into(),
                     parallel: false,
                     risk: Some(leveler_execution::RiskLevel::Safe),
@@ -1517,7 +1517,7 @@ mod tests {
                         exit_code: None,
                         stop: None,
                         call_id: call_id.into(),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         is_error: false,
                         preview: "ok".into(),
                         agent_id: None,
@@ -1533,7 +1533,7 @@ mod tests {
         let dangling = log.dangling_tool_calls().await.unwrap();
         assert_eq!(dangling.len(), 1, "only the unfinished call is dangling");
         assert_eq!(dangling[0].call_id, "c2");
-        assert_eq!(dangling[0].name, "read_file");
+        assert_eq!(dangling[0].name, "read");
         assert_eq!(dangling[0].turn_id.as_deref(), Some(turn_id.as_str()));
         assert_eq!(dangling[0].arguments, "{\"path\":\"README.md\"}");
         assert!(!dangling[0].pending_approval);
@@ -1937,7 +1937,7 @@ mod tests {
         let events = vec![
             EngineEvent::ToolCallStarted {
                 call_id: "c1".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: "{}".into(),
                 parallel: false,
                 risk: None,
@@ -1951,7 +1951,7 @@ mod tests {
                 exit_code: None,
                 stop: None,
                 call_id: "c1".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 is_error: false,
                 preview: "ok".into(),
                 agent_id: Some("agent-2".into()),

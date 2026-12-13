@@ -648,7 +648,7 @@ mod jsonl_tests {
     fn a_non_command_result_line_reports_no_execution_status() {
         let line = event_jsonl(AgentEvent::ToolResult {
             id: "r1".into(),
-            name: "read_file".into(),
+            name: "read".into(),
             is_error: true,
             preview: "file not found".into(),
             applied_diff: None,

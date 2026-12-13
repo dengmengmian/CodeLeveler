@@ -765,7 +765,7 @@ mod tests {
         }
 
         let mut registry = ToolRegistry::new();
-        for name in ["schedule_inspect", "schedule_manage", "read_file"] {
+        for name in ["schedule_inspect", "schedule_manage", "read"] {
             registry.register(std::sync::Arc::new(NamedTool(name)));
         }
         for role in [
@@ -785,7 +785,7 @@ mod tests {
         }
         let top_level = ChildProfile::default_profile().apply_to_registry(&registry);
         assert!(
-            top_level.get("read_file").is_some(),
+            top_level.get("read").is_some(),
             "the projection only removes parent-only tools"
         );
     }

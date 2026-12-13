@@ -951,7 +951,7 @@ mod trust_tests {
             !out.content.contains("APPROVED LINE"),
             "reference text must be on demand"
         );
-        let read = super::super::ReadFileTool
+        let read = super::super::ReadTool
             .execute(
                 serde_json::json!({"path": reference, "start_line": 2, "end_line": 3}),
                 ctx.clone(),
@@ -965,7 +965,7 @@ mod trust_tests {
             "     2\u{2502}APPROVED LINE\n     3\u{2502}APPROVED LINE\n"
         );
         std::fs::write(&reference, "CHANGED LINE").unwrap();
-        let changed = super::super::ReadFileTool
+        let changed = super::super::ReadTool
             .execute(
                 serde_json::json!({"path": reference}),
                 ctx,

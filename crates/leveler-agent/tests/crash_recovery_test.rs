@@ -400,7 +400,7 @@ async fn a_dangling_read_tool_stops_resume_until_acknowledged() {
         &db,
         &engine,
         &session,
-        "read_file",
+        "read",
         serde_json::json!({"path": "README.md"}).to_string(),
     )
     .await;
@@ -413,7 +413,7 @@ async fn a_dangling_read_tool_stops_resume_until_acknowledged() {
         matches!(
             &err,
             EngineError::RecoveryConfirmationRequired { call_id, tool }
-                if call_id == "c1" && tool == "read_file"
+                if call_id == "c1" && tool == "read"
         ),
         "unexpected error: {err:?}"
     );
@@ -482,7 +482,7 @@ async fn resume_rebuilds_root_rules_from_disk() {
         &db,
         &engine,
         &session,
-        "read_file",
+        "read",
         serde_json::json!({"path": "README.md"}).to_string(),
     )
     .await;
@@ -543,7 +543,7 @@ async fn non_idempotent_dangling_tool_blocks_resume_without_replay() {
             leveler_engine::EngineError::RecoveryConfirmationRequired {
                 ref call_id,
                 ref tool
-            } if call_id == "c1" && tool == "edit_file"
+            } if call_id == "c1" && tool == "edit"
         ),
         "resume must stop with the exact uncertain call, got {err}"
     );
@@ -642,7 +642,7 @@ async fn pending_approval_dangling_call_blocks_without_replay() {
         matches!(
             err,
             EngineError::RecoveryConfirmationRequired { ref call_id, ref tool }
-                if call_id == "c1" && tool == "edit_file"
+                if call_id == "c1" && tool == "edit"
         ),
         "unexpected recovery error: {err:?}"
     );
@@ -692,7 +692,7 @@ async fn corrupt_arguments_on_mutating_call_still_require_confirmation() {
     assert!(matches!(
         err,
         EngineError::RecoveryConfirmationRequired { ref call_id, ref tool }
-            if call_id == "c1" && tool == "edit_file"
+            if call_id == "c1" && tool == "edit"
     ));
 
     let events = recorded_events(&db, &session).await;
@@ -714,7 +714,7 @@ async fn corrupt_arguments_on_a_read_call_still_stop_for_acknowledgement() {
     let spec = direct_spec(dir.path());
     let session = engine.create_task(&spec).await.unwrap();
     seed_transcript(&db, &session).await;
-    seed_dangling_call(&db, &engine, &session, "read_file", "not valid json".into()).await;
+    seed_dangling_call(&db, &engine, &session, "read", "not valid json".into()).await;
 
     // Arguments are not parsed any more: recovery never replays a call, so a
     // corrupt payload changes nothing about the unknown outcome.
@@ -726,7 +726,7 @@ async fn corrupt_arguments_on_a_read_call_still_stop_for_acknowledgement() {
         matches!(
             &err,
             EngineError::RecoveryConfirmationRequired { call_id, tool }
-                if call_id == "c1" && tool == "read_file"
+                if call_id == "c1" && tool == "read"
         ),
         "unexpected error: {err:?}"
     );
@@ -755,7 +755,7 @@ async fn legacy_call_without_persisted_risk_blocks_conservatively() {
             Some(&TurnId::new(turn.id)),
             EngineEvent::ToolCallStarted {
                 call_id: "legacy".into(),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: serde_json::json!({"path": "README.md"}).to_string(),
                 parallel: false,
                 risk: None,
@@ -840,7 +840,7 @@ async fn acknowledging_the_crash_window_twice_closes_nothing_the_second_time() {
         &db,
         &engine,
         &session,
-        "read_file",
+        "read",
         serde_json::json!({"path": "README.md"}).to_string(),
     )
     .await;
@@ -867,7 +867,7 @@ async fn acknowledging_the_crash_window_twice_closes_nothing_the_second_time() {
     let acknowledged = log.acknowledged_crash_calls().await.unwrap();
     assert_eq!(acknowledged.len(), 1);
     assert_eq!(acknowledged[0].call_id, "c1");
-    assert_eq!(acknowledged[0].name, "read_file");
+    assert_eq!(acknowledged[0].name, "read");
 }
 
 /// The model must see the recovery fact, not just the user. The interrupted
@@ -1022,7 +1022,7 @@ async fn chat_blocks_on_a_mutating_dangling_call_until_acknowledged() {
         matches!(
             &err,
             leveler_engine::EngineError::RecoveryConfirmationRequired { call_id, tool }
-                if call_id == "c1" && tool == "edit_file"
+                if call_id == "c1" && tool == "edit"
         ),
         "unexpected error: {err:?}"
     );
@@ -1062,7 +1062,7 @@ async fn chat_stops_a_dangling_read_tool_until_acknowledged() {
         &db,
         &engine,
         &session,
-        "read_file",
+        "read",
         serde_json::json!({"path": "README.md"}).to_string(),
     )
     .await;
@@ -1086,7 +1086,7 @@ async fn chat_stops_a_dangling_read_tool_until_acknowledged() {
         matches!(
             &err,
             EngineError::RecoveryConfirmationRequired { call_id, tool }
-                if call_id == "c1" && tool == "read_file"
+                if call_id == "c1" && tool == "read"
         ),
         "unexpected error: {err:?}"
     );
@@ -1192,7 +1192,7 @@ async fn a_safe_tool_with_side_effects_is_not_auto_replayed() {
 }
 
 /// Declaring itself replay-safe does not authorize recovery to re-run a tool:
-/// `read_file` is the strongest case, and it still stops for confirmation.
+/// `read` is the strongest case, and it still stops for confirmation.
 #[tokio::test]
 async fn a_declared_replay_safe_tool_is_not_replayed() {
     let (engine, db, dir) = harness(Arc::new(AutoApprove), resume_to_completion()).await;
@@ -1203,7 +1203,7 @@ async fn a_declared_replay_safe_tool_is_not_replayed() {
         &db,
         &engine,
         &session,
-        "read_file",
+        "read",
         serde_json::json!({"path": "README.md"}).to_string(),
     )
     .await;
@@ -1216,7 +1216,7 @@ async fn a_declared_replay_safe_tool_is_not_replayed() {
         matches!(
             &err,
             EngineError::RecoveryConfirmationRequired { call_id, tool }
-                if call_id == "c1" && tool == "read_file"
+                if call_id == "c1" && tool == "read"
         ),
         "unexpected error: {err:?}"
     );

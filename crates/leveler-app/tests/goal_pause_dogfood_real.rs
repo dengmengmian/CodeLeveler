@@ -468,7 +468,7 @@ async fn goal_pause_query_resume() {
         "the acceptance plan was not narrowed or replaced: {after_resume:?}"
     );
     assert!(
-        resumed.used("write_file") || resumed.used("apply_patch"),
+        resumed.used("write") || resumed.used("apply_patch"),
         "the resume must do real work: {:?}",
         resumed.tools
     );
@@ -890,7 +890,7 @@ async fn goal_question_form_amendment() {
         run.tools
     );
     assert!(
-        run.used("write_file") || run.used("apply_patch"),
+        run.used("write") || run.used("apply_patch"),
         "real tool execution: {:?}",
         run.tools
     );

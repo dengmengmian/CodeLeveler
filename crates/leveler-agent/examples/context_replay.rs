@@ -173,8 +173,8 @@ fn pressure_threshold(config: &Config) -> u32 {
 
 const MUTATING: &[&str] = &[
     "apply_patch",
-    "write_file",
-    "edit_file",
+    "write",
+    "edit",
     "run_command",
     "shell_command",
 ];
@@ -201,7 +201,7 @@ fn category(accounting: &ContextAccounting, name: &str) -> u64 {
 /// again and belongs to `--base-fixed`.
 fn placeholder_tools() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
-        name: "read_file".to_string(),
+        name: "read".to_string(),
         description: String::new(),
         input_schema: serde_json::json!({}),
     }]

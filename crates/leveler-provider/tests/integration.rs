@@ -831,7 +831,7 @@ fn tool_call_message(ids: &[&str]) -> leveler_model::Message {
             .map(|id| leveler_model::ContentPart::ToolCall {
                 call: leveler_model::ToolCall {
                     id: leveler_core::ToolCallId::new(*id),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": "a.rs"}),
                 },
             })

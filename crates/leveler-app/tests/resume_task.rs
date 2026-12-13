@@ -160,11 +160,7 @@ fn interrupted_work() -> Vec<MockResponse> {
             finish_frame("tool_calls"),
         ]),
         sse(vec![
-            tool_call_frame(
-                "c-read",
-                "read_file",
-                serde_json::json!({"path": "src/lib.rs"}),
-            ),
+            tool_call_frame("c-read", "read", serde_json::json!({"path": "src/lib.rs"})),
             finish_frame("tool_calls"),
         ]),
         sse(vec![
@@ -1805,7 +1801,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
             sse(vec![
                 tool_call_frame(
                     "c-write-1",
-                    "write_file",
+                    "write",
                     serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
                 ),
                 finish_frame("tool_calls"),
@@ -1838,7 +1834,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
             sse(vec![
                 tool_call_frame(
                     "c-write-2",
-                    "write_file",
+                    "write",
                     serde_json::json!({"path": "stage-2.txt", "content": "stage 2\n"}),
                 ),
                 finish_frame("tool_calls"),

@@ -1846,10 +1846,7 @@ mod tests {
             "target": ".env",
         });
         assert!(!record_secret_call_decision(
-            &context,
-            "write_file",
-            &input,
-            true
+            &context, "write", &input, true
         ));
         assert!(!record_secret_call_decision(
             &context,

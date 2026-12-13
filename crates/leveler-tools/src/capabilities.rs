@@ -7,7 +7,7 @@
 //! This replaced `ToolContext::services`, where the language servers, the
 //! browser runtime, the artifact store and the background
 //! task registry all sat in one struct that every tool received on every call.
-//! `read_file` could reach the browser and `grep` could start a language
+//! `read` could reach the browser and `grep` could start a language
 //! server — not because either needed to, but because the context was a
 //! service locator and a locator answers everyone.
 //!

@@ -435,7 +435,7 @@ fn build_conversation(
             match item {
                 TranscriptItem::ToolGroup(group) => {
                     // Product activity stream — not a raw tool trace:
-                    // Silent (ls/list_files/probes) stay out; Normal exploration
+                    // Silent (ls/ls/probes) stay out; Normal exploration
                     // aggregates; Important edits/runs stay one bold line each.
                     // A finished, non-edit group's first line is its disclosure
                     // row — record it as a click target for this exact item.
@@ -1373,7 +1373,7 @@ mod tests {
         let id = leveler_client_protocol::ToolCallId::new("t1");
         s.transcript.push_tool_started(
             id.clone(),
-            "read_file".into(),
+            "read".into(),
             serde_json::json!({ "path": "a.rs" }).to_string(),
             false,
             0,
@@ -1521,7 +1521,7 @@ mod exploration_fold_tests {
         tool(
             s,
             id,
-            "read_file",
+            "read",
             serde_json::json!({ "path": path }),
             step,
             true,
@@ -1710,7 +1710,7 @@ mod exploration_fold_tests {
         tool(
             &mut s,
             "silent",
-            "list_files",
+            "ls",
             serde_json::json!({"path":"."}),
             1,
             true,
@@ -1908,7 +1908,7 @@ mod exploration_fold_tests {
         let mut s = boot();
         s.transcript.push_tool_started(
             ToolCallId::new("live"),
-            "read_file".into(),
+            "read".into(),
             serde_json::json!({"path":"hidden.rs"}).to_string(),
             false,
             0,
@@ -2072,7 +2072,7 @@ mod exploration_fold_tests {
         tool(
             &mut s,
             "r2",
-            "read_file",
+            "read",
             serde_json::json!({"path":"missing.rs"}),
             0,
             false,
@@ -2696,7 +2696,7 @@ mod exploration_fold_tests {
         tool(
             &mut s,
             "f",
-            "read_file",
+            "read",
             serde_json::json!({"path":"missing.rs"}),
             1,
             false,
@@ -2927,7 +2927,7 @@ mod semantic_copy_tests {
         let id = leveler_client_protocol::ToolCallId::new("t1");
         s.transcript.push_tool_started(
             id.clone(),
-            "read_file".into(),
+            "read".into(),
             serde_json::json!({ "path": "a.rs" }).to_string(),
             false,
             0,
@@ -3505,7 +3505,7 @@ mod diff_default_tests {
     fn write(s: &mut AppState, id: &str, path: &str, before: &str, after: &str) -> String {
         s.transcript.push_tool_started(
             ToolCallId::new(id),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({ "path": path, "content": after }).to_string(),
             false,
             0,
@@ -3653,7 +3653,7 @@ mod diff_default_tests {
         let mut s = state();
         s.transcript.push_tool_started(
             ToolCallId::new("n"),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({
                 "path": "src/same.rs",
                 "content": "fn same() {}\n"
@@ -3693,7 +3693,7 @@ mod diff_default_tests {
         let mut s = state();
         s.transcript.push_tool_started(
             ToolCallId::new("c"),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({
                 "path": "src/stopped.rs",
                 "content": "fn never() {}\n"
@@ -3825,7 +3825,7 @@ mod diff_copy_tests {
     fn edit(s: &mut AppState, id: &str, path: &str, before: &str, after: &str) -> String {
         s.transcript.push_tool_started(
             ToolCallId::new(id),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({ "path": path, "content": after }).to_string(),
             false,
             0,
@@ -3846,7 +3846,7 @@ mod diff_copy_tests {
     fn edit_without_diff(s: &mut AppState, id: &str, path: &str, content: &str) {
         s.transcript.push_tool_started(
             ToolCallId::new(id),
-            "write_file".into(),
+            "write".into(),
             serde_json::json!({ "path": path, "content": content }).to_string(),
             false,
             0,

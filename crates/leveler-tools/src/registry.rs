@@ -24,7 +24,7 @@ pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
     "blast_radius",
     "computer_observe",
     "diagnostics",
-    "find_files",
+    "find",
     "find_references",
     "find_symbol",
     "get_task",
@@ -32,12 +32,12 @@ pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
     "git_history",
     "git_status",
     "grep",
-    "list_files",
+    "ls",
     "load_skill",
     "memory_search",
     "native_capabilities",
     "native_verify",
-    "read_file",
+    "read",
     "read_project_rules",
     "read_symbol",
     "secret_inspect",
@@ -57,11 +57,10 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "browser_tab",
     "command",
     "computer_act",
-    "delete_file",
     "computer_observe",
     "diagnostics",
-    "edit_file",
-    "find_files",
+    "edit",
+    "find",
     "find_references",
     "find_symbol",
     "get_task",
@@ -69,13 +68,12 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "git_status",
     "grep",
     "kill_task",
-    "list_files",
+    "ls",
     "load_skill",
-    "move_file",
     "native_action",
     "native_capabilities",
     "native_verify",
-    "read_file",
+    "read",
     "read_project_rules",
     "read_symbol",
     "secret_apply",
@@ -85,8 +83,21 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "wait_task",
     "web_fetch",
     "web_search",
-    "write_file",
+    "write",
 ];
+
+/// Read/search tools that stay on the model surface only for read-only roles
+/// (Explorer / Reviewer / Investigator). Those seats are structurally denied
+/// `command`, so removing these tools from every surface would remove their
+/// ability to search, list or inspect the worktree. Ordinary Chat / Goal and
+/// writing children reach the same capability through `command`.
+pub const READ_ONLY_ROLE_TOOLS: &[&str] = &["find", "git_diff", "git_status", "grep", "ls"];
+
+/// True when `name` is a structured read/search tool reserved for roles that
+/// cannot run `command`.
+pub fn is_read_only_role_tool(name: &str) -> bool {
+    READ_ONLY_ROLE_TOOLS.contains(&name)
+}
 
 /// True when `name` is in the canonical observe-class list.
 pub fn is_observe_class_tool(name: &str) -> bool {
@@ -104,7 +115,7 @@ pub struct ToolRegistry {
     /// The store belongs to the registry, not to `ToolContext`: it is a
     /// capability the host composes ONCE for the whole surface (like the
     /// language server and the browser), not per-call authority. Tools that
-    /// already own a store (`run_command`) keep spilling on their own.
+    /// already own a store (`command`) keep spilling on their own.
     artifact_store: Option<Arc<leveler_execution::ArtifactStore>>,
     /// Tool definitions include generated JSON schemas. Building them on every
     /// model request is both waste and a large synchronous frame inside a deep
@@ -632,21 +643,20 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
     ));
     let mut registry = ToolRegistry::new();
     // read / ls / find / grep
-    registry.register(Arc::new(tools::ReadFileTool));
-    registry.register(Arc::new(tools::ListFilesTool));
-    registry.register(Arc::new(tools::FindFilesTool));
+    registry.register(Arc::new(tools::ReadTool));
+    registry.register(Arc::new(tools::LsTool));
+    registry.register(Arc::new(tools::FindTool));
     registry.register(Arc::new(tools::GrepTool));
     // The project-rules index/retrieval lens. Always present: the prompt
     // decides whether it has anything to point at, and a tool whose absence
     // would strand an undelivered rule section must not depend on a
     // capability flag.
     registry.register(Arc::new(tools::ReadProjectRulesTool));
-    // edit / write / delete / move: one host write path, one checkpoint and
-    // one staleness contract for every file operation.
-    registry.register(Arc::new(tools::EditFileTool));
-    registry.register(Arc::new(tools::WriteFileTool));
-    registry.register(Arc::new(tools::DeleteFileTool));
-    registry.register(Arc::new(tools::MoveFileTool));
+    // edit / write: one host write path and one staleness contract. Deleting
+    // and moving are ordinary shell operations through `command`; the host
+    // keeps the write scope, approval and workspace snapshot underneath.
+    registry.register(Arc::new(tools::EditTool));
+    registry.register(Arc::new(tools::WriteTool));
     // Credential custody: the model can place a captured value, never read it.
     // The tools refuse when no vault is attached to the execution.
     registry.register(Arc::new(tools::SecretApplyTool));
@@ -759,19 +769,19 @@ pub fn default_registry() -> ToolRegistry {
 #[cfg(test)]
 mod navigation_tool_contract {
     //! The tool table is what an eval measures navigation against, so the
-    //! parts a benchmark depends on are pinned here: `read_file`'s range is
+    //! parts a benchmark depends on are pinned here: `read`'s range is
     //! optional, and its description states plainly what each form returns.
     //! C2.3B's behavioural wording was removed after A/B showed it cost more
     //! than it bought; what stays is capability, not advice.
 
     #[test]
-    fn read_file_takes_an_optional_range_and_says_what_each_form_returns() {
+    fn read_takes_an_optional_range_and_says_what_each_form_returns() {
         let registry = crate::default_registry();
         let read = registry
             .definitions()
             .into_iter()
-            .find(|d| d.name == "read_file")
-            .expect("read_file registered");
+            .find(|d| d.name == "read")
+            .expect("read registered");
 
         let props = read.input_schema["properties"]
             .as_object()
@@ -839,17 +849,15 @@ mod tests {
             .collect();
         let mut expected = vec![
             // read / ls / find / grep
-            "read_file",
-            "list_files",
-            "find_files",
+            "read",
+            "ls",
+            "find",
             "grep",
             // project-rule retrieval lens (section-level read of AGENTS.md et al.)
             "read_project_rules",
             // edit / write / delete / move
-            "edit_file",
-            "write_file",
-            "delete_file",
-            "move_file",
+            "edit",
+            "write",
             // credential custody: the model can place a captured value, never
             // read it; the host can also generate one and hand the person a
             // private file
@@ -894,14 +902,14 @@ mod tests {
     /// The model edits through exact string replacement. The patch grammar is
     /// retired: no definition, registry entry or dispatch path.
     #[test]
-    fn the_model_surface_advertises_edit_file_not_apply_patch() {
+    fn the_model_surface_advertises_edit_not_apply_patch() {
         let names: Vec<String> = core_surface(&crate::tools::test_capabilities())
             .definitions()
             .into_iter()
             .map(|definition| definition.name)
             .collect();
         assert!(
-            names.iter().any(|name| name == "edit_file"),
+            names.iter().any(|name| name == "edit"),
             "the replacement editor must be advertised: {names:?}"
         );
         assert!(
@@ -916,7 +924,13 @@ mod tests {
     #[tokio::test]
     async fn a_retired_tool_has_no_registry_entry_or_dispatch() {
         let registry = core_surface(&crate::tools::test_capabilities());
-        for retired in ["run_command", "shell_command", "apply_patch"] {
+        for retired in [
+            "run_command",
+            "shell_command",
+            "apply_patch",
+            "delete_file",
+            "move_file",
+        ] {
             assert!(registry.get(retired).is_none(), "{retired} must be gone");
             assert!(
                 registry
@@ -1032,10 +1046,10 @@ mod tests {
                 .map(|d| d.name)
                 .collect();
         for present in [
-            "read_file",
-            "write_file",
-            "find_files",
-            "edit_file",
+            "read",
+            "write",
+            "find",
+            "edit",
             "command",
             "find_symbol",
             "git_status",
@@ -1054,16 +1068,16 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == present), "missing {present}");
         }
-        // core 16 (one command tool; edit/write/delete/move) + intel 5 +
-        // vcs 2 + web 2 + media 1 + skills 1 + browser 3 + computer use 2 +
-        // native actions 3 = 35. The harness controls
+        // core 14 (one command tool; edit/write) + intel 5 + vcs 2 +
+        // web 2 + media 1 + skills 1 + browser 3 + computer use 2 +
+        // native actions 3 = 33. The harness controls
         // (`update_plan` and the injected ones) are not in this count: they
         // are not a capability the host composes, so
         // `leveler_agent::register_harness_controls` adds them on top.
         // The broker trio (`secret_apply` / `secret_generate` /
         // `secret_inspect`) is core because custody must exist without any
         // optional pack.
-        assert_eq!(names.len(), 35);
+        assert_eq!(names.len(), 33);
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
@@ -1084,7 +1098,13 @@ mod tests {
                 "built tool `{name}` is missing from MODEL_SURFACE_TOOLS: {known:?}"
             );
         }
-        for retired in ["run_command", "shell_command", "apply_patch"] {
+        for retired in [
+            "run_command",
+            "shell_command",
+            "apply_patch",
+            "delete_file",
+            "move_file",
+        ] {
             assert!(
                 !known.iter().any(|name| name == retired),
                 "a retired tool `{retired}` must not validate in an agent definition"
@@ -1201,9 +1221,9 @@ mod tests {
         let subset = default_registry().read_only_subset();
         // Pure lookups stay in.
         for name in [
-            "read_file",
+            "read",
             "grep",
-            "list_files",
+            "ls",
             "git_status",
             "git_diff",
             // A `/btw` observer needs the task ids' retained output, and this
@@ -1221,7 +1241,7 @@ mod tests {
             "wait_task",
             "kill_task",
             "run_command",
-            "write_file",
+            "write",
             "apply_patch",
             "update_plan",
         ] {
@@ -1259,7 +1279,7 @@ mod tests {
             );
         }
         assert_eq!(
-            registry.parallel_class("read_file"),
+            registry.parallel_class("read"),
             crate::tool::ParallelClass::ReadOnly
         );
         assert_eq!(
@@ -1354,7 +1374,7 @@ mod tests {
     async fn per_context_budget_caps_tool_output() {
         // A model-specific budget on the context must shrink what a tool
         // returns. It used to be the central cap that did the shrinking, and
-        // this asserted its "elided" marker. `read_file` now pages at the same
+        // this asserted its "elided" marker. `read` now pages at the same
         // budget itself, so the cap has nothing left to chop and the marker is
         // the tool's own — which is the point of that change: the central
         // cap's marker carried a `start_line` past the middle it had just
@@ -1364,7 +1384,7 @@ mod tests {
         // and the truncation says so. This fixture is one 16 KB line, so it
         // takes the within-a-line branch, which deliberately points at grep
         // rather than at a next line that does not exist — the paging pointer
-        // itself is covered where it applies, in `read_file`'s own tests.
+        // itself is covered where it applies, in `read`'s own tests.
         let dir = std::env::temp_dir().join(format!("leveler-reg-budget-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("big.txt"), "x".repeat(16 * 1024)).unwrap();
@@ -1374,7 +1394,7 @@ mod tests {
         ctx.policy.tool_output_budget = 4 * 1024;
         let out = reg
             .execute(
-                "read_file",
+                "read",
                 serde_json::json!({"path": "big.txt"}),
                 ctx,
                 CancellationToken::new(),
@@ -1544,16 +1564,16 @@ mod tests {
     #[test]
     fn get_returns_registered_tool() {
         let reg = default_registry();
-        assert!(reg.get("read_file").is_some());
+        assert!(reg.get("read").is_some());
         assert!(reg.get("does_not_exist").is_none());
     }
 
     #[test]
     fn register_replaces_existing_tool() {
         let mut reg = ToolRegistry::new();
-        let tool = Arc::new(crate::tools::ReadFileTool);
+        let tool = Arc::new(crate::tools::ReadTool);
         reg.register(tool.clone());
-        assert!(reg.get("read_file").is_some());
+        assert!(reg.get("read").is_some());
         reg.register(tool);
         assert_eq!(reg.definitions().len(), 1);
     }
@@ -1566,7 +1586,7 @@ mod tests {
     #[test]
     fn builtin_tools_declare_their_effect_class() {
         let reg = default_registry();
-        for name in ["edit_file", "write_file", "delete_file", "move_file"] {
+        for name in ["edit", "write"] {
             assert!(reg.mutates_files(name), "{name} must declare mutates_files");
             assert!(!reg.runs_command(name), "{name} does not run a command");
         }
@@ -1578,7 +1598,7 @@ mod tests {
             !reg.mutates_files("command"),
             "command does not edit files itself"
         );
-        for name in ["read_file", "grep", "list_files", "update_plan"] {
+        for name in ["read", "grep", "ls", "update_plan"] {
             assert!(!reg.mutates_files(name), "{name} must not claim mutation");
             assert!(!reg.runs_command(name), "{name} must not claim command");
         }

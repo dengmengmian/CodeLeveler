@@ -746,7 +746,7 @@ mod tests {
             "Tool results",
             18_600,
             vec![
-                cat("read_file", "read_file", 10_700, vec![]),
+                cat("read", "read", 10_700, vec![]),
                 cat("run_command", "run_command", 6_200, vec![]),
                 cat("other", "other", 1_700, vec![]),
             ],

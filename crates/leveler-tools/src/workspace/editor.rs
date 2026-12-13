@@ -507,112 +507,6 @@ impl WorkspaceEditor {
         drop(lock);
         outcome
     }
-
-    /// Remove `resolved` only while it still equals `expected`.
-    pub(crate) async fn remove(
-        context: &ToolContext,
-        resolved: &std::path::Path,
-        expected: &str,
-    ) -> Result<Commit, ToolError> {
-        let workspace = editing_workspace(
-            context,
-            resolved,
-            leveler_core::Capability::FilesystemDelete,
-        )?;
-        let lock_path =
-            leveler_project::layout::target_lock_path(&context.execution.environment, resolved);
-        let lock = tokio::task::spawn_blocking({
-            let lock_path = lock_path.clone();
-            move || TargetLock::acquire(lock_path)
-        })
-        .await
-        .map_err(|e| ToolError::Io(format!("join file-lock task: {e}")))?
-        .map_err(|e| ToolError::Io(format!("lock {}: {e}", lock_path.display())))?;
-
-        if let Err(e) = workspace.revalidate_delete_path(resolved, &context.write_scope()) {
-            drop(lock);
-            return Ok(Commit::Rejected(e.to_string()));
-        }
-        #[cfg(unix)]
-        {
-            let root = workspace.root().to_path_buf();
-            let root_fd = workspace.root_fd();
-            let relative = resolved
-                .strip_prefix(&root)
-                .map_err(|_| {
-                    ToolError::Io(format!(
-                        "{} is no longer below workspace",
-                        resolved.display()
-                    ))
-                })?
-                .to_path_buf();
-            let expected_owned = expected.to_string();
-            let resource = descriptor_resource_authority(
-                context,
-                resolved,
-                leveler_core::Capability::FilesystemDelete,
-            );
-            let target = resolved.to_path_buf();
-            let temp_name = unique_temp_name(resolved);
-            let permissions = tokio::task::spawn_blocking(move || {
-                descriptor_relative_remove(
-                    &root_fd,
-                    &relative,
-                    &temp_name,
-                    &expected_owned,
-                    resource
-                        .as_ref()
-                        .map(|resource| (target.as_path(), resource)),
-                )
-            })
-            .await
-            .map_err(|e| ToolError::Io(format!("join descriptor remove: {e}")))?
-            .map_err(|e| ToolError::Io(format!("descriptor-relative remove: {e}")))?;
-            let Some((permissions, _parent_metadata)) = permissions else {
-                drop(lock);
-                return Ok(Commit::Stale);
-            };
-            context.execution.checkpoint.record_captured(
-                resolved,
-                expected.as_bytes().to_vec(),
-                permissions,
-            );
-            drop(lock);
-            Ok(Commit::Written)
-        }
-        #[cfg(not(unix))]
-        {
-            let current = match tokio::fs::read_to_string(resolved).await {
-                Ok(current) => current,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    drop(lock);
-                    return Ok(Commit::Stale);
-                }
-                Err(e) => {
-                    drop(lock);
-                    return Err(ToolError::Io(format!("read {}: {e}", resolved.display())));
-                }
-            };
-            if current != expected {
-                drop(lock);
-                return Ok(Commit::Stale);
-            }
-            let permissions = tokio::fs::symlink_metadata(resolved)
-                .await
-                .map_err(|e| ToolError::Io(format!("stat {}: {e}", resolved.display())))?
-                .permissions();
-            tokio::fs::remove_file(resolved)
-                .await
-                .map_err(|e| ToolError::Io(format!("remove {}: {e}", resolved.display())))?;
-            context.execution.checkpoint.record_captured(
-                resolved,
-                current.into_bytes(),
-                permissions,
-            );
-            drop(lock);
-            Ok(Commit::Written)
-        }
-    }
 }
 
 /// An unguessable sibling temp name (`.<file>.<uuid>.leveler-tmp`) so two
@@ -1191,71 +1085,6 @@ fn descriptor_relative_create(
 }
 
 #[cfg(unix)]
-fn descriptor_relative_remove(
-    root: &impl std::os::fd::AsFd,
-    relative: &std::path::Path,
-    temp_name: &str,
-    expected: &str,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
-) -> std::io::Result<Option<(std::fs::Permissions, std::fs::Metadata)>> {
-    use rustix::fs::{
-        AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, unlinkat,
-    };
-    use std::io::Read;
-
-    let (directory, file_name) = open_relative_parent(root, relative, false)?;
-    let target_fd = match openat(
-        &directory,
-        &file_name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(target) => target,
-        Err(error) if error == rustix::io::Errno::NOENT => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let mut target = std::fs::File::from(target_fd);
-    let target_metadata = target.metadata()?;
-    validate_descriptor_resource(&target_metadata, authorization)?;
-    let permissions = target_metadata.permissions();
-    let mut current = String::new();
-    target.read_to_string(&mut current)?;
-    if current != expected {
-        return Ok(None);
-    }
-    let parent_metadata = std::fs::File::from(rustix::io::dup(&directory)?).metadata()?;
-
-    if authorization.is_none() {
-        unlinkat(&directory, &file_name, AtFlags::empty())?;
-        return Ok(Some((permissions, parent_metadata)));
-    }
-
-    // Object-bound delete: ONE atomic rename detaches the entry, and the
-    // decision is made from the object that was actually detached. An entry
-    // substituted after verification is restored, never unlinked.
-    let approved_identity = metadata_identity(&target_metadata);
-    run_commit_barrier();
-    renameat(&directory, &file_name, &directory, temp_name)?;
-    if current_identity(&directory, temp_name) == Some(approved_identity) {
-        unlinkat(&directory, temp_name, AtFlags::empty())?;
-        return Ok(Some((permissions, parent_metadata)));
-    }
-    // Never clobber whatever now owns the approved name; if it reappeared the
-    // detached object stays at the private name rather than being destroyed.
-    let _ = renameat_with(
-        &directory,
-        temp_name,
-        &directory,
-        &file_name,
-        RenameFlags::NOREPLACE,
-    );
-    Err(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        "directory entry changed during commit; resource binding refused",
-    ))
-}
-
-#[cfg(unix)]
 fn open_relative_parent(
     root: &impl std::os::fd::AsFd,
     relative: &std::path::Path,
@@ -1487,15 +1316,6 @@ mod tests {
         );
         assert!(replaced.is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "same-content");
-        let removed = descriptor_relative_remove(
-            &workspace.root_fd(),
-            std::path::Path::new("victim"),
-            ".temp-delete",
-            "same-content",
-            Some((&target, &frozen)),
-        );
-        assert!(removed.is_err());
-        assert!(target.exists());
         let missing = parent.join("child/new");
         std::fs::create_dir(parent.join("child")).unwrap();
         let frozen_missing = leveler_execution::resolve_filesystem_resource(&missing).unwrap();
@@ -1551,43 +1371,11 @@ mod tests {
         );
     }
 
-    /// Phase 3B Case B: a substitute swapped into the entry *after* the
-    /// identity check must not be deleted.
-    #[cfg(unix)]
-    #[test]
-    fn granted_delete_refuses_a_substitute_swapped_after_verification() {
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path().canonicalize().unwrap();
-        let target = parent.join("config.json");
-        std::fs::write(&target, "approved\n").unwrap();
-        let frozen = leveler_execution::resolve_filesystem_resource(&target).unwrap();
-        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
-        let substitute = parent.join("substitute");
-        std::fs::write(&substitute, "substitute\n").unwrap();
-        let ran = arm_swap_substitute(substitute, target.clone());
-
-        let result = descriptor_relative_remove(
-            &workspace.root_fd(),
-            std::path::Path::new("config.json"),
-            ".config.json.del",
-            "approved\n",
-            Some((&target, &frozen)),
-        );
-        assert!(
-            ran.load(std::sync::atomic::Ordering::SeqCst),
-            "race window not exercised"
-        );
-        assert!(result.is_err(), "a substituted entry must not be deleted");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "substitute\n");
-        assert!(!parent.join(".config.json.del").exists());
-    }
-
     /// The unracy path still publishes atomically, verifies content, and leaves
     /// no staged name behind.
     #[cfg(unix)]
     #[test]
-    fn granted_replace_and_delete_commit_on_the_verified_object() {
+    fn granted_replace_commits_on_the_verified_object() {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let target = parent.join("config.json");
@@ -1607,18 +1395,6 @@ mod tests {
         assert!(replaced.unwrap().is_some());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
         assert!(!parent.join(".config.json.tmp").exists());
-
-        let frozen = leveler_execution::resolve_filesystem_resource(&target).unwrap();
-        let removed = descriptor_relative_remove(
-            &workspace.root_fd(),
-            std::path::Path::new("config.json"),
-            ".config.json.del",
-            "replacement\n",
-            Some((&target, &frozen)),
-        );
-        assert!(removed.unwrap().is_some());
-        assert!(!target.exists());
-        assert!(!parent.join(".config.json.del").exists());
     }
 
     /// Phase 3B Case C: a symlink substituted for the approved file must not

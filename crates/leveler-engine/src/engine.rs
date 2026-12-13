@@ -818,7 +818,7 @@ mod multi_turn_session_tests {
             content: vec![ContentPart::ToolCall {
                 call: leveler_model::ToolCall {
                     id: leveler_core::ToolCallId::new(id),
-                    name: "read_file".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({}),
                 },
             }],

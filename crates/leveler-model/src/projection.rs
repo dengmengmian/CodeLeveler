@@ -993,7 +993,7 @@ mod tests {
                 content: vec![ContentPart::ToolCall {
                     call: ToolCall {
                         id: call_id.clone(),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: serde_json::json!({"path": "a.rs"}),
                     },
                 }],
@@ -1031,7 +1031,7 @@ mod tests {
         assert_eq!(tool.authority, PromptAuthority::ExternalData);
         assert!(matches!(
             &tool.source,
-            PromptSource::ToolResult { tool } if tool == "read_file"
+            PromptSource::ToolResult { tool } if tool == "read"
         ));
         assert_ne!(tool.authority, PromptAuthority::CoreContract);
         let summary = classes

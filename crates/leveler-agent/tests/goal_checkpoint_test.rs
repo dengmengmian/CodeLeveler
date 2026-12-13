@@ -1244,7 +1244,7 @@ async fn runtime_observed_execution_facts_cross_the_boundary() {
         "cargo test failed: 1 failing",
     )
     .await;
-    append_tool_finished(&fx, "read_file", false, None, "ordinary file contents").await;
+    append_tool_finished(&fx, "read", false, None, "ordinary file contents").await;
 
     create_goal_checkpoint(
         &fx.engine,

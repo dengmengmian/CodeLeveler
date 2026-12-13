@@ -528,7 +528,7 @@ pub fn process_request_for_verify_check(
 /// This exists for measurement integrity, not production security. An eval
 /// harness stores the answers — case definitions, hidden acceptance, the
 /// pristine fixture, its own event log — somewhere on the same machine the
-/// agent runs on, and a tool-layer guard on `read_file` does nothing when the
+/// agent runs on, and a tool-layer guard on `read` does nothing when the
 /// model reaches for `cat`. Declaring the roots here pushes the boundary below
 /// the command, where it does not care which tool asked.
 ///
@@ -1251,7 +1251,7 @@ pub(crate) use host_cache::{
 };
 
 /// True when `arg` looks like an absolute filesystem path the model might use
-/// to bypass `read_file`.
+/// to bypass `read`.
 ///
 /// - Unix: `/Users/…/other/repo/AGENTS.md`
 /// - Windows: `C:\Users\…\other\repo\AGENTS.md`, `\\?\C:\…`, UNC `\\server\share\…`
@@ -5969,7 +5969,7 @@ mod tests {
 
     /// C2.3C-S — measurement integrity. The eval harness must be able to put
     /// specific host trees out of reach of *any* command the agent runs, not
-    /// just of `read_file`. A run that can `cat` its own case definition is
+    /// just of `read`. A run that can `cat` its own case definition is
     /// grading its own exam, and no amount of tool-layer guarding helps when
     /// the model can pick a different tool.
     ///

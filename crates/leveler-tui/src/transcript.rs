@@ -3568,7 +3568,7 @@ mod tests {
 
         t.push_tool_started(
             ToolCallId::new("t1"),
-            "read_file".into(),
+            "read".into(),
             "{}".into(),
             false,
             0,
@@ -3759,7 +3759,7 @@ mod tests {
         let mut t = TranscriptState::new();
         for (id, path) in [("r1", "a"), ("r2", "b"), ("r3", "c")] {
             let args = format!(r#"{{"path":"{path}"}}"#);
-            announce_in_round(&mut t, id, "read_file", &args, true, 3);
+            announce_in_round(&mut t, id, "read", &args, true, 3);
         }
         assert_eq!(rounds(&t), vec![Some(3)]);
         assert_eq!(groups_len(&t), vec![3]);
@@ -3778,7 +3778,7 @@ mod tests {
         call_in_round(&mut t, "a1", "run_command", r#"{"program":"ls"}"#, 1);
         t.begin_assistant(leveler_client_protocol::MessageId::new("m1"));
         t.finish_assistant(&leveler_client_protocol::MessageId::new("m1"));
-        call_in_round(&mut t, "b1", "read_file", r#"{"path":"x"}"#, 2);
+        call_in_round(&mut t, "b1", "read", r#"{"path":"x"}"#, 2);
         assert_eq!(groups_len(&t), vec![1, 1]);
         assert_eq!(rounds(&t), vec![Some(1), Some(2)]);
     }
@@ -3814,8 +3814,8 @@ mod tests {
     #[test]
     fn legacy_calls_without_a_round_keep_the_activity_class_boundary() {
         let mut t = TranscriptState::new();
-        settled(&mut t, "a1", "read_file", r#"{"path":"a"}"#);
-        settled(&mut t, "a2", "read_file", r#"{"path":"b"}"#);
+        settled(&mut t, "a1", "read", r#"{"path":"a"}"#);
+        settled(&mut t, "a2", "read", r#"{"path":"b"}"#);
         settled(
             &mut t,
             "a3",
@@ -3837,7 +3837,7 @@ mod tests {
         let mut t = TranscriptState::new();
         announce(&mut t, "a", "grep", r#"{"pattern":"x"}"#, true);
         announce(&mut t, "b", "grep", r#"{"pattern":"y"}"#, true);
-        announce(&mut t, "c", "read_file", r#"{"path":"z"}"#, true);
+        announce(&mut t, "c", "read", r#"{"path":"z"}"#, true);
         let b = batches(&t);
         assert_eq!(b.len(), 3, "{b:?}");
         assert!(b[0].is_some(), "{b:?}");
@@ -3851,9 +3851,9 @@ mod tests {
     #[test]
     fn sequential_eligible_calls_never_form_a_batch() {
         let mut t = TranscriptState::new();
-        announce(&mut t, "a", "read_file", r#"{"path":"a"}"#, true);
+        announce(&mut t, "a", "read", r#"{"path":"a"}"#, true);
         finish(&mut t, "a");
-        announce(&mut t, "b", "read_file", r#"{"path":"b"}"#, true);
+        announce(&mut t, "b", "read", r#"{"path":"b"}"#, true);
         finish(&mut t, "b");
         assert_eq!(batches(&t), vec![None, None]);
     }
@@ -3863,10 +3863,10 @@ mod tests {
     #[test]
     fn a_call_overlapping_a_survivor_joins_its_burst() {
         let mut t = TranscriptState::new();
-        announce(&mut t, "a", "read_file", r#"{"path":"a"}"#, true);
-        announce(&mut t, "b", "read_file", r#"{"path":"b"}"#, true);
+        announce(&mut t, "a", "read", r#"{"path":"a"}"#, true);
+        announce(&mut t, "b", "read", r#"{"path":"b"}"#, true);
         finish(&mut t, "a");
-        announce(&mut t, "c", "read_file", r#"{"path":"c"}"#, true);
+        announce(&mut t, "c", "read", r#"{"path":"c"}"#, true);
         let b = batches(&t);
         assert_eq!(b[0], b[2], "c overlapped b, which overlapped a: {b:?}");
     }
@@ -3877,25 +3877,13 @@ mod tests {
     fn two_separate_bursts_get_distinct_batches() {
         let mut t = TranscriptState::new();
         for id in ["a", "b"] {
-            announce(
-                &mut t,
-                id,
-                "read_file",
-                &format!(r#"{{"path":"{id}"}}"#),
-                true,
-            );
+            announce(&mut t, id, "read", &format!(r#"{{"path":"{id}"}}"#), true);
         }
         for id in ["a", "b"] {
             finish(&mut t, id);
         }
         for id in ["c", "d"] {
-            announce(
-                &mut t,
-                id,
-                "read_file",
-                &format!(r#"{{"path":"{id}"}}"#),
-                true,
-            );
+            announce(&mut t, id, "read", &format!(r#"{{"path":"{id}"}}"#), true);
         }
         let b = batches(&t);
         assert_eq!(b.len(), 4, "{b:?}");
@@ -3910,7 +3898,7 @@ mod tests {
     #[test]
     fn a_call_the_runtime_did_not_dispatch_concurrently_is_never_batched() {
         let mut t = TranscriptState::new();
-        announce(&mut t, "a", "read_file", r#"{"path":"a"}"#, true);
+        announce(&mut t, "a", "read", r#"{"path":"a"}"#, true);
         announce(&mut t, "b", "apply_patch", r#"{"patch":"p"}"#, false);
         let b = batches(&t);
         assert_eq!(b[1], None, "a serial call joins no burst: {b:?}");
@@ -3936,7 +3924,7 @@ mod tests {
     fn settled_phases_of_different_kinds_start_their_own_activity_group() {
         let mut t = TranscriptState::new();
         for i in 0..5 {
-            settled(&mut t, &format!("r{i}"), "read_file", r#"{"path":"a"}"#);
+            settled(&mut t, &format!("r{i}"), "read", r#"{"path":"a"}"#);
         }
         settled(&mut t, "e1", "apply_patch", r#"{"patch":"x"}"#);
         for i in 0..2 {
@@ -3948,7 +3936,7 @@ mod tests {
             );
         }
         for i in 0..3 {
-            settled(&mut t, &format!("r2{i}"), "read_file", r#"{"path":"b"}"#);
+            settled(&mut t, &format!("r2{i}"), "read", r#"{"path":"b"}"#);
         }
         let shapes = group_shapes(&t);
         assert_eq!(
@@ -4004,9 +3992,9 @@ mod tests {
     #[test]
     fn reads_and_searches_stay_in_one_exploration_group() {
         let mut t = TranscriptState::new();
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         settled(&mut t, "g1", "grep", r#"{"pattern":"x"}"#);
-        settled(&mut t, "r2", "read_file", r#"{"path":"b"}"#);
+        settled(&mut t, "r2", "read", r#"{"path":"b"}"#);
         assert_eq!(group_shapes(&t).len(), 1, "{:?}", group_shapes(&t));
     }
 
@@ -4018,7 +4006,7 @@ mod tests {
         let mut t = TranscriptState::new();
         t.push_tool_started(
             ToolCallId::new("r1"),
-            "read_file".into(),
+            "read".into(),
             r#"{"path":"a"}"#.into(),
             true,
             0,
@@ -4037,15 +4025,15 @@ mod tests {
         assert_eq!(group_shapes(&t).len(), 1, "{:?}", group_shapes(&t));
     }
 
-    /// Silent probes (list_files, goal bookkeeping) are invisible in the
+    /// Silent probes (ls, goal bookkeeping) are invisible in the
     /// conversation, so they must not chop the visible activity into pieces
     /// nor redefine what kind of work the group is doing.
     #[test]
     fn silent_calls_never_form_an_activity_boundary() {
         let mut t = TranscriptState::new();
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
-        settled(&mut t, "l1", "list_files", r#"{"path":"."}"#);
-        settled(&mut t, "r2", "read_file", r#"{"path":"b"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
+        settled(&mut t, "l1", "ls", r#"{"path":"."}"#);
+        settled(&mut t, "r2", "read", r#"{"path":"b"}"#);
         assert_eq!(group_shapes(&t).len(), 1, "{:?}", group_shapes(&t));
     }
 
@@ -4084,7 +4072,7 @@ mod tests {
         let mut t = TranscriptState::new();
         say(&mut t, "m1", "先查一下现有实现");
         assert_eq!(kinds(&t), vec![AssistantKind::Pending], "not yet decided");
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         assert_eq!(kinds(&t), vec![AssistantKind::Progress]);
     }
 
@@ -4115,7 +4103,7 @@ mod tests {
     fn the_message_a_turn_ends_on_is_final() {
         let mut t = TranscriptState::new();
         say(&mut t, "m1", "先查一下");
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         say(&mut t, "m2", "改完了。");
         t.push_turn_end(TurnEndStatus::Completed, 1, 3, None, None);
         assert_eq!(
@@ -4136,7 +4124,7 @@ mod tests {
         say(&mut t, "m1", "先查。");
         t.push_tool_started(
             ToolCallId::new("a"),
-            "read_file".into(),
+            "read".into(),
             "{}".into(),
             false,
             0,
@@ -4146,7 +4134,7 @@ mod tests {
         t.complete_tool(&ToolCallId::new("a"), true, "ok".into(), 1, None);
         t.push_tool_started(
             ToolCallId::new("b"),
-            "read_file".into(),
+            "read".into(),
             "{}".into(),
             false,
             0,
@@ -4193,7 +4181,7 @@ mod tests {
     fn only_the_last_message_of_a_turn_is_final() {
         let mut t = TranscriptState::new();
         say(&mut t, "m1", "a");
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         say(&mut t, "m2", "b");
         settled(&mut t, "e1", "apply_patch", r#"{"patch":"p"}"#);
         say(&mut t, "m3", "c");
@@ -4217,7 +4205,7 @@ mod tests {
     fn wording_never_decides_the_kind() {
         let mut t = TranscriptState::new();
         say(&mut t, "m1", "最终答案：两处都改好了。");
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         say(&mut t, "m2", "我会继续调查剩下的调用点。");
         t.push_turn_end(TurnEndStatus::Completed, 2, 4, None, None);
         assert_eq!(
@@ -4234,7 +4222,7 @@ mod tests {
         let mut live = TranscriptState::new();
         live.push_user("第一个需求".into());
         say(&mut live, "m1", "先看代码");
-        settled(&mut live, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut live, "r1", "read", r#"{"path":"a"}"#);
         say(&mut live, "m2", "继续改");
         settled(&mut live, "e1", "apply_patch", r#"{"patch":"p"}"#);
         say(&mut live, "m3", "改好了。");
@@ -4325,7 +4313,7 @@ mod tests {
         let mut t = TranscriptState::new();
         say(&mut t, "m1", "我先做个计划，再开始改。");
         settled(&mut t, "p1", "update_plan", r#"{"plan":"start"}"#);
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         assert!(!t.settle_final_answer());
         t.push_turn_end(TurnEndStatus::Completed, 2, 9, None, None);
         assert_eq!(kinds(&t), vec![AssistantKind::Progress]);
@@ -4346,9 +4334,9 @@ mod tests {
     fn a_silent_probe_leaves_the_prose_undecided() {
         let mut t = TranscriptState::new();
         say(&mut t, "m1", "先看看目录");
-        settled(&mut t, "l1", "list_files", r#"{"path":"."}"#);
+        settled(&mut t, "l1", "ls", r#"{"path":"."}"#);
         assert_eq!(kinds(&t), vec![AssistantKind::Pending]);
-        settled(&mut t, "r1", "read_file", r#"{"path":"a"}"#);
+        settled(&mut t, "r1", "read", r#"{"path":"a"}"#);
         assert_eq!(kinds(&t), vec![AssistantKind::Progress]);
     }
 
@@ -4567,7 +4555,7 @@ mod tests {
                 expanded: false,
                 stop: Default::default(),
                 id: ToolCallId::new("t1"),
-                name: "read_file".into(),
+                name: "read".into(),
                 arguments: r#"{"path":"a"}"#.into(),
                 status: ToolStatus::Ok,
                 preview: Some("ok".into()),

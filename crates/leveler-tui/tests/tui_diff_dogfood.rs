@@ -55,7 +55,7 @@ fn created_file_diff(lines: usize) -> String {
     leveler_tools::tools::applied_diff::unified_diff(PATH, &hunks).expect("real applied diff")
 }
 
-fn write_file(s: &mut AppState, id: &str, lines: usize) {
+fn write(s: &mut AppState, id: &str, lines: usize) {
     let content: String = (1..=lines)
         .map(|i| format!("    expectCookie{i}(t)\n"))
         .collect();
@@ -64,7 +64,7 @@ fn write_file(s: &mut AppState, id: &str, lines: usize) {
         s,
         Action::Runtime(RuntimeEvent::ToolCallStarted {
             id: call_id.clone(),
-            name: "write_file".into(),
+            name: "write".into(),
             arguments: serde_json::json!({ "path": PATH, "content": content }).to_string(),
             parallel: false,
             model_step: Some(0),
@@ -145,7 +145,7 @@ fn dogfood_a_created_file_shows_every_row_by_default() {
         .enumerate()
     {
         let mut s = opened(width, height);
-        write_file(&mut s, "w", 103);
+        write(&mut s, "w", 103);
         let screen = screen_dump(&mut s, width, height);
         dump(&format!("created-103-{width}x{height}.txt"), &screen);
         assert_fits(&screen, width as usize);
@@ -191,7 +191,7 @@ fn dogfood_a_created_file_shows_every_row_by_default() {
 fn dogfood_clicking_the_edit_head_folds_and_reopens_it() {
     let (width, height) = (120u16, 130u16);
     let mut s = opened(width, height);
-    write_file(&mut s, "w", 103);
+    write(&mut s, "w", 103);
     let expanded = screen_dump(&mut s, width, height);
     dump("click-expanded-120x130.txt", &expanded);
     assert!(expanded.contains("expectCookie103(t)"));
@@ -242,7 +242,7 @@ fn dogfood_clicking_the_edit_head_folds_and_reopens_it() {
 #[test]
 fn dogfood_ctrl_o_folds_the_latest_edit_only() {
     let mut s = opened(120, 60);
-    write_file(&mut s, "w", 20);
+    write(&mut s, "w", 20);
     let before = screen_dump(&mut s, 120, 60);
     reduce(
         &mut s,

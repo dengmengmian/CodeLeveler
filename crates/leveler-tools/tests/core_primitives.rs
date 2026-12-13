@@ -50,7 +50,7 @@ async fn read_serves_a_bounded_window_of_a_very_large_file() {
 
     let (is_error, content) = call(
         &ctx,
-        "read_file",
+        "read",
         serde_json::json!({"path": "huge.txt", "start_line": 119_990, "end_line": 119_995}),
     )
     .await;
@@ -77,7 +77,7 @@ async fn read_reports_invalid_utf8_instead_of_inventing_text() {
     // so the old 8 KB NUL scan let this through the lossy path.
     std::fs::write(dir.path().join("bad.txt"), b"ok\nbad: \xC3\x28 tail\n").unwrap();
 
-    let (is_error, content) = call(&ctx, "read_file", serde_json::json!({"path": "bad.txt"})).await;
+    let (is_error, content) = call(&ctx, "read", serde_json::json!({"path": "bad.txt"})).await;
     assert!(
         is_error,
         "invalid UTF-8 must be an explicit error: {content}"
@@ -99,8 +99,7 @@ async fn read_does_not_nudge_the_model_about_repeated_reads() {
     let (dir, ctx) = workspace("read-repeat");
     std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
     for _ in 0..6 {
-        let (is_error, content) =
-            call(&ctx, "read_file", serde_json::json!({"path": "a.txt"})).await;
+        let (is_error, content) = call(&ctx, "read", serde_json::json!({"path": "a.txt"})).await;
         assert!(!is_error, "{content}");
         assert!(
             !content.contains("read multiple times"),
@@ -118,14 +117,14 @@ async fn read_still_observes_the_version_that_guards_a_later_edit() {
     let path = dir.path().join("a.txt");
     std::fs::write(&path, "alpha\n").unwrap();
 
-    let (is_error, _) = call(&ctx, "read_file", serde_json::json!({"path": "a.txt"})).await;
+    let (is_error, _) = call(&ctx, "read", serde_json::json!({"path": "a.txt"})).await;
     assert!(!is_error);
 
     std::fs::write(&path, "rewritten by someone else\n").unwrap();
 
     let (is_error, content) = call(
         &ctx,
-        "edit_file",
+        "edit",
         serde_json::json!({"path": "a.txt", "old_text": "alpha\n", "new_text": "beta\n"}),
     )
     .await;
@@ -146,7 +145,7 @@ async fn ls_lists_direct_children_only() {
     std::fs::write(dir.path().join("top.rs"), "").unwrap();
     std::fs::write(dir.path().join(".hidden"), "").unwrap();
 
-    let (is_error, content) = call(&ctx, "list_files", serde_json::json!({})).await;
+    let (is_error, content) = call(&ctx, "ls", serde_json::json!({})).await;
     assert!(!is_error, "{content}");
     assert!(content.contains("top.rs"), "{content}");
     assert!(
@@ -174,30 +173,20 @@ async fn find_has_one_glob_semantics() {
     std::fs::write(dir.path().join("src/inner/parser.rs"), "").unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), "").unwrap();
 
-    let (is_error, content) = call(
-        &ctx,
-        "find_files",
-        serde_json::json!({"pattern": "**/*.rs"}),
-    )
-    .await;
+    let (is_error, content) = call(&ctx, "find", serde_json::json!({"pattern": "**/*.rs"})).await;
     assert!(!is_error, "{content}");
     assert!(content.contains("src/inner/parser.rs"), "{content}");
     assert!(content.contains("src/lib.rs"), "{content}");
 
     // A bare word is a glob over the file name, so it does not match by
     // substring the way the old `auto` mode did.
-    let (_, content) = call(&ctx, "find_files", serde_json::json!({"pattern": "pars"})).await;
+    let (_, content) = call(&ctx, "find", serde_json::json!({"pattern": "pars"})).await;
     assert!(
         !content.contains("parser.rs"),
         "`pars` is a glob, not a substring: {content}"
     );
 
-    let (_, content) = call(
-        &ctx,
-        "find_files",
-        serde_json::json!({"pattern": "parser.rs"}),
-    )
-    .await;
+    let (_, content) = call(&ctx, "find", serde_json::json!({"pattern": "parser.rs"})).await;
     assert!(
         content.contains("src/inner/parser.rs"),
         "a bare name glob matches the file name at any depth: {content}"
@@ -220,8 +209,8 @@ async fn find_does_not_change_meaning_with_git() {
     std::fs::write(git_dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
 
     let args = serde_json::json!({"pattern": "**/*.rs"});
-    let (_, plain_out) = call(&plain, "find_files", args.clone()).await;
-    let (_, git_out) = call(&git, "find_files", args).await;
+    let (_, plain_out) = call(&plain, "find", args.clone()).await;
+    let (_, git_out) = call(&git, "find", args).await;
     assert_eq!(
         plain_out, git_out,
         "find results must not depend on whether Git is present"
@@ -235,7 +224,7 @@ async fn find_does_not_change_meaning_with_git() {
 #[test]
 fn find_and_grep_are_pure_in_process_reads() {
     let registry = default_registry();
-    for tool in ["find_files", "grep", "read_file", "list_files"] {
+    for tool in ["find", "grep", "read", "ls"] {
         assert!(
             registry.replay_is_side_effect_free(tool),
             "{tool} must be a pure in-process read"

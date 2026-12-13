@@ -163,7 +163,7 @@ fn read(s: &mut AppState, id: &str, path: &str, lines: usize) {
     tool(
         s,
         id,
-        "read_file",
+        "read",
         &serde_json::json!({ "path": path }).to_string(),
         true,
         &format!("{path} 共 {lines} 行"),
@@ -565,7 +565,7 @@ fn measure(state: &mut AppState, w: u16, h: u16) -> Metrics {
         crate::transcript::TranscriptItem::ToolGroup(g) => g
             .calls
             .iter()
-            .any(|c| c.applied_diff.is_some() || c.name == "apply_patch" || c.name == "write_file"),
+            .any(|c| c.applied_diff.is_some() || c.name == "apply_patch" || c.name == "write"),
         _ => false,
     });
     let (last_edit_anchor, last_edit_lines) = last_edit_item

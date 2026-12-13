@@ -646,7 +646,7 @@ async fn a_seeded_topic_is_listed_and_readable_by_the_model() {
         .server()
         .push(tool_call_response(
             "call_read_topic",
-            "read_file",
+            "read",
             serde_json::json!({"path": path}),
         ))
         .await;
@@ -669,7 +669,7 @@ async fn a_seeded_topic_is_listed_and_readable_by_the_model() {
     let last = serialized(bodies.last().unwrap());
     assert!(
         last.contains("Run `cargo test -p fixture` before committing."),
-        "the read_file result returned the real topic body: {last}"
+        "the read result returned the real topic body: {last}"
     );
 }
 

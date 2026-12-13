@@ -68,7 +68,7 @@ impl Tool for GrepTool {
          any absolute path — reads are not confined to the workspace). \
          `pattern` is a regular expression; set `literal` to match it as plain \
          text and `ignore_case` to fold case. `include` is a glob over file \
-         paths using the same rule as `find_files`. Returns matching lines as \
+         paths using the same rule as `find`. Returns matching lines as \
          `path:line:text`."
     }
 

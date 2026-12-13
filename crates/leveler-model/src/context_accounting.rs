@@ -693,7 +693,7 @@ mod tests {
                 role: Role::Assistant,
                 content: vec![
                     text(Role::Assistant, "reading").content[0].clone(),
-                    tool_call("read_file", "c1", serde_json::json!({"path": "a"})),
+                    tool_call("read", "c1", serde_json::json!({"path": "a"})),
                 ],
                 route: None,
             },
@@ -705,7 +705,7 @@ mod tests {
             },
         ];
         let tools = vec![ToolDefinition {
-            name: "read_file".into(),
+            name: "read".into(),
             description: "read a file".into(),
             input_schema: serde_json::json!({"type": "object"}),
         }];
@@ -752,7 +752,7 @@ mod tests {
                     ContentPart::Reasoning {
                         text: "thinking about it".repeat(50),
                     },
-                    tool_call("read_file", "c1", serde_json::json!({"path": "a.rs"})),
+                    tool_call("read", "c1", serde_json::json!({"path": "a.rs"})),
                 ],
                 route: Some(own_route()),
             },
@@ -774,7 +774,7 @@ mod tests {
             },
         ];
         let tools = vec![ToolDefinition {
-            name: "read_file".into(),
+            name: "read".into(),
             description: "read a file".into(),
             input_schema: serde_json::json!({"type": "object"}),
         }];
@@ -965,7 +965,7 @@ mod tests {
     #[test]
     fn tool_definitions_are_counted_separately_from_messages() {
         let tools = vec![ToolDefinition {
-            name: "read_file".into(),
+            name: "read".into(),
             description: "read a file at a path".into(),
             input_schema: serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}}}),
         }];

@@ -478,7 +478,7 @@ async fn current_prompt_surface_inventory() {
                 .tools
                 .iter()
                 .any(|tool| tool.name == "report_finding")
-                && request.tools.iter().any(|tool| tool.name == "edit_file")
+                && request.tools.iter().any(|tool| tool.name == "edit")
         })
         .cloned()
         .expect("worker request");
@@ -881,14 +881,7 @@ async fn initial_baseline_inventory() {
             "initial primitive baseline must not carry {absent}"
         );
     }
-    for present in [
-        "read_file",
-        "edit_file",
-        "command",
-        "git_status",
-        "git_diff",
-        "update_plan",
-    ] {
+    for present in ["read", "write", "edit", "command", "update_plan"] {
         assert!(
             initial_baseline
                 .tools
@@ -960,18 +953,11 @@ async fn progressive_initial_surface_inventory() {
     )
     .await;
     for required in [
-        "read_file",
-        "list_files",
-        "find_files",
-        "grep",
+        "read",
         "read_project_rules",
-        "edit_file",
-        "write_file",
-        "delete_file",
-        "move_file",
+        "edit",
+        "write",
         "command",
-        "git_status",
-        "git_diff",
         "update_plan",
         "update_goal",
         "capability",
@@ -980,6 +966,18 @@ async fn progressive_initial_surface_inventory() {
         assert!(
             initial.tools.iter().any(|tool| tool.name == required),
             "initial surface missing {required}"
+        );
+    }
+    for role_only in ["ls", "find", "grep", "git_status", "git_diff"] {
+        assert!(
+            !initial.tools.iter().any(|tool| tool.name == role_only),
+            "ordinary Chat/Goal surface must not advertise {role_only}"
+        );
+    }
+    for retired in ["delete_file", "move_file"] {
+        assert!(
+            !initial.tools.iter().any(|tool| tool.name == retired),
+            "retired {retired} must not be advertised"
         );
     }
     for deferred in ["get_task", "wait_task", "kill_task"] {
@@ -1034,12 +1032,15 @@ async fn progressive_initial_surface_inventory() {
     // capability the model has not enabled yet would leave the model holding
     // a reference it cannot act on.
     // 18 (was 23): the two command tools became one `command`, the patch tool
-    // became `edit_file`, the background-task trio is deferred until a task
+    // became `edit`, the background-task trio is deferred until a task
     // exists, and the three Secret Broker tools are capability-gated when no
     // host opts them in. The application host default-actives `secrets`
     // because a captured credential can arrive in the first message; this
     // fixture models the generic mechanism, not that product choice.
-    assert_eq!(initial.tools.len(), 18, "pinned initial surface grew");
+    // 11 (was 18): the general surface now carries only the four execution
+    // primitives plus the rule/secret/plan/scope controls. The structured
+    // read/search tools belong to roles that cannot run `command`.
+    assert_eq!(initial.tools.len(), 11, "pinned initial surface changed");
     // 7000 (was 6800): the Goal completion contract now carries the
     // mechanical `verification` evidence field the runtime checks. That is
     // ~100 tokens on a surface already pinned; the alternative — a completion
@@ -1243,13 +1244,7 @@ async fn full_access_uses_the_progressive_initial_surface() {
             "FullAccess disclosed {hidden} before the model enabled its capability"
         );
     }
-    for present in [
-        "read_file",
-        "edit_file",
-        "command",
-        "update_goal",
-        "capability",
-    ] {
+    for present in ["read", "edit", "command", "update_goal", "capability"] {
         assert!(
             names(0).contains(&present),
             "FullAccess lost the core tool {present}"

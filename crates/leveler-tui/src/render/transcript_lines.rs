@@ -3917,7 +3917,7 @@ mod tests {
         let t = Locale::Zh.text();
         let mut a = sub_agent("agent-1", "Euclid", ToolStatus::Running);
         a.progress.active = true;
-        a.recent_step = Some("list_files".into());
+        a.recent_step = Some("ls".into());
         a.title = Some("摸清事件入口".into());
         a.task = "你是只读探查。目标仓库：/tmp/repo\n1. HTTP 路由在哪里".into();
         let mut b = sub_agent("agent-2", "Newton", ToolStatus::Running);
@@ -3932,10 +3932,7 @@ mod tests {
             !text.contains("你是只读探查") && !text.contains("目标仓库"),
             "the agent prompt is not conversation text: {text}"
         );
-        assert!(
-            !text.contains("list_files") && !text.contains("grep ✓"),
-            "{text}"
-        );
+        assert!(!text.contains("ls") && !text.contains("grep ✓"), "{text}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! `find_files` — the `find` primitive: locate paths by glob.
+//! `find` — the `find` primitive: locate paths by glob.
 //!
 //! One meaning for one invocation. The pattern is always a glob, the candidate
 //! set always comes from the same in-process traversal, and neither depends on
@@ -31,12 +31,12 @@ struct Input {
     limit: Option<usize>,
 }
 
-pub struct FindFilesTool;
+pub struct FindTool;
 
 #[async_trait]
-impl Tool for FindFilesTool {
+impl Tool for FindTool {
     fn name(&self) -> &'static str {
-        "find_files"
+        "find"
     }
 
     fn description(&self) -> &'static str {
@@ -55,7 +55,7 @@ impl Tool for FindFilesTool {
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
         if input.get("max_results").is_some() {
             return Some(
-                "find_files takes the result bound in `limit`, not `max_results` — nothing was \
+                "find takes the result bound in `limit`, not `max_results` — nothing was \
                  searched."
                     .to_string(),
             );
@@ -122,7 +122,7 @@ impl Tool for FindFilesTool {
                     "`{pattern}` is not a valid glob: {message}"
                 )));
             }
-            Err(SearchError::Cancelled) => return Ok(ToolOutput::error("find_files cancelled")),
+            Err(SearchError::Cancelled) => return Ok(ToolOutput::error("find cancelled")),
             Err(other) => return Err(ToolError::Io(format!("find {base_label}: {other:?}"))),
         };
 
@@ -171,7 +171,7 @@ mod tests {
     }
 
     async fn find(ctx: &ToolContext, args: serde_json::Value) -> ToolOutput {
-        FindFilesTool
+        FindTool
             .execute(args, ctx.clone(), CancellationToken::new())
             .await
             .unwrap()
@@ -192,7 +192,7 @@ mod tests {
     }
 
     /// Paths come back relative to the workspace root, so the model can hand
-    /// one straight to `read_file` without reconstructing the prefix it
+    /// one straight to `read` without reconstructing the prefix it
     /// searched under.
     #[tokio::test]
     async fn results_are_relative_to_the_workspace_root_not_the_search_root() {
@@ -219,7 +219,7 @@ mod tests {
     #[tokio::test]
     async fn the_retired_max_results_name_is_refused() {
         let (_dir, ctx) = workspace();
-        let error = FindFilesTool
+        let error = FindTool
             .execute(
                 serde_json::json!({"pattern": "**/*", "max_results": 1}),
                 ctx,
@@ -230,7 +230,7 @@ mod tests {
         assert!(format!("{error}").contains("max_results"), "{error}");
     }
 
-    /// `find_files` must not name an approval-bound skill file as an ordinary
+    /// `find` must not name an approval-bound skill file as an ordinary
     /// hit; the verified package loader is the only channel.
     #[tokio::test]
     async fn a_skill_reference_path_is_not_listed() {

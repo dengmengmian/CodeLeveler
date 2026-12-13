@@ -139,7 +139,7 @@ fn endless_work(n: usize) -> Vec<MockResponse> {
             sse(vec![
                 tool_call_frame(
                     &format!("c{i}"),
-                    "read_file",
+                    "read",
                     serde_json::json!({"path": "src/lib.rs"}),
                 ),
                 finish_frame("tool_calls"),

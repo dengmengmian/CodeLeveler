@@ -27,7 +27,7 @@ use leveler_execution::{
 /// It carries NO capability handles. There used to be a third facet,
 /// `ToolServices`, holding the language-server pool, the browser runtime, the
 /// artifact store and the background task registry — so
-/// `read_file` was handed the browser and `grep` could start a language
+/// `read` was handed the browser and `grep` could start a language
 /// server. Every tool is now CONSTRUCTED with the handles it uses
 /// ([`crate::Capabilities`]), and a tool that has no business with a
 /// capability has no way to reach it.
@@ -80,7 +80,7 @@ pub struct ExecutionResources {
     pub environment: Arc<leveler_core::EnvSnapshot>,
     /// Captures original file content before the first write, for rollback.
     pub checkpoint: Arc<Checkpoint>,
-    /// Fingerprints files as they were last read, so `apply_patch` can refuse
+    /// Fingerprints files as they were last read, so `edit`/`write` can refuse
     /// to overwrite a file something else changed in the meantime.
     pub file_state: Arc<FileStateTracker>,
     /// Serializes workspace-wide commands across concurrent sub-agents.
@@ -180,7 +180,7 @@ pub struct ToolPolicy {
     /// one place.
     network_granted: bool,
     /// Turn-scoped grant from `request_permissions`: drop write
-    /// confinement for `run_command` / `shell_command`. PRIVATE: granted only
+    /// confinement for `command`. PRIVATE: granted only
     /// through [`Self::grant_unrestricted_fs`].
     turn_unrestricted_fs: bool,
     /// Allow current-repository Git metadata writes while keeping the
@@ -192,10 +192,10 @@ pub struct ToolPolicy {
     /// profile or the turn flags above — those are inputs to resolution,
     /// not something a running tool may re-read.
     resolved: Option<ResolvedExecutionPolicy>,
-    /// Extra env var names scrubbed from `run_command` children (the
+    /// Extra env var names scrubbed from `command` children (the
     /// configured providers' `api_key_env` names).
     pub deny_env: Arc<Vec<String>>,
-    /// Max files a single `apply_patch` may touch (0 = unlimited).
+    /// Max files a single edit call may touch (0 = unlimited).
     pub max_files_per_step: usize,
     /// Paths a command may modify. `None` means unrestricted.
     pub command_write_allowlist: Option<Arc<Vec<String>>>,
@@ -227,7 +227,7 @@ pub struct ToolPolicy {
     /// a model with a smaller reliable context may configure less.
     pub tool_output_budget: usize,
     /// Exact approved packages delivered to this drive. Dispatcher clones
-    /// share this authority so load_skill can bind a later read_file call.
+    /// share this authority so load_skill can bind a later read call.
     skill_references: Arc<std::sync::Mutex<Vec<leveler_skills::SkillReferenceGrant>>>,
 }
 
@@ -787,7 +787,7 @@ impl ToolContext {
     /// `SKILL.md` and everything under a skill's `references/` tree are what the
     /// trust approval binds. Reading them by path would hand the model bytes
     /// that were not re-checked against the package digest, and would turn an
-    /// approved procedure into an unverified second-level read. `read_file`
+    /// approved procedure into an unverified second-level read. `read`
     /// handles references bound to a delivered package separately. Scripts and assets stay ordinary tool
     /// resources; they are not instruction content.
     pub(crate) fn skill_content_read_denied(&self, path: &str) -> Option<String> {
@@ -861,7 +861,7 @@ impl ToolContext {
                      name with `load_skill`, or invoke it explicitly. If `load_skill` is not on \
                      your tool surface, enable the `skills` capability first \
                      (capability(action=\"enable\", id=\"skills\")), then load the skill. Only \
-                     reference files listed in the loaded skill can be read through `read_file`."
+                     reference files listed in the loaded skill can be read through `read`."
                 ));
             }
         }
@@ -984,13 +984,13 @@ impl ToolContext {
         self
     }
 
-    /// Enable network sandboxing for `run_command` processes.
+    /// Enable network sandboxing for `command` processes.
     pub fn with_sandbox(mut self, deny_network: bool) -> Self {
         self.policy.deny_network = deny_network;
         self
     }
 
-    /// Env var names to scrub from `run_command` children, on top of the
+    /// Env var names to scrub from `command` children, on top of the
     /// built-in denylist and secret-suffix patterns.
     pub fn with_deny_env(mut self, names: Vec<String>) -> Self {
         self.policy.deny_env = Arc::new(names);
@@ -998,7 +998,7 @@ impl ToolContext {
     }
 
     /// Constrain command-driven workspace mutations. Violations are rolled
-    /// back to the pre-command snapshot by `run_command`.
+    /// back to the pre-command snapshot by `command`.
     /// [`ToolPolicy::write_scope`] anchored on this context's workspace.
     pub fn write_scope(&self) -> WriteScope {
         match &self.execution.workspace {

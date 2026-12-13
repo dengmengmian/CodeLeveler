@@ -270,6 +270,12 @@ fn check_tools(list: &[String], capability: AgentCapability) -> Result<Vec<Strin
         if !leveler_tools::MODEL_SURFACE_TOOLS.contains(&tool.as_str()) {
             return Err(format!("unknown tool `{tool}`"));
         }
+        if capability.can_write() && leveler_tools::is_read_only_role_tool(tool) {
+            return Err(format!(
+                "tool `{tool}` is a structured read/search tool reserved for read-only \
+                 agents; a writing agent reaches the same capability through `command`"
+            ));
+        }
         if !capability.can_write() && !leveler_tools::is_observe_class_tool(tool) {
             return Err(format!(
                 "tool `{tool}` is not read-only; a read_only agent may list only \

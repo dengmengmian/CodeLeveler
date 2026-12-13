@@ -11,7 +11,7 @@
 //! Run:
 //! ```text
 //! cargo run -p leveler-app --example tui_smoke --release -- \
-//!   deepseek/deepseek-flash short:"你好" long:"用 list_files/read_file 勘察" \
+//!   deepseek/deepseek-flash short:"你好" long:"用 ls/read 勘察" \
 //!   goal:"检查仓库根目录并完成"
 //! ```
 //!
@@ -344,7 +344,7 @@ async fn drive_turn(
             }
             RuntimeEvent::ToolCallStarted { name, .. } => {
                 tool_starts += 1;
-                if matches!(name.as_str(), "apply_patch" | "replace" | "write_file") {
+                if matches!(name.as_str(), "apply_patch" | "replace" | "write") {
                     edit_tools += 1;
                 }
                 notes.push(format!("tool_start:{name}"));

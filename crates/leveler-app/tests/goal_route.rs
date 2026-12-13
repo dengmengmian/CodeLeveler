@@ -1168,7 +1168,7 @@ fn paused_after_stage_one() -> Vec<MockResponse> {
         sse(vec![
             tool_call_frame(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             finish_frame("tool_calls"),
@@ -1596,7 +1596,7 @@ fn committed_pause_turn() -> Vec<MockResponse> {
         sse(vec![
             tool_call_frame(
                 "w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "stage-1.txt", "content": "stage 1\n"}),
             ),
             finish_frame("tool_calls"),
@@ -1640,7 +1640,7 @@ fn running_second_goal() -> Vec<MockResponse> {
         sse(vec![
             tool_call_frame(
                 "b-w1",
-                "write_file",
+                "write",
                 serde_json::json!({"path": "export-b1.txt", "content": "b1\n"}),
             ),
             finish_frame("tool_calls"),

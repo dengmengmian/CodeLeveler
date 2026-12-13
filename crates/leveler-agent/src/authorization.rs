@@ -8,13 +8,6 @@ pub(crate) fn collect_scoped_paths_from_call(call: &ToolCall, out: &mut Vec<Stri
     if let Some(path) = call.arguments.get("path").and_then(|v| v.as_str()) {
         push_unique_path(out, path);
     }
-    if call.name == "move_file" {
-        for key in ["from", "to"] {
-            if let Some(path) = call.arguments.get(key).and_then(|v| v.as_str()) {
-                push_unique_path(out, path);
-            }
-        }
-    }
     if call.name == "command"
         && let Some(cwd) = call.arguments.get("cwd").and_then(|v| v.as_str())
     {
@@ -68,21 +61,12 @@ pub(crate) fn mutation_targets(call: &ToolCall) -> Vec<String> {
 /// The paths a direct write tool would touch, unnormalized.
 fn write_targets(call: &ToolCall) -> Vec<String> {
     match call.name.as_str() {
-        "replace" | "write_file" | "edit_file" | "delete_file" => call
+        "write" | "edit" => call
             .arguments
             .get("path")
             .and_then(|v| v.as_str())
             .map(|p| vec![p.to_string()])
             .unwrap_or_default(),
-        "move_file" => {
-            let mut paths = Vec::new();
-            for key in ["from", "to"] {
-                if let Some(path) = call.arguments.get(key).and_then(|v| v.as_str()) {
-                    paths.push(path.to_string());
-                }
-            }
-            paths
-        }
         _ => Vec::new(),
     }
 }
@@ -316,7 +300,7 @@ mod tests {
     #[test]
     fn a_trailing_slash_directory_allowlist_entry_admits_the_subtree() {
         let call = tool_call(
-            "edit_file",
+            "edit",
             serde_json::json!({"path": "src/output/mod.rs", "old_text": "a", "new_text": "b"}),
         );
         assert!(
@@ -337,22 +321,22 @@ mod tests {
     #[test]
     fn every_direct_write_tool_declares_its_target() {
         let call = tool_call(
-            "write_file",
+            "write",
             serde_json::json!({"path": "src/other/mod.rs", "content": "x\n"}),
         );
         assert_eq!(
             mutation_targets(&call),
             vec!["src/other/mod.rs".to_string()],
-            "write_file must declare the file it writes"
+            "write must declare the file it writes"
         );
         assert_eq!(
             write_targets_outside_allowlist(&call, &["src/output/".to_string()]),
             vec!["src/other/mod.rs".to_string()],
-            "a write_file outside the claimed scope must be caught"
+            "a write outside the claimed scope must be caught"
         );
         assert!(
             write_targets_outside_allowlist(&call, &["src/other/".to_string()]).is_empty(),
-            "a write_file inside the claimed scope must be allowed"
+            "a write inside the claimed scope must be allowed"
         );
     }
 

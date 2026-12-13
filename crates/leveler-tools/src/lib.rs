@@ -2,8 +2,9 @@
 //!
 //! Defines the [`Tool`] trait, a [`ToolRegistry`] that validates arguments
 //! against each tool's JSON schema before dispatch, and the built-in
-//! tools: `read_file`, `list_files`, `grep`, `edit_file`, `write_file`, `delete_file`, `move_file`, `command`,
-//! `git_status`, `git_diff`.
+//! tools: `read`, `edit`, `write`, `command`, plus the structured read/search
+//! tools reserved for read-only roles (`ls`, `find`, `grep`, `git_status`,
+//! `git_diff`).
 #![forbid(unsafe_code)]
 
 pub mod answer_effect;
@@ -37,8 +38,8 @@ pub use network_budget::{
     clear_budget_wait_samples, take_budget_wait_samples,
 };
 pub use registry::{
-    CapabilityPacks, MODEL_SURFACE_TOOLS, OBSERVE_CLASS_TOOLS, ToolRegistry, core_surface,
-    default_registry, is_observe_class_tool, model_surface,
+    CapabilityPacks, MODEL_SURFACE_TOOLS, OBSERVE_CLASS_TOOLS, READ_ONLY_ROLE_TOOLS, ToolRegistry,
+    core_surface, default_registry, is_observe_class_tool, is_read_only_role_tool, model_surface,
 };
 pub use tool::{ParallelClass, Tool, ToolContext, ToolError, ToolOutput};
 pub use tools::record_secret_call_decision;

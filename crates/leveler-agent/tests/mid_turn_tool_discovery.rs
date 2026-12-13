@@ -229,7 +229,7 @@ async fn a_tool_discovered_mid_turn_is_advertised_and_runs_in_the_same_turn() {
         responses: Mutex::new(VecDeque::from(vec![
             // Round 1: the catalog is still empty, so the turn can only use a
             // built-in tool.
-            tool_call("read_file", serde_json::json!({"path": "a.txt"})),
+            tool_call("read", serde_json::json!({"path": "a.txt"})),
             // Round 2: the catalog came up; the model calls the new tool.
             tool_call("mcp__fixture__late_echo", serde_json::json!({})),
             text("done"),
@@ -334,7 +334,7 @@ async fn an_unexposed_discovered_pack_is_announced_then_usable_after_enable() {
 
     let runtime = Arc::new(ScriptedRuntime {
         responses: Mutex::new(VecDeque::from(vec![
-            tool_call("read_file", serde_json::json!({"path": "a.txt"})),
+            tool_call("read", serde_json::json!({"path": "a.txt"})),
             tool_call("capability", serde_json::json!({"action": "list"})),
             tool_call(
                 "capability",

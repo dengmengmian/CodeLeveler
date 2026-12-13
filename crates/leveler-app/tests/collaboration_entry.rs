@@ -73,14 +73,14 @@ fn goal_complete_tool_call() -> MockResponse {
 
 /// A model that tries to write a file, then reports its result: the shape a
 /// read-only overlay has to refuse.
-fn write_file_tool_call() -> MockResponse {
+fn write_tool_call() -> MockResponse {
     sse(vec![
         serde_json::json!({"choices": [{"delta": {"tool_calls": [{
             "index": 0,
             "id": "c-write",
             "type": "function",
             "function": {
-                "name": "write_file",
+                "name": "write",
                 "arguments": serde_json::json!({"path": "plan-wrote.txt", "content": "x"}).to_string()
             }
         }]}}]})
@@ -664,8 +664,7 @@ async fn headless_goal_declared_completion_is_completed() {
 /// overlay is what refuses it.
 #[tokio::test]
 async fn headless_plan_stays_read_only_with_no_completion_authority() {
-    let (tmp, server, _app, _client) =
-        harness(vec![write_file_tool_call(), text("plan: do X")]).await;
+    let (tmp, server, _app, _client) = harness(vec![write_tool_call(), text("plan: do X")]).await;
     let app = headless_app(&tmp, leveler_agent::CollaborationMode::Plan);
     let outcome = run_headless_with(
         &app,
@@ -697,8 +696,7 @@ async fn headless_plan_stays_read_only_with_no_completion_authority() {
 /// that the plan refusal above comes from the overlay, not from the approver.
 #[tokio::test]
 async fn headless_chat_allows_the_workspace_write_plan_refuses() {
-    let (tmp, _server, _app, _client) =
-        harness(vec![write_file_tool_call(), text("wrote it")]).await;
+    let (tmp, _server, _app, _client) = harness(vec![write_tool_call(), text("wrote it")]).await;
     let app = headless_app(&tmp, leveler_agent::CollaborationMode::Chat);
     let outcome = run_headless_with(
         &app,

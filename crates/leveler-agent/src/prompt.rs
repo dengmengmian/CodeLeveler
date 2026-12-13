@@ -47,7 +47,7 @@ pub(crate) struct TurnContext {
     pub(crate) user_language: Option<&'static str>,
     /// A bounded listing of what is in the workspace, already rendered.
     ///
-    /// Measured: `list_files` was the FIRST tool call on 5 of 7 baseline cases
+    /// Measured: `ls` was the FIRST tool call on 5 of 7 baseline cases
     /// — a whole round trip, ~3.8 s, spent asking what files exist. This
     /// message is built once per turn and stays byte-identical for the loop,
     /// so the listing lives in the provider's prefix cache and is paid for

@@ -987,6 +987,17 @@ impl Executor {
 
     pub(crate) fn request_tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = self.candidate_tool_definitions();
+        let read_only_role = self.depth > 0
+            && matches!(
+                self.agent_role,
+                AgentRole::Explorer | AgentRole::Reviewer | AgentRole::Investigator
+            );
+        // Structured read/search belongs to the seats that have no `command`.
+        // Every other surface gets the same capability through `command`, so
+        // these tools are not advertised there and admission refuses them.
+        if !read_only_role {
+            tools.retain(|tool| !leveler_tools::is_read_only_role_tool(&tool.name));
+        }
         let review_seat = self.depth > 0
             && matches!(
                 self.agent_role,
@@ -4962,7 +4973,7 @@ impl AgentHarness for Drive<'_> {
                         "你上一次的工具调用参数不是合法 JSON:{}。请重新发起同一个工具调用,\
                              确保 arguments 是严格合法的 JSON——字符串里的反斜杠写成 `\\\\`、\
                              换行写成 `\\n`,不要放裸换行或裸反斜杠。多行脚本请拆成单行,\
-                             或改用 write_file / edit_file 之类不必在命令里塞长文本的工具。",
+                             或改用 write / edit 之类不必在命令里塞长文本的工具。",
                         e.message
                     ),
                     TranscriptOrigin::ProtocolRepair {
@@ -5032,7 +5043,7 @@ impl AgentHarness for Drive<'_> {
                     let feedback = Message::user(
                         "Your output hit the token limit while emitting a tool call — the \
                              call was NOT executed. Re-issue it smaller: split a large patch \
-                             into several edit_file calls, or shorten the arguments.",
+                             into several edit calls, or shorten the arguments.",
                         TranscriptOrigin::ProtocolRepair {
                             repair: ProtocolRepairKind::TruncatedToolCall,
                         },
@@ -13149,30 +13160,17 @@ mod residual_budget_tests {
     }
 
     #[test]
-    fn multi_file_patch_refused_when_residual_file_budget_is_one() {
+    fn a_reedit_of_a_budgeted_path_does_not_consume_residual() {
         use leveler_core::ToolCallId;
         use leveler_lifecycle::ProgressLedger;
         use leveler_model::ToolCall;
 
-        let progress = ProgressLedger::default();
-        let call = ToolCall {
-            id: ToolCallId::new("c"),
-            name: "move_file".into(),
-            arguments: serde_json::json!({"from": "a.rs", "to": "b.rs"}),
-        };
-        let reason = file_budget_refusal(Some(1), 0, &call, &progress, &[]);
-        assert!(
-            reason
-                .as_deref()
-                .is_some_and(|r| r.contains("2 new file") && r.contains("only 1 remain")),
-            "expected multi-file residual refusal, got {reason:?}"
-        );
         // Re-edit of an already-budgeted path does not consume residual.
         let mut with_a = ProgressLedger::default();
         with_a.merge_modified_paths(["a.rs"]);
         let reedit = ToolCall {
             id: ToolCallId::new("c2"),
-            name: "edit_file".into(),
+            name: "edit".into(),
             arguments: serde_json::json!({"path": "a.rs", "old_text": "a", "new_text": "b"}),
         };
         assert_eq!(
@@ -14449,7 +14447,7 @@ mod command_progress_label_tests {
         let registry = default_registry();
         let call = tool_call("command", serde_json::json!({}));
         assert_eq!(command_progress_label(&registry, &call), None);
-        let read = tool_call("read_file", serde_json::json!({"path": "README.md"}));
+        let read = tool_call("read", serde_json::json!({"path": "README.md"}));
         assert_eq!(command_progress_label(&registry, &read), None);
     }
 }

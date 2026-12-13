@@ -3092,9 +3092,9 @@ mod tests {
     }
 
     #[test]
-    fn read_file_shows_path_and_range() {
+    fn read_shows_path_and_range() {
         let s = tool_summary(
-            "read_file",
+            "read",
             r#"{"path":"src/lib.rs","start_line":1,"end_line":100}"#,
         );
         assert_eq!(s, "src/lib.rs:1-100");
@@ -3652,13 +3652,13 @@ mod tests {
             state.team.apply_activity(
                 "c1",
                 "tool_started",
-                "read_file",
+                "read",
                 r#"{"path":"public-order.css"}"#,
                 false,
             );
             state
                 .team
-                .apply_activity("c1", "tool_finished", "read_file", "ok", false);
+                .apply_activity("c1", "tool_finished", "read", "ok", false);
         }
         for _ in 0..9 {
             state.team.apply_activity(
@@ -3777,7 +3777,7 @@ mod tests {
             !text.contains("run_command"),
             "raw tool name leaked:\n{text}"
         );
-        assert!(!text.contains("read_file"), "raw tool name leaked:\n{text}");
+        assert!(!text.contains("read"), "raw tool name leaked:\n{text}");
         // The live call is expanded: its action and its target are both shown.
         assert!(text.contains("● 搜索代码"), "{text}");
         assert!(text.contains("public-order"), "{text}");
@@ -4031,7 +4031,7 @@ mod tests {
             "the step it died on is not a completed one: {:?}",
             row("搜索")
         );
-        // It had already moved past `read_file`, so that one did finish —
+        // It had already moved past `read`, so that one did finish —
         // marking it unknown would lose true information.
         assert!(
             row("读取").contains('✓'),
@@ -4066,7 +4066,7 @@ mod tests {
         state.team.apply_update(update(false, None));
         state
             .team
-            .apply_activity("c1", "tool_started", "read_file", "{}", false);
+            .apply_activity("c1", "tool_started", "read", "{}", false);
         state
             .team
             .apply_activity("c1", "tool_started", "grep", "{}", false);
@@ -4920,7 +4920,7 @@ mod tests {
                 crate::action::Action::Runtime(
                     leveler_client_protocol::RuntimeEvent::ToolCallStarted {
                         id: id.clone(),
-                        name: "read_file".into(),
+                        name: "read".into(),
                         arguments: serde_json::json!({ "path": path }).to_string(),
                         parallel: false,
                         model_step: None,
@@ -5171,7 +5171,7 @@ mod tests {
         let first = ToolCallId::new("t1");
         s.transcript.push_tool_started(
             first.clone(),
-            "read_file".into(),
+            "read".into(),
             r#"{"path":"README.md"}"#.into(),
             false,
             0,
@@ -5605,7 +5605,7 @@ mod tests {
 
     #[test]
     fn successful_tool_call_renders_as_one_compact_line() {
-        let item = tool_item("read_file", r#"{"path":"src/lib.rs"}"#, 2);
+        let item = tool_item("read", r#"{"path":"src/lib.rs"}"#, 2);
         let lines = tool_render(&item, false);
         assert_eq!(lines.len(), 1, "one line per quiet success: {lines:?}");
         let head = line_str(&lines[0]);
@@ -5635,7 +5635,7 @@ mod tests {
             let id = ToolCallId::new(id);
             transcript.push_tool_started(
                 id.clone(),
-                "read_file".into(),
+                "read".into(),
                 "{}".into(),
                 false,
                 0,
@@ -5784,7 +5784,7 @@ mod tests {
     }
 
     #[test]
-    fn read_file_success_hides_noisy_preview_until_expanded() {
+    fn read_success_hides_noisy_preview_until_expanded() {
         let item = ToolCallBlock {
             timing: None,
             exit_code: None,
@@ -5793,7 +5793,7 @@ mod tests {
             expanded: false,
             stop: Default::default(),
             id: ToolCallId::new("t1"),
-            name: "read_file".into(),
+            name: "read".into(),
             arguments: r#"{"path":"README.md"}"#.into(),
             status: ToolStatus::Ok,
             preview: Some("     1\t# README\n     2\tlots of content".into()),
