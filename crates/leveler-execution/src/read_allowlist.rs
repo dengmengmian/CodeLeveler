@@ -82,6 +82,27 @@ pub(crate) fn platform_read_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Whether a PATH entry is a conventional program directory rather than a
+/// broad tree. Both the named path and its canonical target must qualify, so
+/// a symlink named `bin` cannot smuggle a home directory into the allowlist.
+fn is_program_directory(path: &Path) -> bool {
+    fn conventional(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "bin" | "sbin" | "scripts"
+                )
+            })
+    }
+    if !conventional(path) {
+        return false;
+    }
+    path.canonicalize()
+        .is_ok_and(|canonical| conventional(&canonical))
+}
+
 /// Toolchain and source-cache roots named by the host environment.
 ///
 /// These are read-only inputs for a confined command: the compilers and
@@ -104,9 +125,14 @@ pub(crate) fn toolchain_read_roots(environment: &leveler_core::EnvSnapshot) -> V
     // PATH entries are the predefined search order for the command; reading a
     // program on PATH is not a business-data read. Relative entries are
     // resolved against the child's cwd, which is not a boundary, so skip them.
+    // A PATH entry is a PROGRAM directory, not a tree grant: a value such as
+    // `$HOME`, `/`, or a symlink named `bin` that resolves to a broad
+    // directory must not turn the toolchain list into a home read grant. Only
+    // conventional program directories are kept, and the canonical target
+    // must be one too.
     if let Some(path) = environment.var_os_case_insensitive("PATH") {
         for entry in std::env::split_paths(&path) {
-            if entry.is_absolute() {
+            if entry.is_absolute() && is_program_directory(&entry) {
                 roots.push(entry);
             }
         }
@@ -329,6 +355,18 @@ mod tests {
         )
     }
 
+    fn env_with_path(home: &Path, path: &str) -> leveler_core::EnvSnapshot {
+        let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
+            ("HOME".into(), home.as_os_str().to_owned()),
+            ("PATH".into(), path.into()),
+        ];
+        leveler_core::EnvSnapshot::new(
+            vars,
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        )
+    }
+
     #[test]
     fn credential_stores_are_not_toolchain_roots() {
         let home = Path::new("/home/u");
@@ -340,12 +378,67 @@ mod tests {
             "/home/u/.git-credentials",
             "/home/u/.cargo/credentials.toml",
         ] {
+            // Not merely unequal: no granted root may be an ancestor of the
+            // credential path either.
             assert!(
-                !roots.iter().any(|root| root == Path::new(denied)),
-                "{denied} must not be a read root: {roots:?}"
+                !roots.iter().any(|root| Path::new(denied).starts_with(root)),
+                "{denied} must not be reachable through a read root: {roots:?}"
             );
         }
         assert!(roots.contains(&PathBuf::from("/home/u/.cargo/bin")));
+    }
+
+    /// A PATH entry is a program directory, not a tree grant. HOME, `/`, a
+    /// non-program directory, and a symlink whose target is broad are refused.
+    #[test]
+    fn a_path_entry_must_be_a_program_directory() {
+        let home = Path::new("/home/u");
+        let roots = toolchain_read_roots(&env_with_path(
+            home,
+            "/usr/bin:/bin:/home/u:/:/home/u/.local/share:/home/u/.local/bin",
+        ));
+        for denied in ["/home/u", "/", "/home/u/.local/share"] {
+            assert!(
+                !roots.iter().any(|root| root == Path::new(denied)),
+                "{denied} must not be granted through PATH: {roots:?}"
+            );
+        }
+        assert!(
+            roots
+                .iter()
+                .any(|root| root == Path::new("/home/u/.local/bin"))
+        );
+        assert!(roots.iter().any(|root| root == Path::new("/usr/bin")));
+    }
+
+    /// The final allowlist (after canonicalization and platform/toolchain
+    /// expansion) still contains no ancestor of a credential path.
+    #[test]
+    fn confined_roots_never_include_a_credential_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join(".aws")).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(home.join(".ssh/id_test"), "key").unwrap();
+        std::fs::write(home.join(".aws/credentials"), "secret").unwrap();
+        let roots = confined_read_roots(
+            &[workspace.clone()],
+            &[],
+            &env_with_path(&home, "/usr/bin:/bin"),
+        );
+        for denied in [home.join(".ssh"), home.join(".aws"), home.clone()] {
+            assert!(
+                !roots.iter().any(|root| denied.starts_with(root)),
+                "{} must not be reachable through the confined roots: {roots:?}",
+                denied.display()
+            );
+        }
+        assert!(
+            roots.contains(&workspace.canonicalize().unwrap()),
+            "the task root must stay readable"
+        );
     }
 
     /// A custom `CARGO_HOME`/`GOPATH` is a credential-bearing directory at
