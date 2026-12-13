@@ -480,16 +480,24 @@ authorization:
 These are deliberate boundaries, documented so they are not mistaken for
 oversights. Reports that only restate them will be closed as known.
 
-- **Shell reads are not sandbox-confined.** The file tools refuse sensitive
-  paths (`.env`, `.ssh`, `.aws`, key material). The `command` tool's shell guard
-  also refuses literal credential-bearing paths outside Full access, but a
-  quoted or obfuscated path — and any command under Full access — can still
-  read what the OS sandbox allows, and its output reaches the model. The
-  sandbox confines *writes* and network, not reads. The
-  runtime control namespace is the one deliberate exception: Seatbelt/bwrap
-  hide `<home>/run/sockets`, and the access token is never readable from a
-  confined command. Keep secrets out of workspaces you point an agent at, or
-  run with a stricter OS sandbox profile.
+- **Shell reads are not sandbox-confined for ordinary agent work.** The file
+  tools refuse sensitive paths (`.env`, `.ssh`, `.aws`, key material). The
+  `command` tool's shell guard also refuses literal credential-bearing paths
+  outside Full access, but a quoted or obfuscated path — and any command under
+  Full access — can still read what the OS sandbox allows, and its output
+  reaches the model. The ordinary sandbox confines *writes* and network, not
+  reads. Two seats are deliberately narrower: a **read-only role**
+  (Explorer / Reviewer / Investigator / a custom `read_only` agent) runs
+  `command` under a read allowlist — its task root (the workspace, or a
+  materialized review snapshot), the host's toolchain/system roots and the
+  private scratch/cache — enforced by Seatbelt (macOS), a mount namespace
+  (Linux) or an AppContainer (Windows); a **fixed-revision review** also
+  replaces the workspace with a self-contained snapshot, so the live worktree
+  and sibling objects are not readable. The
+  runtime control namespace is the one deliberate exception for every confined
+  command: Seatbelt/bwrap hide `<home>/run/sockets`, and the access token is
+  never readable from a confined command. Keep secrets out of workspaces you
+  point an agent at, or run with a stricter OS sandbox profile.
 - **`leveler-tools` alone is not a security boundary.** Dangerous-command
   classification and approval prompts live in the executor layer
   (`leveler-execution` / `leveler-agent`). Embedding the tool registry without

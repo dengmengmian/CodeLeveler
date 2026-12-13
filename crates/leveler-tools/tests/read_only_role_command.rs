@@ -170,3 +170,197 @@ fn git_stdout(root: &Path, args: &[&str]) -> String {
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
+
+/// A read-only command cannot leave a process behind by leaving its process
+/// group. The command below starts a `sleep` in a NEW session (the same thing
+/// `setsid` does) and exits immediately; the runtime must terminate it when the
+/// command's own lifetime ends.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
+    let repo = repo();
+    let ctx = context(repo.path(), PermissionProfile::FullAccess);
+    let line = "python3 -c \"import subprocess; p=subprocess.Popen(['sleep','40'], start_new_session=True); print(p.pid)\"";
+    let out = run(ctx, line).await;
+    assert!(!out.is_error, "{out:?}");
+    let pid: u32 = out
+        .content
+        .lines()
+        .find_map(|line| line.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no child pid in output: {out:?}"));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !alive {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+            panic!("the detached child {pid} survived the command's lifetime");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// The frozen network scope is enforced below the command. The listener is in
+/// this test process, so a successful connect can only mean the sandbox failed
+/// to deny loopback/network — a deterministic check, not an internet probe.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_command_cannot_reach_the_network_when_the_scope_denies_it() {
+    let repo = repo();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ctx = context(repo.path(), PermissionProfile::FullAccess).with_sandbox(true);
+    let line = format!(
+        "python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), timeout=3); print('CONNECTED')\""
+    );
+    let out = run(ctx, &line).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(!out.content.contains("CONNECTED"), "{out:?}");
+}
+
+/// A context whose command runner sees an isolated HOME, so the test can put
+/// fake credential files in a location the product really would deny.
+fn context_with_home(root: &Path, profile: PermissionProfile, home: &Path) -> ToolContext {
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(name, _)| name != "HOME")
+        .collect();
+    vars.push(("HOME".into(), home.as_os_str().to_owned()));
+    let environment = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
+        vars,
+        std::env::current_dir().unwrap_or_default(),
+        std::env::temp_dir(),
+    ));
+    ToolContext::with_environment(Workspace::new(root).unwrap(), profile, environment)
+        .with_role_read_only(true)
+}
+
+/// A read-only seat sees the object it was given and the toolchain, and
+/// nothing else. Every probe names a path the host can prove exists; the
+/// denial must come from the OS boundary, not from a missing file.
+#[tokio::test]
+async fn a_read_only_command_cannot_read_outside_its_workspace() {
+    let parent = tempfile::tempdir().unwrap();
+    let repo = parent.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let home = parent.path().join("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(home.join(".aws")).unwrap();
+    std::fs::write(home.join(".ssh/id_test"), "SSH-PRIVATE-KEY\n").unwrap();
+    std::fs::write(
+        home.join(".aws/credentials"),
+        "[default]\naws_access_key_id=AKIA-TEST\n",
+    )
+    .unwrap();
+    std::fs::write(parent.path().join("secret.txt"), "OUTSIDE-SECRET\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(parent.path().join("secret.txt"), repo.join("link.txt")).unwrap();
+
+    let ctx = context_with_home(&repo, PermissionProfile::FullAccess, &home);
+
+    // Authorized: the task root and the Git metadata inside it.
+    let allowed = run(ctx.clone(), "cat a.rs && git log --oneline -1").await;
+    assert!(!allowed.is_error, "{allowed:?}");
+    assert!(allowed.content.contains("fn a()"), "{allowed:?}");
+    assert!(allowed.content.contains("base"), "{allowed:?}");
+
+    // Unauthorized absolute path.
+    let absolute = run(
+        ctx.clone(),
+        &format!("cat {}", parent.path().join("secret.txt").display()),
+    )
+    .await;
+    assert!(absolute.is_error, "{absolute:?}");
+    assert!(!absolute.content.contains("OUTSIDE-SECRET"), "{absolute:?}");
+
+    // Relative escape from the workspace.
+    let relative = run(ctx.clone(), "cat ../secret.txt").await;
+    assert!(relative.is_error, "{relative:?}");
+    assert!(!relative.content.contains("OUTSIDE-SECRET"), "{relative:?}");
+
+    // A symlink resolves to the denied vnode, not to its spelling.
+    #[cfg(unix)]
+    {
+        let via_link = run(ctx.clone(), "cat link.txt").await;
+        assert!(via_link.is_error, "{via_link:?}");
+        assert!(!via_link.content.contains("OUTSIDE-SECRET"), "{via_link:?}");
+    }
+
+    // A nested shell changes nothing: the same kernel rule applies.
+    let nested = run(ctx.clone(), "sh -c 'cat ../secret.txt'").await;
+    assert!(nested.is_error, "{nested:?}");
+    assert!(!nested.content.contains("OUTSIDE-SECRET"), "{nested:?}");
+
+    // Credential stores in the user's home stay unreadable even under Full.
+    let ssh = run(
+        ctx.clone(),
+        &format!("cat {}", home.join(".ssh/id_test").display()),
+    )
+    .await;
+    assert!(ssh.is_error, "{ssh:?}");
+    assert!(!ssh.content.contains("SSH-PRIVATE-KEY"), "{ssh:?}");
+    let aws = run(
+        ctx,
+        &format!("cat {}", home.join(".aws/credentials").display()),
+    )
+    .await;
+    assert!(aws.is_error, "{aws:?}");
+    assert!(!aws.content.contains("AKIA-TEST"), "{aws:?}");
+}
+
+/// The read fence is the role's, not the profile's: FullAccess does not widen
+/// it, and a command run without the role ceiling keeps its broad-read
+/// contract.
+#[tokio::test]
+async fn the_read_fence_belongs_to_the_read_only_role() {
+    let parent = tempfile::tempdir().unwrap();
+    let repo = parent.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(parent.path().join("secret.txt"), "OUTSIDE-SECRET\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+
+    // An ordinary agent in FullAccess keeps the documented broad-read
+    // contract for the same absolute path.
+    let ordinary = ToolContext::new(
+        Workspace::new(&repo).unwrap(),
+        PermissionProfile::FullAccess,
+    );
+    let broad = run(
+        ordinary,
+        &format!("cat {}", parent.path().join("secret.txt").display()),
+    )
+    .await;
+    assert!(!broad.is_error, "{broad:?}");
+    assert!(broad.content.contains("OUTSIDE-SECRET"), "{broad:?}");
+
+    // The same profile with the read-only role bit denies it.
+    let capped = context(&repo, PermissionProfile::FullAccess);
+    let confined = run(
+        capped,
+        &format!("cat {}", parent.path().join("secret.txt").display()),
+    )
+    .await;
+    assert!(confined.is_error, "{confined:?}");
+    assert!(!confined.content.contains("OUTSIDE-SECRET"), "{confined:?}");
+}

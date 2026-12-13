@@ -63,6 +63,50 @@ impl WriteScope {
     }
 }
 
+/// The read boundary a process runs under.
+///
+/// Ordinary agent work keeps this product's broad-read contract: any tool may
+/// read any path. A read-only role's `command` is different — the role is the
+/// task's observation seat, not a general shell on the host — so its read
+/// horizon is the object it was given (the workspace, or a materialized review
+/// snapshot) plus the platform and toolchain roots the host adds at spawn.
+///
+/// The OS backend enforces the allowlist for real (seatbelt read allowlist,
+/// bwrap mounts, Windows AppContainer). A backend that cannot enforce a
+/// confined scope must refuse the spawn instead of running it with broad
+/// reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum ReadScope {
+    /// The product default: reads are not confined.
+    #[default]
+    Unrestricted,
+    /// Reads are limited to these host roots plus the backend's platform and
+    /// toolchain roots. Host authority, never model input.
+    Confined { roots: Vec<PathBuf> },
+}
+
+impl ReadScope {
+    pub fn confined(roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self::Confined {
+            roots: roots.into_iter().collect(),
+        }
+    }
+
+    /// Whether an OS read fence is in force.
+    pub fn is_confined(&self) -> bool {
+        matches!(self, Self::Confined { .. })
+    }
+
+    /// The host-authorized task roots, empty for an unrestricted scope.
+    pub fn roots(&self) -> &[PathBuf] {
+        match self {
+            Self::Unrestricted => &[],
+            Self::Confined { roots } => roots,
+        }
+    }
+}
+
 /// User-facing three-tier permission profile.
 ///
 /// | Profile | Filesystem | Approval |

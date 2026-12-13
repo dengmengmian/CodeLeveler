@@ -71,7 +71,9 @@ impl Tool for ReadTool {
          not file content: when copying text into an edit, copy only \
          the text after it. A \
          relative path is resolved from the workspace root. An absolute path \
-         is read as given; reads are not confined to the workspace. A `~` \
+         is read as given; an ordinary agent's reads are not confined to the \
+         workspace, while a review/investigation seat reads only its reviewed \
+         object. A `~` \
          prefix is not home-expanded. Credential files such as `.env` and \
          private keys require approval outside full-access mode. A directory path is an error; this tool \
          does not list directories. `start_line`/`end_line` return that \

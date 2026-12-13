@@ -35,6 +35,11 @@ pub(crate) struct SandboxPaths {
     go_mod_cache: PathBuf,
     npm_cache: PathBuf,
     cache_write_roots: Vec<PathBuf>,
+    /// Host cache trees this command reads through a read-only overlay (Cargo
+    /// registry sources, npm content cache, the Go module cache). A
+    /// read-confined command must be able to read them; they are dependency
+    /// sources, not credentials.
+    host_read_roots: Vec<PathBuf>,
     /// OS lease on `<scratch>.lock`, held for this scratch's lifetime. Its Drop
     /// removes the lock file; the flock releases when the file handle drops
     /// (including on crash, where the reaper reclaims the orphan). Kept last so
@@ -182,6 +187,11 @@ impl SandboxPaths {
 
     pub(crate) fn cache_write_roots(&self) -> &[PathBuf] {
         &self.cache_write_roots
+    }
+
+    /// Host cache trees this command reads through an overlay.
+    pub(crate) fn host_read_roots(&self) -> &[PathBuf] {
+        &self.host_read_roots
     }
 
     /// Hand the scratch to a longer-lived owner (a backgrounded command) as an
@@ -534,6 +544,32 @@ pub(crate) fn prepare_sandbox_paths(
         &workspace,
         read_host_caches,
     )?;
+    // Host dependency caches the private overlays link to. Only include trees
+    // that will actually be read: registry sources and content caches, never a
+    // Cargo home's credential files.
+    let mut host_read_roots = Vec::new();
+    if read_host_caches {
+        if let Some(host) = host_cargo_home(environment, &workspace, Some(&cache_base)) {
+            for name in ["registry", "git"] {
+                let path = host.join(name);
+                if path.exists() && !path.starts_with(&workspace) {
+                    host_read_roots.push(path);
+                }
+            }
+        }
+        if let Some(host) = host_npm_cache(environment, &workspace) {
+            let path = host.join("_cacache");
+            if path.exists() && !path.starts_with(&workspace) {
+                host_read_roots.push(path);
+            }
+        }
+        if go_mod_cache.starts_with(&workspace) {
+            // A module cache inside the workspace is already part of the task
+            // root; nothing extra to authorize.
+        } else if go_mod_cache.exists() && !go_mod_cache.starts_with(&tool_cache) {
+            host_read_roots.push(go_mod_cache.clone());
+        }
+    }
     Ok(SandboxPaths {
         scratch,
         tool_cache,
@@ -542,6 +578,7 @@ pub(crate) fn prepare_sandbox_paths(
         go_mod_cache,
         npm_cache,
         cache_write_roots,
+        host_read_roots,
         _lease: lease,
         _tool_cache_lease: tool_cache_lease,
     })

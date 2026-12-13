@@ -1,0 +1,403 @@
+//! Host roots a read-confined command may read.
+//!
+//! A read-only role's `command` is the role's observation seat: it may read the
+//! object the task was given (the workspace or a materialized review snapshot)
+//! and the operating-system / toolchain resources needed to run ordinary
+//! read-only commands (`grep`, `git log`, `go version`). It may not read other
+//! workspaces, the user's home at large, or credential files.
+//!
+//! The lists here are an ALLOWLIST. Each backend turns them into its own
+//! boundary: a seatbelt `deny default` profile with per-root read grants
+//! (macOS), a mount namespace containing only these paths (Linux), or an
+//! AppContainer ACL set (Windows). Adding a root here widens every read-only
+//! seat, so entries stay narrow: system runtime, package managers, and
+//! toolchain homes — never a home directory or a volume.
+//!
+//! What is deliberately absent:
+//! - `$HOME` itself (only named toolchain subdirectories are granted);
+//! - credential stores (`~/.ssh`, `~/.aws`, `~/.config/gcloud`, `~/.netrc`,
+//!   `~/.git-credentials`, `~/.cargo/credentials.toml`, ...);
+//! - other workspaces (only the task root and the task's own Git metadata).
+
+use std::path::{Path, PathBuf};
+
+/// Platform runtime roots that any ordinary command needs to start and run.
+pub(crate) fn platform_read_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        roots.extend(
+            [
+                "/System",
+                "/usr",
+                "/bin",
+                "/sbin",
+                "/Applications/Xcode.app",
+                "/Library/Developer",
+                "/Library/Apple",
+                "/Library/Frameworks",
+                "/Library/Java",
+                "/Library/Ruby",
+                "/opt/homebrew",
+                "/usr/local",
+                "/private/etc",
+                "/private/var/db",
+                "/private/var/select",
+                "/private/var/run",
+                "/dev",
+            ]
+            .iter()
+            .map(PathBuf::from),
+        );
+        // The developer directory may be the standalone Command Line Tools
+        // rather than Xcode; it is a normal system toolchain root either way.
+        roots.push(PathBuf::from("/Library/Developer/CommandLineTools"));
+        // `xcrun` (which Apple's `git` shim calls) reads the accepted-license
+        // record before it will run. Without this one file a read-confined
+        // `git` command reports the Xcode license as unaccepted and exits 69.
+        roots.push(PathBuf::from(
+            "/Library/Preferences/com.apple.dt.Xcode.plist",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        roots.extend(
+            [
+                "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/opt", "/run",
+                "/sys", "/dev", "/proc",
+            ]
+            .iter()
+            .map(PathBuf::from),
+        );
+    }
+    #[cfg(windows)]
+    {
+        // Windows AppContainer reads its own system roots through the default
+        // package DACL; the profile only needs the task and toolchain roots.
+        let system_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        roots.push(system_root);
+    }
+    roots
+}
+
+/// Toolchain and source-cache roots named by the host environment.
+///
+/// These are read-only inputs for a confined command: the compilers and
+/// runtimes already installed for this user, plus dependency caches that the
+/// sandbox overlays into its private cache. Credential files that share a
+/// toolchain directory are NOT granted (for example only `~/.cargo/bin`, not
+/// all of `~/.cargo`).
+pub(crate) fn toolchain_read_roots(environment: &leveler_core::EnvSnapshot) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let home = environment
+        .var_os("HOME")
+        .or_else(|| environment.var_os_case_insensitive("USERPROFILE"))
+        .map(PathBuf::from);
+    let push = |roots: &mut Vec<PathBuf>, path: Option<PathBuf>| {
+        if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+            roots.push(path);
+        }
+    };
+
+    // PATH entries are the predefined search order for the command; reading a
+    // program on PATH is not a business-data read. Relative entries are
+    // resolved against the child's cwd, which is not a boundary, so skip them.
+    if let Some(path) = environment.var_os_case_insensitive("PATH") {
+        for entry in std::env::split_paths(&path) {
+            if entry.is_absolute() {
+                roots.push(entry);
+            }
+        }
+    }
+    for name in [
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "GOROOT",
+        "GOPATH",
+        "JAVA_HOME",
+        "NVM_DIR",
+        "PYENV_ROOT",
+        "VOLTA_HOME",
+        "PNPM_HOME",
+        "BUN_INSTALL",
+        "DENO_INSTALL",
+        "MISE_DATA_DIR",
+        "ASDF_DATA_DIR",
+        "SDKMAN_DIR",
+        "GOBIN",
+        "CONDA_PREFIX",
+    ] {
+        push(&mut roots, environment.var_os(name).map(PathBuf::from));
+    }
+    // Named toolchain subdirectories of the home. Each is a runtime/compiler
+    // install or dependency cache; none is a credential store.
+    if let Some(home) = &home {
+        for relative in [
+            ".cargo/bin",
+            ".rustup",
+            ".nvm/versions",
+            ".pyenv/versions",
+            ".local/bin",
+            ".local/lib",
+            "go/bin",
+            "go/pkg/mod",
+            ".bun",
+            ".deno",
+            ".volta",
+            ".sdkman/candidates",
+            ".cargo/registry",
+            ".cargo/git",
+            ".npm/_cacache",
+        ] {
+            roots.push(home.join(relative));
+        }
+        // Git/global configuration is read by every `git` command. It is
+        // configuration, not a credential (credential helpers and the actual
+        // credential stores are separate files that stay denied).
+        for relative in [
+            ".gitconfig",
+            ".config/git/config",
+            ".gitignore_global",
+            ".attributes_global",
+        ] {
+            roots.push(home.join(relative));
+        }
+    }
+    roots
+}
+
+/// The task's own Git metadata, when it lives outside the task root.
+///
+/// A primary checkout keeps `.git` inside the workspace and needs nothing here.
+/// A linked worktree (and a materialized review snapshot, which is a linked
+/// worktree under a temporary bare repository) stores a `gitdir:` pointer in
+/// the `.git` file and keeps objects/refs in the common directory. Both are the
+/// same repository as the task, so both are authorized. `objects/info/alternates`
+/// is deliberately not followed: a read-only seat must not reach an object
+/// store it was not given.
+pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let dot_git = workspace.join(".git");
+    let Ok(metadata) = std::fs::symlink_metadata(&dot_git) else {
+        return roots;
+    };
+    if metadata.is_dir() {
+        return roots;
+    }
+    // A `.git` file is a plain text pointer. A symlink here is not the Git
+    // linked-worktree shape, and following it would let whoever wrote the
+    // workspace point the read allowlist at an unrelated directory.
+    if !metadata.is_file() {
+        return roots;
+    }
+    let Ok(text) = std::fs::read_to_string(&dot_git) else {
+        return roots;
+    };
+    let Some(target) = text.lines().find_map(|line| line.strip_prefix("gitdir:")) else {
+        return roots;
+    };
+    let target = target.trim();
+    if target.is_empty() {
+        return roots;
+    }
+    let target = Path::new(target);
+    let git_dir = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        workspace.join(target)
+    };
+    let git_dir = git_dir.canonicalize().unwrap_or(git_dir);
+    // The pointer is authority only when Git itself wrote the back-reference
+    // in the worktree's admin directory: `<gitdir>/gitdir` names this
+    // workspace's `.git`. A repository the task did not create (a planted
+    // pointer to `~/.ssh`, another checkout, or an object store) has no such
+    // file and is refused.
+    let Some(workspace_git) = dot_git.canonicalize().ok() else {
+        return roots;
+    };
+    let back_reference = std::fs::read_to_string(git_dir.join("gitdir"))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let path = Path::new(&value);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                git_dir.join(path)
+            }
+        })
+        .and_then(|path| path.canonicalize().ok());
+    if back_reference.as_deref() != Some(workspace_git.as_path()) {
+        return roots;
+    }
+    // `commondir` names the shared repository the worktree borrows from. Its
+    // default is the git dir itself.
+    let common = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let path = Path::new(&value);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                git_dir.join(path)
+            }
+        })
+        .and_then(|path| path.canonicalize().ok())
+        .unwrap_or_else(|| git_dir.clone());
+    roots.push(git_dir);
+    if common != roots[0] {
+        roots.push(common);
+    }
+    roots
+}
+
+/// Canonical, existing, deduplicated roots for one read-confined spawn.
+///
+/// Both the spelling the host named and its resolved path are kept when they
+/// differ: Linux bind mounts have to create the path the command will spell
+/// (for example `/lib`), while seatbelt matches the resolved vnode.
+pub(crate) fn confined_read_roots(
+    task_roots: &[PathBuf],
+    extra_roots: &[PathBuf],
+    environment: &leveler_core::EnvSnapshot,
+) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let push = |roots: &mut Vec<PathBuf>, path: PathBuf| {
+        if !path.as_os_str().is_empty() && !roots.contains(&path) {
+            roots.push(path);
+        }
+    };
+    for root in task_roots
+        .iter()
+        .chain(extra_roots.iter())
+        .chain(platform_read_roots().iter())
+        .chain(toolchain_read_roots(environment).iter())
+    {
+        // A path that does not exist cannot be read anyway; keeping it would
+        // only produce a dead rule.
+        if std::fs::symlink_metadata(root).is_err() {
+            continue;
+        }
+        push(&mut roots, root.clone());
+        if let Ok(canonical) = root.canonicalize() {
+            push(&mut roots, canonical);
+        }
+    }
+    roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(home: &Path, extra: Vec<(String, String)>) -> leveler_core::EnvSnapshot {
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
+            ("HOME".into(), home.as_os_str().to_owned()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ];
+        vars.extend(extra.into_iter().map(|(k, v)| (k.into(), v.into())));
+        leveler_core::EnvSnapshot::new(
+            vars,
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        )
+    }
+
+    #[test]
+    fn credential_stores_are_not_toolchain_roots() {
+        let home = Path::new("/home/u");
+        let roots = toolchain_read_roots(&env(home, Vec::new()));
+        for denied in [
+            "/home/u/.ssh",
+            "/home/u/.aws",
+            "/home/u/.netrc",
+            "/home/u/.git-credentials",
+            "/home/u/.cargo/credentials.toml",
+        ] {
+            assert!(
+                !roots.iter().any(|root| root == Path::new(denied)),
+                "{denied} must not be a read root: {roots:?}"
+            );
+        }
+        assert!(roots.contains(&PathBuf::from("/home/u/.cargo/bin")));
+    }
+
+    #[test]
+    fn a_relative_path_entry_is_not_a_boundary() {
+        let home = Path::new("/home/u");
+        let roots = toolchain_read_roots(&env(home, Vec::new()));
+        assert!(roots.iter().all(|root| root.is_absolute()), "{roots:?}");
+    }
+
+    #[test]
+    fn a_primary_checkout_needs_no_extra_git_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        assert!(git_metadata_roots(dir.path()).is_empty());
+    }
+
+    /// A `.git` pointer is host authority only when Git's own back-reference
+    /// names this workspace. A planted pointer to an unrelated directory is
+    /// not allowed to widen the read allowlist.
+    #[test]
+    fn a_git_pointer_without_a_back_reference_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("tree");
+        let secret = dir.path().join("secret");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", secret.display()),
+        )
+        .unwrap();
+        std::fs::write(secret.join("gitdir"), "/somewhere/else/.git\n").unwrap();
+        assert!(
+            git_metadata_roots(&worktree).is_empty(),
+            "an unrelated gitdir must not be authorized"
+        );
+    }
+
+    /// A `.git` symlink is not the linked-worktree shape Git writes; following
+    /// it would let the workspace point reads at another directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_symlink_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("tree");
+        let secret = dir.path().join("secret");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&secret).unwrap();
+        std::os::unix::fs::symlink(&secret, worktree.join(".git")).unwrap();
+        assert!(git_metadata_roots(&worktree).is_empty());
+    }
+
+    #[test]
+    fn a_linked_worktree_authorizes_its_gitdir_and_common_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("repo.git");
+        let worktree = dir.path().join("tree");
+        std::fs::create_dir_all(common.join("worktrees/tree")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(common.join("worktrees/tree/commondir"), "../..\n").unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", common.join("worktrees/tree").display()),
+        )
+        .unwrap();
+        // Git writes this back-reference when it registers the worktree.
+        std::fs::write(
+            common.join("worktrees/tree/gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        let roots = git_metadata_roots(&worktree);
+        assert!(roots.contains(&common.join("worktrees/tree").canonicalize().unwrap()));
+        assert!(roots.contains(&common.canonicalize().unwrap()));
+    }
+}

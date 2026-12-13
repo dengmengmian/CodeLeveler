@@ -9,11 +9,20 @@
 //! spawn path, one Job Object and one confinement — the shape the other two
 //! platforms already have.
 //!
-//! Reads stay unrestricted (Mandatory Integrity Control denies write-up, never
-//! read-up). Writes land only where the caller has labelled a write root Low
-//! (see `leveler_win_confine::apply_low_integrity_label`).
+//! The Low-integrity mode confines writes only (Mandatory Integrity Control
+//! denies write-up, never read-up). Writes land only where the caller has
+//! labelled a write root Low (see
+//! `leveler_win_confine::apply_low_integrity_label`).
 //!
-//! Usage: `leveler-confine -- <program> [args...]`. The child inherits this
+//! The `--appcontainer` mode is the read-confined seat: it creates a
+//! per-command AppContainer profile (no network capability unless the frozen
+//! scope allows it), grants that package SID access to exactly the host's read
+//! and write roots, launches under the profile's token, and removes the grants
+//! and profile when the child exits.
+//!
+//! Usage: `leveler-confine -- <program> [args...]` or
+//! `leveler-confine --appcontainer [--deny-network] [--read-root PATH]...
+//!   [--write-root PATH]... -- <program> [args...]`. The child inherits this
 //! process's stdio, working directory and environment, and its exact exit code
 //! is re-raised here.
 
@@ -58,8 +67,226 @@ mod windows_main {
     /// Exit code for "the launcher could not start the command at all".
     const LAUNCH_FAILED: u32 = 127;
 
+    /// The read-confined launcher mode. It is a separate mode because an
+    /// AppContainer is a different mechanism from Low integrity: the package
+    /// SID carries the network capability (none for `NetworkScope::None`) and
+    /// the DACL grants are what make the authorized roots readable.
+    mod appcontainer_main {
+        use std::ffi::OsString;
+        use std::path::{Path, PathBuf};
+        use std::ptr::null;
+
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Console::GetStdHandle;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetExitCodeProcess, INFINITE,
+            PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+        };
+
+        use leveler_win_confine::appcontainer::{AppContainerProfile, grant_root, revoke_root};
+
+        use super::{LAUNCH_FAILED, build_command_line, resolve_executable, wide};
+
+        /// Usage:
+        /// `leveler-confine --appcontainer [--deny-network]
+        ///    [--read-root PATH]... [--write-root PATH]... -- PROGRAM [ARGS]...`
+        pub(super) fn run(args: &[OsString]) -> ! {
+            let mut read_roots: Vec<PathBuf> = Vec::new();
+            let mut write_roots: Vec<PathBuf> = Vec::new();
+            let mut deny_network = false;
+            let mut index = 0usize;
+            while index < args.len() {
+                match args[index].to_str() {
+                    Some("--deny-network") => {
+                        deny_network = true;
+                        index += 1;
+                    }
+                    Some("--read-root") | Some("--write-root") => {
+                        let write = args[index] == "--write-root";
+                        let Some(value) = args.get(index + 1) else {
+                            fail("--read-root/--write-root needs a path");
+                        };
+                        if write {
+                            write_roots.push(PathBuf::from(value));
+                        } else {
+                            read_roots.push(PathBuf::from(value));
+                        }
+                        index += 2;
+                    }
+                    Some("--") => {
+                        index += 1;
+                        break;
+                    }
+                    _ => fail("unknown --appcontainer option"),
+                }
+            }
+            let command = &args[index..];
+            let Some(program) = command.first() else {
+                fail("--appcontainer needs -- PROGRAM [ARGS]...");
+            };
+            let Some(executable) = resolve_executable(Path::new(program)) else {
+                fail(&format!(
+                    "cannot find the program `{}` on PATH",
+                    program.to_string_lossy()
+                ));
+            };
+
+            let profile = match AppContainerProfile::create(!deny_network) {
+                Ok(profile) => profile,
+                Err(error) => fail(&format!("cannot create an AppContainer profile: {error}")),
+            };
+            let sid = profile.sid_string();
+            if sid.is_empty() {
+                fail("cannot render the AppContainer SID");
+            }
+            let mut grants: Vec<PathBuf> = Vec::new();
+            let mut grant = |paths: &[PathBuf]| -> Result<(), String> {
+                for root in paths {
+                    if !needs_acl(root) || grants.contains(root) {
+                        continue;
+                    }
+                    grant_root(root, &sid, write_roots.contains(root)).map_err(|error| {
+                        format!(
+                            "cannot grant the AppContainer access to {}: {error}",
+                            root.display()
+                        )
+                    })?;
+                    grants.push(root.clone());
+                }
+                Ok(())
+            };
+            if let Err(error) = grant(&read_roots).and_then(|()| grant(&write_roots)) {
+                revoke(&grants, &sid);
+                fail(&error);
+            }
+
+            let token = match profile.token() {
+                Ok(token) => token,
+                Err(error) => {
+                    revoke(&grants, &sid);
+                    fail(&format!("cannot create the AppContainer token: {error}"));
+                }
+            };
+            let mut command_line = build_command_line(command);
+            let executable_w = wide(executable.as_os_str());
+            let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+            startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdInput = std_handle(-10);
+            startup.hStdOutput = std_handle(-11);
+            startup.hStdError = std_handle(-12);
+            let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: every pointer below is a live NUL-terminated buffer owned
+            // by this frame; `info` receives the new process and thread
+            // handles. The token was created for this profile and is closed
+            // once the process owns its own copy.
+            let spawned = unsafe {
+                CreateProcessAsUserW(
+                    token,
+                    executable_w.as_ptr(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    1,
+                    CREATE_UNICODE_ENVIRONMENT,
+                    null(),
+                    null(),
+                    &startup,
+                    &mut info,
+                )
+            };
+            // SAFETY: the token is a live handle owned by this frame.
+            unsafe { CloseHandle(token) };
+            if spawned == 0 {
+                revoke(&grants, &sid);
+                fail(&format!(
+                    "cannot launch `{}` under the AppContainer: {}",
+                    executable.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            // SAFETY: `info.hProcess` is the process just created.
+            unsafe { WaitForSingleObject(info.hProcess, INFINITE) };
+            let mut code: u32 = 0;
+            // SAFETY: same live handle; `code` is a local out-param.
+            unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
+            // SAFETY: both handles are owned by this frame.
+            unsafe {
+                CloseHandle(info.hThread);
+                CloseHandle(info.hProcess);
+            }
+            revoke(&grants, &sid);
+            drop(profile);
+            // SAFETY: terminating this process is always sound.
+            unsafe { windows_sys::Win32::System::Threading::ExitProcess(code) }
+        }
+
+        fn revoke(grants: &[PathBuf], sid: &str) {
+            for path in grants.iter().rev() {
+                let _ = revoke_root(path, sid);
+            }
+        }
+
+        /// System and Program Files trees already grant the package SID read
+        /// access through the default DACL. Adding an ACE there would require
+        /// administrator rights and would be a long-lived change to the
+        /// machine, which this backend must not make.
+        fn needs_acl(path: &Path) -> bool {
+            let Ok(canonical) = path.canonicalize() else {
+                return false;
+            };
+            for name in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"] {
+                let Some(root) = std::env::var_os(name) else {
+                    continue;
+                };
+                let root = PathBuf::from(root);
+                let Ok(root) = root.canonicalize() else {
+                    continue;
+                };
+                if canonical.starts_with(root) {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn std_handle(id: i32) -> windows_sys::Win32::Foundation::HANDLE {
+            // SAFETY: GetStdHandle takes a well-known constant and returns a
+            // handle this process already owns.
+            let handle = unsafe { GetStdHandle(id as u32) };
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                // SAFETY: the handle is live and owned by this process.
+                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+            }
+            handle
+        }
+
+        fn fail(message: &str) -> ! {
+            eprintln!("leveler-confine: {message}");
+            // SAFETY: terminating this process is always sound.
+            unsafe { windows_sys::Win32::System::Threading::ExitProcess(LAUNCH_FAILED) }
+        }
+    }
+
     pub(super) fn run() {
         let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+        if argv
+            .first()
+            .is_some_and(|first| first == "--check-appcontainer")
+        {
+            std::process::exit(
+                if leveler_win_confine::appcontainer::appcontainer_supported() {
+                    0
+                } else {
+                    1
+                },
+            );
+        }
+        if argv.first().is_some_and(|first| first == "--appcontainer") {
+            appcontainer_main::run(&argv[1..]);
+        }
         let command: &[OsString] = match argv.first() {
             Some(first) if first == "--" => &argv[1..],
             _ => &argv[..],

@@ -110,7 +110,7 @@ pub(crate) fn session_members(sid: i32) -> io::Result<Vec<nix::unistd::Pid>> {
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-fn process_ids() -> io::Result<Vec<i32>> {
+pub(crate) fn process_ids() -> io::Result<Vec<i32>> {
     // SAFETY: null/zero queries the required count; the subsequent buffer is
     // initialized, aligned for pid_t, and sized in bytes as libproc requires.
     let estimate = unsafe { nix::libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -140,7 +140,7 @@ fn process_ids() -> io::Result<Vec<i32>> {
     Err(io::Error::other("process enumeration changed repeatedly"))
 }
 #[cfg(target_os = "linux")]
-fn process_ids() -> io::Result<Vec<i32>> {
+pub(crate) fn process_ids() -> io::Result<Vec<i32>> {
     std::fs::read_dir("/proc")?
         .filter_map(|entry| match entry {
             Ok(entry) => entry
@@ -154,6 +154,6 @@ fn process_ids() -> io::Result<Vec<i32>> {
         .collect()
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_ids() -> io::Result<Vec<i32>> {
+pub(crate) fn process_ids() -> io::Result<Vec<i32>> {
     Err(io::Error::other("Unsupported: terminal session inspection"))
 }

@@ -137,6 +137,8 @@ pub enum FsCapability {
     PreflightOnly,
     /// Write isolation claimed (seatbelt / bwrap / Low-integrity labels).
     WriteRestricted,
+    /// Reads are limited to an explicit allowlist (Windows AppContainer).
+    ReadRestricted,
     /// Explicit write denied (ReadOnly intent path).
     Denied,
     /// Full FS allowlist (read+write) claimed — dual-backend never sets this.
@@ -165,6 +167,10 @@ pub enum SandboxBackend {
     /// Windows: `leveler-confine.exe` plus Low mandatory labels on the write
     /// roots.
     LowIntegrity,
+    /// Windows: `leveler-confine.exe --appcontainer`, a per-command package
+    /// SID with an explicit read allowlist and no network capability unless the
+    /// frozen scope grants the network.
+    AppContainer,
 }
 
 /// Probe host capabilities (no side effects).
@@ -176,24 +182,32 @@ pub fn probe_sandbox_capabilities() -> SandboxCapabilities {
     #[cfg(windows)]
     {
         let launcher = crate::windows_confine::launcher_path().is_some();
+        // The probe creates and deletes a real profile once; a host that has
+        // the launcher but no usable AppContainer support (old build, denied
+        // profile creation) reports the honest capability instead of running a
+        // read-confined command with open reads.
+        let appcontainer = launcher && leveler_win_confine::appcontainer::appcontainer_supported();
         SandboxCapabilities {
             process_tree: ProcessTreeCapability::Job,
-            // Mandatory Integrity Control denies write-up, never read-up, so a
-            // confined Windows command reads as freely as an unconfined one.
-            read: FsCapability::PreflightOnly,
+            // Low integrity alone (Mandatory Integrity Control) denies
+            // write-up, never read-up; the AppContainer token carries an
+            // explicit package SID whose DACL grants are the read boundary.
+            read: if appcontainer {
+                FsCapability::ReadRestricted
+            } else {
+                FsCapability::PreflightOnly
+            },
             write: if launcher {
                 FsCapability::WriteRestricted
             } else {
                 FsCapability::Unsupported
             },
-            // Only AppContainer can deny a Windows process the network. The
-            // current backend uses Low integrity for write confinement, which
-            // leaves reads open and has no per-process network denial. A
-            // read-only AppContainer with an explicit read allowlist is the
-            // candidate for that role; until it is implemented and verified on
-            // a real Windows host, say so instead of pretending.
-            network_deny: false,
-            backend: if launcher {
+            // Only the AppContainer token can deny a Windows process the
+            // network (no `internetClient` capability).
+            network_deny: appcontainer,
+            backend: if appcontainer {
+                SandboxBackend::AppContainer
+            } else if launcher {
                 SandboxBackend::LowIntegrity
             } else {
                 SandboxBackend::None
@@ -238,6 +252,26 @@ pub enum WindowsSandboxError {
     /// Job Object create/assign failed. Must not fall back to plain spawn.
     #[error("Windows Job Object setup failed: {0}")]
     JobSetupFailed(String),
+    /// A read-only role needs an AppContainer, and this host cannot create
+    /// one. Refuse rather than run the command with unconfined reads.
+    #[error("Windows read confinement is unavailable (no usable AppContainer backend)")]
+    ReadConfinementUnsupported,
+}
+
+/// A read-confined command needs a backend that can enforce the allowlist.
+/// On Unix the seatbelt/bwrap wrappers do; on Windows only AppContainer does.
+pub fn assert_read_scope_spawn_allowed(confined: bool) -> Result<(), WindowsSandboxError> {
+    #[cfg(windows)]
+    {
+        if confined && !leveler_win_confine::appcontainer::appcontainer_supported() {
+            return Err(WindowsSandboxError::ReadConfinementUnsupported);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = confined;
+    }
+    Ok(())
 }
 
 /// Intent-aware gate. Unrestricted is always allowed; a confined intent
@@ -322,9 +356,16 @@ mod tests {
     #[test]
     fn no_host_ever_claims_a_read_fence_or_a_full_filesystem_allowlist() {
         let caps = probe_sandbox_capabilities();
-        // Reads are not a capability CodeLeveler restricts on any host; a probe
-        // that said otherwise would be describing a product we do not ship.
+        // Reads are not a capability CodeLeveler restricts for ordinary work;
+        // the Windows AppContainer is the one backend that can restrict them
+        // for a read-only role, and only when the probe proved it works.
+        #[cfg(not(windows))]
         assert_eq!(caps.read, FsCapability::PreflightOnly);
+        #[cfg(windows)]
+        assert!(matches!(
+            caps.read,
+            FsCapability::PreflightOnly | FsCapability::ReadRestricted
+        ));
         assert_ne!(
             caps.write,
             FsCapability::FullFs,
@@ -472,11 +513,19 @@ mod tests {
                 caps.write == FsCapability::WriteRestricted,
                 crate::windows_confine::launcher_path().is_some()
             );
+            let appcontainer = crate::windows_confine::launcher_path().is_some()
+                && leveler_win_confine::appcontainer::appcontainer_supported();
             assert_eq!(
-                caps.backend == SandboxBackend::LowIntegrity,
-                crate::windows_confine::launcher_path().is_some()
+                caps.backend,
+                if appcontainer {
+                    SandboxBackend::AppContainer
+                } else if crate::windows_confine::launcher_path().is_some() {
+                    SandboxBackend::LowIntegrity
+                } else {
+                    SandboxBackend::None
+                }
             );
-            assert!(!caps.network_deny);
+            assert_eq!(caps.network_deny, appcontainer);
         }
         #[cfg(not(windows))]
         {

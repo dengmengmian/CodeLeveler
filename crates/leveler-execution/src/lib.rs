@@ -28,6 +28,7 @@ pub mod git_effects;
 pub mod git_isolation;
 pub mod hooks;
 pub mod host_settlement;
+mod lifecycle;
 #[cfg(target_os = "linux")]
 mod linux_fence;
 pub mod network;
@@ -35,6 +36,7 @@ pub mod permission_rules;
 pub mod policy;
 #[cfg(unix)]
 mod pty;
+mod read_allowlist;
 pub mod resource_identity;
 pub mod risk;
 pub mod secret_vault;
@@ -103,7 +105,7 @@ pub use policy::{
     AuthorizationEvidence, PendingApproval, PolicyDenial, PolicyResolution, ResolvedExecutionPolicy,
 };
 pub use risk::{
-    PermissionContract, PermissionProfile, PermissionState, PolicyKind, RiskLevel,
+    PermissionContract, PermissionProfile, PermissionState, PolicyKind, ReadScope, RiskLevel,
     SharedPermissionProfile, WriteScope,
 };
 pub use snapshot::{SnapshotError, SnapshotId, WorkspaceSnapshot};

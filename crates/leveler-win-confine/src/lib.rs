@@ -22,6 +22,8 @@ use std::io;
 use std::path::Path;
 
 #[cfg(windows)]
+pub mod appcontainer;
+#[cfg(windows)]
 mod windows;
 
 /// S-1-16-4096 — the Low mandatory level.

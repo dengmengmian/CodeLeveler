@@ -2860,15 +2860,27 @@ fn resolve_project(repo: &Path) -> Result<ResolvedScope, ClientError> {
 /// reviewed object's checkout with one command contract.
 ///
 /// Preparation is a Runtime operation, never the reviewer's. It builds a
-/// temporary bare repository whose object store alternates to the real one,
-/// adds exactly one ref (the reviewed tip), and checks that ref out. The
-/// reviewer's role ceiling keeps the checkout read-only (`WriteScope::None`).
+/// temporary bare repository, seeds it with exactly one ref (the reviewed
+/// tip), packs every object reachable from that ref into the temporary
+/// repository, removes the alternates pointer to the real object store, and
+/// checks that ref out. After preparation the snapshot is self-contained: the
+/// object graph the reviewer can reach is the reviewed tip and its ancestors,
+/// and nothing else. The reviewer's role ceiling keeps the checkout read-only
+/// (`WriteScope::None`), and its command read allowlist includes this directory
+/// and its Git metadata.
 ///
-/// The evidence boundary is the ref namespace: `git log`, `git grep` and
-/// `git show` walk the reviewed tip and its ancestors, and a sibling or later
-/// branch has no ref in this repository. The live repository is not modified:
-/// there is no linked-worktree entry, index or ref write in the user's
-/// `.git`; cleanup is the removal of this temporary directory.
+/// The copy is the isolation. An alternates pointer would let `git cat-file`
+/// reach any object already present in the live store — including sibling
+/// branches the user did not ask to review — and it would be unreadable as
+/// soon as the reviewer's command is read-confined. The cost is proportional
+/// to the reviewed tip's reachable history: a large repository produces a
+/// large temporary pack. Preparation is synchronous and fails closed; a
+/// failure removes the temporary directory and the review does not fall back
+/// to the live worktree.
+///
+/// The live repository is not modified: there is no linked-worktree entry,
+/// index or ref write in the user's `.git`; cleanup is the removal of this
+/// temporary directory.
 struct ReviewObjectWorktree {
     root: PathBuf,
 }
@@ -2942,9 +2954,10 @@ impl ReviewObjectWorktree {
                     String::from_utf8_lossy(&init.stderr).trim()
                 )));
             }
-            // Read the reviewed object graph from the real object store. The
-            // alternate is read-only for this temporary repository; Git never
-            // writes into it.
+            // Read the reviewed object graph from the real object store while
+            // preparing; the pointer is removed after `repack` copies the
+            // reachable objects into this repository (see below). Git never
+            // writes into the real store.
             std::fs::write(
                 objects.join("objects/info/alternates"),
                 format!("{}\n", common.join("objects").display()),
@@ -2983,6 +2996,31 @@ impl ReviewObjectWorktree {
                     String::from_utf8_lossy(&checkout.stderr).trim()
                 )));
             }
+            // The reviewed object must be self-contained before the reviewer
+            // sees it. An alternates entry would let `git cat-file` reach any
+            // object already present in the real store — including sibling
+            // branches the user did not ask to review — and it would break as
+            // soon as the reviewer's command is read-confined to this
+            // snapshot. `repack -a` copies every object reachable from the one
+            // review ref into this repository; the alternate is then removed,
+            // so the object graph really is the reviewed tip and its
+            // ancestors.
+            let repack = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&objects)
+                .arg("-c")
+                .arg(format!("core.hooksPath={}", hooks.display()))
+                .args(["repack", "-a", "-d", "-q"])
+                .output()
+                .map_err(|error| ClientError::Runtime(format!("git repack 失败：{error}")))?;
+            if !repack.status.success() {
+                return Err(ClientError::Runtime(format!(
+                    "无法物化审查对象 `{rev}`：{}",
+                    String::from_utf8_lossy(&repack.stderr).trim()
+                )));
+            }
+            std::fs::remove_file(objects.join("objects/info/alternates"))
+                .map_err(|error| ClientError::Runtime(format!("无法封闭审查对象库：{error}")))?;
             Ok(())
         };
         if let Err(error) = prepare() {
@@ -4675,6 +4713,27 @@ mod tests {
             .unwrap();
         assert!(status.stdout.is_empty(), "the checkout must be clean");
 
+        // The snapshot is self-contained: no alternates file, and an object
+        // that exists only in the live repository (the later commit) is not
+        // reachable from the reviewed object.
+        assert!(
+            !object
+                .root
+                .join("repo.git/objects/info/alternates")
+                .exists(),
+            "the reviewed object must not borrow another object store"
+        );
+        let sibling = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["cat-file", "-e", &head_before])
+            .output()
+            .unwrap();
+        assert!(
+            !sibling.status.success(),
+            "an object outside the reviewed tip must not be readable: {sibling:?}"
+        );
+
         // The live repository is the caller's; preparation must not move its
         // HEAD, index or worktree.
         assert_eq!(
@@ -4709,6 +4768,85 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(object.path().join("a.rs")).unwrap(),
             "fn a() { branch(); }\n"
+        );
+    }
+
+    /// The reviewer's `command` sees the isolated reviewed object, and the
+    /// live worktree is not readable from that seat — even under FullAccess.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_reviewer_command_reads_the_isolated_object_only() {
+        use leveler_tools::{Capabilities, ToolContext, core_surface};
+        use std::sync::Arc;
+        use tokio_util::sync::CancellationToken;
+
+        let repo = repo();
+        let first = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(repo.path().join("a.rs"), "fn a() { LIVE(); }\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "live"]);
+        let live = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        let object = ReviewObjectWorktree::prepare(repo.path(), &first).unwrap();
+        let tree = object.path();
+        // An isolated HOME keeps the private sandbox roots away from the
+        // machine's real state (and from other tests running in parallel).
+        let home = tempfile::tempdir().unwrap();
+        let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+            .filter(|(name, _)| name != "HOME")
+            .chain(std::iter::once((
+                std::ffi::OsString::from("HOME"),
+                home.path().as_os_str().to_owned(),
+            )))
+            .collect();
+        let environment = Arc::new(leveler_core::EnvSnapshot::new(
+            vars,
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        ));
+        let registry = core_surface(&Capabilities::in_process(environment.clone()));
+        let context = ToolContext::with_environment(
+            leveler_execution::Workspace::new(&tree).unwrap(),
+            leveler_execution::PermissionProfile::FullAccess,
+            environment,
+        )
+        .with_role_read_only(true);
+
+        let run = |line: String, ctx: ToolContext| {
+            let registry = registry.clone();
+            async move {
+                registry
+                    .execute(
+                        "command",
+                        serde_json::json!({"command": line}),
+                        ctx,
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .expect("valid command contract")
+            }
+        };
+
+        let snapshot = run("cat a.rs".to_string(), context.clone()).await;
+        assert!(!snapshot.is_error, "{snapshot:?}");
+        assert!(snapshot.content.contains("fn a() {}"), "{snapshot:?}");
+        assert!(!snapshot.content.contains("LIVE"), "{snapshot:?}");
+
+        let live_read = run(
+            format!("cat {}", repo.path().join("a.rs").display()),
+            context.clone(),
+        )
+        .await;
+        assert!(live_read.is_error, "{live_read:?}");
+        assert!(!live_read.content.contains("LIVE"), "{live_read:?}");
+
+        let log = run("git log --oneline -1".to_string(), context.clone()).await;
+        assert!(!log.is_error, "{log:?}");
+        assert!(log.content.contains("base"), "{log:?}");
+
+        let sibling = run(format!("git cat-file -e {live}"), context).await;
+        assert!(
+            sibling.is_error,
+            "an object outside the reviewed tip must not be readable: {sibling:?}"
         );
     }
 

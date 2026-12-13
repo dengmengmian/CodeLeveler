@@ -437,6 +437,15 @@ impl CommandExecution {
         // rolling back to this snapshot would destroy that sibling's authorized
         // work — a `ls` reverting another agent's committed file.
         let root = context.require_workspace()?.root().to_path_buf();
+        // A read-only role observes one object: the workspace it was given
+        // (which, for a fixed review, is the materialized snapshot). Its
+        // command may read that object and host runtime/toolchain roots; it
+        // may not read other workspaces or the user's credential stores. The
+        // OS backend enforces the allowlist; `Unrestricted` keeps the ordinary
+        // agent's broad-read contract.
+        if context.policy.role_read_only {
+            request.read_scope = leveler_execution::ReadScope::confined([root.clone()]);
+        }
         // A role-capped command cannot write: no snapshot is owed, and taking
         // one would persist runtime bookkeeping into a workspace the seat is
         // supposed to observe only.

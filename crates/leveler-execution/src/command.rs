@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::WriteScope;
 use crate::encoding::{OutputDecoder, decode_output};
+use crate::read_allowlist;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -82,8 +83,16 @@ pub struct ProcessRequest {
     /// (seatbelt / bwrap / `leveler-confine.exe`) enforce it: `Workspace` confines
     /// writes to that root plus temp/toolchain caches, `None` mounts the
     /// workspace read-only (scratch and caches stay writable so builds run),
-    /// `Unrestricted` applies no write fence. Reads are never confined.
+    /// `Unrestricted` applies no write fence. Reads are confined only by
+    /// [`Self::read_scope`], which is independent of the write boundary.
     pub write_scope: WriteScope,
+    /// The read boundary this process runs under. Ordinary agent work leaves
+    /// the product's broad-read contract in place; a read-only role's command
+    /// gets an allowlist of task roots (its workspace or review snapshot) and
+    /// the host adds platform/toolchain roots at spawn. Host authority, never
+    /// model input.
+    #[serde(default)]
+    pub read_scope: crate::ReadScope,
     /// Per-stream cap on captured output. The process keeps running (its pipes
     /// are drained to EOF) but only the first and last halves of this many
     /// bytes are kept in memory; the middle is dropped and counted.
@@ -364,6 +373,7 @@ impl ProcessRequest {
             network_scope: crate::NetworkScope::Internet,
             unrestricted_execution: false,
             write_scope: WriteScope::Unrestricted,
+            read_scope: crate::ReadScope::Unrestricted,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             deny_env: Vec::new(),
             allow_env: Vec::new(),
@@ -619,6 +629,7 @@ pub fn runtime_control_read_fence_available_in(environment: &leveler_core::EnvSn
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sandbox_command(
     program: &str,
     args: &[String],
@@ -628,8 +639,35 @@ pub(crate) fn sandbox_command(
     cache_write_roots: &[PathBuf],
     runtime_control_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
+    sandbox_command_scoped(
+        program,
+        args,
+        deny_network,
+        scope,
+        scratch_root,
+        cache_write_roots,
+        runtime_control_roots,
+        &crate::ReadScope::Unrestricted,
+        &[],
+    )
+}
+
+/// [`sandbox_command`] with the read boundary made explicit. A confined read
+/// scope turns the backend's broad-read profile into an allowlist.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sandbox_command_scoped(
+    program: &str,
+    args: &[String],
+    deny_network: bool,
+    scope: &WriteScope,
+    scratch_root: Option<&Path>,
+    cache_write_roots: &[PathBuf],
+    runtime_control_roots: &[PathBuf],
+    read_scope: &crate::ReadScope,
+    read_allow_roots: &[PathBuf],
+) -> (String, Vec<String>) {
     let denials = configured_read_denials();
-    sandbox_command_with_read_denials(
+    sandbox_command_with_read_denials_scoped(
         program,
         args,
         deny_network,
@@ -638,11 +676,15 @@ pub(crate) fn sandbox_command(
         cache_write_roots,
         &denials,
         runtime_control_roots,
+        read_scope,
+        read_allow_roots,
     )
 }
 
-/// [`sandbox_command`] with the read denials made explicit (tests seal their
-/// own; production reads the process-wide set).
+/// [`sandbox_command_with_read_denials`] without a read allowlist (the
+/// ordinary agent's broad-read contract).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn sandbox_command_with_read_denials(
     program: &str,
     args: &[String],
@@ -653,6 +695,34 @@ pub(crate) fn sandbox_command_with_read_denials(
     read_denied_roots: &[PathBuf],
     runtime_control_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
+    sandbox_command_with_read_denials_scoped(
+        program,
+        args,
+        deny_network,
+        scope,
+        scratch_root,
+        cache_write_roots,
+        read_denied_roots,
+        runtime_control_roots,
+        &crate::ReadScope::Unrestricted,
+        &[],
+    )
+}
+
+/// The one implementation every public entry point converges on.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sandbox_command_with_read_denials_scoped(
+    program: &str,
+    args: &[String],
+    deny_network: bool,
+    scope: &WriteScope,
+    scratch_root: Option<&Path>,
+    cache_write_roots: &[PathBuf],
+    read_denied_roots: &[PathBuf],
+    runtime_control_roots: &[PathBuf],
+    read_scope: &crate::ReadScope,
+    read_allow_roots: &[PathBuf],
+) -> (String, Vec<String>) {
     // Defense in depth. Without confinement to apply this would normally run
     // the command bare — but once a harness has sealed host roots, "no
     // confinement" must not mean "no denials". An approval bug upstream should
@@ -661,6 +731,7 @@ pub(crate) fn sandbox_command_with_read_denials(
         && !scope.confines()
         && read_denied_roots.is_empty()
         && runtime_control_roots.is_empty()
+        && !read_scope.is_confined()
     {
         return (program.to_string(), args.to_vec());
     }
@@ -675,6 +746,8 @@ pub(crate) fn sandbox_command_with_read_denials(
             runtime_control_roots,
             scratch_root,
             cache_write_roots,
+            read_scope,
+            read_allow_roots,
         )
     }
     #[cfg(target_os = "linux")]
@@ -687,22 +760,30 @@ pub(crate) fn sandbox_command_with_read_denials(
             scratch_root,
             cache_write_roots,
             runtime_control_roots,
+            read_scope,
+            read_allow_roots,
         )
     }
     #[cfg(windows)]
     {
         // Windows confines writes with Mandatory Integrity Control: the roots
         // are labelled by the caller (see `windows_confine::lease_write_roots`)
-        // and `leveler-confine.exe` drops the child to Low integrity. Reads are
-        // not confined on any host, so the read denials shape nothing here —
-        // the macOS seatbelt profile is the only place that can honor them.
-        let _ = (
+        // and `leveler-confine.exe` drops the child to Low integrity. A
+        // read-confined role instead uses the launcher's AppContainer mode,
+        // whose package SID and DACL grants are the read/network boundary. The
+        // probe refuses a confined read scope when that backend is unavailable
+        // (`assert_read_scope_spawn_allowed`), so reaching here means it is.
+        let _ = (read_denied_roots, runtime_control_roots);
+        windows_sandbox_command(
+            program,
+            args,
+            deny_network,
+            scope,
             scratch_root,
             cache_write_roots,
-            read_denied_roots,
-            runtime_control_roots,
-        );
-        windows_sandbox_command(program, args, scope)
+            read_scope,
+            read_allow_roots,
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -711,26 +792,53 @@ pub(crate) fn sandbox_command_with_read_denials(
             scratch_root,
             cache_write_roots,
             runtime_control_roots,
+            read_scope,
+            read_allow_roots,
         );
         (program.to_string(), args.to_vec())
     }
 }
 
-/// Wrap a command in `leveler-confine.exe`, the Windows write-confinement
-/// launcher. An unconfined scope is left alone, and a missing launcher cannot
-/// reach here: [`crate::windows_sandbox::probe_sandbox_capabilities`] reports
-/// no write backend without one, so the spawn is refused before this point.
+/// Wrap a command in `leveler-confine.exe`, the Windows confinement launcher.
+///
+/// A read-confined role uses the AppContainer mode with the host's read and
+/// write roots; an ordinary confined command keeps the Low-integrity mode. An
+/// unconfined scope is left alone, and a missing launcher cannot reach here:
+/// [`crate::windows_sandbox::probe_sandbox_capabilities`] reports no write
+/// backend without one, so the spawn is refused before this point.
 #[cfg(windows)]
 fn windows_sandbox_command(
     program: &str,
     args: &[String],
+    deny_network: bool,
     scope: &WriteScope,
+    scratch_root: Option<&Path>,
+    cache_write_roots: &[PathBuf],
+    read_scope: &crate::ReadScope,
+    read_allow_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
-    let Some(launcher) = crate::windows_confine::launcher_path().filter(|_| scope.confines())
+    let Some(launcher) = crate::windows_confine::launcher_path()
+        .filter(|_| scope.confines() || read_scope.is_confined())
     else {
         return (program.to_string(), args.to_vec());
     };
-    let mut wrapped = vec!["--".to_string(), program.to_string()];
+    let mut wrapped: Vec<String> = Vec::new();
+    if read_scope.is_confined() {
+        wrapped.push("--appcontainer".to_string());
+        if deny_network {
+            wrapped.push("--deny-network".to_string());
+        }
+        for root in read_allow_roots {
+            wrapped.push("--read-root".to_string());
+            wrapped.push(root.display().to_string());
+        }
+        for root in writable_roots_for_scope(scope, scratch_root, cache_write_roots) {
+            wrapped.push("--write-root".to_string());
+            wrapped.push(root.display().to_string());
+        }
+    }
+    wrapped.push("--".to_string());
+    wrapped.push(program.to_string());
     wrapped.extend(args.iter().cloned());
     (launcher.display().to_string(), wrapped)
 }
@@ -756,7 +864,22 @@ fn macos_sandbox_command(
     runtime_control_roots: &[PathBuf],
     scratch_root: Option<&Path>,
     cache_write_roots: &[PathBuf],
+    read_scope: &crate::ReadScope,
+    read_allow_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
+    if read_scope.is_confined() {
+        return macos_read_confined_command(
+            program,
+            args,
+            deny_network,
+            scope,
+            read_denied_roots,
+            runtime_control_roots,
+            scratch_root,
+            cache_write_roots,
+            read_allow_roots,
+        );
+    }
     if !scope.confines() {
         // No write confinement (EffectAuto, or Full dropping only the network).
         // `allow default` keeps ordinary development behavior, but the read
@@ -889,6 +1012,135 @@ fn macos_sandbox_command(
     }
 
     let mut wrapped = vec!["-p".to_string(), policy];
+    for (i, r) in write_roots.iter().enumerate() {
+        wrapped.push(format!("-DWRITABLE_ROOT_{i}={}", r.display()));
+    }
+    for (i, r) in protected.iter().enumerate() {
+        wrapped.push(format!("-DPROTECTED_WRITE_{i}={}", r.display()));
+    }
+    for (i, r) in cache_write_roots.iter().enumerate() {
+        wrapped.push(format!("-DCACHE_ROOT_{i}={}", r.display()));
+    }
+    for (i, r) in read_denied_roots.iter().enumerate() {
+        wrapped.push(format!("-DREAD_DENIED_{i}={}", r.display()));
+    }
+    for (i, r) in runtime_control_roots.iter().enumerate() {
+        wrapped.push(format!("-DCONTROL_ROOT_{i}={}", r.display()));
+    }
+    wrapped.push("--".to_string());
+    wrapped.push(program.to_string());
+    wrapped.extend_from_slice(args);
+    ("/usr/bin/sandbox-exec".to_string(), wrapped)
+}
+
+/// The seatbelt profile for a read-confined command (a read-only role).
+///
+/// This is an ALLOWLIST, not a deny list: the base policy is `(deny default)`
+/// and the only readable paths are the roots the host computed for this spawn
+/// (`read_allow_roots`), plus metadata on their ancestors so path resolution
+/// works. A model command can `cat`, `grep`, `git log`, run a script or a
+/// nested shell — all of them meet the same kernel rule, and none of them can
+/// name a path outside the roots. Directory listings of an ancestor stay
+/// denied: metadata permission reveals that a path exists, not what is in it.
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn macos_read_confined_command(
+    program: &str,
+    args: &[String],
+    deny_network: bool,
+    scope: &WriteScope,
+    read_denied_roots: &[PathBuf],
+    runtime_control_roots: &[PathBuf],
+    scratch_root: Option<&Path>,
+    cache_write_roots: &[PathBuf],
+    read_allow_roots: &[PathBuf],
+) -> (String, Vec<String>) {
+    let mut policy = String::from(SEATBELT_BASE);
+    policy.push_str(SEATBELT_PROCESS_INSPECTION);
+    policy.push_str("\n; read-confined: only the host-authorized roots are readable\n");
+    // `/` and the standard symlink spellings are needed to resolve any
+    // absolute path; reading the symlink itself is not a directory listing.
+    policy.push_str(
+        "(allow file-read* (literal \"/\") (literal \"/tmp\") (literal \"/var\") (literal \"/etc\"))\n",
+    );
+    let mut denied_ancestors: Vec<PathBuf> = Vec::new();
+    for (i, root) in read_allow_roots.iter().enumerate() {
+        policy.push_str(&format!(
+            "(allow file-read* (subpath (param \"READ_ALLOW_{i}\")) (literal (param \"READ_ALLOW_{i}\")))\n"
+        ));
+        // Ancestor metadata: open("/a/b/c") has to resolve /a and /a/b. Emit
+        // each ancestor once, as a parameter so no path is interpolated into
+        // the policy text.
+        let mut cursor = root.parent();
+        while let Some(ancestor) = cursor {
+            if !denied_ancestors.contains(&ancestor.to_path_buf()) {
+                denied_ancestors.push(ancestor.to_path_buf());
+            }
+            cursor = ancestor.parent();
+        }
+    }
+    for i in 0..denied_ancestors.len() {
+        policy.push_str(&format!(
+            "(allow file-read-metadata (literal (param \"READ_PARENT_{i}\")))\n"
+        ));
+    }
+    // The metadata on `/` itself has no parent rule above.
+    policy.push_str("(allow file-read-metadata (literal \"/\"))\n");
+
+    let write_roots = writable_roots_for_scope(scope, scratch_root, cache_write_roots);
+    let protected = protected_write_paths(scope);
+    if scope.confines() {
+        policy.push_str("(allow file-write*");
+        for i in 0..write_roots.len() {
+            policy.push_str(&format!(" (subpath (param \"WRITABLE_ROOT_{i}\"))"));
+        }
+        policy.push_str(")\n");
+        for i in 0..protected.len() {
+            policy.push_str(&format!(
+                "(deny file-write* (subpath (param \"PROTECTED_WRITE_{i}\")))\n"
+            ));
+        }
+        policy.push_str(
+            "(deny file-write* (regex #\"(^|/)[Aa][Gg][Ee][Nn][Tt][Ss]\\.[Mm][Dd]$\"))\n",
+        );
+        for i in 0..cache_write_roots.len() {
+            policy.push_str(&format!(
+                "(deny file-write* (literal (param \"CACHE_ROOT_{i}\")))\n"
+            ));
+        }
+    } else {
+        // A read-confined seat is never Full, but if a malformed host context
+        // ever paired the two, the read fence must still hold. Writes are not
+        // this profile's subject in that case.
+        policy.push_str("(allow file-write*)\n");
+    }
+    // The eval seal and the runtime control plane are last-match denials; they
+    // survive every allow above.
+    for i in 0..read_denied_roots.len() {
+        policy.push_str(&format!(
+            "(deny file-read* (subpath (param \"READ_DENIED_{i}\")) (literal (param \"READ_DENIED_{i}\")))\n"
+        ));
+    }
+    for i in 0..runtime_control_roots.len() {
+        policy.push_str(&format!(
+            "(deny file-read* (subpath (param \"CONTROL_ROOT_{i}\")) (literal (param \"CONTROL_ROOT_{i}\")))\n"
+        ));
+        policy.push_str(&format!(
+            "(deny file-write* (subpath (param \"CONTROL_ROOT_{i}\")) (literal (param \"CONTROL_ROOT_{i}\")))\n"
+        ));
+    }
+    if !deny_network {
+        policy.push_str("(allow network-outbound)\n(allow network-inbound)\n");
+        policy.push_str(SEATBELT_NETWORK);
+    }
+
+    let mut wrapped = vec!["-p".to_string(), policy];
+    for (i, r) in read_allow_roots.iter().enumerate() {
+        wrapped.push(format!("-DREAD_ALLOW_{i}={}", r.display()));
+    }
+    for (i, r) in denied_ancestors.iter().enumerate() {
+        wrapped.push(format!("-DREAD_PARENT_{i}={}", r.display()));
+    }
     for (i, r) in write_roots.iter().enumerate() {
         wrapped.push(format!("-DWRITABLE_ROOT_{i}={}", r.display()));
     }
@@ -1304,7 +1556,25 @@ fn linux_sandbox_command(
     scratch_root: Option<&Path>,
     cache_write_roots: &[PathBuf],
     runtime_control_roots: &[PathBuf],
+    read_scope: &crate::ReadScope,
+    read_allow_roots: &[PathBuf],
 ) -> (String, Vec<String>) {
+    if read_scope.is_confined() {
+        let write_roots = writable_roots_for_scope(scope, scratch_root, cache_write_roots);
+        let protected = protected_write_paths(scope);
+        return (
+            "bwrap".to_string(),
+            bwrap_read_confined_args(
+                program,
+                args,
+                deny_network,
+                read_allow_roots,
+                &write_roots,
+                &protected,
+                runtime_control_roots,
+            ),
+        );
+    }
     if !scope.confines() {
         // No write confinement (EffectAuto): the control plane still has to be
         // hidden from an Agent command. That needs a mount namespace, so the
@@ -1430,6 +1700,93 @@ fn bwrap_args(
     if deny_network {
         a.push("--unshare-net".to_string());
     }
+    // Lifecycle: the command tree lives in a PID namespace whose init is this
+    // bwrap process. A descendant that calls `setsid` (or double-forks) is
+    // still inside that namespace, so when the runtime kills bwrap the kernel
+    // kills the whole namespace. `--die-with-parent` extends the same rule to
+    // a runtime crash.
+    a.push("--unshare-pid".to_string());
+    a.push("--die-with-parent".to_string());
+    a.push(program.to_string());
+    a.extend_from_slice(args);
+    a
+}
+
+/// Assemble the `bwrap` argument vector for a read-confined command.
+///
+/// Unlike the write-confined argv, this one does NOT bind `/` read-only. The
+/// mount namespace starts empty (bubblewrap's own tmpfs root) and receives
+/// only the host-authorized read roots (read-only), the write roots this scope
+/// authorizes (read-write), and a minimal `/proc` + `/dev`. A path the host did
+/// not authorize is simply absent from the namespace — `cat /home/other/repo`,
+/// a relative `../` escape and a symlink pointing outside all fail at the mount
+/// table, not at a shell-string check.
+///
+/// `--unshare-pid` and `--die-with-parent` close the lifecycle escape: every
+/// descendant, including one that calls `setsid`, lives in the namespace whose
+/// init is this bwrap process. When the runtime kills bwrap, the kernel kills
+/// the namespace's remaining processes; no detached grandchild survives.
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn bwrap_read_confined_args(
+    program: &str,
+    args: &[String],
+    deny_network: bool,
+    read_roots: &[PathBuf],
+    write_roots: &[PathBuf],
+    protected: &[PathBuf],
+    runtime_control_roots: &[PathBuf],
+) -> Vec<String> {
+    let mut a: Vec<String> = vec!["--proc".to_string(), "/proc".to_string()];
+    a.extend(["--dev".to_string(), "/dev".to_string()]);
+    let pseudo = |path: &Path| matches!(path.to_str(), Some("/proc") | Some("/dev") | Some("/sys"));
+    for root in read_roots {
+        if !root.exists() || pseudo(root) {
+            continue;
+        }
+        let path = root.display().to_string();
+        a.push("--ro-bind".to_string());
+        a.push(path.clone());
+        a.push(path);
+    }
+    for root in write_roots {
+        if !root.exists() {
+            continue;
+        }
+        let path = root.display().to_string();
+        a.push("--bind".to_string());
+        a.push(path.clone());
+        a.push(path);
+    }
+    for path in protected {
+        if !path.exists() {
+            continue;
+        }
+        let path = path.display().to_string();
+        a.push("--ro-bind".to_string());
+        a.push(path.clone());
+        a.push(path);
+    }
+    // The control plane is normally absent from the namespace entirely; hide
+    // it explicitly when an authorized root contains it (a workspace at $HOME).
+    for path in runtime_control_roots {
+        if !path.exists() {
+            continue;
+        }
+        let spelling = path.display().to_string();
+        if path.is_dir() {
+            a.push("--tmpfs".to_string());
+        } else {
+            a.push("--ro-bind".to_string());
+            a.push("/dev/null".to_string());
+        }
+        a.push(spelling);
+    }
+    if deny_network {
+        a.push("--unshare-net".to_string());
+    }
+    a.push("--unshare-pid".to_string());
+    a.push("--die-with-parent".to_string());
     a.push(program.to_string());
     a.extend_from_slice(args);
     a
@@ -1990,6 +2347,7 @@ impl CommandRunner {
             reader.abort();
         }
         process.reap_group();
+        process.reap_lifecycle_escapes();
         if !process.identity().group_gone().await {
             return Err(ProcessError::Io {
                 program: request.program.clone(),
@@ -2109,6 +2467,11 @@ impl CommandRunner {
         {
             return Err(ProcessError::SandboxPolicy(err.to_string()));
         }
+        if let Err(err) = crate::windows_sandbox::assert_read_scope_spawn_allowed(
+            request.read_scope.is_confined(),
+        ) {
+            return Err(ProcessError::SandboxPolicy(err.to_string()));
+        }
 
         let sandbox_paths = request
             .write_scope
@@ -2198,19 +2561,47 @@ impl CommandRunner {
         } else {
             Vec::new()
         };
-        let (program, mut args) = if request.unrestricted_execution {
-            (request.program.clone(), request.args.clone())
+        // A read-only role's command runs with an allowlist: the task root(s)
+        // it was given, the task's own Git metadata (when it lives outside the
+        // worktree), the sandbox scratch/cache it may write, the host caches
+        // its toolchain overlays read, and the platform/toolchain roots the
+        // host supplies. A malformed/empty list would confine the command to
+        // nothing, which fails closed.
+        let read_allow_roots: Vec<PathBuf> = if request.read_scope.is_confined() {
+            let mut task_roots = request.read_scope.roots().to_vec();
+            for root in request.read_scope.roots() {
+                task_roots.extend(read_allowlist::git_metadata_roots(root));
+            }
+            let mut extra: Vec<PathBuf> = sandbox_paths
+                .as_ref()
+                .map(|paths| {
+                    let mut roots = vec![paths.scratch_path().to_path_buf()];
+                    roots.extend(paths.cache_write_roots().iter().cloned());
+                    roots.extend(paths.host_read_roots().iter().cloned());
+                    roots
+                })
+                .unwrap_or_default();
+            extra.extend(request.sandbox_write_roots.iter().cloned());
+            read_allowlist::confined_read_roots(&task_roots, &extra, &self.environment)
         } else {
-            sandbox_command(
-                &request.program,
-                &request.args,
-                deny_network,
-                &request.write_scope,
-                sandbox_scratch_root,
-                &sandbox_write_roots,
-                &runtime_control_roots,
-            )
+            Vec::new()
         };
+        let (program, mut args) =
+            if request.unrestricted_execution && !request.read_scope.is_confined() {
+                (request.program.clone(), request.args.clone())
+            } else {
+                sandbox_command_scoped(
+                    &request.program,
+                    &request.args,
+                    deny_network,
+                    &request.write_scope,
+                    sandbox_scratch_root,
+                    &sandbox_write_roots,
+                    &runtime_control_roots,
+                    &request.read_scope,
+                    &read_allow_roots,
+                )
+            };
 
         // Seatbelt's localhost inbound predicate ALSO admits wildcard listeners
         // reachable through LAN interfaces. Never emit it. This backend supports
@@ -2224,6 +2615,17 @@ impl CommandRunner {
 
         let mut cmd = Command::new(&program);
         apply_common_command_env(&mut cmd, request, &program, &args, &self.environment);
+        // A read-only role's command gets a lifecycle identity its descendants
+        // inherit. The process group covers ordinary children; this token is
+        // the second handle for a descendant that calls `setsid` or
+        // double-forks out of the group. See `lifecycle`.
+        let lifecycle_token = request
+            .read_scope
+            .is_confined()
+            .then(crate::lifecycle::new_token);
+        if let Some(token) = lifecycle_token.as_deref() {
+            cmd.env(crate::lifecycle::LIFECYCLE_TOKEN_ENV, token);
+        }
         if let Some(paths) = sandbox_paths.as_ref() {
             apply_sandbox_environment(&mut cmd, paths);
             if request.verify_check {
@@ -2388,6 +2790,8 @@ impl CommandRunner {
             })?;
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
+            let lifecycle_guard = lifecycle_token
+                .map(|token| crate::lifecycle::LifecycleGuard::start(token, pid as i32));
             Ok(ManagedProcess {
                 pty,
                 child,
@@ -2398,6 +2802,7 @@ impl CommandRunner {
                 stdout,
                 stderr,
                 sandbox_paths,
+                lifecycle_guard,
                 #[cfg(target_os = "linux")]
                 fence,
             })
@@ -2419,6 +2824,8 @@ impl CommandRunner {
             })?;
             let stdout = child.stdout().take();
             let stderr = child.stderr().take();
+            let lifecycle_guard = lifecycle_token
+                .map(|token| crate::lifecycle::LifecycleGuard::start(token, pid as i32));
             Ok(ManagedProcess {
                 child,
                 identity: ProcessIdentity { pid },
@@ -2426,6 +2833,7 @@ impl CommandRunner {
                 stderr,
                 sandbox_paths,
                 write_roots,
+                lifecycle_guard,
             })
         }
     }
@@ -2700,6 +3108,9 @@ pub struct ManagedProcess {
     /// released when the process is dropped.
     #[cfg(windows)]
     write_roots: Option<crate::windows_confine::WriteRootLease>,
+    /// Read-only role only: the token and descendant ledger used to kill a
+    /// process that left the process group.
+    lifecycle_guard: Option<crate::lifecycle::LifecycleGuard>,
 }
 
 impl Drop for ManagedProcess {
@@ -2708,6 +3119,7 @@ impl Drop for ManagedProcess {
         if let Some(fence) = self.fence.take() {
             fence.shutdown();
         }
+        self.reap_lifecycle_escapes();
     }
 }
 
@@ -2801,6 +3213,26 @@ impl ManagedProcess {
         reap_process_group(Some(self.identity.pgid as u32));
     }
 
+    /// Kill descendants that left the process group (`setsid`, double fork).
+    ///
+    /// The token is inherited through the environment, so a daemonized child
+    /// still carries this command's identity even though its pgid/session no
+    /// longer match. A descendant that deliberately clears its environment is
+    /// covered on Linux by the PID namespace; on macOS it remains a documented
+    /// residual (it still cannot read or write outside the sandbox).
+    pub(crate) fn reap_lifecycle_escapes(&mut self) {
+        let Some(mut guard) = self.lifecycle_guard.take() else {
+            return;
+        };
+        let killed = guard.reap();
+        if killed > 0 {
+            tracing::info!(
+                killed,
+                "terminated read-only command descendants that left the process group"
+            );
+        }
+    }
+
     /// Hand the scratch/cache lease — and, on Windows, the write-root labels —
     /// to a longer-lived owner (the background registry keeps them until the
     /// log pumps drain).
@@ -2865,6 +3297,7 @@ enum DriveFirst {
 }
 
 /// Why an interactive terminal run stopped selecting.
+#[cfg(unix)]
 enum DrivePtyFirst {
     Exited(std::io::Result<std::process::ExitStatus>),
     Cancelled,
@@ -2940,6 +3373,7 @@ async fn drive_to_completion_inner(
             drain.cancel();
             process.terminate_tree().await;
             let reaped = process.wait_reaped().await;
+            process.reap_lifecycle_escapes();
             return StreamOutcome::Completed(if reaped && process.tree_gone().await {
                 Err(ProcessError::Cancelled)
             } else {
@@ -2949,7 +3383,9 @@ async fn drive_to_completion_inner(
         DriveFirst::TimedOut => {
             timed_out = true;
             process.terminate_tree().await;
-            process.wait_deadline().await
+            let status = process.wait_deadline().await;
+            process.reap_lifecycle_escapes();
+            status
         }
         DriveFirst::Handoff => unreachable!("handled above"),
     };
@@ -2979,6 +3415,7 @@ async fn drive_to_completion_inner(
     let dropped_bytes = stdout_dropped + stderr_dropped;
     let live_dropped_bytes = stdout_live_dropped + stderr_live_dropped;
     process.reap_group();
+    process.reap_lifecycle_escapes();
     if !process.tree_gone().await {
         return StreamOutcome::Completed(Err(ProcessError::Io {
             program: request.program.clone(),
@@ -3062,6 +3499,7 @@ async fn finish_handed_off(
     let dropped_bytes = stdout_dropped + stderr_dropped;
     let live_dropped_bytes = stdout_live_dropped + stderr_live_dropped;
     process.reap_group();
+    process.reap_lifecycle_escapes();
     if !process.tree_gone().await {
         return Err(ProcessError::Io {
             program: request.program.clone(),
@@ -6018,6 +6456,95 @@ mod tests {
         );
     }
 
+    /// A read-confined role's profile is an allowlist. The base is
+    /// closed-by-default, the only reads granted are the host-authorized
+    /// roots, and the ordinary agent's blanket `(allow file-read*)` must not
+    /// appear.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_read_confined_profile_grants_only_the_authorized_roots() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let scratch = tempfile::tempdir().expect("scratch");
+        let allowed = workspace.path().to_path_buf();
+        let (program, args) = sandbox_command_scoped(
+            "cat",
+            &["a.rs".into()],
+            false,
+            &WriteScope::None,
+            Some(scratch.path()),
+            &[],
+            &[],
+            &crate::ReadScope::confined([allowed.clone()]),
+            &[allowed.clone(), scratch.path().to_path_buf()],
+        );
+        assert_eq!(program, "/usr/bin/sandbox-exec");
+        let policy = &args[1];
+        assert!(
+            policy.contains("(deny default)"),
+            "the read-confined base is closed by default: {policy}"
+        );
+        assert!(
+            !policy.contains("(allow file-read*)\n"),
+            "no blanket read rule may survive: {policy}"
+        );
+        assert!(
+            policy.contains("(subpath (param \"READ_ALLOW_0\"))"),
+            "the authorized root must be the allowlist: {policy}"
+        );
+        assert!(
+            args.iter()
+                .any(|a| a == &format!("-DREAD_ALLOW_0={}", allowed.display())),
+            "the root is passed as a parameter, never interpolated: {args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a.starts_with("-DREAD_PARENT_0=")),
+            "ancestor metadata is granted so path resolution works: {args:?}"
+        );
+    }
+
+    /// The Linux read-confined namespace never binds `/`: only the authorized
+    /// roots exist in it, and the PID namespace plus parent-death signal own
+    /// the process lifetime.
+    #[test]
+    fn a_read_confined_bwrap_namespace_contains_only_authorized_roots() {
+        let allowed = tempfile::tempdir().expect("allowed");
+        let unlisted = tempfile::tempdir().expect("unlisted");
+        let scratch = tempfile::tempdir().expect("scratch");
+        let args = bwrap_read_confined_args(
+            "cat",
+            &["a.rs".into()],
+            true,
+            &[allowed.path().to_path_buf(), unlisted.path().to_path_buf()],
+            &[scratch.path().to_path_buf()],
+            &[],
+            &[],
+        );
+        assert!(
+            !args
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == "/" && w[2] == "/"),
+            "the whole host filesystem must not be bound: {args:?}"
+        );
+        let allowed = allowed.path().display().to_string();
+        assert!(
+            args.windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == allowed && w[2] == allowed),
+            "the authorized root is mounted read-only: {args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a == "--unshare-pid"),
+            "the PID namespace owns escapes: {args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a == "--die-with-parent"),
+            "a runtime crash must kill the namespace: {args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a == "--unshare-net"),
+            "network denial is a namespace of its own: {args:?}"
+        );
+    }
+
     /// Eval Go-sandbox repair: a harness seal may overlap the roots the
     /// sandbox itself made writable (the eval cwd containing LEVELER_HOME —
     /// so the Leveler tool cache Go is redirected into). A confined command
@@ -6159,7 +6686,8 @@ mod tests {
     }
 
     /// Without declared denials the profile is byte-for-byte what it was:
-    /// production reads stay unrestricted, and this change is inert there.
+    /// an ordinary agent's reads stay unrestricted, and this change is inert
+    /// there.
     /// Unix only: it reads the wrapper's policy argument, and on a platform
     /// that confines through AppContainer rather than an argv wrapper there is
     /// no such argument to read.
