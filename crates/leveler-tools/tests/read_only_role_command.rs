@@ -466,3 +466,17 @@ async fn a_read_only_command_on_a_review_snapshot_sees_only_that_object() {
         "a sibling commit must not be in the snapshot: {sibling:?}"
     );
 }
+
+/// `user-preference-read` is part of the broad sandbox base, not part of the
+/// read allowlist. A read-only seat must not be able to read host preferences.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_read_only_command_cannot_read_host_preferences() {
+    let repo = repo();
+    let ctx = context(repo.path(), PermissionProfile::FullAccess);
+    let preferences = run(ctx, "defaults read -g").await;
+    assert!(
+        preferences.is_error,
+        "host preferences must be outside the read allowlist: {preferences:?}"
+    );
+}

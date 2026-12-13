@@ -1058,8 +1058,14 @@ fn macos_read_confined_command(
     let mut policy = String::from(SEATBELT_BASE);
     policy.push_str(SEATBELT_PROCESS_INSPECTION);
     policy.push_str("\n; read-confined: only the host-authorized roots are readable\n");
+    // The broad base grants `user-preference-read` for normal commands. A
+    // read-only seat must not read host preferences; last-match wins.
+    policy.push_str("(deny user-preference-read)\n");
     // `/` and the standard symlink spellings are needed to resolve any
     // absolute path; reading the symlink itself is not a directory listing.
+    // A data denial on `/` breaks ordinary path resolution (the executable
+    // cannot start), so the root entry-name listing stays a documented
+    // limitation rather than being closed here.
     policy.push_str(
         "(allow file-read* (literal \"/\") (literal \"/tmp\") (literal \"/var\") (literal \"/etc\"))\n",
     );
@@ -2471,6 +2477,16 @@ impl CommandRunner {
             request.read_scope.is_confined(),
         ) {
             return Err(ProcessError::SandboxPolicy(err.to_string()));
+        }
+        // No read-confinement backend exists for other targets. The generic
+        // wrapper would run the command unsandboxed; fail closed instead.
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        if request.read_scope.is_confined() {
+            return Err(ProcessError::SandboxPolicy(
+                "read confinement is unsupported on this platform; refusing to run without \
+                 an OS read boundary"
+                    .to_string(),
+            ));
         }
         // A task root that IS the user's home (or an ancestor of it) contains
         // the credential stores a read-only seat must not read. The role's
