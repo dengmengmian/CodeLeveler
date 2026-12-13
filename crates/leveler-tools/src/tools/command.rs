@@ -96,13 +96,26 @@ impl CommandTool {
 
     /// Goal/admission facts — `effect_id` and `escalate` — are evidence the
     /// executor consumes, not process arguments. They are removed before the
-    /// closed input contract is parsed; the executor has already validated
-    /// and bound them.
+    /// closed input contract is validated (registry normalization) and parsed
+    /// (direct execution); the executor has already validated and bound them.
     fn execution_arguments(input: &serde_json::Value) -> serde_json::Value {
         let mut mapped = input.clone();
         if let Some(object) = mapped.as_object_mut() {
-            object.remove("effect_id");
-            object.remove("escalate");
+            // Only the advertised shapes are admission facts. A malformed
+            // value stays in the object so the closed schema still rejects it
+            // instead of being silently dropped.
+            if object
+                .get("effect_id")
+                .is_some_and(serde_json::Value::is_string)
+            {
+                object.remove("effect_id");
+            }
+            if object
+                .get("escalate")
+                .is_some_and(serde_json::Value::is_object)
+            {
+                object.remove("escalate");
+            }
         }
         mapped
     }
@@ -147,6 +160,10 @@ impl Tool for CommandTool {
             );
         }
         schema
+    }
+
+    fn normalize_input(&self, input: serde_json::Value) -> serde_json::Value {
+        Self::execution_arguments(&input)
     }
 
     fn invalid_input_guidance(&self, input: &serde_json::Value) -> Option<String> {
@@ -405,6 +422,49 @@ mod tests {
             .expect("a mixed call form is ambiguous");
         assert!(guidance.contains("do not also send"), "{guidance}");
         assert!(guidance.contains("nothing was executed"), "{guidance}");
+    }
+
+    #[test]
+    fn malformed_admission_facts_are_not_silently_dropped() {
+        let input = serde_json::json!({
+            "command": "echo must-not-run",
+            "effect_id": 7,
+            "escalate": "network",
+        });
+        assert_eq!(tool().normalize_input(input.clone()), input);
+    }
+
+    #[tokio::test]
+    async fn admission_facts_survive_the_registry_schema_gate() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-admission-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let mut registry = crate::registry::ToolRegistry::new();
+        registry.register(Arc::new(tool()));
+        // The executor advertises `effect_id` and `escalate` on the Goal
+        // command schema and validates them before dispatch. They are
+        // admission facts, so the registry's closed process-argument schema
+        // must not reject the call the model was told to make.
+        let out = registry
+            .execute(
+                "command",
+                serde_json::json!({
+                    "command": "echo effect-ok",
+                    "effect_id": "R7",
+                    "escalate": {"reason": "test fixture", "network": true},
+                }),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("admission facts are not process arguments");
+        assert!(!out.is_error, "{out:?}");
+        assert!(out.content.contains("effect-ok"), "{out:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
