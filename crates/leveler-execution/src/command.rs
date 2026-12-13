@@ -2594,9 +2594,10 @@ impl CommandRunner {
         // host supplies. A malformed/empty list would confine the command to
         // nothing, which fails closed.
         let read_allow_roots: Vec<PathBuf> = if request.read_scope.is_confined() {
-            let mut task_roots = request.read_scope.roots().to_vec();
+            let task_roots = request.read_scope.roots().to_vec();
+            let mut git_roots = Vec::new();
             for root in request.read_scope.roots() {
-                task_roots.extend(read_allowlist::git_metadata_roots(root));
+                git_roots.extend(read_allowlist::git_metadata_roots(root));
             }
             let mut extra: Vec<PathBuf> = sandbox_paths
                 .as_ref()
@@ -2608,7 +2609,7 @@ impl CommandRunner {
                 })
                 .unwrap_or_default();
             extra.extend(request.sandbox_write_roots.iter().cloned());
-            read_allowlist::confined_read_roots(&task_roots, &extra, &self.environment)
+            confined_read_roots_for(&task_roots, &git_roots, &extra, &self.environment)
         } else {
             Vec::new()
         };
@@ -3823,6 +3824,21 @@ async fn read_capped(
     // Both views can omit the same bytes; report a lower bound, never charge
     // the retained-buffer and live-channel losses twice.
     (text, dropped.max(live_dropped), live_dropped)
+}
+
+/// The read allowlist for one read-confined spawn. Git metadata roots are
+/// derived from workspace pointers, so they are not host-named task objects:
+/// they go through the same broad/credential filter as the other derived
+/// sources instead of widening the task grant.
+fn confined_read_roots_for(
+    task_roots: &[PathBuf],
+    git_roots: &[PathBuf],
+    extra_roots: &[PathBuf],
+    environment: &leveler_core::EnvSnapshot,
+) -> Vec<PathBuf> {
+    let mut extra = extra_roots.to_vec();
+    extra.extend(git_roots.iter().cloned());
+    read_allowlist::confined_read_roots(task_roots, &extra, environment)
 }
 
 #[cfg(test)]
@@ -9341,5 +9357,58 @@ mod managed_runner_tests {
             Err(other) => panic!("unexpected error: {other:?}"),
             Ok(_) => panic!("a home task root must be refused"),
         }
+    }
+
+    /// A self-consistent `.git`/`gitdir`/`commondir` chain names a real
+    /// worktree admin directory, but it is derived from workspace content,
+    /// not from the host's task object. It must pass the same broad/credential
+    /// filter as other derived roots; otherwise a planted pointer can widen a
+    /// read-only seat to the user's home.
+    #[test]
+    fn a_git_metadata_root_cannot_widen_the_read_allowlist_to_home() {
+        let home = tempfile::tempdir().expect("home");
+        let workspace = tempfile::tempdir().expect("workspace");
+        let admin = home.path().join("worktrees/wt");
+        std::fs::create_dir_all(&admin).expect("admin");
+        std::fs::write(
+            workspace.path().join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .expect("pointer");
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", workspace.path().join(".git").display()),
+        )
+        .expect("back reference");
+        std::fs::write(
+            admin.join("commondir"),
+            format!("{}\n", home.path().display()),
+        )
+        .expect("common dir");
+
+        let git_roots = read_allowlist::git_metadata_roots(workspace.path());
+        let home_canonical = home.path().canonicalize().expect("home resolves");
+        assert!(
+            git_roots.iter().any(|root| root == &home_canonical),
+            "the fixture must reach the home common dir: {git_roots:?}"
+        );
+        let environment = leveler_core::EnvSnapshot::new(
+            vec![(
+                std::ffi::OsString::from("HOME"),
+                home.path().as_os_str().to_owned(),
+            )],
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        );
+        let roots = confined_read_roots_for(
+            &[workspace.path().to_path_buf()],
+            &git_roots,
+            &[],
+            &environment,
+        );
+        assert!(
+            !roots.iter().any(|root| root == &home_canonical),
+            "a derived git root must not widen the allowlist to home: {roots:?}"
+        );
     }
 }
