@@ -306,6 +306,16 @@ pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
     if common != git_dir && admin_grandparent != Some(common.as_path()) {
         return roots;
     }
+    // The grandparent check alone accepts a shallow gitdir whose grandparent
+    // is `/` (or another ancestor of the workspace): a writer could plant a
+    // self-consistent worktree and pull the filesystem root into the allowlist.
+    // A repository's common dir is never an ancestor of the worktree.
+    let workspace = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    if common == Path::new("/") || workspace.starts_with(&common) {
+        return roots;
+    }
     roots.push(git_dir);
     if common != roots[0] {
         roots.push(common);
@@ -675,6 +685,39 @@ mod tests {
 
     /// `commondir` is a pointer like `.git`; a self-consistent worktree that
     /// points its common dir at an unrelated tree is refused.
+    /// A shallow gitdir can make `/` (or another ancestor of the workspace)
+    /// the "grandparent"; the self-consistency checks alone would accept it.
+    #[cfg(unix)]
+    #[test]
+    fn a_shallow_gitdir_cannot_grant_a_workspace_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("tree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        // A top-level temporary directory: /tmp/<name> canonicalizes under
+        // /private/tmp on macOS, whose parent is an ancestor of the workspace.
+        let shallow =
+            std::env::temp_dir().join(format!("leveler-shallow-gitdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&shallow);
+        std::fs::create_dir_all(&shallow).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", shallow.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            shallow.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(shallow.join("commondir"), "../..\n").unwrap();
+        let roots = git_metadata_roots(&worktree);
+        let _ = std::fs::remove_dir_all(&shallow);
+        assert!(
+            roots.is_empty(),
+            "a common dir that is an ancestor of the workspace must be refused: {roots:?}"
+        );
+    }
+
     #[test]
     fn a_commondir_outside_the_admin_tree_is_refused() {
         let dir = tempfile::tempdir().unwrap();

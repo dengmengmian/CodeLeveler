@@ -184,9 +184,17 @@ fn git_stdout(root: &Path, args: &[&str]) -> String {
 #[tokio::test]
 async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
     let repo = repo();
-    let marker = format!("leveler-escape-{}.sh", std::process::id());
-    let script = repo.path().join(&marker);
-    std::fs::write(&script, "sleep 40\n").unwrap();
+    let marker = format!("leveler-escape-{}", std::process::id());
+    let script = repo.path().join(format!("{marker}.sh"));
+    // `exec python3` leaves a USER binary as the detached process: its
+    // environment is visible to the runtime's token sweep. A platform binary
+    // such as `sleep` hides its environment from KERN_PROCARGS2, which is the
+    // documented tracker residual, not what this test is isolating.
+    std::fs::write(
+        &script,
+        format!("exec python3 -c 'import time; time.sleep(40)' {marker}\n"),
+    )
+    .unwrap();
     let ctx = context(repo.path(), PermissionProfile::FullAccess);
     let line = format!(
         "python3 -c \"import subprocess; subprocess.Popen(['/bin/sh','{}'], start_new_session=True); print('ok')\"",
@@ -199,7 +207,7 @@ async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let alive = std::process::Command::new("pgrep")
-            .args(["-f", &script.display().to_string()])
+            .args(["-f", &marker])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -210,7 +218,7 @@ async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
         }
         if std::time::Instant::now() >= deadline {
             let _ = std::process::Command::new("pkill")
-                .args(["-f", &script.display().to_string()])
+                .args(["-f", &marker])
                 .status();
             panic!("the detached child running {marker} survived the command's lifetime");
         }
