@@ -63,12 +63,18 @@ pub(crate) fn platform_read_roots() -> Vec<PathBuf> {
     {
         roots.extend(
             [
-                "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/opt", "/run",
-                "/sys", "/dev", "/proc",
+                "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/opt", "/sys",
+                "/dev", "/proc",
             ]
             .iter()
             .map(PathBuf::from),
         );
+        // `/run` as a tree also contains `/run/user/<uid>`: session/agent
+        // sockets a read-only seat has no business reading. Grant only the
+        // name-resolution and DNS state ordinary commands need.
+        for relative in ["/run/systemd/resolve", "/run/nscd", "/run/NetworkManager"] {
+            roots.push(PathBuf::from(relative));
+        }
     }
     #[cfg(windows)]
     {
@@ -472,6 +478,19 @@ mod tests {
     }
 
     /// pyenv/asdf/mise expose their tools through a `shims` directory.
+    /// `/run/user/<uid>` carries session/agent sockets; the whole `/run` tree
+    /// must not be a platform read root.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_platform_roots_do_not_grant_the_whole_run() {
+        let roots = platform_read_roots();
+        assert!(
+            !roots.contains(&PathBuf::from("/run")),
+            "the whole /run tree must not be granted: {roots:?}"
+        );
+        assert!(roots.contains(&PathBuf::from("/run/systemd/resolve")));
+    }
+
     #[test]
     fn a_shims_directory_is_a_program_directory() {
         let dir = tempfile::tempdir().unwrap();
@@ -500,7 +519,7 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         std::os::unix::fs::symlink(&home, home.join(".rustup")).unwrap();
         let roots = confined_read_roots(
-            &[workspace.clone()],
+            std::slice::from_ref(&workspace),
             &[],
             &env_with_path(&home, "/usr/bin:/bin"),
         );
@@ -527,7 +546,7 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         std::os::unix::fs::symlink(home.join(".ssh"), home.join(".cargo/bin")).unwrap();
         let roots = confined_read_roots(
-            &[workspace.clone()],
+            std::slice::from_ref(&workspace),
             &[],
             &env_with_path(&home, "/usr/bin:/bin"),
         );
@@ -554,7 +573,7 @@ mod tests {
         std::fs::write(home.join(".ssh/id_test"), "key").unwrap();
         std::fs::write(home.join(".aws/credentials"), "secret").unwrap();
         let roots = confined_read_roots(
-            &[workspace.clone()],
+            std::slice::from_ref(&workspace),
             &[],
             &env_with_path(&home, "/usr/bin:/bin"),
         );

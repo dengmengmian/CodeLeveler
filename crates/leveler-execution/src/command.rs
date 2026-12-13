@@ -2472,6 +2472,32 @@ impl CommandRunner {
         ) {
             return Err(ProcessError::SandboxPolicy(err.to_string()));
         }
+        // A task root that IS the user's home (or an ancestor of it) contains
+        // the credential stores a read-only seat must not read. The role's
+        // object is the workspace the host named; if that object is the whole
+        // home, the OS allowlist cannot exclude credentials on every backend,
+        // so refuse instead of running with a known leak.
+        if request.read_scope.is_confined() {
+            let home = self
+                .environment
+                .var_os("HOME")
+                .or_else(|| self.environment.var_os_case_insensitive("USERPROFILE"))
+                .map(PathBuf::from)
+                .map(|home| home.canonicalize().unwrap_or(home));
+            if let Some(home) = home {
+                for root in request.read_scope.roots() {
+                    let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+                    if home.starts_with(&canonical) {
+                        return Err(ProcessError::SandboxPolicy(format!(
+                            "read confinement cannot isolate `{}`: it is the user's home or an \
+                             ancestor of it, and that tree contains credential stores; point the \
+                             read-only role at a narrower workspace",
+                            root.display()
+                        )));
+                    }
+                }
+            }
+        }
 
         let sandbox_paths = request
             .write_scope
@@ -9284,5 +9310,36 @@ mod managed_runner_tests {
             out.stderr,
             out.exit_code
         );
+    }
+
+    /// A read-only seat cannot be given the user's home (or an ancestor) as its
+    /// task root: that tree contains credential stores the role must not read.
+    /// The spawn refuses before launching anything.
+    #[tokio::test]
+    async fn a_read_confined_root_that_contains_the_home_is_refused() {
+        let home = tempfile::tempdir().expect("home");
+        let environment = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
+            vec![(
+                std::ffi::OsString::from("HOME"),
+                home.path().as_os_str().to_owned(),
+            )],
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        ));
+        let runner = CommandRunner::with_environment(environment);
+        let mut request = ProcessRequest::new(
+            "echo",
+            vec!["should-not-run".into()],
+            home.path().to_path_buf(),
+        );
+        request.write_scope = WriteScope::None;
+        request.read_scope = crate::ReadScope::confined([home.path().to_path_buf()]);
+        match runner.spawn(&request).await {
+            Err(ProcessError::SandboxPolicy(message)) => {
+                assert!(message.contains("home"), "{message}");
+            }
+            Err(other) => panic!("unexpected error: {other:?}"),
+            Ok(_) => panic!("a home task root must be refused"),
+        }
     }
 }
