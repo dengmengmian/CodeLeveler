@@ -111,12 +111,15 @@ impl ResolvedExecutionPolicy {
             network_scope,
             authorization,
         };
-        if policy.unrestricted_execution() {
+        if policy.unrestricted_execution() && !matches!(policy.write, WriteScope::None) {
             // Exact-call consent lets the approved effect actually happen,
             // including a target outside the workspace; Full does the same by
-            // contract. The destination scope is separate and is never
-            // rewritten here: an explicit network denial stays denied, and a
-            // profile-default network grant was already put on the approval.
+            // contract. A frozen `None` is a structural ceiling (a read-only
+            // role), not an unresolved default: no authorization evidence may
+            // turn "nothing may be written" into an unrestricted filesystem.
+            // The destination scope is separate and is never rewritten here:
+            // an explicit network denial stays denied, and a profile-default
+            // network grant was already put on the approval.
             policy.write = WriteScope::Unrestricted;
         }
         policy
@@ -327,6 +330,45 @@ mod resource_grant_tests {
 
         let writer = pending(true).allowed(AuthorizationEvidence::ApprovedOnce);
         assert_eq!(writer.write, WriteScope::Unrestricted);
+    }
+
+    /// `WriteScope::None` is a hard zero-authority ceiling, not a default.
+    /// Full and exact-call consent may lift a workspace fence; neither may
+    /// turn "nothing may be written" into an unrestricted filesystem.
+    #[test]
+    fn a_zero_write_scope_is_never_widened_by_full_or_consent() {
+        for authorization in [
+            AuthorizationEvidence::Policy {
+                profile: PermissionProfile::FullAccess,
+            },
+            AuthorizationEvidence::ApprovedOnce,
+            AuthorizationEvidence::SessionGrant {
+                signature: "s".into(),
+            },
+            AuthorizationEvidence::ApprovedAlways,
+        ] {
+            let policy = ResolvedExecutionPolicy::new(
+                WriteScope::None,
+                NetworkScope::Internet,
+                authorization.clone(),
+            );
+            assert_eq!(
+                policy.write,
+                WriteScope::None,
+                "a zero-write scope survived {authorization:?}"
+            );
+        }
+
+        let widened = ResolvedExecutionPolicy::new(
+            workspace(),
+            NetworkScope::Internet,
+            AuthorizationEvidence::ApprovedOnce,
+        );
+        assert_eq!(
+            widened.write,
+            WriteScope::Unrestricted,
+            "consent still lifts a workspace fence for the exact write it approved"
+        );
     }
 
     /// Full skips the wrapper only when it is also allowed to reach the

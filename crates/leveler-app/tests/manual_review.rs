@@ -431,7 +431,7 @@ async fn a_manual_review_runs_persists_and_does_not_open_a_turn() {
         "read_symbol",
         "find_references",
         "diagnostics",
-        "git_history",
+        "command",
         "report_finding",
         "report_review",
         "adjudicate_finding",
@@ -462,7 +462,6 @@ async fn a_manual_review_runs_persists_and_does_not_open_a_turn() {
         "write",
         "apply_patch",
         "edit",
-        "command",
         "run_command",
         "shell_command",
         "capability",
@@ -475,6 +474,11 @@ async fn a_manual_review_runs_persists_and_does_not_open_a_turn() {
             "{forbidden} must not reach a review seat: {names:?}"
         );
     }
+
+    assert!(
+        names.contains(&"command"),
+        "a review seat reaches search and Git through command: {names:?}"
+    );
 
     // The report is served from the durable row, not from the live stream.
     let query = CommandId::new("report-query");
@@ -1285,30 +1289,25 @@ async fn a_stale_running_row_settles_incomplete_on_list() {
     assert!(stored.finished_at.is_some());
 }
 
-/// A commit-scoped review must read the committed tree, not the dirty
-/// worktree, and must refuse the live-worktree tools structurally. The test
-/// scripts a `git_history` read followed by a `read` call the host must
-/// deny, so both halves are observable in the real wire transcript.
+/// A commit-scoped review runs in the reviewed tree, not the dirty
+/// worktree. The test scripts a `read` and a `git show`; both must answer
+/// with the committed file, and the live worktree must stay untouched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_commit_review_reads_that_tree_and_refuses_live_worktree_tools() {
+async fn a_commit_review_reads_the_reviewed_tree_not_the_dirty_worktree() {
     let responses = vec![
         sse(&[
             tool_call_frame(
-                "call_history",
-                "git_history",
-                serde_json::json!({
-                    "action": "file",
-                    "rev": "HEAD",
-                    "path": "src/billing.rs"
-                }),
+                "call_read",
+                "read",
+                serde_json::json!({"path": "src/billing.rs"}),
             ),
             finish_frame("tool_calls"),
         ]),
         sse(&[
             tool_call_frame(
-                "call_live_read",
-                "read",
-                serde_json::json!({"path": "src/billing.rs"}),
+                "call_show",
+                "command",
+                serde_json::json!({"command": "git show HEAD:src/billing.rs"}),
             ),
             finish_frame("tool_calls"),
         ]),
@@ -1356,14 +1355,16 @@ async fn a_commit_review_reads_that_tree_and_refuses_live_worktree_tools() {
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str())
         .collect();
-    assert!(
-        names.contains(&"git_history"),
-        "the revision-scoped tool must be advertised: {names:?}"
-    );
-    for live_tool in ["read", "grep", "ls", "git_status", "git_diff"] {
+    for present in ["read", "command"] {
         assert!(
-            !names.contains(&live_tool),
-            "{live_tool} must not be offered for a fixed commit: {names:?}"
+            names.contains(&present),
+            "the reviewed object is read through {present}: {names:?}"
+        );
+    }
+    for retired in ["grep", "ls", "git_status", "git_diff", "git_history"] {
+        assert!(
+            !names.contains(&retired),
+            "{retired} is retired and must not be offered: {names:?}"
         );
     }
 
@@ -1374,11 +1375,7 @@ async fn a_commit_review_reads_that_tree_and_refuses_live_worktree_tools() {
         .join("\n");
     assert!(
         all.contains("pub fn load") && !all.contains("pub fn receipt"),
-        "the git_history result must be the commit's file, not the worktree"
-    );
-    assert!(
-        all.contains("固定版本") && all.contains("不能作为该对象的证据"),
-        "the live read must be refused with the revision reason: {all}"
+        "the reviewed tree is the commit's file, not the dirty worktree"
     );
     assert!(
         std::fs::read_to_string(tmp.path().join("src/billing.rs"))
@@ -1396,12 +1393,10 @@ async fn a_branch_review_reads_the_merge_base_range() {
     let responses = vec![
         sse(&[
             tool_call_frame(
-                "call_branch_history",
-                "git_history",
+                "call_branch_show",
+                "command",
                 serde_json::json!({
-                    "action": "file",
-                    "rev": "HEAD",
-                    "path": "src/billing.rs"
+                    "command": "git show HEAD:src/billing.rs"
                 }),
             ),
             finish_frame("tool_calls"),
@@ -1444,7 +1439,7 @@ async fn a_branch_review_reads_the_merge_base_range() {
         .await
         .unwrap();
     let finished = next_review_finished(&mut rx, &server).await;
-    assert_eq!(finished.status, UiReviewStatus::Completed);
+    assert_eq!(finished.status, UiReviewStatus::Completed, "{finished:#?}");
 
     let bodies = server.request_bodies().await;
     assert!(!bodies.is_empty());
@@ -1471,11 +1466,9 @@ async fn a_commit_review_cannot_read_a_later_commit_as_evidence() {
         sse(&[
             tool_call_frame(
                 "call_later",
-                "git_history",
+                "command",
                 serde_json::json!({
-                    "action": "file",
-                    "rev": "HEAD",
-                    "path": "src/billing.rs"
+                    "command": "git show HEAD:src/billing.rs"
                 }),
             ),
             finish_frame("tool_calls"),
@@ -1518,13 +1511,8 @@ async fn a_commit_review_cannot_read_a_later_commit_as_evidence() {
     // connection reused without a body) between the two model requests. The
     // reviewed scope property is about whether the later commit's content
     // reached any model request, not about the index of the follow-up.
-    let refused = bodies
-        .iter()
-        .any(|body| body.contains("outside the reviewed object's ancestry"));
-    assert!(
-        refused,
-        "a later commit must be refused; bodies={bodies:#?}"
-    );
+    // The isolated repository has no ref to the later commit, so `HEAD` is
+    // the reviewed base commit.
     let leaked = bodies.iter().find(|body| body.contains("pub fn receipt"));
     assert!(
         leaked.is_none(),
@@ -1654,7 +1642,6 @@ async fn a_reviewer_autonomously_investigates_and_synthesizes_structured_evidenc
         "apply_patch",
         "edit",
         "write",
-        "command",
         "run_command",
         "shell_command",
         "report_review",

@@ -828,6 +828,7 @@ impl Executor {
             });
         if self.tool_context.policy.mode() != leveler_execution::PermissionProfile::FullAccess
             && permission_changes_a_tool
+            && !self.tool_context.policy.role_read_only
         {
             tools.push(request_permissions_tool_definition());
             // Same reason, applied to the command tools: a denied command can
@@ -851,6 +852,7 @@ impl Executor {
                 tools.push(review_investigation_tool_definition());
             }
         } else if !investigation_seat
+            && self.agent_role != AgentRole::Explorer
             && (self.tool_context.policy.unrestricted_execution() || self.policy.allow_delegation)
             && self.depth < MAX_SUB_AGENT_DEPTH
         {
@@ -987,17 +989,6 @@ impl Executor {
 
     pub(crate) fn request_tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = self.candidate_tool_definitions();
-        let read_only_role = self.depth > 0
-            && matches!(
-                self.agent_role,
-                AgentRole::Explorer | AgentRole::Reviewer | AgentRole::Investigator
-            );
-        // Structured read/search belongs to the seats that have no `command`.
-        // Every other surface gets the same capability through `command`, so
-        // these tools are not advertised there and admission refuses them.
-        if !read_only_role {
-            tools.retain(|tool| !leveler_tools::is_read_only_role_tool(&tool.name));
-        }
         let review_seat = self.depth > 0
             && matches!(
                 self.agent_role,
@@ -5763,7 +5754,7 @@ impl AgentHarness for Drive<'_> {
                                 .contains(&call.name.as_str()) =>
                     {
                         format!(
-                            "本次审查对象是固定版本 `{revision}`，`{}` 读取的是当前工作区，不能作为该对象的证据；请使用 `git_history` 查询该版本的源码、历史与搜索。",
+                            "本次审查对象是固定版本 `{revision}`，但该执行没有固定对象的工作区快照；`{}` 读取的是当前工作区，不能作为该对象的证据。",
                             call.name
                         )
                     }

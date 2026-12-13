@@ -53,6 +53,11 @@ use super::InProcessRuntimeClient;
 /// runner's role budget is the one authority. A local "30 minutes" used to be
 /// declared here and then silently overwritten by that 20-minute cap.
 const REVIEW_MAX_ROUNDS: u32 = 100;
+/// Read-only commands a review may run: searches, Git queries and file
+/// inspection through the one `command` contract. The reviewer cannot write
+/// (role ceiling) and is already bounded by rounds and wall clock; this cap
+/// only stops a runaway search loop.
+const REVIEW_MAX_COMMANDS: u32 = 200;
 const REVIEW_FINALIZATION_GRACE: Duration = Duration::from_secs(3 * 60);
 /// Bounds on inputs and on what is embedded in the reviewer's context.
 const FOCUS_MAX_BYTES: usize = 8 * 1024;
@@ -1477,23 +1482,9 @@ async fn run_review(
             db.clone(),
             context.session_id.clone(),
         )));
-        // Historical review objects need evidence from the Git object
-        // database, not the working tree. A fixed-object review binds the
-        // tool to that tip (and its ancestors), so a later or sibling branch
-        // cannot leak the fix into the evidence set. The tool is registered
-        // only on this review engine, so ordinary turns keep their surface.
-        let history_tool = match scope {
-            UiReviewScope::Commit { .. } => resolved
-                .object
-                .revision
-                .clone()
-                .map(leveler_tools::tools::GitHistoryTool::scoped_to)
-                .unwrap_or_default(),
-            // A live review's object is this workspace and its HEAD history.
-            // A sibling/future branch is not evidence about it.
-            _ => leveler_tools::tools::GitHistoryTool::scoped_to("HEAD"),
-        };
-        registry.register(Arc::new(history_tool));
+        // A fixed historical object is materialized as this review's
+        // workspace (see `ReviewObjectWorktree`); ordinary Git history is a
+        // `command` (`git log/show/grep`), not a second model tool.
         // Memory is read-only here and only when the user's rollout exposes
         // it. The tool is bound to this workspace and this session; it cannot
         // name another project or write a topic.
@@ -1525,6 +1516,33 @@ async fn run_review(
         Err(error) => {
             return failed_outcome(resolved, format!("无法构建审查执行器: {error}"));
         }
+    };
+    // A fixed object is materialized BEFORE the reviewer starts. From this
+    // point `read`, `command`, `grep`/`find`/`ls` (inside the shell) and Git
+    // queries all see the reviewed tree, not today's worktree. If the
+    // checkout cannot be prepared the review fails closed: a live-worktree
+    // read must never stand in for the object the user named.
+    let review_object = match resolved.object.revision.as_deref() {
+        Some(revision) => {
+            let Some(repo) = resolved.object.workspace.as_deref().map(Path::new) else {
+                return failed_outcome(
+                    resolved,
+                    "固定审查对象没有工作区路径，无法准备只读快照".to_string(),
+                );
+            };
+            match ReviewObjectWorktree::prepare(repo, revision) {
+                Ok(object) => Some(object),
+                Err(error) => return failed_outcome(resolved, error.to_string()),
+            }
+        }
+        None => None,
+    };
+    let executor = match &review_object {
+        Some(object) => match executor.with_review_object_workspace(&object.path()) {
+            Ok(executor) => executor,
+            Err(error) => return failed_outcome(resolved, error),
+        },
+        None => executor,
     };
     let executor = executor
         .with_approver(approver)
@@ -1822,6 +1840,10 @@ async fn run_review(
             cancellation.clone(),
         )
         .await;
+    // The reviewer is done with the isolated object. Remove the checkout
+    // before any settlement work; the review's evidence is already in the
+    // result and the durable report.
+    drop(review_object);
 
     // Live progress is cumulative; make the final projection authoritative.
     usage.cost_usd_micros = if had_cost && cost_known {
@@ -2300,7 +2322,7 @@ fn review_limits() -> StepLimits {
         // could run far past the documented bound.
         max_duration: Some(leveler_agent::CHILD_MAX_DURATION),
         finalization_grace: Some(REVIEW_FINALIZATION_GRACE),
-        max_commands: Some(0),
+        max_commands: Some(REVIEW_MAX_COMMANDS),
         max_modified_files: Some(0),
         ..StepLimits::default()
     }
@@ -2830,6 +2852,157 @@ fn resolve_project(repo: &Path) -> Result<ResolvedScope, ClientError> {
     })
 }
 
+/// A fixed review object checked out into an isolated, throwaway repository.
+///
+/// The reviewer's `read` and `command` answer for THIS tree, not the live
+/// worktree. That is what lets the six structured read-only tools retire:
+/// `git show`, `git grep`, `grep`, `find`, `ls` and plain `cat` all run in the
+/// reviewed object's checkout with one command contract.
+///
+/// Preparation is a Runtime operation, never the reviewer's. It builds a
+/// temporary bare repository whose object store alternates to the real one,
+/// adds exactly one ref (the reviewed tip), and checks that ref out. The
+/// reviewer's role ceiling keeps the checkout read-only (`WriteScope::None`).
+///
+/// The evidence boundary is the ref namespace: `git log`, `git grep` and
+/// `git show` walk the reviewed tip and its ancestors, and a sibling or later
+/// branch has no ref in this repository. The live repository is not modified:
+/// there is no linked-worktree entry, index or ref write in the user's
+/// `.git`; cleanup is the removal of this temporary directory.
+struct ReviewObjectWorktree {
+    root: PathBuf,
+}
+
+impl ReviewObjectWorktree {
+    fn prepare(repo: &Path, revision: &str) -> Result<Self, ClientError> {
+        // A branch review names `base...head`; the object the reviewer reads
+        // is the head tree (the diff in the brief covers the range).
+        let rev = revision.rsplit("...").next().unwrap_or(revision).trim();
+        if rev.is_empty() {
+            return Err(ClientError::Runtime(
+                "无法为固定审查对象解析一个可检出的 revision".to_string(),
+            ));
+        }
+        let run_git = |args: &[&std::ffi::OsStr]| -> Result<std::process::Output, ClientError> {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .map_err(|error| {
+                    ClientError::Runtime(format!(
+                        "无法为审查对象 `{rev}` 准备隔离工作区：git 启动失败：{error}"
+                    ))
+                })
+        };
+        let common = run_git(&[
+            std::ffi::OsStr::new("rev-parse"),
+            std::ffi::OsStr::new("--git-common-dir"),
+        ])?;
+        if !common.status.success() {
+            return Err(ClientError::Runtime(format!(
+                "无法定位仓库的 Git 公共目录：{}",
+                String::from_utf8_lossy(&common.stderr).trim()
+            )));
+        }
+        let common = PathBuf::from(String::from_utf8_lossy(&common.stdout).trim());
+        let common = if common.is_absolute() {
+            common
+        } else {
+            repo.join(common)
+        };
+        let common = common.canonicalize().unwrap_or(common);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let root =
+            std::env::temp_dir().join(format!("leveler-review-{}-{stamp}", std::process::id()));
+        if root.exists() {
+            return Err(ClientError::Runtime(format!(
+                "审查对象工作区路径已存在：{}",
+                root.display()
+            )));
+        }
+        let objects = root.join("repo.git");
+        let tree = root.join("tree");
+        std::fs::create_dir_all(&root).map_err(|error| {
+            ClientError::Runtime(format!("无法创建审查对象工作区目录：{error}"))
+        })?;
+        let prepare = || -> Result<(), ClientError> {
+            let init = std::process::Command::new("git")
+                .args(["init", "--bare", "--quiet"])
+                .arg(&objects)
+                .output()
+                .map_err(|error| ClientError::Runtime(format!("git init 失败：{error}")))?;
+            if !init.status.success() {
+                return Err(ClientError::Runtime(format!(
+                    "无法创建隔离对象库：{}",
+                    String::from_utf8_lossy(&init.stderr).trim()
+                )));
+            }
+            // Read the reviewed object graph from the real object store. The
+            // alternate is read-only for this temporary repository; Git never
+            // writes into it.
+            std::fs::write(
+                objects.join("objects/info/alternates"),
+                format!("{}\n", common.join("objects").display()),
+            )
+            .map_err(|error| ClientError::Runtime(format!("无法绑定只读对象库：{error}")))?;
+            let hooks = std::env::temp_dir().join("leveler-review-no-hooks");
+            let update = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&objects)
+                .arg("-c")
+                .arg(format!("core.hooksPath={}", hooks.display()))
+                .args(["update-ref", "refs/heads/review", rev])
+                .output()
+                .map_err(|error| ClientError::Runtime(format!("git update-ref 失败：{error}")))?;
+            if !update.status.success() {
+                return Err(ClientError::Runtime(format!(
+                    "无法在隔离对象库中解析审查对象 `{rev}`：{}",
+                    String::from_utf8_lossy(&update.stderr).trim()
+                )));
+            }
+            let checkout = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&objects)
+                .arg("-c")
+                .arg(format!("core.hooksPath={}", hooks.display()))
+                .arg("-c")
+                .arg("core.fsmonitor=false")
+                .args(["worktree", "add", "--detach", "--quiet"])
+                .arg(&tree)
+                .arg(rev)
+                .output()
+                .map_err(|error| ClientError::Runtime(format!("git worktree 失败：{error}")))?;
+            if !checkout.status.success() {
+                return Err(ClientError::Runtime(format!(
+                    "无法检出审查对象 `{rev}`：{}",
+                    String::from_utf8_lossy(&checkout.stderr).trim()
+                )));
+            }
+            Ok(())
+        };
+        if let Err(error) = prepare() {
+            let _ = std::fs::remove_dir_all(&root);
+            return Err(error);
+        }
+        Ok(Self { root })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.root.join("tree")
+    }
+}
+
+impl Drop for ReviewObjectWorktree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 /// Resolve a fixed commit without starting a Git process.
 ///
 /// Windows has no per-command network denial, so every object this review
@@ -2886,21 +3059,10 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
             "Commit `{rev}` 没有可展示的 diff（可能是空提交）。"
         ));
     }
-    if head.as_deref() != Some(sha.as_str()) {
-        notes.push(format!(
-            "审查对象是 Commit `{sha}`，但文件工具读取的是当前工作区{}。\
-             源码读取结果可能与该 Commit 的树不同；以 diff 为准，不要声称读取了该版本的完整源码。",
-            head.as_deref()
-                .map(|head| format!("（HEAD {head}）"))
-                .unwrap_or_default()
-        ));
-    } else if dirty {
-        notes.push(
-            "工作区有未提交变更，它们不在该 Commit 的 diff 中；\
-             文件工具读取的源码可能比审查对象新。"
-                .to_string(),
-        );
-    }
+    notes.push(format!(
+        "审查执行前会把 Commit `{sha}` 检出到隔离的只读工作区；reviewer 的 read/command \
+         以该快照为对象，当前工作区的后续变化不会混入证据。"
+    ));
     let limitation = Some(notes.join("\n\n"));
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
@@ -2980,7 +3142,7 @@ fn resolve_branch(repo: &Path, base: &str) -> Result<ResolvedScope, ClientError>
     } else if dirty {
         notes.push(
             "工作区有未提交变更，它们不在 base...HEAD 的 diff 中；\
-             文件工具读取的源码可能比这次分支 diff 新。"
+             审查者读取的是 head 的隔离只读快照，这些未提交修改不会混入证据。"
                 .to_string(),
         );
     }
@@ -3079,21 +3241,10 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<ResolvedScope, ClientError> 
             "Commit `{rev}` 没有可展示的 diff（可能是空提交）。"
         ));
     }
-    if head.as_deref() != Some(sha.as_str()) {
-        notes.push(format!(
-            "审查对象是 Commit `{sha}`，但文件工具读取的是当前工作区{}。\
-             源码读取结果可能与该 Commit 的树不同；以 diff 为准，不要声称读取了该版本的完整源码。",
-            head.as_deref()
-                .map(|head| format!("（HEAD {head}）"))
-                .unwrap_or_default()
-        ));
-    } else if dirty {
-        notes.push(
-            "工作区有未提交变更，它们不在该 Commit 的 diff 中；\
-             文件工具读取的源码可能比审查对象新。"
-                .to_string(),
-        );
-    }
+    notes.push(format!(
+        "审查执行前会把 Commit `{sha}` 检出到隔离的只读工作区；reviewer 的 read/command \
+         以该快照为对象，当前工作区的后续变化不会混入证据。"
+    ));
     let limitation = (!notes.is_empty()).then(|| notes.join("\n\n"));
     let object = UiReviewObject {
         workspace: Some(repo.display().to_string()),
@@ -3175,7 +3326,7 @@ fn resolve_branch(repo: &Path, base: &str) -> Result<ResolvedScope, ClientError>
         // part of the branch range.
         Some(
             "工作区有未提交变更，它们不在 base...HEAD 的 diff 中；\
-             文件工具读取的源码可能比这次分支 diff 新。"
+             审查者读取的是 head 的隔离只读快照，这些未提交修改不会混入证据。"
                 .to_string(),
         )
     } else {
@@ -3910,7 +4061,7 @@ fn build_brief(
              需要时读取原文，不要仅凭文件名推断业务规则。",
         );
         if resolved.object.revision.is_some() {
-            out.push_str("固定历史对象请用 `git_history file` 读取该版本；");
+            out.push_str("固定历史对象已检出为只读工作区，直接用 `read` 读取该版本；");
         } else {
             out.push_str("用 `read` 读取；");
         }
@@ -3923,23 +4074,20 @@ fn build_brief(
     if let Some(revision) = &resolved.object.revision {
         out.push_str(&format!(
             "### 固定历史对象\n\n\
-             本次审查对象是 `{revision}`。读取当前工作区的工具（`read`、`grep`、\
-             `ls`、`find`、符号/引用/诊断工具、`git_status`、`git_diff`）\
-             不能代表该版本，已从你的工具面移除，运行时也会拒绝这些调用。\n\n\
-             使用 `git_history` 读取该对象：`log` 看提交历史，`show` 看单个提交的\
-             metadata/stat/patch，`file` 读该版本的完整文件，`search` 在该版本的树内\
-             搜索，`list` 枚举该版本的文件，`blame` 查看行的归属。`rev` 不接受时工具\
-             会明确失败，不会回退到 HEAD 或工作区。\n\n\
-             系统提示中的项目规则（AGENTS.md 等）来自当前工作区，不是该版本的树；\
-             不要把它当作该版本的证据。\n\n",
+             本次审查对象是 `{revision}`。运行前已将该对象检出到一个隔离的只读工作区；\
+             你的 `read` 与 `command` 都以该快照为对象，`pwd` 就是该检出。\n\n\
+             普通调查都通过 `command` 完成：`grep -rn` 搜索、`find`/`ls` 枚举、\
+             `git log/show/grep/status/diff/blame` 查询历史与差异。隔离仓库只包含\
+             审查对象及其祖先提交；后续修复或其他分支没有 ref，不是该对象的证据。\n\n\
+             当前工作区（今天的未提交修改、其他分支）不是审查对象，也不在你的默认\
+             工作目录中；不要把系统提示之外的其他版本内容当作该对象的证据。\n\n",
         ));
     }
     out.push_str(
         "### Git 历史调查\n\n\
-         `git_history` 可查询已提交的历史与对象数据库（log/show/file/search/list/blame）。\
-         它先把你给的 rev 解析成 Commit SHA，再读取该对象；无法解析时会报错。\
-         本次审查只能读取审查对象及其祖先提交；其他分支（包括后续修复）不是该对象的证据，\
-         工具会拒绝。它不能替代对当前工作区的读取，也不会修改仓库。\n\n",
+         `command` 可运行 `git log/show/grep/blame/status/diff`，工作目录就是审查对象。\
+         固定对象使用隔离仓库，只暴露该对象及其祖先；普通工作区审查读取当前仓库。\
+         Git 查询是只读的：审查席位没有写入权限，任何修改仓库状态的命令都会被内核拒绝。\n\n",
     );
     if let Some(diff) = resolved
         .diff
@@ -4470,6 +4618,100 @@ mod tests {
         dir
     }
 
+    /// The fixed review object is a real checkout of that revision, and its
+    /// Git ref namespace contains only that tip. The live repository is left
+    /// byte-for-byte unchanged.
+    #[test]
+    fn a_fixed_review_object_is_materialized_without_touching_the_repo() {
+        let repo = repo();
+        let first = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(repo.path().join("a.rs"), "fn a() { changed(); }\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "later"]);
+        let head_before = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        let status_before = git_trim(repo.path(), &["status", "--porcelain"]).unwrap_or_default();
+
+        let object = ReviewObjectWorktree::prepare(repo.path(), &first).unwrap();
+        let tree = object.path();
+        assert_eq!(
+            std::fs::read_to_string(tree.join("a.rs")).unwrap(),
+            "fn a() {}\n",
+            "the checkout is the reviewed revision, not the live worktree"
+        );
+        let log = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["log", "--format=%s"])
+            .output()
+            .unwrap();
+        assert!(log.status.success(), "{log:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&log.stdout).trim(),
+            "base",
+            "the isolated repository exposes only the reviewed tip and its ancestors"
+        );
+        let branches = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["branch", "--format=%(refname:short)"])
+            .output()
+            .unwrap();
+        let branch_names: Vec<String> = String::from_utf8_lossy(&branches.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && *line != "(no branch)")
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            branch_names,
+            vec!["review".to_string()],
+            "no sibling branch leaks into the evidence namespace"
+        );
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(status.stdout.is_empty(), "the checkout must be clean");
+
+        // The live repository is the caller's; preparation must not move its
+        // HEAD, index or worktree.
+        assert_eq!(
+            git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap(),
+            head_before
+        );
+        assert_eq!(
+            git_trim(repo.path(), &["status", "--porcelain"]).unwrap_or_default(),
+            status_before
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("a.rs")).unwrap(),
+            "fn a() { changed(); }\n"
+        );
+
+        let root = object.root.clone();
+        drop(object);
+        assert!(!root.exists(), "the isolated checkout is removed on drop");
+    }
+
+    /// A branch range names `base...head`; the checkout is the head tree.
+    #[test]
+    fn a_branch_range_materializes_the_head_tree() {
+        let repo = repo();
+        let base = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(repo.path().join("a.rs"), "fn a() { branch(); }\n").unwrap();
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-qm", "branch"]);
+        let head = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        let range = format!("{base}...{head}");
+        let object = ReviewObjectWorktree::prepare(repo.path(), &range).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(object.path().join("a.rs")).unwrap(),
+            "fn a() { branch(); }\n"
+        );
+    }
+
     /// The resolved object, for tests that do not care which concrete scope
     /// `Auto` selected.
     fn resolve_for_test(
@@ -4955,8 +5197,8 @@ mod tests {
             resolved
                 .limitation
                 .as_deref()
-                .is_some_and(|text| text.contains("未提交变更")),
-            "the merge note must not be overwritten by worktree dirt: {:?}",
+                .is_some_and(|text| text.contains("隔离的只读工作区")),
+            "the fixed object is materialized instead of read from the worktree: {:?}",
             resolved.limitation
         );
     }
@@ -5215,7 +5457,7 @@ mod tests {
             resolved
                 .limitation
                 .as_deref()
-                .is_some_and(|text| text.contains("未提交变更")),
+                .is_some_and(|text| text.contains("隔离的只读工作区")),
             "{:?}",
             resolved.limitation
         );
@@ -5373,8 +5615,12 @@ mod review_budget_tests {
     fn a_review_declares_the_shared_child_wall_clock() {
         let limits = review_limits();
         assert_eq!(limits.max_duration, Some(leveler_agent::CHILD_MAX_DURATION));
-        assert_eq!(limits.max_commands, Some(0));
-        assert_eq!(limits.max_modified_files, Some(0));
+        assert_eq!(limits.max_commands, Some(REVIEW_MAX_COMMANDS));
+        assert_eq!(
+            limits.max_modified_files,
+            Some(0),
+            "the reviewer holds no write authority"
+        );
         assert_eq!(limits.finalization_grace, Some(REVIEW_FINALIZATION_GRACE));
     }
 }

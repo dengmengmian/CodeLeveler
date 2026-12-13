@@ -287,7 +287,18 @@ impl Tool for CommandTool {
             return Ok(ToolOutput::error("command must not be empty"));
         }
         let background = input.background.unwrap_or(false);
-        if !context.policy.unrestricted_execution() {
+        if background && context.policy.role_read_only {
+            return Ok(ToolOutput::error(
+                "Refused: `background: true` is unavailable to a read-only role. \
+                 A detached process would outlive the role and the reviewed object. \
+                 Run the command in the foreground (`background` omitted).",
+            ));
+        }
+        // Full skips the hang-prone-shape guard, but a read-only role must
+        // still refuse an explicit background shell: `background: true` is
+        // unavailable to it, and `cmd &`/`nohup` is the same detached lifetime
+        // through another spelling.
+        if !context.policy.unrestricted_execution() || context.policy.role_read_only {
             let guard = if background {
                 refuse_shell_script_background
             } else {
@@ -490,6 +501,57 @@ mod tests {
             .unwrap();
         assert!(!out.is_error, "{out:?}");
         assert!(out.content.contains("effect-ok"), "{out:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_read_only_role_cannot_start_a_background_command() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-role-background-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted)
+            .with_role_read_only(true);
+        let out = tool()
+            .execute(
+                serde_json::json!({"command": "sleep 30", "background": true}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{out:?}");
+        assert!(
+            out.content.contains("read-only role") && out.content.contains("background"),
+            "{out:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// FullAccess skips the hang-prone guard for an ordinary agent, but a
+    /// read-only role must not reach a detached lifetime through `cmd &`.
+    #[tokio::test]
+    async fn a_full_access_read_only_role_refuses_a_background_shell() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-role-amp-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess)
+            .with_role_read_only(true);
+        let out = tool()
+            .execute(
+                serde_json::json!({"command": "sleep 30 &"}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.to_lowercase().contains("background"), "{out:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -2810,7 +2810,7 @@ mod named_agents {
         write_agent_dir(
             &dir,
             "narrow",
-            "capability: read_only\ntools: [read, grep]\n",
+            "capability: read_only\ntools: [read, command]\n",
             "只读查。\n",
         );
 
@@ -2835,7 +2835,7 @@ mod named_agents {
             "declared tools must be present: {child_tools:?}"
         );
         assert!(
-            child_tools.iter().any(|t| t == "grep"),
+            child_tools.iter().any(|t| t == "command"),
             "declared tools must be present: {child_tools:?}"
         );
         for forbidden in [

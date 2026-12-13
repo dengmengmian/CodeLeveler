@@ -71,6 +71,16 @@ impl CommandExecution {
         lifetime: BackgroundTaskLifetime,
         context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
+        // A detached process outlives the role, the task and the object a
+        // read-only seat was given. The lifecycle tools are not part of that
+        // seat either, so it could neither observe nor stop what it started.
+        if context.policy.role_read_only {
+            return Ok(ToolOutput::error(
+                "Refused: a read-only role cannot start a background process. \
+                 Run the command in the foreground; reads, searches and Git \
+                 queries do not need a detached lifetime.\n",
+            ));
+        }
         let _gate = if context.command_lease.is_none() {
             Some(context.execution.command_gate.clone().lock_owned().await)
         } else {
@@ -427,7 +437,11 @@ impl CommandExecution {
         // rolling back to this snapshot would destroy that sibling's authorized
         // work — a `ls` reverting another agent's committed file.
         let root = context.require_workspace()?.root().to_path_buf();
-        let snapshot = if context.policy.read_only || context.policy.has_zero_write_authority() {
+        // A role-capped command cannot write: no snapshot is owed, and taking
+        // one would persist runtime bookkeeping into a workspace the seat is
+        // supposed to observe only.
+        let read_only_execution = context.policy.read_only || context.policy.role_read_only;
+        let snapshot = if read_only_execution || context.policy.has_zero_write_authority() {
             None
         } else {
             match WorkspaceSnapshot::capture_for_scope(&root, &context.write_scope()).await {
@@ -478,6 +492,21 @@ impl CommandExecution {
         // A timeout at or under the threshold kills on the original path, and a
         // staged Git credential never leaves this call.
         let wait = foreground_wait(caller_deadline);
+        // A read-only role has no background lifecycle. It also cannot own a
+        // detached process that would outlive the reviewed object, so a
+        // command that reaches the wait budget is terminated instead of
+        // handed off. The budget stays the ordinary 120-second foreground
+        // ceiling; a caller that needs less states a deadline.
+        let wait = if context.policy.role_read_only {
+            ForegroundWait {
+                handoff: false,
+                budget: caller_deadline
+                    .unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+                    .min(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+            }
+        } else {
+            wait
+        };
         let handoff = wait.handoff
             && !isolation
                 .as_ref()
@@ -539,7 +568,7 @@ impl CommandExecution {
         // observed is an UNKNOWN change, not "no change". The completion gate
         // must not let a check that predates it claim the current tree.
         let mut mutation_tracking_unknown = false;
-        let writes_possible = !context.policy.read_only
+        let writes_possible = !read_only_execution
             && !context.policy.has_zero_write_authority()
             && !matches!(context.write_scope(), leveler_execution::WriteScope::None);
         // A workspace without change observation (a plain directory) is a
@@ -548,7 +577,7 @@ impl CommandExecution {
         // snapshot or diff failed is an operational unknown.
         let observes_changes =
             writes_possible && leveler_execution::WorkspaceSnapshot::tracks_changes(&root).await;
-        match (&snapshot, context.policy.read_only) {
+        match (&snapshot, read_only_execution) {
             (Some(id), _) => {
                 match WorkspaceSnapshot::changed_since_for_scope(&root, id, &context.write_scope())
                     .await

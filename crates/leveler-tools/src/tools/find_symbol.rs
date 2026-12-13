@@ -43,8 +43,8 @@ impl Tool for FindSymbolTool {
     fn description(&self) -> &'static str {
         "Find where a symbol (function/type/class/etc) is DEFINED. Uses a language \
          server for precise `path:line` when one is available, else a fast scan \
-         returning the defining files. Complements `grep`, which matches every \
-         mention."
+         returning the defining files. Complements a text search, which matches \
+         every mention."
     }
 
     fn input_schema(&self) -> serde_json::Value {

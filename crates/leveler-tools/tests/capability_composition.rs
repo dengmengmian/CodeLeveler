@@ -74,7 +74,6 @@ fn an_enabled_capability_the_machine_lacks_is_not_exposed() {
     assert!(!got.iter().any(|n| n.starts_with("browser_")), "{got:?}");
     // Everything both sides agreed on is still there.
     assert!(got.iter().any(|n| n == "web_fetch"));
-    assert!(got.iter().any(|n| n == "git_status"));
 }
 
 /// Intersection is symmetric and neither side can widen the other — the
@@ -83,7 +82,7 @@ fn an_enabled_capability_the_machine_lacks_is_not_exposed() {
 #[test]
 fn neither_side_of_the_intersection_can_widen_the_other() {
     let one = CapabilityPacks {
-        vcs: true,
+        skills: true,
         media: true,
         ..CapabilityPacks::NONE
     };
@@ -118,7 +117,7 @@ fn composition_is_a_pure_function_of_the_exposed_packs() {
         CapabilityPacks::NONE,
         CapabilityPacks::ALL,
         CapabilityPacks {
-            vcs: true,
+            skills: true,
             ..CapabilityPacks::NONE
         },
     ] {

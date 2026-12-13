@@ -232,7 +232,7 @@ fn reviewer_proposal(scope: &str) -> serde_json::Value {
         "name": "security-reviewer",
         "description": "Reviews Rust changes for exploitable security issues.",
         "capability": "read_only",
-        "tools": ["read", "grep", "git_diff"],
+        "tools": ["read", "command"],
         "reasoning_effort": "high",
         "instructions": "Report only high-confidence, exploitable issues with file:line.\n"
     })
@@ -278,7 +278,7 @@ async fn a_confirmed_proposal_is_written_validated_and_previewed() {
         "project",
         "read_only",
         "no writes",
-        "read, grep, git_diff",
+        "read, command",
         "high",
         "Report only high-confidence",
     ] {
@@ -368,7 +368,11 @@ async fn an_inconsistent_proposal_is_refused_before_anyone_is_asked() {
         .collect();
     assert_eq!(errors.len(), 3);
     assert!(errors.iter().all(|(_, e, _)| *e), "{errors:?}");
-    assert!(errors[0].2.contains("not read-only"), "{}", errors[0].2);
+    assert!(
+        errors[0].2.contains("not part of a read-only role"),
+        "{}",
+        errors[0].2
+    );
     assert!(errors[1].2.contains("read_only"), "{}", errors[1].2);
     assert!(
         errors[2].2.contains("no-such-skill") && errors[2].2.contains("create the skill"),

@@ -261,29 +261,33 @@ impl Executor {
                 call,
             });
         }
-        // A reviewer/investigator seat is structurally read-only: FullAccess
-        // removes ASK/DENY for the user's own actions, but it must not hand a
-        // manual review seat a tool the seat does not hold. Checked BEFORE
-        // approval and before the Full shortcut, so no approval path can widen
-        // this seat.
-        let review_seat = self.depth > 0
-            && matches!(
-                self.agent_role,
-                crate::sub_agent::AgentRole::Reviewer | crate::sub_agent::AgentRole::Investigator
-            );
-        if review_seat
+        // A read-only role is structural: FullAccess removes ASK/DENY for the
+        // user's own actions, but it must not hand a read-only seat a tool the
+        // seat does not hold. Checked BEFORE approval and before the Full
+        // shortcut, so no approval path can widen this seat. The same gate
+        // covers Explorer, Reviewer, Investigator and every read-only
+        // declarative agent (which resolves to the Explorer role).
+        let read_only_seat = self.depth > 0
+            && crate::child_profile::ChildProfile::resolve(self.agent_role).read_only();
+        if read_only_seat
             && self.tool(&call.name).is_some()
             && self.projected_tool_registry().get(&call.name).is_none()
         {
             return Err(AdmitError::Refused {
                 reason: format!(
-                    "`{}` is not part of a read-only review seat; the seat may only \
-                     read, search and report",
+                    "`{}` is not part of a read-only role; it may only read, run \
+                     confined commands and report",
                     call.name
                 ),
                 call,
             });
         }
+        let review_seat = self.depth > 0
+            && matches!(
+                self.agent_role,
+                crate::child_profile::AgentRole::Reviewer
+                    | crate::child_profile::AgentRole::Investigator
+            );
         if !ctx.policy.unrestricted_execution()
             && self.capabilities.as_ref().is_some_and(|state| {
                 // A review seat's investigation packs are role defaults: they
@@ -601,38 +605,43 @@ impl Executor {
             })
             .flatten();
 
-        // Structured read/search is a role capability, not a general one.
-        // Only a seat that cannot run `command` may call it; every other
-        // surface uses `command`. The role boundary survives Full because
-        // Full changes authorization, not which capability class a seat is.
-        let read_only_role = self.depth > 0
-            && matches!(
-                self.agent_role,
-                crate::child_profile::AgentRole::Explorer
-                    | crate::child_profile::AgentRole::Reviewer
-                    | crate::child_profile::AgentRole::Investigator
-            );
-        if !read_only_role && leveler_tools::is_read_only_role_tool(&call.name) {
+        // A review bound to a fixed historical object has no live-worktree
+        // authority: those tools answer about a tree that is not the reviewed
+        // object. This is a ROLE boundary, so Full does not lift it (the
+        // product keeps Full's meaning for the tools a seat actually holds).
+        if matches!(
+            self.agent_role,
+            crate::child_profile::AgentRole::Reviewer
+                | crate::child_profile::AgentRole::Investigator
+        ) && let Some(revision) = ctx.review_revision()
+            && !ctx.review_object_workspace()
+            && (Self::WORKTREE_ONLY_REVIEW_TOOLS.contains(&call.name.as_str())
+                || call.name == "command")
+        {
             return PolicyResolution::Deny(PolicyDenial {
                 reason: format!(
-                    "`{}` is a structured read/search tool reserved for read-only roles; \
-                     this seat has `command`. Run the equivalent command instead.",
+                    "本次审查对象是固定版本 `{revision}`，但该执行没有固定对象的工作区快照；\
+                     `{}` 读取的是当前工作区，不能作为该对象的证据。",
                     call.name
                 ),
             });
         }
 
-        // A review bound to a fixed historical object has no live-worktree
-        // authority: those tools answer about a tree that is not the reviewed
-        // object. This is a ROLE boundary, so Full does not lift it (the
-        // product keeps Full's meaning for the tools a seat actually holds).
-        if self.agent_role == crate::child_profile::AgentRole::Reviewer
-            && let Some(revision) = ctx.review_revision()
-            && Self::WORKTREE_ONLY_REVIEW_TOOLS.contains(&call.name.as_str())
+        // A read-only role's tool set is the projection, and that projection
+        // is the authority. This gate runs BEFORE the Full shortcut, so a
+        // permission-profile switch, an approval rule or a hook can never
+        // advertise authority the role does not hold. A role-limited child
+        // cannot spawn its way around it either: `spawn_agent` is not part of
+        // a read-only seat's projection (the Lead Reviewer's investigation
+        // path is host-admitted separately).
+        if ctx.policy.role_read_only
+            && self.tool(&call.name).is_some()
+            && self.projected_tool_registry().get(&call.name).is_none()
         {
             return PolicyResolution::Deny(PolicyDenial {
                 reason: format!(
-                    "本次审查对象是固定版本 `{revision}`，`{}` 读取的是当前工作区，不能作为该对象的证据；请使用 `git_history` 查询该版本的源码、历史与搜索。",
+                    "`{}` is not part of a read-only role; it may only read, run \
+                     confined commands and report",
                     call.name
                 ),
             });
@@ -673,7 +682,10 @@ impl Executor {
                 leveler_execution::NetworkScope::Internet
             };
             return PolicyResolution::Allow(ResolvedExecutionPolicy::new(
-                WriteScope::Unrestricted,
+                // Full lifts the workspace fence, but not a structural zero-
+                // write ceiling: a read-only role's context answers `None`
+                // here, and admission cannot widen it.
+                ctx.write_scope(),
                 network_scope,
                 AuthorizationEvidence::Policy {
                     profile: leveler_execution::PermissionProfile::FullAccess,
@@ -1817,7 +1829,7 @@ impl Executor {
                 // File-content tools are the ones a patch is built from.
                 // Tell the model that the placeholder is not file bytes, so a
                 // later apply_patch is not anchored on text that never existed.
-                if matches!(call.name.as_str(), "read" | "grep") {
+                if call.name == "read" {
                     sanitized.push_str(&redaction_notice(found.len()));
                 }
             }
@@ -2564,23 +2576,27 @@ mod authorize_tests {
             leveler_execution::SharedPermissionProfile::new(PermissionProfile::FullAccess);
         let approver = Arc::new(FixedApprover::new(ApprovalDecision::Deny));
         let main = executor_sharing(dir.path(), &session, approver.clone());
-        for role in [
-            crate::sub_agent::AgentRole::Explorer,
-            crate::sub_agent::AgentRole::Default,
-        ] {
-            let child = main
-                .child_for_role_on(role, Vec::new(), None)
-                .with_agent_id("unclaimed");
-            assert!(child.registry.mutates_files("edit"));
-            let action = call(
-                "write",
-                serde_json::json!({"path":"full.txt", "content":"x\n"}),
-            );
-            match resolve(&child, &action).await {
-                PolicyResolution::Allow(policy) => assert!(policy.unrestricted_execution()),
-                other => panic!("{other:?}"),
-            }
+        let default_child = main
+            .child_for_role_on(crate::sub_agent::AgentRole::Default, Vec::new(), None)
+            .with_agent_id("unclaimed");
+        assert!(default_child.registry.mutates_files("edit"));
+        let action = call(
+            "write",
+            serde_json::json!({"path":"full.txt", "content":"x\n"}),
+        );
+        match resolve(&default_child, &action).await {
+            PolicyResolution::Allow(policy) => assert!(policy.unrestricted_execution()),
+            other => panic!("{other:?}"),
         }
+
+        // The read-only role is the exception Full cannot widen.
+        let explorer = main
+            .child_for_role_on(crate::sub_agent::AgentRole::Explorer, Vec::new(), None)
+            .with_agent_id("unclaimed-explorer");
+        assert!(matches!(
+            resolve(&explorer, &action).await,
+            PolicyResolution::Deny(_)
+        ));
         assert_eq!(approver.asks(), 0);
     }
 
@@ -3080,8 +3096,101 @@ mod authorize_tests {
             .await
             .unwrap_err();
         assert!(err.contains("固定版本"), "{err}");
-        assert!(err.contains("git_history"), "{err}");
         assert_eq!(approver.asks(), 0, "this is a refusal, not a prompt");
+
+        // `command` has no revision-scoped equivalent: without a materialized
+        // object it reads the live worktree, so it is refused for the same
+        // reason. The reference to the retired tool is gone.
+        let command = ToolCall {
+            id: ToolCallId::new("c"),
+            name: "command".to_string(),
+            arguments: serde_json::json!({"command": "cat a.txt"}),
+        };
+        let err = reviewer
+            .authorize(&command, &mut session)
+            .await
+            .unwrap_err();
+        assert!(err.contains("固定版本"), "{err}");
+        assert_eq!(approver.asks(), 0);
+    }
+
+    /// A read-only role is a ceiling, not a permission default: Full does not
+    /// hand Explorer, Reviewer or Investigator a write tool, and it does not
+    /// ask the user for one.
+    #[tokio::test]
+    async fn a_read_only_role_cannot_write_even_in_full_access() {
+        for role in [
+            crate::child_profile::AgentRole::Explorer,
+            crate::child_profile::AgentRole::Reviewer,
+            crate::child_profile::AgentRole::Investigator,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+            let parent = executor_at(dir.path(), PermissionProfile::FullAccess, approver.clone());
+            let child = parent.child_for_role_on(role, Vec::new(), None);
+            let mut session = HashSet::new();
+            let write = ToolCall {
+                id: ToolCallId::new("w"),
+                name: "write".to_string(),
+                arguments: serde_json::json!({"path": "owned.txt", "content": "x"}),
+            };
+            let err = child.authorize(&write, &mut session).await.unwrap_err();
+            assert!(err.contains("read-only role"), "{role:?}: {err}");
+            assert_eq!(approver.asks(), 0, "{role:?}: this is a refusal");
+            assert!(
+                !dir.path().join("owned.txt").exists(),
+                "{role:?}: nothing may be written"
+            );
+        }
+    }
+
+    /// The same ceiling still lets a read-only role do its work: `command`
+    /// is admitted, but the frozen policy carries `WriteScope::None` and the
+    /// OS backend is not told to skip confinement.
+    #[tokio::test]
+    async fn a_read_only_role_runs_command_with_a_zero_write_ceiling() {
+        for role in [
+            crate::child_profile::AgentRole::Explorer,
+            crate::child_profile::AgentRole::Reviewer,
+            crate::child_profile::AgentRole::Investigator,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+            let parent = executor_at(dir.path(), PermissionProfile::FullAccess, approver.clone());
+            let child = parent.child_for_role_on(role, Vec::new(), None);
+            let mut session = HashSet::new();
+            let command = ToolCall {
+                id: ToolCallId::new("c"),
+                name: "command".to_string(),
+                arguments: serde_json::json!({"command": "git status --short"}),
+            };
+            let mut pending = None;
+            let resolved = child
+                .authorize_with_cancellation(
+                    &command,
+                    &child.tool_context,
+                    &mut session,
+                    &mut pending,
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.write,
+                WriteScope::None,
+                "{role:?}: Full must not widen the role ceiling"
+            );
+            let frozen = child
+                .tool_context
+                .clone()
+                .with_resolved_policy(resolved.clone());
+            assert!(
+                !frozen.policy.full_execution(),
+                "{role:?}: the OS sandbox must run"
+            );
+            assert_eq!(frozen.write_scope(), WriteScope::None);
+            assert_eq!(approver.asks(), 0, "{role:?}: no prompt under Full");
+        }
     }
 
     #[tokio::test]
@@ -3165,10 +3274,10 @@ mod authorize_tests {
         }
     }
 
-    /// Structured read/search is a role capability. A seat with `command`
-    /// cannot reach it even by naming the tool directly; a read-only seat can.
+    /// The retired structured tools are not reachable by name on any seat,
+    /// and every read-only role reaches the same work through `command`.
     #[tokio::test]
-    async fn structured_read_tools_are_denied_outside_read_only_roles() {
+    async fn retired_structured_tools_are_not_reachable_and_roles_use_command() {
         use leveler_execution::PolicyResolution;
 
         let dir = tempfile::tempdir().unwrap();
@@ -3176,22 +3285,46 @@ mod authorize_tests {
             dir.path(),
             Arc::new(FixedApprover::new(ApprovalDecision::Deny)),
         );
-        let grep = call("grep", serde_json::json!({"pattern": "needle"}));
-        match resolve(&exec, &grep).await {
-            PolicyResolution::Deny(denial) => {
-                assert!(denial.reason.contains("read-only roles"), "{denial:?}");
-            }
-            other => panic!("an ordinary seat must not reach grep: {other:?}"),
+        for retired in [
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
+        ] {
+            assert!(
+                exec.registry.get(retired).is_none(),
+                "{retired} must be gone"
+            );
+            let resolution = exec
+                .resolve_policy(
+                    &call(retired, serde_json::json!({})),
+                    &exec.tool_context,
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(resolution, PolicyResolution::Allow(_)),
+                "an unknown name is not a policy question: {retired}"
+            );
         }
 
         let explorer =
             exec.child_for_role_on(crate::sub_agent::AgentRole::Explorer, Vec::new(), None);
         let resolution = explorer
-            .resolve_policy(&grep, &explorer.tool_context, &CancellationToken::new())
+            .resolve_policy(
+                &call(
+                    "command",
+                    serde_json::json!({"command": "grep -rn needle ."}),
+                ),
+                &explorer.tool_context,
+                &CancellationToken::new(),
+            )
             .await;
         assert!(
             matches!(resolution, PolicyResolution::Allow(_)),
-            "an explorer must keep structured search: {resolution:?}"
+            "an explorer reaches search through command: {resolution:?}"
         );
     }
 
@@ -5339,7 +5472,7 @@ mod authorize_tests {
             .set(PermissionProfile::FullAccess);
         let child = parent.child_for_role_on(AgentRole::Reviewer, Vec::new(), None);
         let mut approved = HashSet::new();
-        for name in ["write", "apply_patch", "run_command"] {
+        for name in ["write", "edit"] {
             let refused = child
                 .admit(
                     call(name, serde_json::json!({})),
@@ -5351,19 +5484,21 @@ mod authorize_tests {
                 .await;
             assert!(refused.is_err(), "{name} must be refused on a review seat");
         }
-        let read = child
-            .admit(
-                call("read", serde_json::json!({"path": "x"})),
-                child.tool_context.clone(),
-                false,
-                &mut approved,
-                &CancellationToken::new(),
-            )
-            .await;
-        assert!(read.is_ok(), "a read tool is still part of the seat");
+        for name in ["read", "command"] {
+            let admitted = child
+                .admit(
+                    call(name, serde_json::json!({"path": "x"})),
+                    child.tool_context.clone(),
+                    false,
+                    &mut approved,
+                    &CancellationToken::new(),
+                )
+                .await;
+            assert!(admitted.is_ok(), "{name} is part of the read-only seat");
+        }
 
         let investigator = parent.child_for_role_on(AgentRole::Investigator, Vec::new(), None);
-        for name in ["write", "apply_patch", "run_command", "shell_command"] {
+        for name in ["write", "edit"] {
             let refused = investigator
                 .admit(
                     call(name, serde_json::json!({})),

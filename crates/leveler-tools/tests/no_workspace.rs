@@ -88,9 +88,6 @@ async fn no_workspace_refuses_real_fs_shell_and_elevation_without_inheriting_hom
     for (name, args) in [
         ("read", serde_json::json!({"path":secret})),
         ("read", serde_json::json!({"path":"repo.txt"})),
-        ("ls", serde_json::json!({})),
-        ("find", serde_json::json!({"pattern":"*"})),
-        ("grep", serde_json::json!({"pattern":"SENTINEL"})),
         (
             "write",
             serde_json::json!({"path":"created.txt","content":"x"}),
@@ -100,8 +97,6 @@ async fn no_workspace_refuses_real_fs_shell_and_elevation_without_inheriting_hom
             serde_json::json!({"command":"touch escaped.txt"}),
         ),
         ("read_project_rules", serde_json::json!({})),
-        ("git_status", serde_json::json!({})),
-        ("git_diff", serde_json::json!({})),
         ("find_symbol", serde_json::json!({"query":"symbol"})),
         ("diagnostics", serde_json::json!({"path":"repo.txt"})),
         ("view_image", serde_json::json!({"path":secret})),

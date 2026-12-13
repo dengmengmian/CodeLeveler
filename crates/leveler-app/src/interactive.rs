@@ -7983,9 +7983,10 @@ impl InProcessRuntimeClient {
                     let question_message = side_question_message(&question, &runtime_context);
                     // The read-only tool surface the side question may use.
                     // Composed from the same owner as a normal turn, narrowed to
-                    // the observe-class tools — no mutating tool and no harness
-                    // control — so a side question cannot change the workspace or
-                    // steer the main task. `None` when the model cannot call
+                    // the read-only role surface — `read` plus a role-capped
+                    // `command`, no write tool and no harness control — so a
+                    // side question cannot change the workspace or steer the
+                    // main task. `None` when the model cannot call
                     // tools at all, which keeps the request unchanged for it.
                     //
                     // It is built BEFORE any pressure figure is taken: the

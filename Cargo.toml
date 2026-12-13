@@ -112,9 +112,9 @@ tokio-tungstenite = "0.26"
 # HTTP test server for the MCP HTTP client tests
 axum = { version = "0.8", features = ["ws", "json", "multipart"] }
 
-# Deterministic workspace search (the `read`/`ls`/`find`/`grep` primitives)
+# Deterministic pattern matching and ignore-file handling used by the
+# credential and command-output paths. Search/listing are ordinary commands.
 ignore = "0.4"
-globset = "0.4"
 regex = "1"
 
 # Serialization

@@ -2323,12 +2323,21 @@ impl Application {
         // A bounded side question has no goal or capability loading protocol.
         // It may inspect base primitives without implicitly exposing packs.
         //
-        // This runs for EVERY profile. `read_only_subset` keeps observe-class
-        // tools whose own risk is `Safe`, which is a mechanical property of
-        // the tool, not a permission decision: no `wait_task`, `run_command`,
-        // `kill_task`, `apply_patch`, `write` or `update_plan` can be in
-        // it, whatever `mode` says.
-        let registry = registry.read_only_subset();
+        // This runs for EVERY profile. The side question is a structurally
+        // read-only execution: `read` + `command`, with the same role ceiling
+        // a review seat uses. FullAccess governs how those tools are
+        // authorized, not whether the side question may write. No
+        // `wait_task`, `kill_task`, `write`, `edit` or `update_plan` enters
+        // this surface, whatever `mode` says.
+        let get_task = registry.get("get_task").cloned();
+        let mut registry = registry.read_only_role_subset();
+        // A side question is an observer of the main task, so it may READ a
+        // background task's status and log. Wait and kill stay out: they
+        // consume or control another execution's lifecycle.
+        if let Some(tool) = get_task {
+            registry.register(tool);
+        }
+        let tool_context = tool_context.with_role_read_only(true);
         let definitions = registry.definitions();
         let optional: Vec<&str> = definitions
             .iter()
@@ -2364,16 +2373,11 @@ impl Application {
         snapshot: &ConfigSnapshot,
         model: &leveler_model::ModelRef,
     ) -> CapabilityPacks {
-        let environment = self.environment.as_ref();
         CapabilityPacks {
             // The symbol tools ask a language server when one is installed and
             // otherwise answer from a scan that needs nothing, so the
             // capability itself is always providable here.
             code_intelligence: self.layout.primary_workspace().is_some(),
-            // Both git tools shell out to `git`; without the binary each one
-            // can only report that it could not start.
-            vcs: self.layout.primary_workspace().is_some()
-                && leveler_browser::which(environment, "git").is_some(),
             web_fetch: true,
             // Advertising a search tool without a provider spends schema on a
             // call that can only fail. The backend is chosen by configuration,

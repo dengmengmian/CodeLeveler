@@ -1467,14 +1467,7 @@ async fn btw_side_surface_is_read_only_and_excludes_harness_controls() {
             .map(|definition| definition.name)
             .collect();
         names.sort();
-        for present in [
-            "read",
-            "grep",
-            "ls",
-            "find",
-            "read_project_rules",
-            "get_task",
-        ] {
+        for present in ["read", "command", "read_project_rules", "get_task"] {
             assert!(
                 names.iter().any(|name| name == present),
                 "a side question must be able to investigate with {present} ({profile:?}): {names:?}"
@@ -1484,7 +1477,6 @@ async fn btw_side_surface_is_read_only_and_excludes_harness_controls() {
             "apply_patch",
             "edit",
             "write",
-            "command",
             "run_command",
             "shell_command",
             "update_plan",
@@ -1832,7 +1824,6 @@ async fn btw_read_only_surface_stays_within_its_budget() {
         "apply_patch",
         "write",
         "edit",
-        "command",
         "run_command",
         "shell_command",
         "update_plan",

@@ -186,8 +186,12 @@ pub fn probe_sandbox_capabilities() -> SandboxCapabilities {
             } else {
                 FsCapability::Unsupported
             },
-            // Only AppContainer can deny a Windows process the network, and it
-            // cannot leave the toolchain readable. Say so instead of pretending.
+            // Only AppContainer can deny a Windows process the network. The
+            // current backend uses Low integrity for write confinement, which
+            // leaves reads open and has no per-process network denial. A
+            // read-only AppContainer with an explicit read allowlist is the
+            // candidate for that role; until it is implemented and verified on
+            // a real Windows host, say so instead of pretending.
             network_deny: false,
             backend: if launcher {
                 SandboxBackend::LowIntegrity

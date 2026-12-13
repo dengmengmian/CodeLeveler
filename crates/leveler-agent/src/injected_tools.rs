@@ -1239,7 +1239,8 @@ pub(crate) fn review_investigation_tool_definition() -> ToolDefinition {
         description: "Start an independent read-only investigation child. The child starts a \
             new conversation: it does not see this one, so `task` must be complete on its own. \
             It holds the same review object, read-only tools and permission boundary as this \
-            review; it cannot write, run commands, change scope, or delegate further. Calls in \
+            review; it cannot write, start background processes, change scope, or delegate \
+            further. Calls in \
             one assistant message run concurrently. `run_in_background` defaults to true: the \
             call returns the child's id immediately and the runtime reports its structured \
             investigation when it settles; false waits for that result before returning. Use \

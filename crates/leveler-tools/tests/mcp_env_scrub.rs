@@ -38,11 +38,10 @@ async fn mcp_process_does_not_inherit_credential_like_environment() {
 /// adding a tool here means asserting a replay cannot touch anything.
 #[test]
 fn only_pure_file_readers_claim_replay_safety() {
-    // Deliberately tiny. `grep` and `find` were once excluded because
-    // they shelled out to `rg` and `git ls-files`; both now search entirely in
-    // process through `WorkspaceSearch`, which is what earns the claim back.
-    // Verify a candidate really is in-process before adding it.
-    const EXPECTED: &[&str] = &["find", "grep", "ls", "read", "view_image"];
+    // Deliberately tiny. The structured search/listing/Git tools are
+    // retired; `read` and `view_image` are the pure in-process file readers
+    // that remain. Verify a candidate really is in-process before adding it.
+    const EXPECTED: &[&str] = &["read", "view_image"];
 
     let registry = leveler_tools::default_registry();
     let mut claimed: Vec<&str> = registry

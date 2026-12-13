@@ -110,8 +110,8 @@ impl Tool for FindReferencesTool {
         }
         if capped {
             body.push_str(&format!(
-                "… [references capped at {MAX_HITS}; narrow with `grep` on a \
-                 subdirectory]\n"
+                "… [references capped at {MAX_HITS}; narrow the symbol or the \
+                 directory you are searching]\n"
             ));
         }
         Ok(ToolOutput::ok(body))
@@ -162,8 +162,8 @@ async fn lsp_references(
     }
     if refs.len() > MAX_HITS {
         body.push_str(&format!(
-            "… [showing {MAX_HITS} of {} references; narrow with `grep` on a \
-             subdirectory]\n",
+            "… [showing {MAX_HITS} of {} references; narrow the symbol or the \
+             directory you are searching]\n",
             refs.len()
         ));
     }

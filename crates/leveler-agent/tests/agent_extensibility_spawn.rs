@@ -562,7 +562,7 @@ async fn declared_tools_narrow_the_toolset_and_keep_harness_controls() {
     let repo = Repo::new();
     repo.agent(
         "narrow",
-        "capability: read_only\ntools: [read, grep]\n",
+        "capability: read_only\ntools: [read, command]\n",
         "x",
     );
     let r = spawn_once(
@@ -572,7 +572,7 @@ async fn declared_tools_narrow_the_toolset_and_keep_harness_controls() {
     )
     .await;
     let tools = &r.child_requests()[0].tools;
-    for present in ["read", "grep", "update_plan", "report_finding"] {
+    for present in ["read", "command", "update_plan", "report_finding"] {
         assert!(
             tools.iter().any(|t| t == present),
             "{present} missing: {tools:?}"
@@ -584,7 +584,7 @@ async fn declared_tools_narrow_the_toolset_and_keep_harness_controls() {
             "{absent} not declared: {tools:?}"
         );
     }
-    assert_eq!(r.started().unwrap().4.tools, vec!["read", "grep"]);
+    assert_eq!(r.started().unwrap().4.tools, vec!["read", "command"]);
 }
 
 #[tokio::test]

@@ -98,6 +98,18 @@ impl Executor {
                 brief: None,
             });
         }
+        // An explorer is read-only. A spawned default or worker child would
+        // inherit the session's write authority, which is exactly the role
+        // boundary the explorer is supposed to hold. It reports what needs a
+        // writer instead of creating one.
+        if self.agent_role == AgentRole::Explorer {
+            return Err(
+                "An explorer is read-only and cannot delegate: a spawned writer would \
+                 inherit write authority the explorer does not hold. Report what needs \
+                 a writer to the parent."
+                    .into(),
+            );
+        }
         // An investigation is a leaf. This is defense in depth: its candidate
         // surface already omits spawn_agent, and its depth would also fail the
         // ordinary gate.

@@ -24,15 +24,9 @@ pub const OBSERVE_CLASS_TOOLS: &[&str] = &[
     "blast_radius",
     "computer_observe",
     "diagnostics",
-    "find",
     "find_references",
     "find_symbol",
     "get_task",
-    "git_diff",
-    "git_history",
-    "git_status",
-    "grep",
-    "ls",
     "load_skill",
     "memory_search",
     "native_capabilities",
@@ -60,15 +54,10 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "computer_observe",
     "diagnostics",
     "edit",
-    "find",
     "find_references",
     "find_symbol",
     "get_task",
-    "git_diff",
-    "git_status",
-    "grep",
     "kill_task",
-    "ls",
     "load_skill",
     "native_action",
     "native_capabilities",
@@ -86,22 +75,17 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "write",
 ];
 
-/// Read/search tools that stay on the model surface only for read-only roles
-/// (Explorer / Reviewer / Investigator). Those seats are structurally denied
-/// `command`, so removing these tools from every surface would remove their
-/// ability to search, list or inspect the worktree. Ordinary Chat / Goal and
-/// writing children reach the same capability through `command`.
-pub const READ_ONLY_ROLE_TOOLS: &[&str] = &["find", "git_diff", "git_status", "grep", "ls"];
+/// Background-task lifecycle is not part of a read-only role: a detached
+/// process outlives the role, its task and the reviewed object, and the same
+/// seat cannot hold the tools to stop it.
+const READ_ONLY_ROLE_EXCLUDED: &[&str] = &["get_task", "wait_task", "kill_task"];
 
-/// True when `name` is a structured read/search tool reserved for roles that
-/// cannot run `command`.
-pub fn is_read_only_role_tool(name: &str) -> bool {
-    READ_ONLY_ROLE_TOOLS.contains(&name)
-}
-
-/// True when `name` is in the canonical observe-class list.
-pub fn is_observe_class_tool(name: &str) -> bool {
-    OBSERVE_CLASS_TOOLS.contains(&name)
+/// True when `name` belongs on a structurally read-only role's surface. The
+/// one command tool is included because the role ceiling forces
+/// `WriteScope::None`; every other included name is a Safe observe-class tool.
+pub fn is_read_only_role_surface_tool(name: &str) -> bool {
+    name == "command"
+        || (OBSERVE_CLASS_TOOLS.contains(&name) && !READ_ONLY_ROLE_EXCLUDED.contains(&name))
 }
 
 /// Holds the available tools and validates arguments before dispatching.
@@ -301,6 +285,27 @@ impl ToolRegistry {
             // Belt and braces: allowlisted AND still Safe-risk, so a future
             // risk bump on a listed tool drops it out automatically.
             if READ_ONLY_TOOLS.contains(&tool.name()) && tool.risk() == RiskLevel::Safe {
+                subset.register(tool.clone());
+            }
+        }
+        self.inherit_definition_cache(&mut subset);
+        subset
+    }
+
+    /// The structurally read-only seats (Explorer / Reviewer / Investigator
+    /// and every read-only declarative agent) hold the observe-class tools
+    /// plus the one unified `command`. The role ceiling in [`ToolHost`] forces
+    /// `WriteScope::None`, so `command` can read, search and query Git while
+    /// every workspace mutation fails in the kernel. Background lifecycle
+    /// tools are deliberately absent: a detached process outlives the role,
+    /// the task and the reviewed object.
+    pub fn read_only_role_subset(&self) -> ToolRegistry {
+        let mut subset = self.empty_like();
+        for tool in self.tools.values() {
+            let name = tool.name();
+            let allowed = is_read_only_role_surface_tool(name)
+                && (name == "command" || tool.risk() == RiskLevel::Safe);
+            if allowed {
                 subset.register(tool.clone());
             }
         }
@@ -547,8 +552,6 @@ fn validate_schema(
 pub struct CapabilityPacks {
     /// Symbol navigation over a language server.
     pub code_intelligence: bool,
-    /// Repository inspection.
-    pub vcs: bool,
     /// Fetching a URL. Needs network.
     pub web_fetch: bool,
     /// Searching the web. Needs a configured search key.
@@ -572,7 +575,6 @@ impl CapabilityPacks {
     /// No optional capability: the primitives and the protocol, nothing else.
     pub const NONE: Self = Self {
         code_intelligence: false,
-        vcs: false,
         web_fetch: false,
         web_search: false,
         media: false,
@@ -588,7 +590,6 @@ impl CapabilityPacks {
     /// for an environmental reason.
     pub const ALL: Self = Self {
         code_intelligence: true,
-        vcs: true,
         web_fetch: true,
         web_search: true,
         media: true,
@@ -608,7 +609,6 @@ impl CapabilityPacks {
     pub const fn intersect(self, other: Self) -> Self {
         Self {
             code_intelligence: self.code_intelligence && other.code_intelligence,
-            vcs: self.vcs && other.vcs,
             web_fetch: self.web_fetch && other.web_fetch,
             web_search: self.web_search && other.web_search,
             media: self.media && other.media,
@@ -624,8 +624,8 @@ impl CapabilityPacks {
 /// The Core Primitive Foundation, plus the lifecycle the command primitive
 /// entails.
 ///
-/// `read`, `ls`, `find`, `grep`, `edit`, `write` and `bash` are here because
-/// they express fundamental coding operations (§6.3). `get_task` / `wait_task`
+/// `read`, `edit`, `write` and `command` are here because they express
+/// fundamental coding operations (§6.3). `get_task` / `wait_task`
 /// / `kill_task` are here because `run_command` can start a background task,
 /// and a task the caller cannot observe or stop is an orphan — they are that
 /// primitive's lifecycle, not an optional capability.
@@ -642,11 +642,10 @@ pub fn core_surface(capabilities: &Capabilities) -> ToolRegistry {
         capabilities.artifact_store.clone(),
     ));
     let mut registry = ToolRegistry::new();
-    // read / ls / find / grep
+    // `read` is the one structured read tool. Search, listing and Git
+    // inspection are ordinary commands: `command` is the single execution
+    // contract for every role.
     registry.register(Arc::new(tools::ReadTool));
-    registry.register(Arc::new(tools::LsTool));
-    registry.register(Arc::new(tools::FindTool));
-    registry.register(Arc::new(tools::GrepTool));
     // The project-rules index/retrieval lens. Always present: the prompt
     // decides whether it has anything to point at, and a tool whose absence
     // would strand an undelivered rule section must not depend on a
@@ -692,10 +691,6 @@ pub fn model_surface(packs: CapabilityPacks, capabilities: &Capabilities) -> Too
         registry.register(Arc::new(tools::FindReferencesTool::new(lsp.clone())));
         registry.register(Arc::new(tools::DiagnosticsTool::new(lsp.clone())));
         registry.register(Arc::new(tools::BlastRadiusTool::new(lsp.clone())));
-    }
-    if packs.vcs {
-        registry.register(Arc::new(tools::GitStatusTool));
-        registry.register(Arc::new(tools::GitDiffTool));
     }
     if packs.web_fetch {
         registry.register(Arc::new(tools::WebFetchTool));
@@ -827,9 +822,9 @@ mod navigation_tool_contract {
             .into_iter()
             .map(|d| (d.name.clone(), d.description))
             .collect();
-        assert!(by_name["grep"].contains("pattern"));
         assert!(by_name["find_symbol"].contains("DEFINED"));
         assert!(by_name["find_references"].contains("call sites"));
+        assert!(by_name["read_symbol"].contains("symbol"));
     }
 }
 
@@ -848,11 +843,9 @@ mod tests {
             .map(|d| d.name)
             .collect();
         let mut expected = vec![
-            // read / ls / find / grep
+            // `read` is the one structured read tool; search/listing/Git are
+            // ordinary commands.
             "read",
-            "ls",
-            "find",
-            "grep",
             // project-rule retrieval lens (section-level read of AGENTS.md et al.)
             "read_project_rules",
             // edit / write / delete / move
@@ -930,6 +923,12 @@ mod tests {
             "apply_patch",
             "delete_file",
             "move_file",
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
         ] {
             assert!(registry.get(retired).is_none(), "{retired} must be gone");
             assert!(
@@ -976,13 +975,6 @@ mod tests {
                     ..CapabilityPacks::NONE
                 },
                 5,
-            ),
-            (
-                CapabilityPacks {
-                    vcs: true,
-                    ..CapabilityPacks::NONE
-                },
-                2,
             ),
             (
                 CapabilityPacks {
@@ -1048,11 +1040,9 @@ mod tests {
         for present in [
             "read",
             "write",
-            "find",
             "edit",
             "command",
             "find_symbol",
-            "git_status",
             "web_fetch",
             "web_search",
             "view_image",
@@ -1068,16 +1058,17 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == present), "missing {present}");
         }
-        // core 14 (one command tool; edit/write) + intel 5 + vcs 2 +
-        // web 2 + media 1 + skills 1 + browser 3 + computer use 2 +
-        // native actions 3 = 33. The harness controls
+        // core 11 (read, rules, edit, write, the three custody tools, command
+        // and its three lifecycle tools) + intel 5 + web 2 + media 1 +
+        // skills 1 + browser 3 + computer use 2 + native actions 3 = 28.
+        // The harness controls
         // (`update_plan` and the injected ones) are not in this count: they
         // are not a capability the host composes, so
         // `leveler_agent::register_harness_controls` adds them on top.
         // The broker trio (`secret_apply` / `secret_generate` /
         // `secret_inspect`) is core because custody must exist without any
         // optional pack.
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 28);
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
@@ -1104,6 +1095,12 @@ mod tests {
             "apply_patch",
             "delete_file",
             "move_file",
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
         ] {
             assert!(
                 !known.iter().any(|name| name == retired),
@@ -1222,10 +1219,6 @@ mod tests {
         // Pure lookups stay in.
         for name in [
             "read",
-            "grep",
-            "ls",
-            "git_status",
-            "git_diff",
             // A `/btw` observer needs the task ids' retained output, and this
             // is the read-only path to it (the same registry the TUI reads).
             "get_task",
@@ -1241,6 +1234,7 @@ mod tests {
             "wait_task",
             "kill_task",
             "run_command",
+            "command",
             "write",
             "apply_patch",
             "update_plan",
@@ -1254,6 +1248,32 @@ mod tests {
         for def in subset.definitions() {
             let tool = subset.get(&def.name).unwrap();
             assert_eq!(tool.risk(), RiskLevel::Safe, "{}", def.name);
+        }
+    }
+
+    /// A read-only role holds the one read tool and the one command tool. The
+    /// role ceiling (not the absence of the tool) makes `command` safe; write
+    /// and background-lifecycle tools are not advertised at all.
+    #[test]
+    fn read_only_role_subset_is_read_and_command_without_writes() {
+        let subset = default_registry().read_only_role_subset();
+        for name in ["read", "read_project_rules", "command"] {
+            assert!(subset.get(name).is_some(), "{name} must be present");
+        }
+        for name in [
+            "write",
+            "edit",
+            "get_task",
+            "wait_task",
+            "kill_task",
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
+        ] {
+            assert!(subset.get(name).is_none(), "{name} must be absent");
         }
     }
 
@@ -1283,7 +1303,7 @@ mod tests {
             crate::tool::ParallelClass::ReadOnly
         );
         assert_eq!(
-            registry.parallel_class("shell_command"),
+            registry.parallel_class("command"),
             crate::tool::ParallelClass::Serial
         );
         assert_eq!(
@@ -1598,7 +1618,7 @@ mod tests {
             !reg.mutates_files("command"),
             "command does not edit files itself"
         );
-        for name in ["read", "grep", "ls", "update_plan"] {
+        for name in ["read", "find_symbol", "update_plan"] {
             assert!(!reg.mutates_files(name), "{name} must not claim mutation");
             assert!(!reg.runs_command(name), "{name} must not claim command");
         }

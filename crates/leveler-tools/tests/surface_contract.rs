@@ -46,10 +46,23 @@ fn every_core_primitive_is_present_in_every_composition() {
             );
         }
         if packs == CapabilityPacks::ALL {
-            for role_only in leveler_tools::READ_ONLY_ROLE_TOOLS {
+            for present in ["read", "command"] {
                 assert!(
-                    registry.get(role_only).is_some(),
-                    "{role_only} must stay registered for read-only roles"
+                    registry.get(present).is_some(),
+                    "{present} is the read-only role's execution surface"
+                );
+            }
+            for retired in [
+                "grep",
+                "find",
+                "ls",
+                "git_status",
+                "git_diff",
+                "git_history",
+            ] {
+                assert!(
+                    registry.get(retired).is_none(),
+                    "{retired} must be retired, not kept for read-only roles"
                 );
             }
         }
@@ -60,6 +73,12 @@ fn every_core_primitive_is_present_in_every_composition() {
             "shell_command",
             "delete_file",
             "move_file",
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
         ] {
             assert!(registry.get(retired).is_none(), "{retired} must be gone");
             assert!(
@@ -166,16 +185,17 @@ fn a_removed_tool_name_fails_closed() {
     }
 }
 
-/// The read-only subset a read-capable child receives is an allowlist, and it
-/// still contains the read primitives after the surface was recomposed.
+/// The read-only role surface is `read` + `command`, with no write tools and
+/// no background lifecycle. `command` earns its place because the role
+/// ceiling makes the workspace unwritable at the OS boundary.
 #[test]
-fn a_read_only_child_still_gets_the_read_primitives() {
-    let subset = default_registry().read_only_subset();
-    for readable in ["read", "ls", "find", "grep"] {
+fn a_read_only_role_gets_read_and_command_only() {
+    let subset = default_registry().read_only_role_subset();
+    for readable in ["read", "command"] {
         assert!(subset.get(readable).is_some(), "{readable} must survive");
     }
-    for writable in ["edit", "write", "command"] {
-        assert!(subset.get(writable).is_none(), "{writable} must not");
+    for absent in ["edit", "write", "get_task", "wait_task", "kill_task"] {
+        assert!(subset.get(absent).is_none(), "{absent} must not");
     }
 }
 
@@ -210,10 +230,20 @@ fn no_model_visible_definition_names_a_retired_tool() {
             "shell_command",
             "delete_file",
             "move_file",
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
         ] {
             assert!(
-                !text.contains(retired),
-                "{} must not reference retired tool `{retired}`",
+                definition.name != retired,
+                "a retired tool `{retired}` must not be advertised"
+            );
+            assert!(
+                !text.contains(&format!("`{retired}`")),
+                "{} must not name retired tool `{retired}` as a call",
                 definition.name
             );
         }

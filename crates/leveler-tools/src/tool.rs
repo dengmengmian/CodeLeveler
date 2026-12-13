@@ -170,6 +170,13 @@ pub struct ToolPolicy {
     /// Collaboration-plan / `leveler plan` read-only overlay: only Safe tools.
     /// Orthogonal to the three-tier [`PermissionProfile`].
     pub read_only: bool,
+    /// Host-injected role ceiling. A read-only role (Explorer, Reviewer,
+    /// Investigator, a read-only declarative agent) may never write the
+    /// workspace, whatever the live profile, an approval or a turn grant says.
+    pub role_read_only: bool,
+    /// Whether this execution's workspace is the materialized reviewed object
+    /// rather than the live worktree. Set only by the host that prepared it.
+    pub review_object_workspace: bool,
     /// An explicit run-level network denial (`--deny-network`), on top of the
     /// profile's own default. PRIVATE: set only through
     /// [`ToolContext::with_sandbox`].
@@ -271,6 +278,9 @@ impl ToolPolicy {
     /// Only the Full profile does. An exact-call approval runs sandboxed with
     /// the write fence lifted and the frozen network boundary in force.
     pub fn full_execution(&self) -> bool {
+        if self.role_read_only {
+            return false;
+        }
         self.resolved.as_ref().map_or_else(
             || self.mode() == PermissionProfile::FullAccess,
             ResolvedExecutionPolicy::full_execution,
@@ -367,6 +377,13 @@ impl ToolPolicy {
     /// same, it is just one answer now. Reads the live profile cell, so a
     /// mid-turn switch lands on the next call.
     pub fn write_scope(&self, workspace_root: &std::path::Path) -> WriteScope {
+        // The role ceiling is not an authorization question. It is applied
+        // before every grant and before the frozen admitted policy, so Full,
+        // an approval and a turn grant can only exercise authority INSIDE the
+        // role, never create it.
+        if self.role_read_only {
+            return WriteScope::None;
+        }
         if self.unrestricted_execution() {
             return WriteScope::Unrestricted;
         }
@@ -525,6 +542,8 @@ impl ToolContext {
             policy: ToolPolicy {
                 permission_profile: SharedPermissionProfile::new(mode),
                 read_only: false,
+                role_read_only: false,
+                review_object_workspace: false,
                 deny_network: false,
                 network_granted: false,
                 turn_unrestricted_fs: false,
@@ -982,6 +1001,29 @@ impl ToolContext {
     pub fn with_read_only(mut self, on: bool) -> Self {
         self.policy.read_only = on;
         self
+    }
+
+    /// Apply the host's structural role ceiling. This is a role fact, not a
+    /// model argument: once set, no profile switch, approval or turn grant can
+    /// give the context filesystem write authority.
+    pub fn with_role_read_only(mut self, read_only: bool) -> Self {
+        self.policy.role_read_only = read_only;
+        self
+    }
+
+    /// Mark this execution's workspace as the materialized review object. The
+    /// host that prepared it is the only producer.
+    pub fn with_review_object_workspace(mut self, materialized: bool) -> Self {
+        self.policy.review_object_workspace = materialized;
+        self
+    }
+
+    pub fn role_read_only(&self) -> bool {
+        self.policy.role_read_only
+    }
+
+    pub fn review_object_workspace(&self) -> bool {
+        self.policy.review_object_workspace
     }
 
     /// Enable network sandboxing for `command` processes.
@@ -1602,6 +1644,57 @@ mod write_scope_tests {
         let denied = c.with_sandbox(true);
         assert_eq!(denied.policy.network_scope(), NetworkScope::None);
         assert!(denied.policy.network_denied());
+    }
+
+    /// A read-only role's ceiling is structural: Full, a turn grant, an
+    /// approved call and a resolved policy cannot widen it. The role fact is
+    /// host-injected, never a model argument.
+    #[test]
+    fn a_read_only_role_caps_full_grants_and_resolved_policies() {
+        use leveler_execution::{AuthorizationEvidence, NetworkScope};
+
+        let (mut c, dir) = ctx(PermissionProfile::FullAccess);
+        let root = dir.path().to_path_buf();
+        c.policy.role_read_only = true;
+        assert_eq!(c.write_scope(), WriteScope::None, "Full is capped");
+        assert!(
+            !c.policy.full_execution(),
+            "a read-only role must never skip the OS sandbox"
+        );
+
+        c.policy.grant_unrestricted_fs();
+        assert_eq!(
+            c.write_scope(),
+            WriteScope::None,
+            "a turn grant cannot widen the role"
+        );
+
+        let c = c.with_resolved_policy(leveler_execution::ResolvedExecutionPolicy::new(
+            WriteScope::Unrestricted,
+            NetworkScope::Internet,
+            AuthorizationEvidence::ApprovedOnce,
+        ));
+        assert_eq!(
+            c.write_scope(),
+            WriteScope::None,
+            "an approved call cannot widen the role"
+        );
+        assert!(!c.policy.full_execution());
+
+        let c = c.with_command_write_constraints(Some(Vec::new()), None, Vec::new());
+        assert_eq!(
+            c.write_scope(),
+            WriteScope::None,
+            "a zero-authority claim is still nothing"
+        );
+        assert!(c.write_scope().confines());
+        let _ = root;
+
+        let (c, _dir) = ctx(PermissionProfile::Assisted);
+        assert!(
+            matches!(c.write_scope(), WriteScope::Workspace { .. }),
+            "an ordinary context keeps its workspace boundary"
+        );
     }
 
     /// A standing rule is not a resource grant: the admitted call keeps the

@@ -2221,13 +2221,8 @@ impl Executor {
     pub(crate) const WORKTREE_ONLY_REVIEW_TOOLS: &'static [&'static str] = &[
         "blast_radius",
         "diagnostics",
-        "find",
         "find_references",
         "find_symbol",
-        "git_diff",
-        "git_status",
-        "grep",
-        "ls",
         "read",
         "read_project_rules",
         "read_symbol",
@@ -2237,22 +2232,27 @@ impl Executor {
     /// Project permissions without discarding actual handles. A profile switch
     /// can expose those same handles on the next call, including in children.
     fn projected_tool_registry(&self) -> ToolRegistry {
-        // A manual-review seat is harness-owned and structurally read-only.
-        // Unlike an explorer (whose Full handles stay recoverable by product
-        // contract), a reviewer must not gain a write/command/spawn handle by
-        // switching the session to Full: review may read and report, nothing
-        // else. Kept here so advertisement, role admission and `capability`
-        // disclosure all read the same projection.
-        if self.depth > 0
-            && matches!(
-                self.agent_role,
-                AgentRole::Reviewer | AgentRole::Investigator
-            )
-        {
+        // A read-only role is structural. FullAccess removes the user's
+        // ASK/DENY boundary; it does not hand a read-only seat a write or
+        // command-spawning handle it never held. The role projection is
+        // therefore applied BEFORE the Full branch, for Explorer as much as
+        // for Reviewer and Investigator.
+        let read_only_role =
+            self.depth > 0 && crate::sub_agent::ChildProfile::resolve(self.agent_role).read_only();
+        if read_only_role {
             let mut registry = crate::sub_agent::ChildProfile::resolve(self.agent_role)
                 .apply_to_registry(&self.registry);
-            if self.tool_context.review_revision().is_some() {
+            // A fixed historical object is only readable when the host has
+            // materialized that object as this executor's workspace. Without
+            // that proof the live worktree is not the reviewed object, so the
+            // tools that answer from it are removed and admission refuses
+            // them. A materialized object is the worktree the tools (and
+            // `command`) actually see.
+            if self.tool_context.review_revision().is_some()
+                && !self.tool_context.review_object_workspace()
+            {
                 registry = registry.without_named(Self::WORKTREE_ONLY_REVIEW_TOOLS);
+                registry = registry.without_named(&["command"]);
             }
             return match &self.agent_tool_allowlist {
                 Some(names) => registry.named_subset(names),
@@ -2613,15 +2613,24 @@ impl Executor {
         // for each model request and resolved by ToolHost at admission, so a
         // live switch to Full never needs to reconstruct discarded handles.
         let profile = crate::sub_agent::ChildProfile::resolve(role);
-        // A reviewer or an investigation child must not acquire an indirect
-        // execution path (a language server that can run build scripts) or
-        // read host credentials merely because the parent session is Full.
-        // Both are role facts, not permission profiles: an ordinary read-only
-        // explorer keeps the product's existing behavior.
-        let mut tool_context = self.tool_context.clone();
+        // The role ceiling lives on the execution context, not only in the
+        // advertised registry: a registry is an advertisement surface, while
+        // `ToolHost` and the OS sandbox read this bit on every call. It is
+        // re-derived from the role for each child (and each resumed child), so
+        // a permission-profile switch or an approval cannot erase it.
+        let mut tool_context = self
+            .tool_context
+            .clone()
+            .with_role_read_only(profile.read_only());
+        if profile.read_only() {
+            // A language server is a separate process that can run project
+            // build scripts and proc macros. No read-only role may acquire
+            // that indirect execution path; the structured tools fall back to
+            // their in-process scans.
+            tool_context = tool_context.without_language_servers();
+        }
         if matches!(role, AgentRole::Reviewer | AgentRole::Investigator) {
             tool_context = tool_context
-                .without_language_servers()
                 .with_confined_sensitive_reads()
                 .with_workspace_confined_reads();
         }
@@ -3140,8 +3149,10 @@ impl Executor {
         let mut prompt = String::new();
         match self.agent_role {
             AgentRole::Explorer => prompt.push_str(
-                "\n\nYou are an EXPLORER sub-agent. You have read-only tools and CANNOT modify \
-                 files or run commands. `report_finding` records a finding for the parent.",
+                "\n\nYou are an EXPLORER sub-agent. You have read-only tools: `read` and a \
+                 confined `command`. You CANNOT modify files or start background processes; \
+                 `command` can search, list and query Git, while every workspace write is denied \
+                 at the OS boundary. `report_finding` records a finding for the parent.",
             ),
             AgentRole::Worker => {
                 prompt.push_str(
@@ -3157,8 +3168,10 @@ impl Executor {
                 }
             }
             AgentRole::Reviewer => prompt.push_str(
-                "\n\nYou are a REVIEWER sub-agent. You have read-only tools and CANNOT modify \
-                 files or run commands. Read tools are confined to the reviewed workspace; \
+                "\n\nYou are a REVIEWER sub-agent. You have read-only tools: `read` and a \
+                 confined `command`. You CANNOT modify files or start background processes; \
+                 every workspace write is denied at the OS boundary. Read tools are confined \
+                 to the reviewed workspace; \
                  host files outside it and credential files are not review evidence. The task \
                  states the change to judge. `report_finding` records a finding for the parent. \
                  kind `correctness` records a defect in the change; other kinds record \
@@ -3167,9 +3180,9 @@ impl Executor {
                  `impact`, `recommendation` and `reproduced`. A clean result is a result.",
             ),
             AgentRole::Investigator => prompt.push_str(
-                "\n\nYou are an INVESTIGATOR sub-agent. You have read-only tools and CANNOT \
-                 modify files, run commands, or delegate further. Read tools are confined to \
-                 the reviewed workspace; host files outside it and credential files are not \
+                "\n\nYou are an INVESTIGATOR sub-agent. You have read-only tools: `read` and a \
+                 confined `command`. You CANNOT modify files, start background processes, or \
+                 delegate further. Read tools are confined to the reviewed workspace; host files outside it and credential files are not \
                  review evidence. Your task names one independent investigation; it is the \
                  whole instruction and you do not see the parent's conversation. \
                  `report_finding` records candidate defects; `report_investigation` records \
@@ -3394,6 +3407,19 @@ impl Executor {
     pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
         self.approver = approver;
         self
+    }
+
+    /// Replace this execution's workspace with the host-materialized review
+    /// object. The host has already checked out the reviewed revision there;
+    /// `read`, `command` and every path-based tool now answer for that tree
+    /// instead of the live worktree. The role ceiling is unchanged: a
+    /// read-only seat still cannot write either tree.
+    pub fn with_review_object_workspace(mut self, root: &std::path::Path) -> Result<Self, String> {
+        let workspace = leveler_execution::Workspace::new(root)
+            .map_err(|error| format!("无法打开审查对象工作区 {}: {error}", root.display()))?;
+        self.tool_context.execution.workspace = Some(Arc::new(workspace));
+        self.tool_context = self.tool_context.with_review_object_workspace(true);
+        Ok(self)
     }
 
     /// Install the host's side-effect barrier (see [`EventBarrier`]).
@@ -4238,20 +4264,27 @@ mod ownership_authority_tests {
         )
     }
 
-    /// The ordinary coding surface reaches read/search through `command`;
-    /// structured read/search remains only where `command` is denied.
+    /// The six structured read-only tools have no model surface anywhere.
+    /// They are not aliases, not a fallback and not an on-demand pack.
     #[test]
-    fn ordinary_surfaces_hide_structured_read_tools() {
+    fn ordinary_surfaces_hide_retired_structured_tools() {
         let exec = executor().with_delegation(false).with_host_input(false);
         let names: Vec<String> = exec
             .request_tool_definitions()
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        for role_only in leveler_tools::READ_ONLY_ROLE_TOOLS {
+        for retired in [
+            "grep",
+            "find",
+            "ls",
+            "git_status",
+            "git_diff",
+            "git_history",
+        ] {
             assert!(
-                !names.iter().any(|name| name == role_only),
-                "ordinary surface must not advertise {role_only}: {names:?}"
+                !names.iter().any(|name| name == retired),
+                "ordinary surface must not advertise {retired}: {names:?}"
             );
         }
         for general in ["read", "write", "edit", "command"] {
@@ -4262,29 +4295,90 @@ mod ownership_authority_tests {
         }
     }
 
-    /// The seats with no `command` keep the structured read/search tools.
+    /// Every read-only role works through `read` + `command`. The role ceiling
+    /// is the write boundary, not a second tool set; Full does not add write
+    /// tools to the projection.
     #[test]
-    fn read_only_roles_keep_structured_read_tools() {
+    fn read_only_roles_use_read_and_command() {
         for role in [
             crate::sub_agent::AgentRole::Explorer,
             crate::sub_agent::AgentRole::Reviewer,
             crate::sub_agent::AgentRole::Investigator,
         ] {
             let child = executor().child_for_role_on(role, Vec::new(), None);
+            assert!(
+                child.tool_context.policy.role_read_only,
+                "{role:?} must carry the structural role ceiling"
+            );
+            assert!(
+                !child.tool_context.language_servers_enabled(),
+                "{role:?} must not start an indirect language-server process"
+            );
             let names: Vec<String> = child
                 .request_tool_definitions()
                 .into_iter()
                 .map(|tool| tool.name)
                 .collect();
-            for role_only in leveler_tools::READ_ONLY_ROLE_TOOLS {
+            for present in ["read", "command", "read_project_rules"] {
                 assert!(
-                    names.iter().any(|name| name == role_only),
-                    "{role:?} lost {role_only}: {names:?}"
+                    names.iter().any(|name| name == present),
+                    "{role:?} lost {present}: {names:?}"
                 );
             }
+            for absent in [
+                "write",
+                "edit",
+                "grep",
+                "find",
+                "ls",
+                "git_status",
+                "git_diff",
+                "git_history",
+            ] {
+                assert!(
+                    !names.iter().any(|name| name == absent),
+                    "{role:?} must not hold {absent}: {names:?}"
+                );
+            }
+        }
+    }
+
+    /// A read-only seat cannot delegate its way to a writer. Explorer and
+    /// Investigator are refused at admission; the Lead Reviewer's
+    /// investigation spawn is a separate, host-fixed path.
+    #[tokio::test]
+    async fn a_read_only_role_cannot_delegate() {
+        use leveler_execution::PermissionProfile;
+
+        let parent = executor();
+        parent
+            .tool_context
+            .policy
+            .permission_profile()
+            .set(PermissionProfile::FullAccess);
+        for role in [
+            crate::sub_agent::AgentRole::Explorer,
+            crate::sub_agent::AgentRole::Investigator,
+        ] {
+            let child = parent.child_for_role_on(role, Vec::new(), None);
+            let err = child
+                .admit_spawn_call(None, None, Some("worker"), &["src/a.rs".to_string()], None)
+                .await
+                .unwrap_err();
             assert!(
-                !names.iter().any(|name| name == "command"),
-                "{role:?} must not hold command: {names:?}"
+                err.contains("read-only")
+                    || err.contains("cannot delegate")
+                    || err.contains("leaf"),
+                "{role:?}: {err}"
+            );
+            let names: Vec<String> = child
+                .request_tool_definitions()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect();
+            assert!(
+                !names.iter().any(|name| name == "spawn_agent"),
+                "{role:?} must not advertise spawn_agent: {names:?}"
             );
         }
     }
@@ -4373,8 +4467,10 @@ mod ownership_authority_tests {
         );
     }
 
+    /// Full does not restore a write handle to an Explorer. It keeps the
+    /// read-only role surface (`read` + `command`) and no write capability.
     #[tokio::test]
-    async fn existing_explorer_auto_to_full_recovers_write_and_keeps_optional_handles_enableable() {
+    async fn existing_explorer_full_keeps_read_and_command_without_write() {
         use crate::capability::{CapabilityDisclosure, CapabilityId};
         let mut parent = executor();
         let mut registry = leveler_tools::default_registry();
@@ -4399,40 +4495,28 @@ mod ownership_authority_tests {
             .policy
             .permission_profile()
             .set(leveler_execution::PermissionProfile::FullAccess);
+        let names: Vec<String> = child
+            .request_tool_definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
         assert!(
-            child
-                .request_tool_definitions()
-                .iter()
-                .any(|t| t.name == "edit"),
-            "existing child lost the actual edit handle in Full"
+            !names.iter().any(|name| name == "edit"),
+            "Full must not hand a read-only role a write tool: {names:?}"
+        );
+        for present in ["read", "command"] {
+            assert!(
+                names.iter().any(|name| name == present),
+                "the explorer keeps {present}: {names:?}"
+            );
+        }
+        assert!(
+            !names.iter().any(|name| name == "web_fetch"),
+            "the role surface does not gain optional packs: {names:?}"
         );
         assert!(
             child.registry.get("web_fetch").is_some(),
-            "the optional handle stays in the registry before disclosure"
-        );
-        assert!(
-            !child
-                .request_tool_definitions()
-                .iter()
-                .any(|t| t.name == "web_fetch"),
-            "Full discloses an optional pack on demand, not by switching modes"
-        );
-        assert!(
-            parent
-                .capabilities
-                .as_ref()
-                .unwrap()
-                .enable_with_authority(CapabilityId::Web, true)
-                .await
-                .unwrap()
-        );
-        assert!(child.capability_exposed(CapabilityId::Web, false));
-        assert!(
-            child
-                .request_tool_definitions()
-                .iter()
-                .any(|t| t.name == "web_fetch"),
-            "the enabled pack must reach the existing child's next request"
+            "the optional handle stays registered before disclosure"
         );
     }
 
@@ -4669,7 +4753,12 @@ mod ownership_authority_tests {
         for (role, required, banned) in [
             (
                 AgentRole::Explorer,
-                vec!["read-only tools", "CANNOT modify", "report_finding"],
+                vec![
+                    "read-only tools",
+                    "confined `command`",
+                    "CANNOT modify",
+                    "report_finding",
+                ],
                 vec![
                     "do not speculate",
                     "the moment you confirm",
@@ -4679,7 +4768,7 @@ mod ownership_authority_tests {
             ),
             (
                 AgentRole::Reviewer,
-                vec!["read-only tools", "CANNOT modify", "CANNOT", "run commands"],
+                vec!["read-only tools", "confined `command`", "CANNOT modify"],
                 vec![
                     "whole-repository",
                     "re-run builds",
@@ -4939,11 +5028,11 @@ mod ownership_authority_tests {
         );
     }
 
-    /// A reviewer's advertised surface is the read-only subset even under
-    /// FullAccess: the permission mode governs how the tools it DOES hold are
-    /// authorized, not which capability class the seat belongs to.
+    /// A reviewer's advertised surface is the read-only role surface even
+    /// under FullAccess: the permission mode governs how the tools it DOES
+    /// hold are authorized, not which capability class the seat belongs to.
     #[test]
-    fn a_reviewer_child_never_advertises_writes_or_commands_under_full_access() {
+    fn a_reviewer_child_never_advertises_writes_under_full_access() {
         let parent = executor();
         parent
             .tool_context
@@ -4972,7 +5061,6 @@ mod ownership_authority_tests {
             "write",
             "run_command",
             "shell_command",
-            "command",
             "kill_task",
             "wait_task",
             "save_agent",
@@ -5002,10 +5090,12 @@ mod ownership_authority_tests {
                 "the restricted spawn schema must keep `{allowed}`: {properties:?}"
             );
         }
-        assert!(
-            names.iter().any(|name| name == "read"),
-            "the reviewer keeps its read tools: {names:?}"
-        );
+        for present in ["read", "command"] {
+            assert!(
+                names.iter().any(|name| name == present),
+                "the reviewer keeps {present}: {names:?}"
+            );
+        }
         assert!(
             names.iter().any(|name| name == "report_review"),
             "a reviewer declares its structured verdict: {names:?}"
@@ -5029,7 +5119,6 @@ mod ownership_authority_tests {
             "write",
             "run_command",
             "shell_command",
-            "command",
             "report_review",
         ] {
             assert!(
@@ -5042,6 +5131,10 @@ mod ownership_authority_tests {
                 .iter()
                 .any(|name| name == "report_investigation"),
             "an investigator declares structured evidence: {investigator_names:?}"
+        );
+        assert!(
+            investigator_names.iter().any(|name| name == "command"),
+            "an investigator reaches search and Git through command: {investigator_names:?}"
         );
         // The A/B seam withholds only this tool; the rest of the seat is
         // unchanged.
@@ -5111,8 +5204,8 @@ mod ownership_authority_tests {
         );
         let explorer = parent.child_for_role_on(AgentRole::Explorer, Vec::new(), None);
         assert!(
-            explorer.tool_context.language_servers_enabled(),
-            "an ordinary read-only explorer keeps its existing code-intelligence path"
+            !explorer.tool_context.language_servers_enabled(),
+            "every read-only role uses the in-process scan, not a language server"
         );
         let names: Vec<String> = reviewer
             .request_tool_definitions()
@@ -5246,11 +5339,7 @@ mod ownership_authority_tests {
     /// confinement. A commit review's child cannot fall back to the worktree.
     #[test]
     fn an_investigation_inherits_the_review_object_and_read_confinement() {
-        let mut parent = executor();
-        let mut registry = leveler_tools::default_registry();
-        registry.register(Arc::new(leveler_tools::tools::GitHistoryTool::new()));
-        registry.register(Arc::new(leveler_tools::tools::ReadTool));
-        parent.registry = Arc::new(registry);
+        let parent = executor();
         let mut reviewer = parent.child_for_role_on(AgentRole::Reviewer, Vec::new(), None);
         reviewer.tool_context = reviewer
             .tool_context
@@ -5286,15 +5375,15 @@ mod ownership_authority_tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        for worktree_tool in ["read", "grep", "git_status", "git_diff"] {
+        for worktree_tool in ["read", "command"] {
             assert!(
                 !names.iter().any(|name| name == worktree_tool),
-                "{worktree_tool} must not answer for a fixed review object: {names:?}"
+                "{worktree_tool} must not answer for a fixed object without a snapshot: {names:?}"
             );
         }
         assert!(
-            names.iter().any(|name| name == "git_history"),
-            "the revision-scoped evidence path stays: {names:?}"
+            names.iter().any(|name| name == "report_investigation"),
+            "the investigation still declares its evidence: {names:?}"
         );
     }
 
@@ -5303,10 +5392,7 @@ mod ownership_authority_tests {
     /// the same names, so a direct call cannot bypass the projection.
     #[test]
     fn a_fixed_revision_review_surface_is_revision_scoped() {
-        let mut parent = executor();
-        let mut registry = leveler_tools::default_registry();
-        registry.register(Arc::new(leveler_tools::tools::GitHistoryTool::new()));
-        parent.registry = Arc::new(registry);
+        let parent = executor();
         let mut reviewer = parent.child_for_role_on(AgentRole::Reviewer, Vec::new(), None);
         reviewer.tool_context = reviewer
             .tool_context
@@ -5319,30 +5405,43 @@ mod ownership_authority_tests {
             .collect();
         for worktree_tool in [
             "read",
-            "grep",
-            "ls",
-            "find",
             "find_symbol",
             "read_symbol",
             "find_references",
             "diagnostics",
             "blast_radius",
-            "git_status",
-            "git_diff",
+            "command",
         ] {
             assert!(
                 !names.iter().any(|name| name == worktree_tool),
-                "{worktree_tool} must not be advertised for a fixed revision: {names:?}"
+                "{worktree_tool} must not be advertised without a materialized object: {names:?}"
             );
         }
-        assert!(
-            names.iter().any(|name| name == "git_history"),
-            "the revision-scoped evidence path must remain: {names:?}"
-        );
         assert!(
             names.iter().any(|name| name == "report_review"),
             "the reviewer still declares its verdict: {names:?}"
         );
+
+        // With the host-materialized object, the same seat reads and runs
+        // commands INSIDE that checkout; the tools are no longer removed.
+        let materialized = reviewer
+            .tool_context
+            .clone()
+            .with_review_object_workspace(true);
+        let mut materialized_reviewer =
+            parent.child_for_role_on(AgentRole::Reviewer, Vec::new(), None);
+        materialized_reviewer.tool_context = materialized;
+        let names: Vec<String> = materialized_reviewer
+            .request_tool_definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        for present in ["read", "command"] {
+            assert!(
+                names.iter().any(|name| name == present),
+                "{present} must be available in a materialized review object: {names:?}"
+            );
+        }
     }
 
     /// A read-only role holds no authority regardless of registry state.

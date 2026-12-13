@@ -185,7 +185,6 @@ fn packs(minimal_baseline: bool) -> CapabilityPacks {
     } else {
         CapabilityPacks {
             code_intelligence: true,
-            vcs: true,
             web_fetch: true,
             web_search: false,
             media: false,
@@ -505,7 +504,7 @@ async fn current_prompt_surface_inventory() {
 
     let mut report_text = String::from(
         "CURRENT_PROMPT_SURFACE\n\
-         pin: minimal_baseline=no optional packs; full_baseline=code_intelligence+vcs+web_fetch+skills; \
+         pin: minimal_baseline=no optional packs; full_baseline=code_intelligence+web_fetch+skills; \
          web_search/browser/media off (no key, no browser handle, non-vision)\n\
          home: empty, so user-level skills and agents are not in these numbers\n\
          fixed = control + tools; messages are the turn input, not history growth\n\n",
@@ -776,7 +775,6 @@ async fn initial_baseline_inventory() {
         let capabilities = leveler_tools::Capabilities::in_process(env.clone());
         let mut registry = model_surface(
             CapabilityPacks {
-                vcs: true,
                 ..CapabilityPacks::NONE
             },
             &capabilities,
@@ -817,7 +815,6 @@ async fn initial_baseline_inventory() {
         let capabilities = leveler_tools::Capabilities::in_process(env.clone());
         let mut registry = model_surface(
             CapabilityPacks {
-                vcs: true,
                 ..CapabilityPacks::NONE
             },
             &capabilities,

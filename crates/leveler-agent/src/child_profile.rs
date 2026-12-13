@@ -101,8 +101,9 @@ pub(crate) enum ToolAccess {
     /// Observe-class tools (read / search). Explorer.
     ReadSearch,
     /// Same physical registry as [`Self::ReadSearch`]. Named separately so
-    /// the contract can say "this child judges tests". `run_command` is a
-    /// mutation surface and is *not* admitted — verification is host-owned.
+    /// the contract can say "this child judges tests". The one `command` tool
+    /// is admitted under the read-only role ceiling; its workspace writes are
+    /// denied at the OS boundary.
     ReadTest,
     /// Full non-MCP tools, serialised, pinned to an exclusive scope. Worker.
     WriteScoped,
@@ -177,7 +178,7 @@ pub(crate) struct ChildProfile {
 }
 
 impl ChildProfile {
-    /// Physically read-only toolset (`read_only_subset`): no mutating tool is
+    /// Physically read-only toolset (`read_only_role_subset`): no mutating tool is
     /// even advertised, so denial is structural, not behavioral.
     pub fn read_only(&self) -> bool {
         matches!(self.workspace_policy.mode, WorkspaceMode::ReadOnly)
@@ -215,12 +216,13 @@ impl ChildProfile {
 
     /// Apply this profile's tool class to an existing registry.
     ///
-    /// Explorer / Reviewer get a registry that physically holds no write
-    /// tools. Writers keep the full set except MCP proxies, whose effect
-    /// cannot be bounded to a claimed scope.
+    /// Explorer / Reviewer get the read-only role surface: observe-class
+    /// tools plus the one `command`, whose writes are denied by the role
+    /// ceiling at the OS boundary. Writers keep the full set except MCP
+    /// proxies, whose effect cannot be bounded to a claimed scope.
     pub fn apply_to_registry(&self, registry: &ToolRegistry) -> ToolRegistry {
         let class = match self.tool_policy.access {
-            ToolAccess::ReadSearch | ToolAccess::ReadTest => registry.read_only_subset(),
+            ToolAccess::ReadSearch | ToolAccess::ReadTest => registry.read_only_role_subset(),
             ToolAccess::WriteScoped | ToolAccess::Inherit => registry.without_mcp_tools(),
         };
         // Agent and skill authoring change what future sessions run; they are

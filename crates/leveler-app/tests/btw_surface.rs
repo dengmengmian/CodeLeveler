@@ -33,7 +33,6 @@ use leveler_test_support::{MockResponse, MockServer};
 /// writes, but because it binds the side question's lifecycle to a main-task
 /// background job, which the side-question contract forbids.
 const FORBIDDEN_ON_SIDE_SURFACE: &[&str] = &[
-    "command",
     "edit",
     "run_command",
     "shell_command",
@@ -48,15 +47,10 @@ const FORBIDDEN_ON_SIDE_SURFACE: &[&str] = &[
     "request_permissions",
 ];
 
-/// The observation primitives a side question must still be able to use.
-const REQUIRED_ON_SIDE_SURFACE: &[&str] = &[
-    "read",
-    "grep",
-    "ls",
-    "find",
-    "read_project_rules",
-    "get_task",
-];
+/// The execution primitives a side question must still be able to use. The
+/// `command` tool is admitted under the read-only role ceiling, which makes the
+/// workspace unwritable at the OS boundary and forbids background processes.
+const REQUIRED_ON_SIDE_SURFACE: &[&str] = &["read", "command", "read_project_rules", "get_task"];
 
 const PROFILES: [PermissionProfile; 3] = [
     PermissionProfile::RequestApproval,
@@ -232,7 +226,7 @@ async fn side_surface_is_identical_under_every_permission_profile() {
 /// The same rule at the wire: the model is never *offered* a tool the surface
 /// does not own. A refusal after the call would still be the wrong shape.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn side_question_wire_schema_never_advertises_a_lifecycle_or_write_tool() {
+async fn side_question_wire_schema_never_advertises_a_lifecycle_or_unconfined_write_tool() {
     let (_tmp, server, _app, client, session) = harness(
         vec![json_response("side answer")],
         PermissionProfile::FullAccess,
@@ -392,8 +386,14 @@ async fn two_consecutive_side_questions_while_a_main_turn_waits_on_a_background_
         assert!(
             !names
                 .iter()
-                .any(|name| name == "wait_task" || name == "command"),
-            "a side question must never be able to wait on the main task: {names:?}"
+                .any(|name| name == "wait_task" || name == "kill_task"),
+            "a side question must never be able to settle or stop the main task: {names:?}"
+        );
+        // `command` is present but role-capped: no background, no workspace
+        // writes. It cannot park on a task.
+        assert!(
+            names.iter().any(|name| name == "command"),
+            "the side question searches through a confined command: {names:?}"
         );
     }
     assert!(

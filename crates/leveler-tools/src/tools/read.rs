@@ -867,4 +867,37 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&home).ok();
     }
+
+    /// PI-style `offset`/`limit` are a MODEL operation error, not a harness
+    /// contract error: the schema and description name `start_line`/`end_line`,
+    /// and the refusal tells the caller the right fields. The contract test
+    /// keeps that recovery path stable.
+    #[tokio::test]
+    async fn pi_style_offset_and_limit_are_refused_with_the_right_field_names() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-read-offset-guidance-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "alpha\nbeta\n").unwrap();
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let mut registry = crate::registry::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(ReadTool));
+        let out = registry
+            .execute(
+                "read",
+                serde_json::json!({"path": "a.txt", "offset": 0, "limit": 10}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("schema refusal is a tool result, not an execution error");
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.contains("start_line"), "{out:?}");
+        assert!(out.content.contains("end_line"), "{out:?}");
+        assert!(out.content.contains("nothing was read"), "{out:?}");
+        assert!(!out.content.contains("alpha"), "{out:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
