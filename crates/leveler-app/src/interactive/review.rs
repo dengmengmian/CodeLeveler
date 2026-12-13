@@ -2885,6 +2885,12 @@ struct ReviewObjectWorktree {
     root: PathBuf,
 }
 
+/// Two reviews in one process can start in the same clock tick; the pid and
+/// nanosecond stamp alone would then name the same root and one review's
+/// cleanup would delete the other's repository. The sequence is part of the
+/// identity, not a retry.
+static REVIEW_OBJECT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl ReviewObjectWorktree {
     fn prepare(repo: &Path, revision: &str) -> Result<Self, ClientError> {
         // A branch review names `base...head`; the object the reviewer reads
@@ -2929,8 +2935,11 @@ impl ReviewObjectWorktree {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or_default();
-        let root =
-            std::env::temp_dir().join(format!("leveler-review-{}-{stamp}", std::process::id()));
+        let sequence = REVIEW_OBJECT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "leveler-review-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
         if root.exists() {
             return Err(ClientError::Runtime(format!(
                 "审查对象工作区路径已存在：{}",
@@ -4654,6 +4663,38 @@ mod tests {
         git(dir.path(), &["add", "."]);
         git(dir.path(), &["commit", "-qm", "base"]);
         dir
+    }
+
+    /// Two reviews in one process may start in the same clock tick. Their
+    /// roots must still be distinct, otherwise one cleanup deletes the
+    /// other's repository (the full suite caught exactly that).
+    #[test]
+    fn concurrent_review_objects_do_not_share_a_root() {
+        let repo = repo();
+        let rev = git_trim(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        let roots: Vec<PathBuf> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        ReviewObjectWorktree::prepare(repo.path(), &rev)
+                            .unwrap()
+                            .path()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let mut unique = roots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            roots.len(),
+            "review roots collided: {roots:?}"
+        );
     }
 
     /// The fixed review object is a real checkout of that revision, and its
