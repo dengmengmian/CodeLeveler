@@ -60,7 +60,9 @@ async fn reads_searches_and_git_queries_succeed() {
     let repo = repo();
     let ctx = context(repo.path(), PermissionProfile::FullAccess);
 
-    let grep = run(ctx.clone(), "git grep -n 'fn a'").await;
+    // Double quotes group in both `sh -c` and `cmd /C`; single quotes are
+    // literal to cmd and would break the Windows acceptance run.
+    let grep = run(ctx.clone(), "git grep -n \"fn a\"").await;
     assert!(!grep.is_error, "{grep:?}");
     assert!(grep.content.contains("a.rs"), "{grep:?}");
     assert!(grep.content.contains("exit: 0"), "{grep:?}");
