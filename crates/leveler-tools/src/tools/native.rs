@@ -77,6 +77,17 @@ impl Tool for NativeCapabilitiesTool {
         context: ToolContext,
         _cancellation: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        // The probe launches host-side processes outside CodeLeveler's sandbox.
+        // Discovery is part of taking a native action, which a read-only seat
+        // never takes.
+        if context.policy.role_read_only {
+            return Ok(ToolOutput::error(
+                "native capability discovery was not run: a read-only seat may only observe \
+                 the object it was given, and the host probe runs outside the sandbox \
+                 CodeLeveler can enforce."
+                    .to_string(),
+            ));
+        }
         let input: DiscoverInput = super::parse_input(self.name(), input)?;
         let report = self.native.discover(&context.execution.runner).await;
         if let Some(filter) = input.capability.as_deref() {
@@ -304,6 +315,18 @@ async fn run_action(
     context: ToolContext,
     cancellation: CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
+    // A host application reads and writes outside the sandbox CodeLeveler can
+    // enforce, so the seat's read boundary cannot be applied to it. The
+    // registry projection already excludes native tools from read-only roles;
+    // this is the execution fence behind that one.
+    if context.policy.role_read_only {
+        return Ok(ToolOutput::error(format!(
+            "native action {} was not run: a read-only seat may only observe the object it \
+             was given, and the host application performs its own I/O outside the sandbox \
+             CodeLeveler can enforce.",
+            action.as_str()
+        )));
+    }
     // Mail performs its own network I/O outside any sandbox this process
     // controls. A denial we cannot enforce on the target application is a
     // refusal, not a warning.
@@ -582,6 +605,44 @@ mod tests {
             "{}",
             output.content
         );
+    }
+
+    /// The registry projection is the structural fence; this is the execution
+    /// fence behind it. A host application reads and writes outside the OS
+    /// sandbox, so a read-only seat must be refused before any probe or
+    /// process starts.
+    #[tokio::test]
+    async fn a_read_only_seat_cannot_run_a_native_host_action() {
+        let verify = NativeVerifyTool::new(native());
+        let (context, _dir) = crate::tools::test_ctx(PermissionProfile::FullAccess, &[]);
+        let output = verify
+            .execute(
+                serde_json::json!({
+                    "to": "controlled@example.test",
+                    "subject": "must not be read",
+                }),
+                context.clone().with_role_read_only(true),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("a role refusal is a model-visible result");
+        assert!(output.is_error, "{}", output.content);
+        assert!(
+            output.content.contains("read-only"),
+            "the refusal must name the boundary: {}",
+            output.content
+        );
+
+        let discover = NativeCapabilitiesTool::new(native());
+        let output = discover
+            .execute(
+                serde_json::json!({}),
+                context.with_role_read_only(true),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("a role refusal is a model-visible result");
+        assert!(output.is_error, "{}", output.content);
     }
 
     #[tokio::test]

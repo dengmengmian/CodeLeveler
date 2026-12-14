@@ -75,10 +75,20 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "write",
 ];
 
-/// Background-task lifecycle is not part of a read-only role: a detached
-/// process outlives the role, its task and the reviewed object, and the same
-/// seat cannot hold the tools to stop it.
-const READ_ONLY_ROLE_EXCLUDED: &[&str] = &["get_task", "wait_task", "kill_task"];
+/// Tools that never belong to a read-only role's surface. Background-task
+/// lifecycle is one case: a detached process outlives the role, its task and
+/// the reviewed object, and the same seat cannot hold the tools to stop it.
+/// Native host actions are the other: the installed application performs its
+/// own I/O outside every sandbox this process can enforce, so its probe and
+/// Sent-mail check would read host state outside the object the seat was
+/// given.
+const READ_ONLY_ROLE_EXCLUDED: &[&str] = &[
+    "get_task",
+    "kill_task",
+    "native_capabilities",
+    "native_verify",
+    "wait_task",
+];
 
 /// True when `name` belongs on a structurally read-only role's surface. The
 /// one command tool is included because the role ceiling forces
@@ -1175,6 +1185,28 @@ mod tests {
                 "a host without the handle must not carry {absent}"
             );
         }
+    }
+
+    /// Native actions reach the host application outside every sandbox this
+    /// process can enforce: the mail client performs its own I/O. A read-only
+    /// seat's authority is the object it was given, so neither the probe nor
+    /// the Sent-mail check may remain on its surface.
+    #[test]
+    fn a_read_only_role_cannot_reach_native_host_actions() {
+        let registry = model_surface(CapabilityPacks::ALL, &configured_test_capabilities());
+        assert!(
+            registry.get("native_verify").is_some(),
+            "the fixture must expose the tool before the projection"
+        );
+        let projected = registry.read_only_role_subset();
+        for name in ["native_capabilities", "native_verify", "native_action"] {
+            assert!(
+                projected.get(name).is_none(),
+                "a read-only seat must not hold {name}"
+            );
+        }
+        assert!(projected.get("read").is_some());
+        assert!(projected.get("command").is_some());
     }
 
     /// Tools the model no longer chooses. Each left for its own reason, and
