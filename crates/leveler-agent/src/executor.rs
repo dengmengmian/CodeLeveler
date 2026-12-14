@@ -1762,6 +1762,13 @@ pub struct Executor {
     /// (resume / retry). The completion gate reads one task-wide record, not
     /// only the commands that happened to run after this window opened.
     seeded_verification: crate::executor::goal_verification::VerificationFacts,
+    /// Whether the bound goal currently owes at least one `effect`
+    /// requirement. The `effect_id` field is advertised only then: on a goal
+    /// with no effect, that field invited models to bind tests/commands to an
+    /// effect id and spend a round on the refusal. `AtomicBool` because the
+    /// drive holds the executor behind a shared reference and updates this at
+    /// request admission / after a scope change.
+    goal_has_effect: std::sync::atomic::AtomicBool,
     /// Durable source for a goal's earlier verification record. A Chat turn
     /// that binds or adopts a goal mid-flight has no seeded facts; the drive
     /// reloads them the moment the binding exists, so evidence from an earlier
@@ -1928,6 +1935,7 @@ impl Executor {
             seeded_plan: PlanState::default(),
             seeded_ledger: EvidenceLedger::default(),
             seeded_verification: Default::default(),
+            goal_has_effect: std::sync::atomic::AtomicBool::new(false),
             goal_verification_source: None,
             seeded_clarification_answers: Vec::new(),
             seeded_goal_lineage_inputs: Vec::new(),
@@ -2432,6 +2440,16 @@ impl Executor {
         self
     }
 
+    /// Update whether the bound goal owes an `effect` requirement.
+    ///
+    /// The command tool advertises `effect_id` only when there is an effect
+    /// it can bind. On a goal with no effect, that field is a dead control
+    /// that invited a model to bind a test/command requirement to it.
+    pub(crate) fn set_goal_has_effect(&self, on: bool) {
+        self.goal_has_effect
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Stamp whether this turn carries a user message that can change a
     /// running goal's lifecycle. The turn builder owns this fact.
     pub(crate) fn with_lifecycle_message(mut self, on: bool) -> Self {
@@ -2734,6 +2752,7 @@ impl Executor {
             seeded_ledger: EvidenceLedger::default(),
             // A child's commands are its own; they never prove the parent's goal.
             seeded_verification: Default::default(),
+            goal_has_effect: std::sync::atomic::AtomicBool::new(false),
             goal_verification_source: None,
             seeded_clarification_answers: Vec::new(),
             seeded_goal_lineage_inputs: Vec::new(),

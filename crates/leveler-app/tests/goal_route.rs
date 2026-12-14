@@ -1630,6 +1630,80 @@ async fn a_goal_without_a_declared_scope_completes_from_its_execution_record() {
     );
 }
 
+/// `effect_id` is a dead control when the goal owes no effect: advertising it
+/// invited the model to bind a `tests`/`command` requirement to an effect id
+/// and spend a round on the refusal. The field appears only after an effect
+/// requirement exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn effect_id_is_advertised_only_when_the_goal_owes_an_effect() {
+    let message = "Record the one-time release action.";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "effect",
+                            "text": "run the release action once",
+                            "target": "sh record-release.sh",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-block",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "blocked",
+                        "summary": "the release action is recorded"
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            plain_answer("blocked"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let bodies = f.server.request_bodies().await;
+        if bodies.len() >= 2 {
+            assert!(
+                !bodies[0].contains("\"effect_id\""),
+                "the first goal request owes no effect and must not advertise effect_id: {}",
+                bodies[0]
+            );
+            assert!(
+                bodies[1].contains("\"effect_id\""),
+                "an effect requirement must advertise effect_id on the next request: {}",
+                bodies[1]
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the goal did not reach the second request"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// A declared one-time action cannot be spent by an ordinary unbound command.
 /// The refusal happens before dispatch, so the first attempt executes nothing;
 /// the bound retry is then the only execution.

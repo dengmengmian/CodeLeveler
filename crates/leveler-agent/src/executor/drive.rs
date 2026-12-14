@@ -921,8 +921,15 @@ impl Executor {
         }
         // The explicit effect binding exists only where a Goal can own an
         // effect requirement. The field is optional; a non-goal surface does
-        // not carry a Goal concept it cannot use.
-        if self.goal_mode() || bound {
+        // not carry a Goal concept it cannot use. It is also absent when the
+        // goal owes no effect: a `tests`/`command` requirement is proven by
+        // its own execution, and advertising `effect_id` there invited the
+        // model to bind one and spend a round on the refusal.
+        if (self.goal_mode() || bound)
+            && self
+                .goal_has_effect
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
             advertise_effect_binding(&mut tools);
         }
         tools
@@ -2766,7 +2773,22 @@ impl Drive<'_> {
         else {
             return Ok(());
         };
-        if self.verification_goal.as_ref() == Some(&bound) {
+        let already_synced = self.verification_goal.as_ref() == Some(&bound);
+        if !already_synced
+            && let Some(binder) = self.executor.goal_binder()
+            && let Ok(items) = binder.requirements().await
+        {
+            // Advertise `effect_id` only when there is an effect it can bind.
+            // A resumed goal with an existing effect requirement needs the
+            // field on its FIRST request; the model must not have to re-read
+            // the scope before it can bind the one-time action.
+            self.executor.set_goal_has_effect(
+                items
+                    .iter()
+                    .any(|item| item.kind == RequirementKind::Effect && item.is_owed()),
+            );
+        }
+        if already_synced {
             return Ok(());
         }
         let Some(source) = self.executor.goal_verification_source().cloned() else {
@@ -3634,6 +3656,12 @@ impl Drive<'_> {
                 self.goal_gate_recovery_rounds = 0;
                 self.requirements_refusal_recovery_granted = false;
                 self.requirements_refusal_recovery_pending = false;
+                self.executor.set_goal_has_effect(
+                    projection
+                        .items
+                        .iter()
+                        .any(|item| item.kind == RequirementKind::Effect && item.is_owed()),
+                );
                 let mut receipt = scope_receipt_text(&projection);
                 // Tell the model when the host accepted a metadata correction
                 // rather than a contract rewrite. Silence here would leave it
