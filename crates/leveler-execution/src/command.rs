@@ -2494,12 +2494,7 @@ impl CommandRunner {
         // home, the OS allowlist cannot exclude credentials on every backend,
         // so refuse instead of running with a known leak.
         if request.read_scope.is_confined() {
-            let home = self
-                .environment
-                .var_os("HOME")
-                .or_else(|| self.environment.var_os_case_insensitive("USERPROFILE"))
-                .map(PathBuf::from)
-                .map(|home| home.canonicalize().unwrap_or(home));
+            let home = read_allowlist::resolved_home(&self.environment);
             if let Some(home) = home {
                 for root in request.read_scope.roots() {
                     let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
@@ -2514,8 +2509,9 @@ impl CommandRunner {
                 }
             } else {
                 return Err(ProcessError::SandboxPolicy(
-                    "read confinement needs HOME or USERPROFILE to identify the credential \
-                     stores; refusing to run with an unknown home boundary"
+                    "read confinement needs a usable HOME or USERPROFILE (absolute and \
+                     resolvable) to identify the credential stores; refusing to run with an \
+                     unknown home boundary"
                         .to_string(),
                 ));
             }
@@ -9378,6 +9374,40 @@ mod managed_runner_tests {
             }
             Err(other) => panic!("unexpected error: {other:?}"),
             Ok(_) => panic!("a home task root must be refused"),
+        }
+    }
+
+    /// An empty or relative HOME cannot identify the credential stores a
+    /// read-only seat must not reach. It is as unknown as a missing one, and
+    /// the spawn must refuse rather than run with the home guard skipped.
+    #[tokio::test]
+    async fn a_read_confined_spawn_with_an_unusable_home_is_refused() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        for home in ["", "relative/home"] {
+            let environment = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
+                vec![(
+                    std::ffi::OsString::from("HOME"),
+                    std::ffi::OsString::from(home),
+                )],
+                std::env::current_dir().unwrap_or_default(),
+                std::env::temp_dir(),
+            ));
+            let runner = CommandRunner::with_environment(environment);
+            let mut request = ProcessRequest::new(
+                "echo",
+                vec!["should-not-run".into()],
+                workspace.path().to_path_buf(),
+            );
+            request.write_scope = WriteScope::None;
+            request.read_scope = crate::ReadScope::confined([workspace.path().to_path_buf()]);
+            match runner.spawn(&request).await {
+                Err(ProcessError::SandboxPolicy(message)) => assert!(
+                    message.contains("HOME") || message.contains("home"),
+                    "home {home:?}: {message}"
+                ),
+                Err(other) => panic!("home {home:?}: unexpected error: {other:?}"),
+                Ok(_) => panic!("home {home:?}: an unusable home must be refused"),
+            }
         }
     }
 

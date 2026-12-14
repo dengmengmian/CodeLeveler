@@ -326,56 +326,71 @@ pub(crate) fn git_metadata_roots(workspace: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// The user's home as this process can reason about it.
+///
+/// A missing, empty, relative or unresolvable value cannot identify the
+/// credential stores a read-only seat must not read. Returning `None` is the
+/// fail-closed answer: callers refuse a confined spawn and grant no derived
+/// root whose width would otherwise go unjudged.
+pub(crate) fn resolved_home(environment: &leveler_core::EnvSnapshot) -> Option<PathBuf> {
+    let raw = environment
+        .var_os("HOME")
+        .or_else(|| environment.var_os_case_insensitive("USERPROFILE"))?;
+    let home = PathBuf::from(raw);
+    if home.as_os_str().is_empty() || !home.is_absolute() {
+        return None;
+    }
+    home.canonicalize().ok()
+}
+
 /// Whether a canonical root is too broad to be a toolchain grant: the user's
 /// home (or an ancestor of it), the filesystem root, or a credential store.
 /// Used for every root the host did not name as the task object, so a symlink
 /// in a toolchain directory cannot widen the allowlist to the home or a
 /// credential tree.
-fn is_broad_or_credential(path: &Path, home: Option<&Path>) -> bool {
+fn is_broad_or_credential(path: &Path, home: &Path) -> bool {
     if path == Path::new("/") {
         return true;
     }
-    if let Some(home) = home {
-        if path == home || home.starts_with(path) {
+    if path == home || home.starts_with(path) {
+        return true;
+    }
+    // A root can be a credential store's parent even when no component
+    // names a credential: `~/.rustup -> ~/.cargo` canonicalizes to the
+    // cargo home (which holds `credentials.toml`), and a toolchain
+    // variable may point at `~/.config` (which holds gcloud and Git
+    // config). Reject any root that is an ancestor of a known credential
+    // path, not only a root that names one.
+    const HOME_CREDENTIALS: &[&str] = &[
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube",
+        ".docker/config.json",
+        ".netrc",
+        ".git-credentials",
+        ".gitconfig",
+        ".vault-token",
+        ".cargo/credentials.toml",
+        ".cargo/credentials",
+        ".config/gcloud",
+        ".config/git/config",
+        ".config/gh/hosts.yml",
+        ".config/containers/auth.json",
+        ".config/heroku",
+        ".config/hub",
+        ".config/op",
+        ".config/sops",
+        ".config/age",
+        ".npmrc",
+        ".pypirc",
+        ".password-store",
+        ".local/share/keyrings",
+    ];
+    for relative in HOME_CREDENTIALS {
+        let credential = home.join(relative);
+        if credential == path || credential.starts_with(path) {
             return true;
-        }
-        // A root can be a credential store's parent even when no component
-        // names a credential: `~/.rustup -> ~/.cargo` canonicalizes to the
-        // cargo home (which holds `credentials.toml`), and a toolchain
-        // variable may point at `~/.config` (which holds gcloud and Git
-        // config). Reject any root that is an ancestor of a known credential
-        // path, not only a root that names one.
-        const HOME_CREDENTIALS: &[&str] = &[
-            ".ssh",
-            ".aws",
-            ".gnupg",
-            ".kube",
-            ".docker/config.json",
-            ".netrc",
-            ".git-credentials",
-            ".gitconfig",
-            ".vault-token",
-            ".cargo/credentials.toml",
-            ".cargo/credentials",
-            ".config/gcloud",
-            ".config/git/config",
-            ".config/gh/hosts.yml",
-            ".config/containers/auth.json",
-            ".config/heroku",
-            ".config/hub",
-            ".config/op",
-            ".config/sops",
-            ".config/age",
-            ".npmrc",
-            ".pypirc",
-            ".password-store",
-            ".local/share/keyrings",
-        ];
-        for relative in HOME_CREDENTIALS {
-            let credential = home.join(relative);
-            if credential == path || credential.starts_with(path) {
-                return true;
-            }
         }
     }
     const CREDENTIAL_COMPONENTS: &[&str] = &[
@@ -418,12 +433,8 @@ pub(crate) fn confined_read_roots(
     };
     // Compare against the resolved home: on macOS `/var` is a symlink to
     // `/private/var`, and a canonical root would otherwise not equal the
-    // environment spelling.
-    let home = environment
-        .var_os("HOME")
-        .or_else(|| environment.var_os_case_insensitive("USERPROFILE"))
-        .map(PathBuf::from)
-        .map(|home| home.canonicalize().unwrap_or(home));
+    // environment spelling. An unusable home grants no derived root below.
+    let home = resolved_home(environment);
     let task_count = task_roots.len();
     for (index, root) in task_roots
         .iter()
@@ -440,12 +451,20 @@ pub(crate) fn confined_read_roots(
         let canonical = root.canonicalize().ok();
         // The task object is named by the host and stays; every other source
         // (toolchain, platform, scratch) must still resolve to a narrow root.
-        if index >= task_count
-            && canonical
+        if index >= task_count {
+            let Some(home) = home.as_deref() else {
+                // The spawn gate refuses a read-confined execution with no
+                // usable home; if that proof is missing anyway, a derived
+                // root's width is unknowable. Keep only the host-named task
+                // object.
+                continue;
+            };
+            if canonical
                 .as_deref()
-                .is_none_or(|canonical| is_broad_or_credential(canonical, home.as_deref()))
-        {
-            continue;
+                .is_none_or(|canonical| is_broad_or_credential(canonical, home))
+            {
+                continue;
+            }
         }
         push(&mut roots, root.clone());
         if let Some(canonical) = canonical {
@@ -503,6 +522,58 @@ mod tests {
             );
         }
         assert!(roots.contains(&PathBuf::from("/home/u/.cargo/bin")));
+    }
+
+    /// The spawn gate refuses a read-confined execution when HOME is unknown,
+    /// but the allowlist is the second line of defense: a derived root whose
+    /// width cannot be judged against the user's home must never be granted.
+    /// Empty and relative homes are as unknown as a missing one.
+    #[test]
+    fn derived_read_roots_require_a_known_absolute_home() {
+        let task = tempfile::tempdir().expect("task root");
+        let extra = tempfile::tempdir().expect("derived root");
+        for home in [None, Some(""), Some("relative/home")] {
+            let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+                vec![("PATH".into(), "/usr/bin:/bin".into())];
+            if let Some(home) = home {
+                vars.push(("HOME".into(), home.into()));
+            }
+            let environment = leveler_core::EnvSnapshot::new(
+                vars,
+                std::env::current_dir().unwrap_or_default(),
+                std::env::temp_dir(),
+            );
+            let roots = confined_read_roots(
+                &[task.path().to_path_buf()],
+                &[extra.path().to_path_buf()],
+                &environment,
+            );
+            assert!(
+                roots.iter().any(|root| root == task.path()),
+                "the host-named task root stays: {roots:?}"
+            );
+            let extra_canonical = extra.path().canonicalize().unwrap_or_default();
+            assert!(
+                !roots.iter().any(|root| {
+                    root == extra.path()
+                        || (extra_canonical != PathBuf::new() && *root == extra_canonical)
+                }),
+                "home {home:?} must not leave a derived root unjudged: {roots:?}"
+            );
+        }
+
+        // A known absolute home keeps the ordinary derived root.
+        let home = tempfile::tempdir().expect("home");
+        let environment = env(home.path(), Vec::new());
+        let roots = confined_read_roots(
+            &[task.path().to_path_buf()],
+            &[extra.path().to_path_buf()],
+            &environment,
+        );
+        assert!(
+            roots.iter().any(|root| root == extra.path()),
+            "a narrow derived root is granted when the home is known: {roots:?}"
+        );
     }
 
     /// A PATH entry is a program directory, not a tree grant. HOME, `/`, a
