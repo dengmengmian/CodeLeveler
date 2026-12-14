@@ -2,7 +2,7 @@
 //! reassembling tool-call arguments that arrive fragmented across many chunks
 //! (spec §10.4, §53.11-12).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leveler_core::ToolCallId;
 use leveler_model::{FinishReason, ModelError, ModelErrorKind, ModelEvent, TokenUsage, ToolCall};
@@ -220,6 +220,7 @@ impl ChatStreamAssembler {
         }
         self.completed = true;
         let mut events = Vec::new();
+        let mut seen_call_ids: BTreeSet<String> = BTreeSet::new();
 
         // Once the response crossed the global argument budget, do not turn any
         // partially retained data into executable calls. The decode error was
@@ -252,6 +253,22 @@ impl ChatStreamAssembler {
                         .id
                         .map(ToolCallId::new)
                         .unwrap_or_else(|| ToolCallId::new(format!("call_{index}")));
+                    // One id identifies one call/result pair. Two calls with
+                    // the same id cannot be paired unambiguously downstream;
+                    // execute the first and refuse the duplicate explicitly.
+                    if !seen_call_ids.insert(id.as_str().to_string()) {
+                        events.push(ModelEvent::Error {
+                            error: ModelError::new(
+                                ModelErrorKind::Decode,
+                                format!(
+                                    "tool call at index {index} reused id `{}`; the duplicate was \
+                                     not executed because its result could not be paired",
+                                    id.as_str()
+                                ),
+                            ),
+                        });
+                        continue;
+                    }
                     events.push(ModelEvent::ToolCallCompleted {
                         call: ToolCall {
                             id,
@@ -308,6 +325,45 @@ mod tests {
 
     fn chunk(json: serde_json::Value) -> ChatChunk {
         serde_json::from_value(json).unwrap()
+    }
+
+    /// A provider that reuses one call id for two slots makes the result
+    /// pairing ambiguous. The first slot keeps the id; the duplicate is
+    /// refused with an explicit error rather than executed as a second call
+    /// the transcript cannot pair.
+    #[test]
+    fn a_duplicate_tool_call_id_is_refused_not_executed_twice() {
+        let mut assembler = ChatStreamAssembler::new();
+        let mut events = assembler.on_chunk(chunk(serde_json::json!({
+            "choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "call_same", "function": {"name": "read", "arguments": "{\"path\":\"a\"}"}},
+                {"index": 1, "id": "call_same", "function": {"name": "read", "arguments": "{\"path\":\"b\"}"}}
+            ]}, "finish_reason": "tool_calls"}]
+        })));
+        events.extend(assembler.on_chunk(chunk(serde_json::json!({
+            "choices": [{"delta": {}, "finish_reason": "tool_calls"}]
+        }))));
+        let completed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ModelEvent::ToolCallCompleted { call } => Some(call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            completed.len(),
+            1,
+            "only one call may carry the id: {events:?}"
+        );
+        assert_eq!(completed[0].id.as_str(), "call_same");
+        assert_eq!(completed[0].arguments["path"], "a");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ModelEvent::Error { error } if error.message.contains("reused id")
+            )),
+            "the ambiguity must be an explicit error: {events:?}"
+        );
     }
 
     #[test]
