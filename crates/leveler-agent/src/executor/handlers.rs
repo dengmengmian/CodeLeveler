@@ -63,26 +63,59 @@ fn parse_clarification_questions(arguments: &serde_json::Value) -> Result<Parsed
             .unwrap_or("")
             .trim()
             .to_string();
-        let options: Vec<String> = object
-            .get("options")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
+        // A present-but-malformed options value is not "no options": falling
+        // back to free text would silently change the interaction the model
+        // asked for.
+        let options_value = object.get("options");
+        if options_value.is_some_and(|value| !value.is_array()) {
+            parsed.dropped.push(format!(
+                "questions[{index}] has an `options` value that is not an array"
+            ));
+            continue;
+        }
+        let mut malformed_options = 0usize;
+        let options: Vec<String> = options_value
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| match item.as_str() {
+                        Some(text) => {
+                            let text = text.trim();
+                            (!text.is_empty()).then(|| text.to_string())
+                        }
+                        None => {
+                            malformed_options += 1;
+                            None
+                        }
+                    })
                     .collect()
             })
             .unwrap_or_default();
+        if malformed_options > 0 {
+            parsed.adjusted.push(format!(
+                "questions[{index}] had {malformed_options} non-string option(s) removed"
+            ));
+        }
         if question.is_empty() && options.is_empty() {
             parsed.dropped.push(format!(
                 "questions[{index}] has neither a non-empty `question` nor any `options`"
             ));
             continue;
         }
+        // A missing kind is the compatibility case (single). An explicit but
+        // unknown kind is not: defaulting it would change the interaction.
         let kind = match object.get("kind").and_then(|v| v.as_str()) {
+            None => ClarificationQuestionKind::Single,
+            Some("single") => ClarificationQuestionKind::Single,
             Some("multi") => ClarificationQuestionKind::Multi,
             Some("text") => ClarificationQuestionKind::Text,
-            _ => ClarificationQuestionKind::Single,
+            Some(other) => {
+                parsed.dropped.push(format!(
+                    "questions[{index}] has unknown kind {other:?} (expected single, multi or text)"
+                ));
+                continue;
+            }
         };
         let min_choices = object
             .get("min_choices")
@@ -128,21 +161,37 @@ fn parse_clarification_questions(arguments: &serde_json::Value) -> Result<Parsed
 struct ParsedQuestions {
     questions: Vec<ClarificationQuestion>,
     dropped: Vec<String>,
+    adjusted: Vec<String>,
 }
 
 impl ParsedQuestions {
-    /// A model-facing note naming every item that was not shown. `None` when
-    /// every item was usable.
+    /// A model-facing note naming every item that was not shown and every
+    /// field that had to be repaired. `None` when every item was usable as
+    /// sent.
     fn dropped_note(&self) -> Option<String> {
-        if self.dropped.is_empty() {
+        if self.dropped.is_empty() && self.adjusted.is_empty() {
             return None;
         }
-        Some(format!(
-            "Note: {} question item(s) were NOT shown to the user: {}. If one of them was \
-             essential, ask it again with a non-empty `question`.",
-            self.dropped.len(),
-            self.dropped.join("; ")
-        ))
+        let mut note = String::new();
+        if !self.dropped.is_empty() {
+            note.push_str(&format!(
+                "Note: {} question item(s) were NOT shown to the user: {}. If one of them was \
+                 essential, ask it again with non-empty `question`/`kind` fields.",
+                self.dropped.len(),
+                self.dropped.join("; ")
+            ));
+        }
+        if !self.adjusted.is_empty() {
+            if !note.is_empty() {
+                note.push(' ');
+            }
+            note.push_str(&format!(
+                "Note: {} question field(s) were adjusted: {}.",
+                self.adjusted.len(),
+                self.adjusted.join("; ")
+            ));
+        }
+        Some(note)
     }
 }
 
@@ -1396,8 +1445,10 @@ mod clarification_question_tests {
         );
     }
 
-    /// An unknown or missing kind is single, not text: the model asked a
-    /// choice question and merely omitted the label.
+    /// A missing kind is the compatibility case: the model asked a choice
+    /// question and omitted the label, so it reads as single. An explicit but
+    /// unknown kind is not the same fact — mapping `checkbox` to single would
+    /// silently change the interaction the model asked for.
     #[test]
     fn a_missing_kind_reads_as_single() {
         let args = json!({"questions": [{"question": "选哪个？", "options": ["A"]}]});
@@ -1406,14 +1457,50 @@ mod clarification_question_tests {
     }
 
     #[test]
-    fn an_unknown_kind_reads_as_single() {
+    fn an_unknown_kind_is_dropped_with_a_visible_note() {
         let args = json!({
             "questions": [{"question": "选哪个？", "kind": "checkbox", "options": ["A"]}],
         });
+        let error = parse_clarification_questions(&args)
+            .expect_err("an unusable item must be refused, not asked");
+        assert!(error.contains("checkbox"), "{error}");
+        assert!(error.contains("questions[0]"), "{error}");
+        assert!(error.contains("nothing was asked"), "{error}");
+    }
+
+    /// A malformed options value is not "no options": the user would silently
+    /// receive a free-text tab where the model asked for choices.
+    #[test]
+    fn a_non_array_options_value_is_dropped_with_a_visible_note() {
+        let args = json!({
+            "questions": [
+                {"question": "选哪个？", "kind": "single", "options": "A,B"},
+                {"question": "保留吗？", "kind": "single", "options": ["是", "否"]},
+            ],
+        });
+        let parsed = parse_clarification_questions(&args).unwrap();
+        assert_eq!(parsed.questions.len(), 1);
+        assert_eq!(parsed.questions[0].question, "保留吗？");
+        let note = parsed.dropped_note().expect("the drop is reported");
+        assert!(note.contains("questions[0]"), "{note}");
+        assert!(note.contains("options"), "{note}");
+    }
+
+    /// A non-string option cannot be shown. It is removed visibly; the usable
+    /// choices stay, so one malformed entry does not discard the question.
+    #[test]
+    fn a_non_string_option_is_reported_while_valid_choices_stay() {
+        let args = json!({
+            "questions": [{"question": "选哪个？", "kind": "single", "options": ["A", 7, "B"]}],
+        });
+        let parsed = parse_clarification_questions(&args).unwrap();
         assert_eq!(
-            parse_clarification_questions(&args).unwrap().questions[0].kind,
-            ClarificationQuestionKind::Single
+            parsed.questions[0].options,
+            vec!["A".to_string(), "B".to_string()]
         );
+        let note = parsed.dropped_note().expect("the removal is reported");
+        assert!(note.contains("option"), "{note}");
+        assert!(note.contains("questions[0]"), "{note}");
     }
 
     /// A question with neither a prompt nor options is not shown, but the
