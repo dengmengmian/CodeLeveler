@@ -299,6 +299,12 @@ pub(crate) struct Drive<'a> {
     /// merged into its live ledger. `None` until a goal is bound; a Chat turn
     /// gains it mid-flight and must load the goal's earlier runs exactly once.
     verification_goal: Option<leveler_core::GoalId>,
+    /// The goal whose requirement set this drive has already inspected for
+    /// `effect` requirements. Separate from `verification_goal`: a Goal/Resume
+    /// drive seeds the verification goal up front, but the tool surface still
+    /// needs one real read of the durable requirements before its first
+    /// request.
+    requirements_goal: Option<leveler_core::GoalId>,
     /// Background task executions whose terminal result this drive already
     /// registered, by task id. The auto-delivered notice and an active
     /// `wait_task`/`get_task` read are two observations of ONE execution; this
@@ -1304,6 +1310,7 @@ impl Executor {
             // goal's rebuilt facts; a Chat turn starts with none and learns
             // its goal mid-flight.
             verification_goal: self.goal_binder().and_then(|binder| binder.bound()),
+            requirements_goal: None,
             recorded_background_tasks: HashSet::new(),
             goal_gate_recovery_rounds: 0,
             answer_candidate: None,
@@ -2774,19 +2781,22 @@ impl Drive<'_> {
             return Ok(());
         };
         let already_synced = self.verification_goal.as_ref() == Some(&bound);
-        if !already_synced
+        if self.requirements_goal.as_ref() != Some(&bound)
             && let Some(binder) = self.executor.goal_binder()
             && let Ok(items) = binder.requirements().await
         {
             // Advertise `effect_id` only when there is an effect it can bind.
             // A resumed goal with an existing effect requirement needs the
             // field on its FIRST request; the model must not have to re-read
-            // the scope before it can bind the one-time action.
+            // the scope before it can bind the one-time action. This read is
+            // separate from the verification merge because a Goal/Resume drive
+            // seeds `verification_goal` before its first request.
             self.executor.set_goal_has_effect(
                 items
                     .iter()
                     .any(|item| item.kind == RequirementKind::Effect && item.is_owed()),
             );
+            self.requirements_goal = Some(bound.clone());
         }
         if already_synced {
             return Ok(());
@@ -3662,6 +3672,10 @@ impl Drive<'_> {
                         .iter()
                         .any(|item| item.kind == RequirementKind::Effect && item.is_owed()),
                 );
+                self.requirements_goal = self
+                    .executor
+                    .goal_binder()
+                    .and_then(|binder| binder.bound());
                 let mut receipt = scope_receipt_text(&projection);
                 // Tell the model when the host accepted a metadata correction
                 // rather than a contract rewrite. Silence here would leave it

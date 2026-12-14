@@ -1704,6 +1704,91 @@ async fn effect_id_is_advertised_only_when_the_goal_owes_an_effect() {
     }
 }
 
+/// A goal that already owes an effect when a new window opens must advertise
+/// `effect_id` on its FIRST request. A Goal/Resume drive seeds its verification
+/// goal up front, so the requirement read cannot be gated on that seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_window_with_an_existing_effect_advertises_effect_id_first() {
+    let message = "Record the one-time release action.";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "effect",
+                            "text": "run the release action once",
+                            "target": "sh record-release.sh",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            yielded_turn("window one"),
+            sse(vec![
+                tool_call_frame(
+                    "c-block",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "blocked",
+                        "summary": "the release action is recorded"
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-block-2",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "blocked",
+                        "summary": "the release action is recorded"
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            plain_answer("blocked"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if f.server.request_bodies().await.len() >= 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the yielded window did not open a new request"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let bodies = f.server.request_bodies().await;
+    assert!(
+        !bodies[0].contains("\"effect_id\""),
+        "the opening request owes no effect yet: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[2].contains("\"effect_id\""),
+        "the next window must carry the existing effect binding: {}",
+        bodies[2]
+    );
+}
+
 /// A declared one-time action cannot be spent by an ordinary unbound command.
 /// The refusal happens before dispatch, so the first attempt executes nothing;
 /// the bound retry is then the only execution.

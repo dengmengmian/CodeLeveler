@@ -330,6 +330,17 @@ pub async fn drive_turn(
         })
         .with_clarification_answers(clarification_answers)
         .with_goal_lineage_inputs(goal_lineage_inputs);
+    // The first request's tool surface must know whether the bound goal owes
+    // an `effect` before the drive starts. A Goal/Resume drive seeds its
+    // verification goal up front, so waiting for the drive's request hook
+    // would hide `effect_id` on exactly the window that needs to bind it.
+    if let Ok(items) = goals.requirements().await {
+        executor.set_goal_has_effect(
+            items.iter().any(|item| {
+                item.kind == leveler_lifecycle::RequirementKind::Effect && item.is_owed()
+            }),
+        );
+    }
     if let Some(source) = goal_verification {
         executor = executor.with_goal_verification_source(source);
     }
