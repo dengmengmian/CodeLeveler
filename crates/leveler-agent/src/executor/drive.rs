@@ -33,21 +33,20 @@ use super::host::AdmitError;
 use super::web_latency::WebBatchTrace;
 use super::{
     AbortedFacts, AdvisoryKind, AgentError, AgentEvent, AgentOutcome, ChildToolEvent, DriveAborted,
-    Executor, ModelRequestRecord, StopReason, TranscriptSink, UserAuthority,
+    Executor, ModelRequestRecord, StopReason, TranscriptSink,
 };
 use crate::authorization::{collect_scoped_paths_from_call, push_unique_path};
 use crate::executor::scope_gate;
 use crate::injected_tools::{
-    ADJUDICATE_FINDING_TOOL, CLAIM_WRITE_SCOPE_TOOL, COMMIT_INVALID_DECLARATION_KIND,
-    COMMIT_TASK_TOOL, DECLARE_INTENT_TOOL, DECLARE_SCOPE_TOOL, GET_GOAL_SCOPE_TOOL, GrantScope,
-    PermissionRequestOutcome, REPORT_FINDING_TOOL, REPORT_INVESTIGATION_TOOL, REPORT_REVIEW_TOOL,
-    REQUEST_PERMISSIONS_TOOL, SPAWN_AGENT_TOOL, TurnPermissionGrants, UPDATE_GOAL_TOOL,
-    adjudicate_finding_tool_definition, advertise_effect_binding, advertise_escalation,
-    apply_turn_grants, claim_write_scope_tool_definition, commit_task_tool_definition,
-    declare_intent_tool_definition, declare_scope_tool_definition, escalation_action,
-    escalation_missing_axis_message, get_goal_scope_tool_definition, is_escalatable_tool,
-    is_user_input_tool, parse_escalation, parse_permission_request,
-    permission_already_denied_message, report_finding_tool_definition,
+    ADJUDICATE_FINDING_TOOL, CLAIM_WRITE_SCOPE_TOOL, DECLARE_INTENT_TOOL, DECLARE_SCOPE_TOOL,
+    GET_GOAL_SCOPE_TOOL, GrantScope, PermissionRequestOutcome, REPORT_FINDING_TOOL,
+    REPORT_INVESTIGATION_TOOL, REPORT_REVIEW_TOOL, REQUEST_PERMISSIONS_TOOL, SPAWN_AGENT_TOOL,
+    TurnPermissionGrants, UPDATE_GOAL_TOOL, adjudicate_finding_tool_definition,
+    advertise_effect_binding, advertise_escalation, apply_turn_grants,
+    claim_write_scope_tool_definition, declare_intent_tool_definition,
+    declare_scope_tool_definition, escalation_action, escalation_missing_axis_message,
+    get_goal_scope_tool_definition, is_escalatable_tool, is_user_input_tool, parse_escalation,
+    parse_permission_request, permission_already_denied_message, report_finding_tool_definition,
     report_investigation_tool_definition, report_review_tool_definition,
     request_permissions_tool_definition, request_user_input_tool_definition,
     review_investigation_tool_definition, spawn_agent_tool_definition, update_goal_tool_definition,
@@ -896,35 +895,27 @@ impl Executor {
         if lifecycle_control {
             tools.push(declare_intent_tool_definition());
         }
-        // A Chat turn can be delegated as a task. The model declares it; the
-        // runtime never classifies the user's text. Read-only surfaces have
-        // no authoring, so they cannot declare execution work at all.
-        let chat_can_declare_task = !self.goal_mode()
-            && self.depth == 0
-            && self.goal_binder().is_some()
-            && !self.tool_context.policy.read_only;
-        if chat_can_declare_task {
-            tools.push(commit_task_tool_definition());
-        }
+        // A Chat turn cannot acquire the Goal lifecycle by declaring work.
+        // The axis is a user decision (`/goal <task>`, the mode picker, a
+        // confirmed plan); the model may recommend it in its answer but the
+        // runtime never lets it bind a durable goal. `commit_task` is therefore
+        // absent from every surface, including Chat.
         // Goal mode: the model resolves the objective explicitly.
         if self.goal_mode() {
             tools.push(update_goal_tool_definition());
         }
-        // The scope the Gate will enforce is readable BEFORE registration too:
-        // a refusal is only actionable if the model can read the whole set it
-        // must cover, and the commit-time refusal list is not the only entry
-        // point. Both readings come from the recorded declaration (see the
-        // handler), never from re-reading the user's prose.
+        // The scope the Gate will enforce is readable once a goal exists.
+        // A goal-less Chat turn has no recorded set to read: its requirements
+        // belong to the work, not to a durable completion contract.
         let bound = self
             .goal_binder()
             .is_some_and(|binder| binder.bound().is_some());
-        if self.goal_mode() || bound || chat_can_declare_task {
+        if self.goal_mode() || bound {
             tools.push(get_goal_scope_tool_definition());
         }
         // Changing a bound goal's requirement set is a declared operation
         // anchored to the newest user message. A Chat turn that has not bound a
-        // goal has no scope to change yet: its declaration belongs to
-        // commit_task.
+        // goal has no scope to change.
         if self.depth == 0 && !self.tool_context.policy.read_only && (self.goal_mode() || bound) {
             tools.push(declare_scope_tool_definition());
         }
@@ -3017,7 +3008,8 @@ impl Drive<'_> {
              message's lines before acting; the runtime \
              will not resume a paused goal from your own reading. If the message asks a \
              question, declare answer_only. If it is unrelated work, declare \
-             start_independent_task and call commit_task with task_relation \"new\".",
+             start_independent_task; the turn then works in Chat, because a new durable goal \
+             can only be started by the user.",
         );
         self.control_context
             .blocks
@@ -3120,7 +3112,7 @@ impl Drive<'_> {
         let Some(binder) = self.executor.goal_binder().cloned() else {
             return Err(IntentCall::Refused(
                 "This turn has no goal lifecycle attached, so there is no goal to continue, \
-                 pause or cancel. Call commit_task if the user asked for execution work."
+                 pause or cancel. Answer the user's request directly in this Chat turn."
                     .to_string(),
             ));
         };
@@ -3154,8 +3146,8 @@ impl Drive<'_> {
         {
             return Ok(
                 "Recorded: this input is an independent task, not a continuation of a running \
-                 goal. Call commit_task with task_relation \"new\" if it needs the task \
-                 lifecycle; the running goals keep their state."
+                 goal. Continue this Chat turn directly; a new durable goal can only be started \
+                 by the user. The running goals keep their state."
                     .to_string(),
             );
         }
@@ -3176,8 +3168,8 @@ impl Drive<'_> {
                     0 => {
                         return Err(IntentCall::Refused(
                             "No running goal exists for this task, so there is nothing to \
-                             continue, pause or cancel. Call commit_task if the user asked for \
-                             execution work."
+                             continue, pause or cancel. Answer the user's request directly in \
+                             this Chat turn; a new durable goal can only be started by the user."
                                 .to_string(),
                         ));
                     }
@@ -3400,16 +3392,13 @@ impl Drive<'_> {
         };
         if binder.bound().is_none() {
             return Err(IntentCall::Refused(
-                "declare_scope needs a goal bound to this turn. When the work should be carried \
-                 to completion, call commit_task and declare the requirements there."
+                "declare_scope needs a goal bound to this turn. This Chat turn has no goal; \
+                 answer the user's request directly, and leave goal entry to the user."
                     .to_string(),
             ));
         }
-        let objective = self.objective.text();
         let authority = super::UserAuthority::new(
-            objective,
             &self.delivered_user_inputs,
-            &self.clarification_answers,
             &self.clarification_answers[self.scope_answers_from..],
         )
         .with_goal_lineage(&self.goal_lineage_inputs);
@@ -5773,8 +5762,6 @@ impl AgentHarness for Drive<'_> {
                             &crate::injected_tools::ToolSurfaceFacts {
                                 goal_mode: self.executor.goal_mode(),
                                 depth: self.executor.depth,
-                                has_task_store: self.executor.goal_binder().is_some(),
-                                read_only: self.tool_context.policy.read_only,
                                 host_input: self.tool_context.policy.unrestricted_execution()
                                     || self.executor.policy.allow_host_input,
                                 review_seat: self.executor.agent_role == AgentRole::Reviewer,
@@ -6363,11 +6350,9 @@ impl AgentHarness for Drive<'_> {
                             let running = binder.running_goals().await?;
                             if running.is_empty() {
                                 (
-                                    "No committed goal exists for this turn. The runtime does \
-                                     not extract requirements from prose: when the work should \
-                                     be carried to completion, call commit_task and declare each \
-                                     requirement with its `kind`, `text` and a verbatim \
-                                     `source_quote` from the user's message."
+                                    "No committed goal exists for this turn. This Chat turn runs \
+                                     without a goal; continue the user's request directly. A \
+                                     durable goal can only be started by the user."
                                         .to_string(),
                                     false,
                                 )
@@ -6474,248 +6459,6 @@ impl AgentHarness for Drive<'_> {
                 });
                 continue;
             }
-            if call.name == COMMIT_TASK_TOOL && self.executor.depth == 0 {
-                (self.observer)(AgentEvent::ToolCall {
-                    id: call.id.as_str().to_string(),
-                    name: COMMIT_TASK_TOOL.to_string(),
-                    arguments: compact_json(&call.arguments),
-                    parallel: false,
-                    model_step: Some(model_steps),
-                });
-                let (ok, content) = if self.executor.goal_mode() {
-                    (
-                        false,
-                        "This turn is already executing a committed task. Continue the work \
-                         and resolve it with update_goal; do not declare it again."
-                            .to_string(),
-                    )
-                } else {
-                    let objective = self.objective.text();
-                    let authority = super::UserAuthority::new(
-                        objective,
-                        &self.delivered_user_inputs,
-                        &self.clarification_answers,
-                        &self.clarification_answers[self.scope_answers_from..],
-                    )
-                    .with_goal_lineage(&self.goal_lineage_inputs);
-                    match parse_commit_declaration(
-                        &call.arguments,
-                        &authority,
-                        self.executor
-                            .tool_context
-                            .execution
-                            .workspace
-                            .as_deref()
-                            .map(|workspace| workspace.root()),
-                    ) {
-                        Ok(declaration) => {
-                            // The durable objective is the user's own request, not the
-                            // model's restatement. Its structured requirements are
-                            // declarations anchored to quoted user spans: the runtime
-                            // checks that each quote exists and that identity and order
-                            // are legal, never what the words mean.
-                            let goal_objective = declaration.objective;
-                            let acceptance = declaration.acceptance;
-                            let relation = declaration.relation;
-                            let seeds = declaration.requirements;
-                            match self.executor.goal_binder().cloned() {
-                                Some(binder) => {
-                                    match binder
-                                        .bind(&goal_objective, &acceptance, &seeds, relation)
-                                        .await
-                                    {
-                                        Ok(bound) => {
-                                            self.registration_refused = false;
-                                            self.registration_nudged = false;
-                                            // The committed window carries the goal
-                                            // contract from the next request on.
-                                            self.tools = self.executor.request_tool_definitions();
-                                            // When this commit joined a goal the task
-                                            // already owed, its earlier windows are the
-                                            // verification record this window must judge.
-                                            // Load them before a same-round `update_goal`
-                                            // can cite them.
-                                            self.sync_bound_goal_verification().await?;
-                                            // Report the DURABLE scope, not the model's
-                                            // restatement. When this turn joined a goal the
-                                            // task already owed, that goal's objective,
-                                            // acceptance and recorded requirement history
-                                            // are what the completion gate reads.
-                                            let bound_scope = binder.scope().await.ok().flatten();
-                                            let (bound_objective, bound_acceptance) =
-                                                bound_scope
-                                                    .map(|scope| (scope.objective, scope.acceptance))
-                                                    .unwrap_or_else(|| {
-                                                        (goal_objective.clone(), acceptance.clone())
-                                                    });
-                                            let joined = !bound.opened
-                                                || bound_objective != goal_objective;
-                                            if joined {
-                                                // This Chat turn adopted a goal the
-                                                // session already owed: the active
-                                                // request is the goal's objective,
-                                                // not the line that asked to resume
-                                                // it. Mirrors the resume path
-                                                // (`lineage_was_chat`).
-                                                self.objective =
-                                                    ObjectiveAnchor::from_session_goal(
-                                                        bound_objective.clone(),
-                                                    );
-                                            }
-                                            let checks = bound_acceptance
-                                                .iter()
-                                                .map(|check| format!("- {check}"))
-                                                .collect::<Vec<_>>()
-                                                .join("\n");
-                                            let items = binder.requirements().await.unwrap_or_default();
-                                            let header = if joined {
-                                                format!(
-                                                    "Execution task joined: goal {}. This session \
-                                                     already owed this task, so the runtime did not \
-                                                     open a second one.\nObjective: {bound_objective}\n",
-                                                    bound.goal
-                                                )
-                                            } else {
-                                                format!(
-                                                    "Execution task committed as goal {}.\n\
-                                                     Objective: {bound_objective}\n",
-                                                    bound.goal
-                                                )
-                                            };
-                                            let mut scope = String::new();
-                                            let deliverables: Vec<String> = items
-                                                .iter()
-                                                .filter(|item| item.is_owed())
-                                                .map(|item| {
-                                                    format!(
-                                                        "- {} [{}] {}",
-                                                        item.id,
-                                                        item.kind.label(),
-                                                        item.text
-                                                    )
-                                                })
-                                                .collect();
-                                            let constraints: Vec<String> = items
-                                                .iter()
-                                                .filter(|item| {
-                                                    item.state
-                                                        == leveler_lifecycle::RequirementState::Active
-                                                        && !item.kind.is_deliverable()
-                                                })
-                                                .map(|item| {
-                                                    format!(
-                                                        "- {} [{}] {}",
-                                                        item.id,
-                                                        item.kind.label(),
-                                                        item.text
-                                                    )
-                                                })
-                                                .collect();
-                                            if !deliverables.is_empty() {
-                                                scope.push_str(&format!(
-                                                    "User requirements (declared deliverables, by \
-                                                     stable id):\n{}\n",
-                                                    deliverables.join("\n")
-                                                ));
-                                            }
-                                            if !constraints.is_empty() {
-                                                scope.push_str(&format!(
-                                                    "User constraints (honour them; they are not \
-                                                     delivered work):\n{}\n",
-                                                    constraints.join("\n")
-                                                ));
-                                            }
-                                            if items.is_empty() {
-                                                scope.push_str(
-                                                    "No structured requirements were declared. \
-                                                     This goal's completion rests on the acceptance \
-                                                     plan below; a user requirement that is stated \
-                                                     later must be declared with declare_scope and \
-                                                     a verbatim user quote.\n",
-                                                );
-                                            }
-                                            if !bound.opened && !seeds.is_empty() {
-                                                scope.push_str(
-                                                    "The requirements in this commit call were not \
-                                                     applied: this goal already had a recorded \
-                                                     requirement set. Use declare_scope with a \
-                                                     verbatim user quote to add, amend, replace or \
-                                                     waive one.\n",
-                                                );
-                                            }
-                                            let mut receipt = format!(
-                                                "{header}{scope}Acceptance:\n{checks}\n\
-                                                 This turn stays running until the task is \
-                                                 resolved. A stage summary does not end it. \
-                                                 Continue the work, then call \
-                                                 update_goal(status=\"complete\", \
-                                                 verification=..., requirements=[...]) with one \
-                                                 entry per active deliverable id above, or \
-                                                 update_goal(status=\"blocked\", ...) if the \
-                                                 stated objective cannot be met. Do not narrow \
-                                                 the objective."
-                                            );
-                                            if bound.opened {
-                                                append_single_command_hints(
-                                                    &mut receipt,
-                                                    seeds.iter().map(|seed| {
-                                                        (Some(seed.kind), seed.target.as_deref())
-                                                    }),
-                                                );
-                                            }
-                                            (true, receipt)
-                                        }
-                                        Err(error) => (
-                                            false,
-                                            format!("commit_task could not record the task: {error}"),
-                                        ),
-                                    }
-                                }
-                                None => (
-                                    false,
-                                    "commit_task is unavailable here: this execution has no durable \
-                                     task store."
-                                        .to_string(),
-                                ),
-                            }
-                        }
-
-                        Err(message) => {
-                            self.registration_refused = true;
-                            self.registration_nudged = false;
-                            // The refused declaration is the durable registration
-                            // fact the terminal reads. It is emitted as the
-                            // refusal happens, not inferred from warnings later.
-                            // The kind names what the gate actually found: a
-                            // declaration whose arguments are not valid.
-                            (self.observer)(AgentEvent::GoalIntercepted {
-                                kind: COMMIT_INVALID_DECLARATION_KIND.to_string(),
-                                detail: message.clone(),
-                            });
-                            (false, message)
-                        }
-                    }
-                };
-                (self.observer)(AgentEvent::ToolResult {
-                    exit_code: None,
-                    stop: None,
-                    execution_status: None,
-                    id: call.id.as_str().to_string(),
-                    name: COMMIT_TASK_TOOL.to_string(),
-                    is_error: !ok,
-                    preview: preview(&content),
-                    applied_diff: None,
-                });
-                results[index] = Some(ContentPart::ToolResult {
-                    result: ToolResultContent {
-                        call_id: call.id,
-                        content,
-                        is_error: !ok,
-                    },
-                });
-                continue;
-            }
-
             // Goal mode: the model explicitly resolves the objective. Record
             // the resolution; the run ends after this round's results are
             // committed (so the transcript stays well-formed).
@@ -8195,8 +7938,15 @@ impl AgentHarness for Drive<'_> {
             // prove. Validate the binding before admission, so the process
             // never starts once without usable evidence and a retry cannot
             // repeat an action the record already proves.
-            if let Some(effect_value) = call.arguments.get("effect_id") {
-                let refusal: Option<String> = match effect_value
+            //
+            // An unbound line that provably runs a declared one-time action is
+            // refused as well. The model must state the effect identity before
+            // the first execution, not after it; the refusal happens before
+            // the process starts, so nothing has executed.
+            let effect_value = call.arguments.get("effect_id");
+            let mut effect_refusal: Option<String> = None;
+            if let Some(effect_value) = effect_value {
+                effect_refusal = match effect_value
                     .as_str()
                     .map(str::trim)
                     .filter(|id| !id.is_empty())
@@ -8284,6 +8034,29 @@ impl AgentHarness for Drive<'_> {
                                              redirect, a background start and an environment \
                                              assignment cannot prove the member ran."
                                         ))
+                                    } else if let Some(other) = items
+                                        .iter()
+                                        .filter(|other| {
+                                            other.kind
+                                                == leveler_lifecycle::RequirementKind::Effect
+                                                && other.id != effect_id
+                                                && other.target.as_deref().is_some_and(|target| {
+                                                    super::goal_verification::command_line_proves_member(
+                                                        command, target,
+                                                    )
+                                                })
+                                        })
+                                        .map(|other| other.id.as_str())
+                                        .next()
+                                    {
+                                        // One command line that runs two one-time
+                                        // actions would spend a second effect
+                                        // without its id. Refuse before either runs.
+                                        Some(format!(
+                                            "this command line also performs one-time effect \
+                                             `{other}`; nothing was executed. Run one bound \
+                                             effect per command line and pass its `effect_id`."
+                                        ))
                                     } else if let Some(started) = scope_gate::effect_pending_start(
                                         &self.pending_commands,
                                         item,
@@ -8301,13 +8074,19 @@ impl AgentHarness for Drive<'_> {
                                             &self.verification_runs,
                                             item,
                                         )
-                                        .filter(|run| run.ok)
                                         .map(|run| {
+                                            let outcome = if run.ok {
+                                                "succeeded"
+                                            } else {
+                                                "failed or reported no proven result"
+                                            };
                                             format!(
-                                                "effect `{effect_id}` is already recorded as \
-                                                 executed ({}) — nothing was executed. Do not \
-                                                 repeat a one-time action; account for the \
-                                                 requirement with update_goal.",
+                                                "effect `{effect_id}` already has a recorded \
+                                                 execution ({}) that {outcome} — nothing was \
+                                                 executed. Exactly-once cannot be established by \
+                                                 retrying. Do not repeat the action; account for \
+                                                 the requirement with update_goal (use \
+                                                 `unverifiable` when its result is unknown).",
                                                 run.call_id.as_deref().unwrap_or("recorded run")
                                             )
                                         })
@@ -8324,10 +8103,63 @@ impl AgentHarness for Drive<'_> {
                         }
                     }
                 };
-                if let Some(reason) = refusal {
-                    self.settle_refused_call(&call, reason, &mut results, index);
-                    continue;
+            } else if call.name == "command"
+                && call
+                    .arguments
+                    .get("background")
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(true)
+                && let Some(binder) = self.executor.goal_binder()
+                && binder.bound().is_some()
+            {
+                let command = call
+                    .arguments
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                if !command.trim().is_empty() {
+                    let items = binder.requirements().await?;
+                    let matching: Vec<&leveler_lifecycle::RequirementItem> = items
+                        .iter()
+                        .filter(|item| {
+                            item.kind == leveler_lifecycle::RequirementKind::Effect
+                                && item.target.as_deref().is_some_and(|target| {
+                                    super::goal_verification::command_line_proves_member(
+                                        command, target,
+                                    )
+                                })
+                        })
+                        .collect();
+                    if let Some(settled) = matching.iter().find(|item| !item.is_owed()) {
+                        effect_refusal = Some(format!(
+                            "this command line performs one-time effect `{}`, which is already \
+                             settled — nothing was executed. Do not repeat a one-time action.",
+                            settled.id
+                        ));
+                    } else if matching.len() == 1 {
+                        effect_refusal = Some(format!(
+                            "this command line performs one-time effect `{}`; nothing was \
+                             executed. Pass `effect_id: \"{}\"` so the runtime records that exact \
+                             execution — a one-time action is never run unbound.",
+                            matching[0].id, matching[0].id
+                        ));
+                    } else if matching.len() > 1 {
+                        let ids = matching
+                            .iter()
+                            .map(|item| item.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        effect_refusal = Some(format!(
+                            "this command line performs more than one declared one-time effect \
+                             ({ids}); nothing was executed. Run one bound effect per command \
+                             line and pass its `effect_id`."
+                        ));
+                    }
                 }
+            }
+            if let Some(reason) = effect_refusal {
+                self.settle_refused_call(&call, reason, &mut results, index);
+                continue;
             }
 
             // A command may carry its own elevation for THIS call. Settling
@@ -11062,25 +10894,6 @@ fn command_progress_label(registry: &ToolRegistry, call: &ToolCall) -> Option<St
 /// Same shape as the `commit_task` scope tag.
 pub(crate) const GOAL_REFUSAL_TAG: &str = "[goal_refused:";
 
-/// A parsed `commit_task` declaration.
-#[derive(Debug)]
-struct CommitDeclaration {
-    /// The durable objective: the user's own message text when present,
-    /// otherwise the model's validated `objective` argument.
-    objective: String,
-    acceptance: Vec<String>,
-    /// The model's structured requirement declarations. Each is anchored to a
-    /// verbatim span of the user's message, so the runtime can check the source
-    /// exists without interpreting it.
-    requirements: Vec<leveler_lifecycle::RequirementSeed>,
-    relation: Option<leveler_engine::TaskRelation>,
-}
-
-const COMMIT_OBJECTIVE_MAX_CHARS: usize = 4000;
-const COMMIT_ACCEPTANCE_MAX_ITEMS: usize = 20;
-const COMMIT_ACCEPTANCE_MAX_CHARS: usize = 500;
-const COMMIT_REQUIREMENTS_MAX_ITEMS: usize = 40;
-
 /// The JSON shape an error message shows the model: type and a small preview.
 fn json_shape(value: &serde_json::Value) -> String {
     match value {
@@ -11546,371 +11359,6 @@ fn resolve_scope_source_spans(
     Ok(())
 }
 
-fn parse_commit_declaration(
-    arguments: &serde_json::Value,
-    authority: &UserAuthority<'_>,
-    workspace_root: Option<&std::path::Path>,
-) -> Result<CommitDeclaration, String> {
-    let user_objective = authority.objective().trim();
-    let objective = if user_objective.is_empty() {
-        match arguments.get("objective") {
-            None => {
-                return Err(format!(
-                    "`objective` is required because this turn has no user message text. Fix: \
-                     retry with the user's stated end state as a string of at most \
-                     {COMMIT_OBJECTIVE_MAX_CHARS} characters."
-                ));
-            }
-            Some(serde_json::Value::String(text)) => {
-                let text = text.trim();
-                let length = text.chars().count();
-                if text.is_empty() {
-                    return Err(format!(
-                        "`objective` is an empty string. Fix: pass the user's stated end state \
-                         as at most {COMMIT_OBJECTIVE_MAX_CHARS} characters."
-                    ));
-                }
-                if length > COMMIT_OBJECTIVE_MAX_CHARS {
-                    return Err(format!(
-                        "`objective` is {length} characters; the limit is \
-                         {COMMIT_OBJECTIVE_MAX_CHARS}. Fix: keep the user's stated end state in \
-                         `objective` and move the supporting detail into `acceptance`."
-                    ));
-                }
-                text.to_string()
-            }
-            Some(other) => {
-                return Err(format!(
-                    "`objective` must be a string, got {} (`{}`). Fix: pass the user's stated \
-                     end state as a string of at most {COMMIT_OBJECTIVE_MAX_CHARS} characters.",
-                    json_shape(other),
-                    json_preview(other)
-                ));
-            }
-        }
-    } else {
-        user_objective.to_string()
-    };
-
-    let Some(value) = arguments.get("acceptance") else {
-        return Err(
-            "`acceptance` is required. Fix: pass 1-20 strings, each a concrete check that names \
-             a deliverable the user asked for."
-                .to_string(),
-        );
-    };
-    let Some(items) = value.as_array() else {
-        return Err(format!(
-            "`acceptance` must be an array of strings, got {} (`{}`). Fix: pass 1-20 strings \
-             under `acceptance`.",
-            json_shape(value),
-            json_preview(value)
-        ));
-    };
-    if items.is_empty() {
-        return Err("`acceptance` is empty. Fix: add at least one concrete check.".to_string());
-    }
-    if items.len() > COMMIT_ACCEPTANCE_MAX_ITEMS {
-        return Err(format!(
-            "`acceptance` has {} items; the limit is {COMMIT_ACCEPTANCE_MAX_ITEMS}. Fix: call \
-             get_goal_scope for the full requirement list, then group related deliverables into \
-             one check (for example one check per module) and retry. Do not drop a deliverable to \
-             fit the cap.",
-            items.len()
-        ));
-    }
-    let mut acceptance = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let Some(text) = item.as_str() else {
-            return Err(format!(
-                "`acceptance[{index}]` must be a string, got {} (`{}`). Fix: replace that element \
-                 with the concrete check text.",
-                json_shape(item),
-                json_preview(item)
-            ));
-        };
-        let text = text.trim();
-        let length = text.chars().count();
-        if text.is_empty() {
-            return Err(format!(
-                "`acceptance[{index}]` is an empty string. Fix: name the deliverable that check \
-                 proves, or remove the element."
-            ));
-        }
-        if length > COMMIT_ACCEPTANCE_MAX_CHARS {
-            return Err(format!(
-                "`acceptance[{index}]` is {length} characters; the limit is \
-                 {COMMIT_ACCEPTANCE_MAX_CHARS}. Fix: keep the deliverable's name and the pass \
-                 condition, and move detail elsewhere."
-            ));
-        }
-        acceptance.push(text.to_string());
-    }
-
-    let relation = match arguments.get("task_relation") {
-        None => None,
-        Some(serde_json::Value::String(text)) => match text.as_str() {
-            "continue" => Some(leveler_engine::TaskRelation::Continue),
-            "new" => Some(leveler_engine::TaskRelation::New),
-            other => {
-                return Err(format!(
-                    "`task_relation` must be \"continue\" or \"new\", not `{other}`. Fix: use \
-                     \"continue\" to join the running goal, or \"new\" for an independent task."
-                ));
-            }
-        },
-        Some(other) => {
-            return Err(format!(
-                "`task_relation` must be a string, got {} (`{}`). Fix: use \"continue\" or \
-                 \"new\".",
-                json_shape(other),
-                json_preview(other)
-            ));
-        }
-    };
-
-    let raw_requirements = arguments.get("requirements");
-    if user_objective.is_empty()
-        && !authority.has_user_text()
-        && raw_requirements
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| !items.is_empty())
-    {
-        return Err(
-            "`requirements` needs a user message or an answer to quote, but this turn carries \
-             neither. Fix: commit without requirements, or declare them in a turn that carries \
-             the user's own words."
-                .to_string(),
-        );
-    }
-    let requirements = {
-        let sources = authority.requirement_texts();
-        let newest = if user_objective.is_empty() {
-            sources
-                .iter()
-                .copied()
-                .find(|text| !text.trim().is_empty())
-                .unwrap_or("")
-        } else {
-            user_objective
-        };
-        parse_commit_requirements(raw_requirements, &sources, newest, workspace_root)?
-    };
-    if !requirements.is_empty() {
-        for (index, seed) in requirements.iter().enumerate() {
-            if !authority.authorizes_requirement(&seed.source_quote) {
-                return Err(format!(
-                    "`requirements[{index}].source_quote` does not occur in a user message \
-                     delivered in this turn or in an answer you received from the user. The quote \
-                     proves the requirement comes from the user; it must be copied verbatim. \
-                     Fix: quote the exact user words that state this requirement, or set \
-                     `source_quote` to a shorter verbatim fragment, or set `source_span` to the \
-                     1-based line range of the newest message that contains them so the runtime \
-                     extracts the quote."
-                ));
-            }
-            if let Some(check) = &seed.check
-                && !acceptance.iter().any(|item| item == check)
-            {
-                return Err(format!(
-                    "`requirements[{index}].check` (`{check}`) is not one of the `acceptance` \
-                     entries. Fix: set `check` to one acceptance string exactly, or omit it when \
-                     no acceptance check covers this requirement."
-                ));
-            }
-        }
-        leveler_lifecycle::initial_scope(&requirements).map_err(|error| {
-            format!(
-                "`requirements` is invalid: {error}. Fix the named field and retry; do not drop a \
-                 requirement the user stated."
-            )
-        })?;
-    }
-
-    Ok(CommitDeclaration {
-        objective,
-        acceptance,
-        requirements,
-        relation,
-    })
-}
-
-/// The `kind` values the model may use, from the runtime's own list.
-fn requirement_kind_names() -> String {
-    leveler_lifecycle::RequirementKind::ALL
-        .iter()
-        .map(|kind| format!("`{}`", kind.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Parse the model's structured requirement declarations.
-///
-/// The shape is checked here with field-level errors so the model can fix a
-/// call instead of guessing which element was wrong. Source relevance is the
-/// caller's check: this function only knows the JSON.
-fn parse_commit_requirements(
-    value: Option<&serde_json::Value>,
-    source_texts: &[&str],
-    newest_text: &str,
-    workspace_root: Option<&std::path::Path>,
-) -> Result<Vec<leveler_lifecycle::RequirementSeed>, String> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let Some(items) = value.as_array() else {
-        return Err(format!(
-            "`requirements` must be an array, got {} (`{}`). Fix: pass the user's explicit \
-             requirements as objects with `kind`, `text` and `source_quote` or `source_span`.",
-            json_shape(value),
-            json_preview(value)
-        ));
-    };
-    if items.len() > COMMIT_REQUIREMENTS_MAX_ITEMS {
-        return Err(format!(
-            "`requirements` has {} items; the limit is {COMMIT_REQUIREMENTS_MAX_ITEMS}. Fix: one \
-             entry per distinct user requirement, grouping only requirements the user themselves \
-             stated together.",
-            items.len()
-        ));
-    }
-    let mut seeds = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let Some(object) = item.as_object() else {
-            return Err(format!(
-                "`requirements[{index}]` must be an object, got {} (`{}`). Fix: pass `kind`, \
-                 `text` and `source_quote` or `source_span`.",
-                json_shape(item),
-                json_preview(item)
-            ));
-        };
-        let source_quote = declared_source_quote(
-            object,
-            source_texts,
-            newest_text,
-            leveler_lifecycle::SCOPE_SOURCE_QUOTE_MAX_CHARS,
-            &format!("requirements[{index}]"),
-        )?;
-        let Some(kind) = object.get("kind").and_then(serde_json::Value::as_str) else {
-            return Err(format!(
-                "`requirements[{index}].kind` is required and must be a string. Fix: use one of \
-                 {}.",
-                requirement_kind_names()
-            ));
-        };
-        let Some(kind) = leveler_lifecycle::RequirementKind::parse(kind) else {
-            return Err(format!(
-                "`requirements[{index}].kind` is `{kind}`, which is not a requirement kind. Fix: \
-                 use one of {}.",
-                requirement_kind_names()
-            ));
-        };
-        let Some(text) = object.get("text").and_then(serde_json::Value::as_str) else {
-            return Err(format!(
-                "`requirements[{index}].text` is required and must be a string. Fix: state the \
-                 requirement in the user's terms."
-            ));
-        };
-        let target = match object.get("target") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(text)) => Some(text.clone()),
-            Some(other) => {
-                return Err(format!(
-                    "`requirements[{index}].target` must be a string, got {} (`{}`).",
-                    json_shape(other),
-                    json_preview(other)
-                ));
-            }
-        };
-        if let Some(purpose) = kind.target_purpose()
-            && target
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty())
-        {
-            return Err(format!(
-                "`requirements[{index}].target` is required for the `{}` requirement: {purpose}. \
-                 Fix: set `target` to {purpose}; use kind `named` only when the user stated a \
-                 deliverable with no checkable path or command. Do not drop the requirement.",
-                kind.as_str()
-            ));
-        }
-        if kind == leveler_lifecycle::RequirementKind::Effect
-            && let Some(tool) = target
-                .as_deref()
-                .and_then(crate::injected_tools::control_tool_effect_target)
-        {
-            return Err(crate::injected_tools::control_tool_effect_refusal(
-                &format!("requirements[{index}].target"),
-                tool,
-            ));
-        }
-        if kind == leveler_lifecycle::RequirementKind::Effect
-            && let (Some(target), Some(root)) = (target.as_deref(), workspace_root)
-            && let Some(refusal) = crate::injected_tools::unprovable_effect_target(target, root)
-        {
-            return Err(format!("`requirements[{index}]` is invalid: {refusal}"));
-        }
-        let cwd = match object.get("cwd") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(text)) => Some(text.clone()),
-            Some(other) => {
-                return Err(format!(
-                    "`requirements[{index}].cwd` must be a workspace-relative directory string, \
-                     got {} (`{}`).",
-                    json_shape(other),
-                    json_preview(other)
-                ));
-            }
-        };
-        let cwd = leveler_lifecycle::normalized_cwd(cwd.as_deref())
-            .map_err(|error| format!("`requirements[{index}].cwd`: {error}"))?;
-        if cwd.is_some()
-            && !matches!(
-                kind,
-                leveler_lifecycle::RequirementKind::Tests
-                    | leveler_lifecycle::RequirementKind::Command
-            )
-        {
-            return Err(format!(
-                "`requirements[{index}].cwd` applies only to `tests` and `command` \
-                 requirements; `{}` has no command whose working directory it could decide.",
-                kind.as_str()
-            ));
-        }
-        let check = match object.get("check") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(text)) => Some(text.clone()),
-            Some(other) => {
-                return Err(format!(
-                    "`requirements[{index}].check` must be a string, got {} (`{}`).",
-                    json_shape(other),
-                    json_preview(other)
-                ));
-            }
-        };
-        seeds.push(leveler_lifecycle::RequirementSeed {
-            kind,
-            text: text.to_string(),
-            target,
-            cwd,
-            source_quote,
-            check,
-            verification: object
-                .get("verification")
-                .filter(|value| !value.is_null())
-                .map(|value| {
-                    crate::injected_tools::parse_requirement_verification(
-                        value,
-                        &leveler_core::new_uuid_string(),
-                    )
-                })
-                .transpose()
-                .map_err(|error| format!("requirements[{index}].verification: {error}"))?,
-        });
-    }
-    Ok(seeds)
-}
-
 /// The preview for a refused `update_goal`: the refusing gate, then the
 /// runtime's own account for audit.
 fn goal_refusal_preview(kind: &str, message: &str) -> String {
@@ -11928,629 +11376,6 @@ fn verified_record_is_stale(record: &VerificationRecord, mutation_ops: u64) -> b
     record.state == VerificationRecordState::Verified
         && record.kind != RequirementKind::Effect.label()
         && record.workspace_version < mutation_ops
-}
-
-#[cfg(test)]
-mod commit_declaration_tests {
-    use super::{CommitDeclaration, UserAuthority, resolve_scope_source_spans};
-    use serde_json::json;
-
-    /// The message-only authority these unit cases exercise; clarification
-    /// answers are covered by the integration tests.
-    fn parse_commit_declaration(
-        arguments: &serde_json::Value,
-        user_message: &str,
-    ) -> Result<CommitDeclaration, String> {
-        super::parse_commit_declaration(
-            arguments,
-            &UserAuthority::new(user_message, &[user_message.to_string()], &[], &[]),
-            None,
-        )
-    }
-
-    fn acceptance() -> serde_json::Value {
-        json!(["go test ./... 通过"])
-    }
-
-    /// A file the user asked to produce was declared as a one-time action.
-    /// The declaration is refused where the model can still choose `artifact`
-    /// or `content`, not at completion where the goal would dead-end.
-    #[test]
-    fn a_commit_effect_target_that_is_a_file_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("report.md"), "note").unwrap();
-        let error = super::parse_commit_declaration(
-            &json!({
-                "acceptance": acceptance(),
-                "requirements": [{
-                    "kind": "effect",
-                    "text": "fix the bug",
-                    "target": "report.md",
-                    "source_quote": "fix the bug"
-                }]
-            }),
-            &UserAuthority::new("fix the bug", &["fix the bug".to_string()], &[], &[]),
-            Some(dir.path()),
-        )
-        .expect_err("a file cannot be a one-time action");
-        assert!(error.contains("requirements[0]"), "{error}");
-        assert!(error.contains("not an executable action"), "{error}");
-        assert!(error.contains("artifact"), "{error}");
-    }
-
-    /// Without user text, the model's objective is the only source of the
-    /// durable objective. Every way it can be malformed names the field, the
-    /// observed value and the next action.
-    #[test]
-    fn without_user_text_the_model_objective_is_required_and_validated() {
-        let missing = parse_commit_declaration(&json!({ "acceptance": acceptance() }), "")
-            .expect_err("objective is required");
-        assert!(missing.contains("`objective` is required"), "{missing}");
-        assert!(missing.contains("no user message text"), "{missing}");
-        assert!(missing.contains("4000"), "{missing}");
-        assert!(missing.contains("Fix:"), "{missing}");
-
-        let wrong_type =
-            parse_commit_declaration(&json!({ "objective": 7, "acceptance": acceptance() }), "")
-                .expect_err("objective must be a string");
-        assert!(
-            wrong_type.contains("`objective` must be a string"),
-            "{wrong_type}"
-        );
-        assert!(wrong_type.contains("number"), "{wrong_type}");
-
-        let blank = parse_commit_declaration(
-            &json!({ "objective": "   ", "acceptance": acceptance() }),
-            "",
-        )
-        .expect_err("blank objective");
-        assert!(blank.contains("empty string"), "{blank}");
-
-        let too_long = parse_commit_declaration(
-            &json!({ "objective": "x".repeat(4001), "acceptance": acceptance() }),
-            "",
-        )
-        .expect_err("objective too long");
-        assert!(too_long.contains("4001"), "{too_long}");
-        assert!(too_long.contains("4000"), "{too_long}");
-    }
-
-    /// When the user's message is the durable objective, the model's copy is
-    /// unused: absent, malformed or over-long values cannot veto a declaration
-    /// whose real objective is already known.
-    #[test]
-    fn the_users_text_replaces_every_form_of_the_model_objective() {
-        for arguments in [
-            json!({ "acceptance": acceptance() }),
-            json!({ "objective": 7, "acceptance": acceptance() }),
-            json!({ "objective": "", "acceptance": acceptance() }),
-            json!({ "objective": "x".repeat(4001), "acceptance": acceptance() }),
-        ] {
-            let declaration = parse_commit_declaration(&arguments, "用户目标")
-                .unwrap_or_else(|error| panic!("{arguments}: {error}"));
-            assert_eq!(declaration.objective, "用户目标");
-            assert_eq!(declaration.acceptance, vec!["go test ./... 通过"]);
-        }
-
-        let declaration = parse_commit_declaration(
-            &json!({ "objective": "模型目标", "acceptance": acceptance() }),
-            " ",
-        )
-        .expect("the model objective is the fallback when the user text is blank");
-        assert_eq!(declaration.objective, "模型目标");
-    }
-
-    /// Array-level and element-level failures name the exact location.
-    #[test]
-    fn acceptance_errors_name_the_offset_and_the_limit() {
-        let not_an_array = parse_commit_declaration(
-            &json!({ "objective": "目标", "acceptance": "go test ./... 通过" }),
-            "",
-        )
-        .expect_err("acceptance must be an array");
-        assert!(
-            not_an_array.contains("`acceptance` must be an array"),
-            "{not_an_array}"
-        );
-        assert!(not_an_array.contains("string"), "{not_an_array}");
-
-        let empty = parse_commit_declaration(&json!({ "objective": "目标", "acceptance": [] }), "")
-            .expect_err("acceptance must not be empty");
-        assert!(empty.contains("`acceptance` is empty"), "{empty}");
-
-        let wrong_element = parse_commit_declaration(
-            &json!({ "objective": "目标", "acceptance": ["ok", null] }),
-            "",
-        )
-        .expect_err("element must be a string");
-        assert!(wrong_element.contains("`acceptance[1]`"), "{wrong_element}");
-        assert!(wrong_element.contains("null"), "{wrong_element}");
-
-        let too_long = parse_commit_declaration(
-            &json!({ "objective": "目标", "acceptance": ["x".repeat(501)] }),
-            "",
-        )
-        .expect_err("element too long");
-        assert!(too_long.contains("`acceptance[0]`"), "{too_long}");
-        assert!(too_long.contains("501"), "{too_long}");
-        assert!(too_long.contains("500"), "{too_long}");
-    }
-
-    /// A declaration that omits a mechanically required target is refused at
-    /// the exact element, and the refusal says what the field must hold. The
-    /// schema is the model's contract, but a refusal that names only
-    /// `requirements` leaves it to guess which entry was wrong.
-    #[test]
-    fn a_requirement_without_its_required_target_names_the_element_and_the_fix() {
-        let error = parse_commit_declaration(
-            &json!({
-                "objective": "补齐管理后台页面并更新验收报告",
-                "acceptance": ["验收报告已更新"],
-                "requirements": [
-                    {"kind": "named", "text": "页面补齐", "source_quote": "补齐管理后台页面"},
-                    {"kind": "artifact", "text": "更新后的验收报告", "source_quote": "更新验收报告"}
-                ]
-            }),
-            "补齐管理后台页面并更新验收报告",
-        )
-        .expect_err("an artifact without a target is invalid");
-        assert!(
-            error.contains("`requirements[1].target`"),
-            "the refusal must name the exact element: {error}"
-        );
-        assert!(
-            error.contains("workspace-relative path"),
-            "the refusal must say what target holds: {error}"
-        );
-        assert!(error.contains("Fix:"), "{error}");
-    }
-
-    /// The target rule is conditional on the kind: a semantic deliverable has
-    /// no mechanical path and must stay committable without one.
-    #[test]
-    fn a_named_requirement_needs_no_target() {
-        let declaration = parse_commit_declaration(
-            &json!({
-                "objective": "交付调研报告",
-                "acceptance": ["调研报告已交付"],
-                "requirements": [
-                    {"kind": "named", "text": "调研报告", "source_quote": "交付调研报告"}
-                ]
-            }),
-            "交付调研报告",
-        )
-        .expect("a named requirement has no mechanical target");
-        assert_eq!(declaration.requirements.len(), 1);
-        assert_eq!(declaration.requirements[0].target, None);
-    }
-
-    /// A host tool is not a command. An `effect` target naming one can never
-    /// match a recorded command execution, so the declaration is refused
-    /// where the model can still register the instruction as `named` — not
-    /// left to become an unsatisfiable requirement that blocks the goal.
-    #[test]
-    fn an_effect_target_that_names_a_runtime_tool_is_refused_at_declaration() {
-        let message = "先调用 commit_task 登记任务，再用 update_plan 记录两个阶段。";
-        let error = parse_commit_declaration(
-            &json!({
-                "objective": "完成两阶段任务",
-                "acceptance": ["两个阶段都完成"],
-                "requirements": [
-                    {
-                        "kind": "effect",
-                        "text": "登记任务",
-                        "target": "commit_task",
-                        "source_quote": "先调用 commit_task 登记任务"
-                    },
-                    {
-                        "kind": "effect",
-                        "text": "记录计划",
-                        "target": "update_plan --steps",
-                        "source_quote": "再用 update_plan 记录两个阶段"
-                    }
-                ]
-            }),
-            message,
-        )
-        .expect_err("a runtime control tool is not an executable effect");
-        assert!(
-            error.contains("`requirements[0].target`"),
-            "the refusal must name the exact element: {error}"
-        );
-        assert!(
-            error.contains("runtime control tool"),
-            "the refusal must say why the target cannot be evidence: {error}"
-        );
-        assert!(
-            error.contains("`named`"),
-            "the refusal must name the legal alternative: {error}"
-        );
-    }
-
-    /// A source span names lines; the runtime cuts the user's own bytes, so
-    /// the model never reproduces punctuation. This is the reported failure:
-    /// a requirement stated with `！` was quoted with `!` and refused.
-    #[test]
-    fn a_source_span_cuts_the_users_text_instead_of_copying_it() {
-        let user = "请创建 stage-1.txt！\n然后运行 `echo hi!` 验证。\n最后确认。";
-        let declaration = parse_commit_declaration(
-            &json!({
-                "acceptance": ["stage-1.txt 存在", "echo hi! 成功"],
-                "requirements": [
-                    {"kind": "artifact", "text": "stage-1.txt 存在", "target": "stage-1.txt",
-                     "source_span": {"start_line": 1, "end_line": 1}},
-                    {"kind": "command", "text": "echo hi! 成功", "target": "echo hi!",
-                     "source_span": {"start_line": 2, "end_line": 2}}
-                ]
-            }),
-            user,
-        )
-        .expect("both spans are inside the user's message");
-        assert_eq!(declaration.objective, user);
-        assert_eq!(
-            declaration.requirements[0].source_quote,
-            "请创建 stage-1.txt！"
-        );
-        assert_eq!(
-            declaration.requirements[1].source_quote,
-            "然后运行 `echo hi!` 验证。"
-        );
-    }
-
-    /// The working directory is declared with the command, normalized once,
-    /// and must stay inside the workspace.
-    #[test]
-    fn a_commit_requirement_carries_a_workspace_relative_cwd() {
-        let declaration = parse_commit_declaration(
-            &json!({
-                "acceptance": ["the Rust tests pass"],
-                "requirements": [{
-                    "kind": "tests", "text": "run the Rust tests",
-                    "target": "cargo test --lib", "cwd": "./src-tauri/",
-                    "source_quote": "run the Rust tests"
-                }]
-            }),
-            "run the Rust tests",
-        )
-        .expect("a workspace-relative cwd is accepted");
-        assert_eq!(
-            declaration.requirements[0].cwd.as_deref(),
-            Some("src-tauri")
-        );
-
-        for outside in ["../outside", "/tmp"] {
-            let error = parse_commit_declaration(
-                &json!({
-                    "acceptance": ["the Rust tests pass"],
-                    "requirements": [{
-                        "kind": "tests", "text": "run the Rust tests",
-                        "target": "cargo test --lib", "cwd": outside,
-                        "source_quote": "run the Rust tests"
-                    }]
-                }),
-                "run the Rust tests",
-            )
-            .expect_err("cwd must not escape the workspace");
-            assert!(error.contains("cwd"), "{error}");
-        }
-    }
-
-    /// The declaration receipt carries the split hint exactly once, so the
-    /// model can correct a descriptive target before settlement instead of
-    /// paying a refused update_goal later.
-    #[test]
-    fn a_descriptive_target_is_flagged_in_the_declaration_receipt() {
-        use leveler_lifecycle::RequirementKind;
-        let entry = || {
-            (
-                Some(RequirementKind::Tests),
-                Some("cargo test and pnpm test"),
-            )
-        };
-        let mut receipt = String::new();
-        super::append_single_command_hints(&mut receipt, [entry(), entry()]);
-        assert_eq!(
-            receipt.matches("looks like two commands").count(),
-            1,
-            "{receipt}"
-        );
-        let mut clean = String::new();
-        super::append_single_command_hints(
-            &mut clean,
-            [(
-                Some(RequirementKind::Tests),
-                Some("cargo test && pnpm test"),
-            )],
-        );
-        assert!(clean.is_empty(), "{clean}");
-    }
-
-    /// The schema lists `source_quote` in `required` so a provider that honors
-    /// `required` but ignores `oneOf` cannot omit the source. `null` is the
-    /// presence marker for a span-only declaration, not a second source.
-    #[test]
-    fn a_null_quote_marks_a_span_only_declaration() {
-        let declaration = parse_commit_declaration(
-            &json!({
-                "acceptance": ["a.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                    "source_quote": null,
-                    "source_span": {"start_line": 1, "end_line": 1}
-                }]
-            }),
-            "创建 a.txt",
-        )
-        .expect("a null quote with a span is one source, not two");
-        assert_eq!(declaration.requirements[0].source_quote, "创建 a.txt");
-
-        let neither = parse_commit_declaration(
-            &json!({
-                "acceptance": ["a.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                    "source_quote": null
-                }]
-            }),
-            "创建 a.txt",
-        )
-        .expect_err("the key is present but carries no source");
-        assert!(
-            neither.contains("needs `source_quote` or `source_span`"),
-            "{neither}"
-        );
-    }
-
-    /// The span is a structural reference with one unambiguous meaning; a
-    /// declaration that supplies both forms has stated two sources, so the
-    /// runtime refuses instead of guessing which one to trust.
-    #[test]
-    fn exactly_one_source_reference_is_accepted() {
-        let user = "创建 a.txt";
-        let both = parse_commit_declaration(
-            &json!({
-                "acceptance": ["a.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                    "source_quote": "创建 a.txt",
-                    "source_span": {"start_line": 1, "end_line": 1}
-                }]
-            }),
-            user,
-        )
-        .expect_err("both source forms are ambiguous");
-        assert!(
-            both.contains("both `source_quote` and `source_span`"),
-            "{both}"
-        );
-        assert!(both.contains("exactly one"), "{both}");
-
-        let neither = parse_commit_declaration(
-            &json!({
-                "acceptance": ["a.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "a.txt 存在", "target": "a.txt"
-                }]
-            }),
-            user,
-        )
-        .expect_err("a requirement needs a source");
-        assert!(
-            neither.contains("needs `source_quote` or `source_span`"),
-            "{neither}"
-        );
-
-        let wrong_type = parse_commit_declaration(
-            &json!({
-                "acceptance": ["a.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                    "source_span": {"start_line": "1", "end_line": 1}
-                }]
-            }),
-            user,
-        )
-        .expect_err("line numbers are integers");
-        assert!(
-            wrong_type.contains("`requirements[0].source_span` must be an object"),
-            "{wrong_type}"
-        );
-
-        let out_of_range = parse_commit_declaration(
-            &json!({
-                "acceptance": ["a.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                    "source_span": {"start_line": 2, "end_line": 2}
-                }]
-            }),
-            user,
-        )
-        .expect_err("line 2 does not exist");
-        assert!(
-            out_of_range.contains("no user message in scope contains"),
-            "{out_of_range}"
-        );
-        assert!(
-            out_of_range.contains("The newest message has 1 line(s)"),
-            "{out_of_range}"
-        );
-        assert!(
-            out_of_range.contains("not a host-pinned objective block"),
-            "the retry must not count a rendered runtime notice as user text: {out_of_range}"
-        );
-    }
-
-    /// The verbatim path stays strict: a paraphrase is still refused, and the
-    /// refusal points at the span alternative without accepting the mismatch.
-    #[test]
-    fn a_verbatim_quote_still_rejects_a_punctuation_difference() {
-        let error = parse_commit_declaration(
-            &json!({
-                "acceptance": ["stage-1.txt 存在"],
-                "requirements": [{
-                    "kind": "artifact", "text": "stage-1.txt 存在", "target": "stage-1.txt",
-                    "source_quote": "创建 stage-1.txt!"
-                }]
-            }),
-            "创建 stage-1.txt！",
-        )
-        .expect_err("the ASCII exclamation is not the user's text");
-        assert!(
-            error.contains("does not occur in a user message"),
-            "{error}"
-        );
-        assert!(error.contains("`source_span`"), "{error}");
-    }
-
-    /// `declare_scope` deserializes directly, so its spans are resolved into
-    /// `source_quote` before serde sees the declaration. The stored operation
-    /// therefore carries the user's exact bytes, and a mixed declaration (one
-    /// span, one quote) resolves each independently.
-    #[test]
-    fn scope_operations_resolve_spans_before_the_declaration_is_applied() {
-        let mut arguments = json!({
-            "operations": [
-                {"op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                 "source_span": {"start_line": 2, "end_line": 2}},
-                {"op": "waive", "requirement_id": "R2", "source_quote": "不必了"}
-            ]
-        });
-        resolve_scope_source_spans(
-            &mut arguments,
-            &["第一行\n创建 a.txt！\n不必了"],
-            "第一行\n创建 a.txt！\n不必了",
-        )
-        .expect("both operations have a source");
-        let declaration: leveler_lifecycle::ScopeDeclaration =
-            serde_json::from_value(arguments).expect("the resolved declaration deserializes");
-        assert_eq!(declaration.operations[0].source_quote(), "创建 a.txt！");
-        assert_eq!(declaration.operations[1].source_quote(), "不必了");
-
-        let mut both = json!({
-            "operations": [{
-                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                "source_quote": "创建 a.txt",
-                "source_span": {"start_line": 2, "end_line": 2}
-            }]
-        });
-        let error = resolve_scope_source_spans(
-            &mut both,
-            &["第一行\n创建 a.txt！"],
-            "第一行\n创建 a.txt！",
-        )
-        .expect_err("two sources are ambiguous");
-        assert!(
-            error.contains("both `source_quote` and `source_span`"),
-            "{error}"
-        );
-        assert!(error.contains("operations[0]"), "{error}");
-    }
-
-    /// A span is resolved over every message the operation may cite, newest
-    /// first. The newest message here has one line, so lines 2-2 can only come
-    /// from the earlier message of the same goal.
-    #[test]
-    fn a_span_resolves_against_an_earlier_goal_message() {
-        let mut arguments = json!({
-            "operations": [{
-                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                "source_span": {"start_line": 2, "end_line": 2}
-            }]
-        });
-        resolve_scope_source_spans(
-            &mut arguments,
-            &["补充：测试通过", "第一行\n创建 a.txt！"],
-            "补充：测试通过",
-        )
-        .expect("only the earlier message has line 2");
-        let declaration: leveler_lifecycle::ScopeDeclaration =
-            serde_json::from_value(arguments).expect("the resolved declaration deserializes");
-        assert_eq!(declaration.operations[0].source_quote(), "创建 a.txt！");
-    }
-
-    /// When several authorized messages contain the range, the first in
-    /// priority order — the newest — is the one the span means. This is the
-    /// long-standing rule, kept so a span cannot silently change meaning.
-    #[test]
-    fn the_newest_message_wins_a_shared_span() {
-        let mut arguments = json!({
-            "operations": [{
-                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                "source_span": {"start_line": 1, "end_line": 1}
-            }]
-        });
-        resolve_scope_source_spans(&mut arguments, &["最新消息", "较早消息"], "最新消息")
-            .expect("the newest message has line 1");
-        let declaration: leveler_lifecycle::ScopeDeclaration =
-            serde_json::from_value(arguments).expect("the resolved declaration deserializes");
-        assert_eq!(declaration.operations[0].source_quote(), "最新消息");
-    }
-
-    /// A range no authorized message carries is out of range, and the refusal
-    /// still reports the newest message's shape.
-    #[test]
-    fn a_span_outside_every_message_is_refused() {
-        let mut arguments = json!({
-            "operations": [{
-                "op": "add", "kind": "artifact", "text": "a.txt 存在", "target": "a.txt",
-                "source_span": {"start_line": 5, "end_line": 5}
-            }]
-        });
-        let error = resolve_scope_source_spans(&mut arguments, &["第一行", "第二行"], "第二行")
-            .expect_err("line 5 does not exist");
-        assert!(
-            error.contains("no user message in scope contains"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_task_relation_is_parsed_or_named() {
-        let absent = parse_commit_declaration(
-            &json!({ "objective": "目标", "acceptance": acceptance() }),
-            "",
-        )
-        .expect("relation is optional");
-        assert!(absent.relation.is_none());
-
-        let joined = parse_commit_declaration(
-            &json!({ "objective": "目标", "acceptance": acceptance(), "task_relation": "continue" }),
-            "",
-        )
-        .expect("continue is valid");
-        assert!(matches!(
-            joined.relation,
-            Some(leveler_engine::TaskRelation::Continue)
-        ));
-
-        let unknown = parse_commit_declaration(
-            &json!({ "objective": "目标", "acceptance": acceptance(), "task_relation": "later" }),
-            "",
-        )
-        .expect_err("unknown relation");
-        assert!(unknown.contains("`task_relation`"), "{unknown}");
-        assert!(unknown.contains("continue"), "{unknown}");
-        assert!(unknown.contains("new"), "{unknown}");
-    }
-
-    /// A missing `target` on one scope operation is the store's typed error;
-    /// the tool refusal adds the operation index and the same fix the
-    /// `commit_task` path already gives.
-    #[test]
-    fn a_targetless_scope_operation_names_its_index_and_fix() {
-        let error = leveler_lifecycle::ScopeError::TargetRequired {
-            kind: "content",
-            purpose: "the file that must contain the literal text",
-        };
-        let message = super::scope_shape_refusal(3, &error);
-        assert!(message.contains("operations[3]"), "{message}");
-        assert!(message.contains("`content`"), "{message}");
-        assert!(message.contains("target"), "{message}");
-        assert!(message.contains("Fix:"), "{message}");
-        assert!(message.contains("`named`"), "{message}");
-        assert!(message.contains("Do not drop"), "{message}");
-    }
 }
 
 /// Record one goal-gate refusal against the previous one.

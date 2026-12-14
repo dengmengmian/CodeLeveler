@@ -1575,33 +1575,35 @@ async fn a_withdrawn_append_is_not_promoted() {
     assert_eq!(row.state, leveler_storage::SessionInputState::Cancelled);
 }
 
-/// A requirement may quote an older user message that was delivered in the
-/// same turn. The runtime checks the quote is real text in this execution
+/// A scope requirement may quote an older user message that was delivered in
+/// the same turn. The runtime checks the quote is real text in this execution
 /// scope; it does not force the model to quote only whichever message arrived
 /// last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
-    let h = harness(vec![
-        tool_call("shell_command", serde_json::json!({"cmd": "true"})),
-        tool_call(
-            "commit_task",
-            serde_json::json!({
-                "acceptance": ["快速发版完成"],
-                "requirements": [{
-                    "kind": "named",
-                    "text": "快速发版",
-                    "source_quote": "快速发版"
-                }]
-            }),
-        ),
-        text("done"),
-    ])
+    let h = harness_in(
+        vec![
+            tool_call("shell_command", serde_json::json!({"cmd": "true"})),
+            tool_call(
+                "declare_scope",
+                serde_json::json!({
+                    "requirements": [{
+                        "kind": "named",
+                        "text": "使用快速发版 skill",
+                        "source_quote": "有一个快速发版的 skill"
+                    }]
+                }),
+            ),
+            text("done"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
     .await;
     let mut events = h.client.subscribe();
     h.client
         .send(ClientCommand::SubmitMessage {
             session_id: h.session.clone(),
-            content: "提交并推送然后快速发版".into(),
+            content: "提交并推送然后发布".into(),
             attachments: vec![],
         })
         .await
@@ -1623,7 +1625,7 @@ async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
         .unwrap();
     wait_for_admission(&mut admission, &id).await;
     settle_event(&mut delivery, &id, UiInputState::Delivered).await;
-    wait_for_tool_completion(&mut events, "commit_task").await;
+    wait_for_tool_completion(&mut events, "declare_scope").await;
 
     let db = h.app.open_database().await.unwrap();
     let stores = leveler_storage::EngineStores::from_database(&db);
@@ -1634,15 +1636,14 @@ async fn a_requirement_may_quote_an_older_message_delivered_in_the_same_turn() {
         .unwrap()
         .expect("the session has a task");
     let goals = stores.goals.for_task(&task).await.unwrap();
-    assert_eq!(
-        goals.len(),
-        1,
-        "the commit that quoted the older in-scope message must be accepted: {goals:?}"
-    );
+    assert_eq!(goals.len(), 1, "the Goal turn owns one goal: {goals:?}");
+    let requirements = stores.goals.requirements(&goals[0].id).await.unwrap();
     assert!(
-        goals[0].objective.contains("快速发版"),
-        "the durable objective is the user's seed message: {}",
-        goals[0].objective
+        requirements
+            .iter()
+            .any(|item| item.text.contains("快速发版")),
+        "the scope change that quoted the older in-scope message must be accepted: \
+         {requirements:?}"
     );
 
     h.client

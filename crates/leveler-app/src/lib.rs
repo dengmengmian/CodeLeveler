@@ -1407,7 +1407,7 @@ impl Application {
             database: Arc::new(tokio::sync::Mutex::new(None)),
 
             execution_overrides: None,
-            // One product default for a new Coding Session: Goal. Callers
+            // One product default for a new Coding Session: Chat. Callers
             // that resolved an explicit axis (`--collaboration`, the transport
             // request) override it via `with_collaboration` or the create path.
             collaboration: CollaborationMode::default(),

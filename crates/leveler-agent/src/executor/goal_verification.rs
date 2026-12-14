@@ -1397,6 +1397,76 @@ fn line_has_member(line: &str, command: &str) -> bool {
     members.iter().any(|member| member == &cited)
 }
 
+/// Whether a recorded command line names `command` at the start of one of its
+/// shell segments, ignoring leading environment assignments.
+///
+/// This is a conservative *mention* test, not an execution proof. It exists
+/// only for a declared one-time action: a line joined by `;`, `||`, a
+/// pipeline or a subshell cannot prove the action ran, so a successful later
+/// binding must not hide the earlier possibility. The shape check is lexical
+/// (top-level shell separators and quote-aware words), not a shell
+/// interpreter, and it errs toward naming the command.
+pub(crate) fn effect_line_mentions_command(line: &str, command: &str) -> bool {
+    let cited = command_tokens(strip_trailing_note(command));
+    if cited.is_empty() {
+        return false;
+    }
+    for mut segment in shell_segments(line) {
+        // `FOO=1 sh action` still starts the action after the assignment.
+        while segment.first().is_some_and(|token| {
+            let Some((name, _)) = token.split_once('=') else {
+                return false;
+            };
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }) {
+            segment.remove(0);
+        }
+        if segment.starts_with(&cited) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Split a shell line into top-level segments. Quotes are respected, and a
+/// separator only ends a segment outside them. Redirects stay inside their
+/// segment: `action > out` still names `action` as the command it runs.
+fn shell_segments(line: &str) -> Vec<Vec<String>> {
+    let mut segments: Vec<Vec<String>> = vec![Vec::new()];
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let push_token = |current: &mut String, segments: &mut Vec<Vec<String>>| {
+        if !current.is_empty() {
+            segments
+                .last_mut()
+                .expect("a segment exists")
+                .push(std::mem::take(current));
+        }
+    };
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => current.push(c),
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '\n' => {
+                push_token(&mut current, &mut segments);
+                segments.push(Vec::new());
+            }
+            None if c.is_whitespace() => push_token(&mut current, &mut segments),
+            None if matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}') => {
+                push_token(&mut current, &mut segments);
+                segments.push(Vec::new());
+            }
+            None => current.push(c),
+        }
+    }
+    push_token(&mut current, &mut segments);
+    segments
+        .into_iter()
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
 /// Whether the run's own workspace write may have happened AFTER this member.
 ///
 /// The record knows THAT the command changed the workspace (its credited
@@ -1773,6 +1843,40 @@ mod tests {
         let failed = shell_run("true && sh ./verify.sh", false, 1, 2);
         assert!(!recorded_run_proves_command(&failed, "true"));
         assert!(!run_cites(&failed, "true"));
+    }
+
+    /// Whether a line worked, the mention test names a one-time action that
+    /// appears at a command position, and does not mistake the same words for
+    /// an argument of another command.
+    #[test]
+    fn an_effect_mention_is_command_position_only() {
+        let action = "sh record-once.sh";
+        for line in [
+            action,
+            "cd ws && sh record-once.sh",
+            "sh record-once.sh && cat effect.log",
+            "sh record-once.sh; ls report.md",
+            "sh record-once.sh || true",
+            "sh record-once.sh > out.log",
+            "FOO=1 sh record-once.sh",
+            "cd ws && ./run.sh && sh record-once.sh && ls missing",
+        ] {
+            assert!(
+                effect_line_mentions_command(line, action),
+                "`{line}` may have run the action"
+            );
+        }
+        for line in [
+            "echo sh record-once.sh",
+            "cat record-once.sh",
+            "grep 'sh record-once.sh' notes.md",
+            "bash -c 'sh record-once.sh'",
+        ] {
+            assert!(
+                !effect_line_mentions_command(line, action),
+                "`{line}` only names the action as data"
+            );
+        }
     }
 
     /// A chain that changes the shell's own state proves nothing about the

@@ -106,7 +106,7 @@ A normal TUI exit cancels the active turn and stops background tasks in that ses
 
 ## Command-line runs
 
-`leveler run "task"` runs a task to its end. Add `--collaboration chat` for a single response. Run `leveler run --help` for options.
+`leveler run "task"` runs a Chat turn: the model investigates, edits, runs tools and answers. Add `--collaboration goal` to drive the task through the durable goal lifecycle until an explicit completion. Run `leveler run --help` for options.
 
 ```sh
 leveler run "add an empty-input regression test for the parser" --parallel 2 --output jsonl

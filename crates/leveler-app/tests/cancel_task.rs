@@ -108,7 +108,13 @@ async fn fixture(responses: Vec<MockResponse>) -> Fixture {
         tmp.path().join("configs"),
         tmp.path().join("state"),
     );
-    let app = Arc::new(Application::assemble(layout).unwrap());
+    let app = Arc::new(
+        Application::assemble(layout)
+            .unwrap()
+            // These fixtures exercise the goal lifecycle: an interrupted task
+            // is a goal left owed, not a chat window.
+            .with_collaboration(leveler_agent::CollaborationMode::Goal),
+    );
     let session = app
         .create_session(&ModelRef::new("mock", "m"), "finish the inventory work")
         .await

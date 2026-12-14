@@ -1159,8 +1159,8 @@ fn interactive_session_collaboration() -> leveler_local_transport::Collaboration
 /// The session-open request a bare `leveler` / `leveler tui` issues.
 ///
 /// The axis is stated by [`interactive_session_collaboration`] and is `Chat`.
-/// `leveler run` and a wire request that omits the field keep resolving to the
-/// product default (Goal), and resume takes the session's persisted axis.
+/// `leveler run` and a wire request that omits the field resolve to the same
+/// product default, and resume takes the session's persisted axis.
 fn interactive_session_request(
     model: Option<leveler_client_protocol::ModelRef>,
     mode: leveler_client_protocol::PermissionProfile,
@@ -1928,7 +1928,7 @@ pub(crate) async fn cmd_run_resume(
     let session_id = leveler_core::SessionId::new(id.clone());
 
     // The row is the axis SoT; an unreadable row falls back to the product
-    // default (Goal), never to a silent Chat. The same value drives the exit
+    // default (Chat), never to a silent Goal. The same value drives the exit
     // code, so an answer is a success exactly when the axis says so.
     let collaboration = app.session_product_axes(&session_id).await.ok();
     let execution = CollaborationExecution::of(collaboration.unwrap_or_default());
@@ -3836,15 +3836,14 @@ mod interactive_bootstrap_tests {
         assert!(request.model.is_some());
     }
 
-    /// The entry-level fix leaves the product default and the headless path
-    /// alone: `leveler run` (and a wire request that omits the field) still
-    /// resolve to Goal.
+    /// The entry-level fix leaves the product default alone: `leveler run`
+    /// (and a wire request that omits the field) resolve to the same Chat.
     #[test]
-    fn the_product_default_stays_goal() {
+    fn the_product_default_is_chat() {
         assert_eq!(
             leveler_local_transport::CollaborationMode::default(),
-            leveler_local_transport::CollaborationMode::Goal,
-            "only the terminal entry point moved, not the coding-session default"
+            leveler_local_transport::CollaborationMode::Chat,
+            "an unstated axis is a conversation; goal entry is always explicit"
         );
     }
 }

@@ -3248,23 +3248,6 @@ impl Executor {
                 true,
                 goal_prompt,
             ));
-        } else if self.depth == 0
-            && self.goal_binder.is_some()
-            && !self.tool_context.policy.read_only
-        {
-            // The decision rule for Chat delegation. This is a product
-            // contract, not a classification of the user's text: the model
-            // declares the commitment with commit_task, and every behavior
-            // change follows that durable fact.
-            let commit_prompt = format!("\n\n{}", crate::injected_tools::TASK_COMMIT_GUIDANCE);
-            segments.push(PromptSegment::control(
-                "task_commit_guidance",
-                PromptSource::GoalProtocol,
-                PromptAuthority::CoreContract,
-                SegmentLifecycle::SessionPrefix,
-                true,
-                commit_prompt,
-            ));
         }
         // Cross-session memory: a bounded index of topic files the model may
         // read on demand. It is advisory and byte-stable for the whole turn,

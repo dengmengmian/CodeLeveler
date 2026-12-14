@@ -213,12 +213,12 @@ pub struct CreateSessionRequest {
     pub approval_policy: ApprovalPolicy,
     /// The collaboration axis this session is created with.
     ///
-    /// `default` keeps old clients decodable, but the value it fills in is the
-    /// product default for a new Coding Session ([`CollaborationMode::Goal`]),
-    /// not a silent downgrade to chat: an omitted field and an explicit
-    /// `"chat"` are different requests. Resolved once at the daemon boundary
-    /// and written to the session row, so TUI/Desktop/Web/CLI never each carry
-    /// their own mode logic.
+    /// `default` keeps old clients decodable. The value it fills in is the
+    /// product default ([`CollaborationMode::Chat`]): an omitted field and an
+    /// explicit `"chat"` are the same request, and neither can silently acquire
+    /// the goal lifecycle. A goal is stated explicitly (`"goal"`). Resolved
+    /// once at the daemon boundary and written to the session row, so
+    /// TUI/Desktop/Web/CLI never each carry their own mode logic.
     #[serde(default)]
     pub collaboration: CollaborationMode,
 }
@@ -4981,14 +4981,14 @@ mod tests {
     }
 
     /// The collaboration axis round-trips as a stable snake_case string. An
-    /// omitted field is the *product* default (`goal`), not a silent chat
-    /// downgrade; `chat` is only ever an explicit value. An unknown value is
-    /// refused instead of guessed.
+    /// omitted field is the product default (`chat`): a request that does not
+    /// state a goal cannot silently acquire one. `goal` is only ever explicit.
+    /// An unknown value is refused instead of guessed.
     #[test]
-    fn collaboration_wire_contract_defaults_to_goal_and_refuses_unknown() {
+    fn collaboration_wire_contract_defaults_to_chat_and_refuses_unknown() {
         let base = serde_json::json!({"goal":"g", "model":null, "mode":"assisted"});
         let omitted: CreateSessionRequest = serde_json::from_value(base.clone()).unwrap();
-        assert_eq!(omitted.collaboration, CollaborationMode::Goal);
+        assert_eq!(omitted.collaboration, CollaborationMode::Chat);
 
         let chat: CreateSessionRequest =
             serde_json::from_value(with_collaboration(base.clone(), "chat")).unwrap();

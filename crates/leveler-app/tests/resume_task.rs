@@ -1757,28 +1757,15 @@ async fn a_failed_verification_survives_into_the_retry() {
     );
 }
 
-/// A paused goal whose session is still Chat (the model committed the task from
-/// a Chat turn) must be re-entered by the user's own continuation instruction —
-/// not only by the literal word `继续`. The runtime routes it through the same
-/// resume path, so the goal identity, acceptance and evidence are reused.
+/// A paused goal must be re-entered by the user's own continuation instruction
+/// — not only by the literal word `继续`. The runtime routes it through the
+/// same resume path, so the goal identity, acceptance and evidence are reused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
+async fn a_continuation_authorization_reenters_the_paused_goal() {
     let staged = "完成两个阶段：创建 stage-1.txt 和 stage-2.txt；\
                   阶段 1 完成后停下，等待我确认再执行阶段 2。";
     let f = fixture(
         vec![
-            // Turn 1: commit the full two-stage task, deliver stage 1, stop.
-            sse(vec![
-                tool_call_frame(
-                    "c-commit",
-                    "commit_task",
-                    serde_json::json!({
-                        "objective": staged,
-                        "acceptance": ["stage-1.txt 存在", "stage-2.txt 存在"]
-                    }),
-                ),
-                finish_frame("tool_calls"),
-            ]),
             sse(vec![
                 tool_call_frame(
                     "c-plan-1",
@@ -1869,7 +1856,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
                 finish_frame("tool_calls"),
             ]),
         ],
-        leveler_agent::CollaborationMode::Chat,
+        leveler_agent::CollaborationMode::Goal,
     )
     .await;
     let runtime = Arc::new(InProcessRuntimeClient::new(
@@ -1902,6 +1889,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
         .unwrap();
     let goals = stores.goals.for_task(&task).await.unwrap();
     let goal_id = goals[0].id.clone();
+    let acceptance_before = goals[0].acceptance.clone();
     assert_eq!(goals[0].state, GoalState::Running);
     assert!(!f._tmp.path().join("stage-2.txt").exists());
     drop(db);
@@ -1942,11 +1930,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
         "the objective is never replaced"
     );
     assert_eq!(
-        goals[0].acceptance,
-        vec![
-            "stage-1.txt 存在".to_string(),
-            "stage-2.txt 存在".to_string()
-        ],
+        goals[0].acceptance, acceptance_before,
         "the acceptance plan is reused, not re-declared"
     );
     assert!(goals[0].user_paused_at.is_none());
@@ -1975,8 +1959,8 @@ async fn a_continuation_authorization_reenters_the_paused_goal_from_chat() {
     // turn (`declare_intent continue_task`), not by a client-side route that
     // would have to read the user's wording.
     assert_eq!(
-        turns[1].kind, "chat",
-        "an ordinary message starts an ordinary turn; the goal is adopted by declaration"
+        turns[1].kind, "user",
+        "an ordinary message starts an ordinary user turn; the goal is re-entered by declaration"
     );
     assert!(f._tmp.path().join("stage-2.txt").exists());
 }

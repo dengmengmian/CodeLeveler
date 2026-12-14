@@ -2026,9 +2026,10 @@ fn workspace_param(params: &Value) -> anyhow::Result<Option<&str>> {
 /// that states no axis is a conversation — the ONE statement every interactive
 /// entry point consumes
 /// ([`leveler_local_transport::CollaborationMode::interactive_session`]).
-/// `CollaborationMode::default()` would have created a Goal session while the
-/// UI said `chat`, which is exactly the drift this names. A stated axis is
-/// honored as-is (a client that asked for the goal lifecycle gets it).
+/// The named statement keeps that intent even if the product default moves, so
+/// an omitted axis can never turn into a Goal session while the UI says
+/// `chat`. A stated axis is honored as-is (a client that asked for the goal
+/// lifecycle gets it).
 fn requested_collaboration(
     params: &serde_json::Value,
 ) -> Result<leveler_local_transport::CollaborationMode, serde_json::Error> {
@@ -3130,8 +3131,9 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
             requested_collaboration(&json!({"goal": "g", "collaboration": "plan"})).unwrap(),
             CollaborationMode::Plan
         );
-        // And it is NOT the coding-session default, so the two cannot drift.
-        assert_ne!(
+        // The interactive statement and the product default are one intent:
+        // an unstated axis is a conversation everywhere.
+        assert_eq!(
             CollaborationMode::interactive_session(),
             CollaborationMode::default()
         );

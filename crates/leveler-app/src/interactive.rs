@@ -2384,7 +2384,7 @@ impl InProcessRuntimeClient {
                 sandbox,
                 // A session the transport creates resolves its axis from the
                 // request; this is the fallback for a session attached without
-                // one. Same product default as a fresh Application.
+                // one. Same product default as a fresh Application: Chat.
                 collaboration: leveler_lifecycle::CollaborationMode::default()
                     .as_str()
                     .to_string(),
@@ -10085,7 +10085,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                         config.mode,
                         // `/clear` opens a sibling conversation under the
                         // caller's own axis; an unreadable value falls back to
-                        // the product default rather than guessing chat.
+                        // the product default (Chat), never to a guessed Goal.
                         config.collaboration.parse().unwrap_or_default(),
                         false,
                     )

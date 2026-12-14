@@ -136,30 +136,6 @@ async fn fixture(responses: Vec<MockResponse>) -> Fixture {
     }
 }
 
-/// Wait until the session's own goal records satisfy `done`.
-///
-/// The terminal transaction that settles a goal lands after the turn row stops
-/// running, and the session keeps its active-turn slot until then.
-async fn wait_for_goals(f: &Fixture, done: impl Fn(&[leveler_storage::GoalRecord]) -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let db = f.app.open_database().await.unwrap();
-        let stores = leveler_storage::EngineStores::from_database(&db);
-        let goals = match stores.tasks.task_for_session(&f.session).await.unwrap() {
-            Some(task) => stores.goals.for_task(&task).await.unwrap(),
-            None => Vec::new(),
-        };
-        if done(&goals) {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the goal did not reach its terminal state: {goals:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 /// Wait for the turn row AND the runtime's admit lease before the next send.
 /// The lease is released after the row stops running, so returning earlier
 /// makes the next command fail with "already has an active turn".
@@ -271,94 +247,10 @@ async fn a_capability_enabled_in_a_later_turn_exposes_spawn_agent() {
         tool_names(after)
     );
     // The user-facing truth of the same fact: the model may now delegate.
+    // `commit_task` is not on the surface: a Chat turn cannot acquire a Goal.
     assert!(
-        tool_names(after).contains(&"commit_task".to_string()),
-        "the goal surface stays: {:?}",
-        tool_names(after)
-    );
-}
-
-/// The same disclosure, in a Chat session that already owns an open goal.
-/// This is the shape a real TUI run followed: the goal is bound, the next Chat
-/// turn enables `multi_agent`, and the runtime answers "tools available on the
-/// following request" — while the following request still had no
-/// `spawn_agent`, because the enable lived in an engine that the turn boundary
-/// dropped.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_capability_enabled_in_a_chat_turn_with_an_open_goal_exposes_spawn_agent() {
-    let f = fixture(vec![
-        // Turn 1: commit the task, then answer. The goal stays owed.
-        sse(vec![
-            tool_call_frame(
-                "c-commit",
-                "commit_task",
-                serde_json::json!({
-                    "objective": "finish the inventory work",
-                    "acceptance": ["inventory is finished"],
-                }),
-            ),
-            finish_frame("tool_calls"),
-        ]),
-        sse(vec![answer_frame("已记录这个任务。"), finish_frame("stop")]),
-        // Turn 2: enable delegation, then answer.
-        sse(vec![
-            tool_call_frame(
-                "c-enable",
-                "capability",
-                serde_json::json!({"action": "enable", "id": "multi_agent"}),
-            ),
-            finish_frame("tool_calls"),
-        ]),
-        sse(vec![answer_frame("已启用。"), finish_frame("stop")]),
-    ])
-    .await;
-    let mut events = f.client.subscribe_session(&f.session);
-
-    // Turn 1 answers twice (the commit opens the goal, then the model
-    // answers), turn 2 answers twice (enable, then the final answer).
-    for (index, content) in ["把库存这件事变成任务。", "现在启用委派能力。"]
-        .into_iter()
-        .enumerate()
-    {
-        f.client
-            .send(ClientCommand::SubmitMessage {
-                session_id: f.session.clone(),
-                content: content.to_string(),
-                attachments: vec![],
-            })
-            .await
-            .unwrap();
-        settled(&f, index + 1).await;
-        if index == 0 {
-            wait_for_goals(&f, |goals| goals.len() == 1).await;
-        }
-        let db = f.app.open_database().await.unwrap();
-        let turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
-        println!(
-            "turn {index}: turns={:?} bodies={} events={:?}",
-            turns
-                .iter()
-                .map(|t| (t.kind.clone(), t.status.clone()))
-                .collect::<Vec<_>>(),
-            f.server.request_bodies().await.len(),
-            std::iter::from_fn(|| events.try_recv().ok())
-                .filter(|event| format!("{event:?}").contains("Turn")
-                    || format!("{event:?}").contains("Goal"))
-                .map(|event| format!("{event:?}").chars().take(60).collect::<String>())
-                .collect::<Vec<_>>()
-        );
-    }
-    while events.try_recv().is_ok() {}
-
-    let bodies = f.server.request_bodies().await;
-    let after = bodies
-        .iter()
-        .find(|body| body.contains("c-enable"))
-        .expect("the request carrying the enable result reached the model");
-    assert!(
-        tool_names(after).contains(&"spawn_agent".to_string()),
-        "an enabled capability must be exposed on the following request, even when the \
-         session already owns an open goal: {:?}",
+        !tool_names(after).contains(&"commit_task".to_string()),
+        "a Chat turn cannot bind a Goal: {:?}",
         tool_names(after)
     );
 }

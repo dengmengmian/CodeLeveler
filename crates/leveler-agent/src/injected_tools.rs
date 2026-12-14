@@ -227,7 +227,7 @@ pub const UPDATE_GOAL_TOOL: &str = "update_goal";
 pub(crate) fn is_lifecycle_tool(name: &str) -> bool {
     matches!(
         name,
-        UPDATE_GOAL_TOOL | "commit_task" | REQUEST_USER_INPUT_TOOL | DECLARE_INTENT_TOOL
+        UPDATE_GOAL_TOOL | REQUEST_USER_INPUT_TOOL | DECLARE_INTENT_TOOL
     )
 }
 
@@ -241,8 +241,6 @@ pub(crate) fn is_lifecycle_tool(name: &str) -> bool {
 pub(crate) struct ToolSurfaceFacts {
     pub goal_mode: bool,
     pub depth: u32,
-    pub has_task_store: bool,
-    pub read_only: bool,
     pub host_input: bool,
     pub review_seat: bool,
     pub capability: Option<crate::capability::CapabilityId>,
@@ -274,25 +272,6 @@ pub(crate) fn unavailable_tool_message(name: &str, facts: &ToolSurfaceFacts) -> 
                 enable a capability for it, and do not mention this internal tool in the \
                 user-facing reply."
             .to_string();
-    }
-    if name == "commit_task" {
-        if facts.depth > 0 {
-            return "A delegated sub-agent cannot declare a task.".to_string();
-        }
-        if facts.goal_mode {
-            return "A Goal is already active in this turn; `commit_task` is only for \
-                    delegating a task from a Chat turn. Resolve the active Goal with \
-                    `update_goal`."
-                .to_string();
-        }
-        if !facts.has_task_store {
-            return "This execution has no durable task store, so `commit_task` is \
-                    unavailable."
-                .to_string();
-        }
-        if facts.read_only {
-            return "This turn is read-only, so `commit_task` is unavailable.".to_string();
-        }
     }
     if name == DECLARE_INTENT_TOOL {
         if facts.goal_mode {
@@ -1102,129 +1081,6 @@ pub(crate) fn declare_intent_tool_definition() -> ToolDefinition {
         }),
     }
 }
-
-pub(crate) fn commit_task_tool_definition() -> ToolDefinition {
-    let description = String::from(
-        "Bind this Chat turn to a durable goal. Chat can already do the work without this call. \
-         The session stays Chat, and this does not commit files to Git. The task persists until \
-         update_goal(complete|blocked). requirements are the owed outcomes and constraints, the \
-         smallest set that states the user's request. A plan step or a file read is not one, and \
-         a plan is not copied in. Do not merge two outcomes the user stated separately. A design's \
-         future implementation is not a current obligation. Do not register verification, content \
-         or artifact for a function, API or file the user did not ask to create now. Use named or \
-         constraint for a written result. Register verification only for a finite check of the \
-         current result, before running it. content is an exact line the user required, not a \
-         stand-in for behavior. Anchor each entry to the user's words. Do not waive a check the \
-         user still owes, or because it failed.",
-    );
-    let kind_enum = requirement_kind_enum();
-    let target_contract = requirement_target_contract();
-    ToolDefinition {
-        name: COMMIT_TASK_TOOL.to_string(),
-        description,
-        input_schema: serde_json::json!({
-            "type": "object",
-            "properties": {
-                "objective": {
-                    "type": "string",
-                    "description": "The user's requested end state. Used only when this turn carries no user text; otherwise the user's message is the objective and this value is ignored. Do not add, narrow or rewrite requirements."
-                },
-                "acceptance": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "minItems": 1,
-                    "maxItems": 20,
-                    "description": "The model's concrete checks of the owed outcomes. Cover every deliverable; one check may name several related deliverables. Not a copy of the execution plan."
-                },
-                "requirements": {
-                    "type": "array",
-                    "maxItems": 40,
-                    "description": "Owed outcomes and constraints, not plan steps. Anchor each with source_quote or source_span.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "kind": {
-                                "type": "string",
-                                "enum": kind_enum,
-                                "description": format!(
-                                    "artifact = must exist; artifact_absent = must be gone; \
-                                     command = exact command that checks the current state; \
-                                     effect = one-time action the user asked to perform; \
-                                     named = outcome with an optional registered verification; \
-                                     content = literal in target; tests = suite run by `target`; \
-                                     others not owed. {target_contract}"
-                                )
-                            },
-                            "text": {
-                                "type": "string",
-                                "description": "The user's requirement. For content, the exact line the target must contain."
-                            },
-                            "target": {
-                                "type": "string",
-                                "description": "The path, file or exact command named by `kind`."
-                            },
-                            "cwd": {
-                                "type": "string",
-                                "description": "Workspace-relative directory the `tests`/`command` target runs in; omit for the root. Part of the check identity; refused for other kinds."
-                            },
-                            "source_quote": {
-                                "type": ["string", "null"],
-                                "description": "Verbatim span of a user message in this turn or of their answer to your question that states it; the runtime checks it occurs there. Required: write the quote, or `null` only when you use `source_span`."
-                            },
-                            "source_span": {
-                                "type": "object",
-                                "description": "1-based inclusive line range in the user's newest message; the runtime cuts that text itself. Count only the text the user typed: a host-pinned objective block or any other runtime notice is a separate message, not part of it. Use instead of `source_quote`, not both.",
-                                "properties": {
-                                    "start_line": {"type": "integer", "minimum": 1},
-                                    "end_line": {"type": "integer", "minimum": 1}
-                                },
-                                "required": ["start_line", "end_line"],
-                                "additionalProperties": false
-                            },
-                            "check": {
-                                "type": "string",
-                                "description": "One `acceptance` entry covering it, copied exactly."
-                            },
-                            "verification": requirement_verification_schema()
-                        },
-                        "required": ["kind", "text", "source_quote"],
-                        "oneOf": [
-                            {"required": ["source_quote"], "properties": {"source_quote": {"type": "string"}}},
-                            {"required": ["source_span"]}
-                        ],
-                        "additionalProperties": false
-                    }
-                },
-                "task_relation": {
-                    "type": "string",
-                    "enum": ["continue", "new"],
-                    "description": "When a goal is already running and the objective differs, use continue to extend it or new for independent work."
-                }
-            },
-            "required": ["acceptance"],
-            "additionalProperties": false
-        }),
-    }
-}
-
-/// The Chat commitment rule. It is a product contract, not a classifier:
-/// the model declares the commitment with `commit_task`, and every behavior
-/// change follows that durable fact. Kept as a constant so its prompt cost is
-/// measured, not guessed.
-///
-/// It is named COMMITMENT, not delegation, because the two are different
-/// actions: committing keeps this turn working toward a goal, while delegation
-/// (`spawn_agent`) starts another agent. One word for both made the model's own
-/// summary of its work claim it had delegated a task it had only committed.
-pub(crate) const TASK_COMMIT_GUIDANCE: &str = "TASK COMMITMENT: Chat already investigates, reads and edits \
-     files, runs commands, uses a plan, calls tools, tests and delivers. `commit_task` does not unlock \
-     any of that. It binds a durable goal: the owed outcomes, the completion gate, and continuity past \
-     this window. Call it when that contract is what the work needs. Do not call it for a question, an \
-     explanation, a status or verification check, a discussion, a small change, because a plan exists, \
-     or because tools will run; if unsure, do not call it. You may call it later in the same turn, once \
-     the work shows it needs that contract; do not restart finished work or widen the user's request. \
-     Do not call it again when a legal goal for this work already exists. Once committed, the \
-     runtime keeps the turn until update_goal resolves the task.";
 
 /// The name of the injected request-permissions tool.
 pub(crate) const REQUEST_PERMISSIONS_TOOL: &str = "request_permissions";
@@ -2316,10 +2172,6 @@ mod plan_sync_contract_tests {
         // The runtime uses the turn's user text as the objective and ignores
         // the model's copy; only a turn with no user text needs it. The schema
         // must not require a field the runtime discards.
-        assert_eq!(
-            super::commit_task_tool_definition().input_schema["required"],
-            serde_json::json!(["acceptance"])
-        );
         let scope_operations =
             super::declare_scope_tool_definition().input_schema["properties"]["operations"]
                 ["description"]
@@ -2803,18 +2655,11 @@ mod tests {
             "preparation",
             "constraint",
         ];
-        for (tool_name, items) in [
-            (
-                COMMIT_TASK_TOOL,
-                commit_task_tool_definition().input_schema["properties"]["requirements"]["items"]
-                    .clone(),
-            ),
-            (
-                DECLARE_SCOPE_TOOL,
-                declare_scope_tool_definition().input_schema["properties"]["requirements"]["items"]
-                    .clone(),
-            ),
-        ] {
+        for (tool_name, items) in [(
+            DECLARE_SCOPE_TOOL,
+            declare_scope_tool_definition().input_schema["properties"]["requirements"]["items"]
+                .clone(),
+        )] {
             let declared: Vec<&str> = items["properties"]["kind"]["enum"]
                 .as_array()
                 .expect("kind enum")
@@ -2872,11 +2717,6 @@ mod tests {
     #[test]
     fn source_references_offer_quote_or_span_in_every_declaration_schema() {
         for (tool_name, entry) in [
-            (
-                COMMIT_TASK_TOOL,
-                commit_task_tool_definition().input_schema["properties"]["requirements"]["items"]
-                    .clone(),
-            ),
             (
                 DECLARE_SCOPE_TOOL,
                 declare_scope_tool_definition().input_schema["properties"]["operations"]["items"]
@@ -2968,60 +2808,6 @@ mod tests {
         }
     }
 
-    /// The Chat delegation surface is a fixed cost on every ordinary turn.
-    /// Keep it small and make the number visible to the performance record.
-    ///
-    /// The budget includes the structured `requirements` declaration: the
-    /// alternative is a second `declare_scope` round after the commit, which
-    /// costs one full model request (thousands of cached tokens and a round
-    /// trip) instead of ~300 definition tokens.
-    ///
-    /// It also includes the `source_span` alternative to a verbatim quote.
-    /// That alternative prevents a refused first declaration when the model
-    /// copies punctuation in a different width or normalization; the retry is
-    /// another full model request, while the field itself is a bounded fixed
-    /// cost. The ceiling leaves room for that one declared field, not for a
-    /// second schema-sized surface.
-    ///
-    /// The source key is also a nullable `required` member: providers that
-    /// follow only a required list used to omit the source entirely, and the
-    /// marker plus its oneOf type restriction costs ~25 tokens. The ceiling
-    /// grew by that bounded amount; it still rejects a new field-sized
-    /// addition (the next smallest surface is hundreds of tokens).
-    ///
-    /// The C1/C2 fields are the next bounded addition: one `cwd` property
-    /// (part of a command's execution identity, so a subdirectory run is
-    /// matchable instead of forcing a 29s rerun) and one kind-decision
-    /// sentence (so effect/tests is chosen before the work, not repaired at
-    /// settlement). Together they cost ~80 tokens once per turn and remove
-    /// whole refused requests; the ceiling moves by less than one field.
-    #[test]
-    fn commit_task_surface_stays_small() {
-        let tool = commit_task_tool_definition();
-        let tokens = leveler_model::estimate_text(&tool.description)
-            + leveler_model::estimate_text(&tool.input_schema.to_string());
-        let guidance = leveler_model::estimate_text(TASK_COMMIT_GUIDANCE);
-        println!("commit_task schema tokens: {tokens}; guidance tokens: {guidance}");
-        assert!(tokens < 1300, "commit_task surface grew to {tokens} tokens");
-        assert!(guidance < 300, "task guidance grew to {guidance} tokens");
-    }
-
-    /// The acceptance list stays a bounded payload; scale is handled by
-    /// grouping related deliverables under one check, never by letting the
-    /// declaration grow with a possibly inflated extraction set.
-    #[test]
-    fn commit_task_acceptance_capacity_stays_bounded_and_grouping_is_required() {
-        let tool = commit_task_tool_definition();
-        let acceptance = &tool.input_schema["properties"]["acceptance"];
-        assert_eq!(acceptance["maxItems"], 20);
-        assert!(
-            acceptance["description"].as_str().is_some_and(
-                |text| text.contains("one check may name several related deliverables")
-            ),
-            "the schema must state the grouping contract: {acceptance}"
-        );
-    }
-
     /// The completion account has the same dynamic cap as the commit
     /// declaration. A fixed `maxItems` in the schema would reject a legitimate
     /// long task before `parse_accounting` could apply the real bound.
@@ -3033,53 +2819,6 @@ mod tests {
             requirements.get("maxItems").is_none(),
             "the accounting cap is the extracted requirement set, not a schema constant"
         );
-    }
-
-    /// Binding a goal is a contract about owed outcomes, not a step count.
-    /// Chat already has the tool surface. A question, a status check and an
-    /// explanation stay excluded by name, and no counting rule may appear as
-    /// the trigger.
-    #[test]
-    fn the_task_upgrade_needs_evidence_and_never_counts_words() {
-        let def = commit_task_tool_definition();
-        let rule = format!("{} {}", def.description, TASK_COMMIT_GUIDANCE);
-        for required in [
-            "does not unlock",
-            "durable goal",
-            "owed outcomes",
-            "question",
-            "status or verification check",
-            "explanation",
-            "because a plan exists",
-            "if unsure, do not",
-            "later in the same turn",
-            "already exists",
-            "not a current obligation",
-            "exact line",
-            "because it failed",
-            "smallest set",
-        ] {
-            assert!(
-                rule.contains(required),
-                "the commitment contract must state {required:?}: {rule}"
-            );
-        }
-        for forbidden in [
-            "before the first edit",
-            "several distinct deliverables",
-            "several steps",
-            "two or more",
-            "at least three",
-            "characters",
-            "tokens",
-            "tool calls",
-            "number of",
-        ] {
-            assert!(
-                !rule.to_lowercase().contains(forbidden),
-                "the commitment contract must not use a mechanical trigger ({forbidden:?}): {rule}"
-            );
-        }
     }
 
     #[test]
@@ -3529,7 +3268,6 @@ mod effect_target_tests {
             get_goal_scope_tool_definition(),
             declare_scope_tool_definition(),
             declare_intent_tool_definition(),
-            commit_task_tool_definition(),
             spawn_agent_tool_definition(),
             review_investigation_tool_definition(),
             claim_write_scope_tool_definition(),
@@ -3576,7 +3314,6 @@ mod effect_target_tests {
             get_goal_scope_tool_definition(),
             declare_scope_tool_definition(),
             declare_intent_tool_definition(),
-            commit_task_tool_definition(),
             spawn_agent_tool_definition(),
             review_investigation_tool_definition(),
             claim_write_scope_tool_definition(),
@@ -3713,8 +3450,6 @@ mod unavailable_tool_tests {
         ToolSurfaceFacts {
             goal_mode: false,
             depth: 0,
-            has_task_store: true,
-            read_only: false,
             host_input: true,
             review_seat: false,
             capability: None,
@@ -3741,10 +3476,16 @@ mod unavailable_tool_tests {
 
         let mut goal = facts();
         goal.goal_mode = true;
+        // `commit_task` is retired: even in a Goal it is an ordinary
+        // unavailable tool, not a lifecycle control with a special reason.
         let message = unavailable_tool_message("commit_task", &goal);
-        assert!(message.contains("already active"), "{message}");
+        assert!(
+            message.contains("not available on this request"),
+            "{message}"
+        );
         assert!(!message.contains("Discover and enable"), "{message}");
         assert!(!message.contains("capability(action"), "{message}");
+        assert!(!message.contains("Goal"), "{message}");
 
         let mut sub = facts();
         sub.goal_mode = true;
@@ -3762,7 +3503,10 @@ mod unavailable_tool_tests {
         assert!(message.contains("sub-agent"), "{message}");
         assert!(!message.contains("previous Goal has ended"), "{message}");
         let message = unavailable_tool_message("commit_task", &child);
-        assert!(message.contains("sub-agent"), "{message}");
+        assert!(
+            message.contains("not available on this request"),
+            "{message}"
+        );
     }
 
     /// A tool that really is capability-gated keeps the actionable enable path.

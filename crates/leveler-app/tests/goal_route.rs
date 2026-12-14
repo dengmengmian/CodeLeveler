@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
+#[cfg(unix)]
 use leveler_client_protocol::RuntimeEvent;
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient};
 #[cfg(unix)]
@@ -333,6 +334,7 @@ async fn settled(f: &Fixture, min_turns: usize) {
 /// command sent after this event is ordered after the session accepts a new
 /// turn. Sequencing a `/goal` on the row alone can land in the gap and be
 /// treated as a steer into the turn that is already exiting.
+#[cfg(unix)]
 async fn wait_for_turn_terminal(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) {
     use tokio::sync::broadcast::error::RecvError;
 
@@ -501,10 +503,10 @@ async fn a_blocked_goal_answers_an_ordinary_question_without_opening_a_goal() {
         tool_names(question_request)
     );
     assert!(
-        tool_names(question_request)
+        !tool_names(question_request)
             .iter()
             .any(|name| name == "commit_task"),
-        "a Chat turn keeps the delegation entry: {:?}",
+        "a Chat turn cannot acquire a Goal by declaring work: {:?}",
         tool_names(question_request)
     );
     assert_eq!(
@@ -1322,140 +1324,6 @@ async fn a_yield_at_the_users_pause_boundary_parks_the_goal_paused() {
     assert_eq!(user_input_count(&f).await, 1, "no user message was added");
 }
 
-/// The same pause boundary reached from a Chat turn that committed a goal with
-/// `commit_task`. The goal lineage, not the session axis, decides the
-/// continuation; the yield must still park at the user's boundary.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_chat_turn_that_commits_a_goal_parks_at_the_yielded_pause_boundary() {
-    let quote = "阶段 1 完成后停下，等待我确认再执行阶段 2";
-    let mut responses = vec![sse(vec![
-        tool_call_frame(
-            "c-commit",
-            "commit_task",
-            serde_json::json!({
-                "acceptance": [
-                    "阶段 1 文件已创建并通过 cat 确认",
-                    "阶段 2 只在用户确认后执行并通过 cat 确认"
-                ],
-                "requirements": [
-                    {"kind": "named", "text": "完成阶段 1", "source_quote": quote},
-                    {"kind": "named", "text": "阶段 2 只在确认后执行", "source_quote": quote}
-                ]
-            }),
-        ),
-        finish_frame("tool_calls"),
-    ])];
-    responses.extend(paused_after_stage_one().into_iter().take(4));
-    responses.push(sse(vec![
-        answer_frame("阶段 1 已落地，停在 stage-1 暂停边界。"),
-        tool_call_frame(
-            "c-yield",
-            "update_goal",
-            serde_json::json!({
-                "status": "yield",
-                "deliver_answer": true,
-                "summary": "阶段 1 已落地，停在 stage-1 暂停边界。"
-            }),
-        ),
-        finish_frame("tool_calls"),
-    ]));
-    responses.push(plain_answer("阶段 2 仍未获得授权。"));
-    let f = fixture(responses, leveler_agent::CollaborationMode::Chat).await;
-
-    let runtime_client = client(&f);
-    let mut events = runtime_client.subscribe_session(&f.session);
-    runtime_client
-        .send(ClientCommand::SubmitMessage {
-            session_id: f.session.clone(),
-            content: PAUSED_OBJECTIVE.to_string(),
-            attachments: Vec::new(),
-        })
-        .await
-        .unwrap();
-    wait_for_turn_terminal(&mut events).await;
-
-    let goals = goals(&f).await;
-    assert_eq!(goals.len(), 1, "{goals:?}");
-    assert_eq!(goals[0].state, GoalState::Running, "{goals:?}");
-    assert!(
-        goals[0].user_paused_at.is_some(),
-        "the committed goal parks at the user's boundary: {goals:?}"
-    );
-    let db = f.app.open_database().await.unwrap();
-    let turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
-    assert_eq!(
-        turns.len(),
-        1,
-        "no continuation window may run past the pause: {turns:?}"
-    );
-    assert!(!f._tmp.path().join("stage-2.txt").exists());
-}
-
-/// A Chat turn that committed a goal and yielded with no pause in force is
-/// continued by the runtime: the same goal, a fresh window, no user message.
-/// This is the TurnYielded contract, and it must not depend on the session's
-/// collaboration axis.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_chat_committed_goal_continues_a_yielded_window_without_a_user_message() {
-    let f = fixture(
-        vec![
-            sse(vec![
-                tool_call_frame(
-                    "c-commit",
-                    "commit_task",
-                    serde_json::json!({
-                        "acceptance": ["the inventory work is done"]
-                    }),
-                ),
-                finish_frame("tool_calls"),
-            ]),
-            yielded_turn("阶段 1 已落地；下一窗口继续。"),
-            completed_turn("c-done", "the inventory work is done"),
-        ],
-        leveler_agent::CollaborationMode::Chat,
-    )
-    .await;
-
-    let runtime_client = client(&f);
-    let mut events = runtime_client.subscribe_session(&f.session);
-    runtime_client
-        .send(ClientCommand::SubmitMessage {
-            session_id: f.session.clone(),
-            content: OBJECTIVE.to_string(),
-            attachments: Vec::new(),
-        })
-        .await
-        .unwrap();
-    wait_for_turn_terminal(&mut events).await;
-
-    let goals = goals(&f).await;
-    assert_eq!(
-        goals.len(),
-        1,
-        "the continuation is the same goal: {goals:?}"
-    );
-    assert!(
-        goals[0].windows_run >= 2,
-        "the yielded window was continued by the runtime: {goals:?}"
-    );
-    let db = f.app.open_database().await.unwrap();
-    let turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
-    assert_eq!(
-        turns.len(),
-        2,
-        "one durable turn row per work window: {turns:?}"
-    );
-    assert_eq!(
-        user_input_count(&f).await,
-        1,
-        "the second window is the runtime's, not the user's"
-    );
-    assert!(
-        f.server.request_bodies().await.len() >= 3,
-        "the model really drove the second window"
-    );
-}
-
 /// An `effect` requirement added mid-goal cannot name a host tool either: the
 /// same declaration rule applies to `declare_scope`, and the refusal must
 /// leave the turn alive so the model can register the instruction as `named`.
@@ -1464,14 +1332,6 @@ async fn a_scope_effect_target_that_names_a_runtime_tool_is_refused() {
     let message = "帮我完成报告。先调用 update_plan 记录计划。";
     let f = fixture(
         vec![
-            sse(vec![
-                tool_call_frame(
-                    "c-commit",
-                    "commit_task",
-                    serde_json::json!({"acceptance": ["报告已完成"]}),
-                ),
-                finish_frame("tool_calls"),
-            ]),
             sse(vec![
                 tool_call_frame(
                     "c-scope",
@@ -1491,7 +1351,7 @@ async fn a_scope_effect_target_that_names_a_runtime_tool_is_refused() {
             completed_turn("c-done", "报告已完成"),
             plain_answer("报告已完成。"),
         ],
-        leveler_agent::CollaborationMode::Chat,
+        leveler_agent::CollaborationMode::Goal,
     )
     .await;
 
@@ -1511,6 +1371,83 @@ async fn a_scope_effect_target_that_names_a_runtime_tool_is_refused() {
             .iter()
             .any(|text| text.contains("runtime control tool") && text.contains("`named`")),
         "the scope declaration must be refused with the legal alternative: {results:?}"
+    );
+}
+
+/// A declared one-time action cannot be spent by an ordinary unbound command.
+/// The refusal happens before dispatch, so the first attempt executes nothing;
+/// the bound retry is then the only execution.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unbound_command_cannot_spend_a_declared_effect() {
+    let content = "只追加一行 done：sh record-once.sh，且只执行一次";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "effect",
+                            "text": "只追加一行 done",
+                            "target": "sh record-once.sh",
+                            "source_quote": content
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-unbound",
+                    "command",
+                    serde_json::json!({
+                        "command": "sh record-once.sh",
+                        "reason": "run the one-time action"
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-bound",
+                    "command",
+                    serde_json::json!({
+                        "command": "sh record-once.sh",
+                        "effect_id": "R1",
+                        "reason": "run the one-time action exactly once"
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            completed_turn("c-done", "一行 done 已追加"),
+            plain_answer("已追加一行 done。"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+    std::fs::write(
+        f._tmp.path().join("record-once.sh"),
+        "printf 'done\\n' >> effect.log\n",
+    )
+    .unwrap();
+
+    run_goal_turn(&f, content).await;
+
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("never run unbound")),
+        "the unbound attempt must be refused before execution: {results:?}"
+    );
+    let effect = std::fs::read_to_string(f._tmp.path().join("effect.log"))
+        .expect("the bound execution appended the effect");
+    assert_eq!(
+        effect.lines().filter(|line| *line == "done").count(),
+        1,
+        "the action ran exactly once: {effect:?}"
     );
 }
 
@@ -1562,22 +1499,10 @@ async fn a_status_question_inside_a_paused_goal_adds_no_scope() {
 // state the user cannot act on.
 // ---------------------------------------------------------------------------
 
-/// Chat-sourced goal A: committed, stage 1 delivered, stopped at the user's
-/// own boundary.
+/// Goal A: stage 1 delivered, stopped at the user's own boundary.
 #[cfg(unix)]
 fn committed_pause_turn() -> Vec<MockResponse> {
     vec![
-        sse(vec![
-            tool_call_frame(
-                "c-commit",
-                "commit_task",
-                serde_json::json!({
-                    "objective": PAUSED_OBJECTIVE,
-                    "acceptance": ["stage-1.txt 存在", "stage-2.txt 存在"]
-                }),
-            ),
-            finish_frame("tool_calls"),
-        ]),
         sse(vec![
             tool_call_frame(
                 "p1",
@@ -1677,7 +1602,7 @@ fn running_second_goal() -> Vec<MockResponse> {
 async fn a_running_second_goal_is_the_projected_goal_while_it_executes() {
     let mut responses = committed_pause_turn();
     responses.extend(running_second_goal());
-    let f = fixture(responses, leveler_agent::CollaborationMode::Chat).await;
+    let f = fixture(responses, leveler_agent::CollaborationMode::Goal).await;
     let verifier = f._tmp.path().join("verify.sh");
     std::fs::write(&verifier, "#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
@@ -2051,79 +1976,6 @@ async fn the_goal_recovery_budget_is_bounded() {
         1,
         "no user message was fabricated across the attempts"
     );
-}
-
-/// The original session's axis: a Chat turn binds a goal mid-flight with
-/// `commit_task`, then the provider fails transiently on a later request. The
-/// goal is owed even though the session axis is Chat, so the runtime continues
-/// it without asking the person to type `继续`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_chat_turn_that_bound_a_goal_recovers_transiently() {
-    use leveler_client_protocol::RuntimeEvent;
-
-    const TASK: &str = "实现 X 并确认完成";
-    let f = fixture(
-        vec![
-            sse(vec![
-                tool_call_frame(
-                    "c-commit",
-                    "commit_task",
-                    serde_json::json!({
-                        "objective": TASK,
-                        "acceptance": ["确认完成"]
-                    }),
-                ),
-                finish_frame("tool_calls"),
-            ]),
-            MockResponse::Status {
-                code: 504,
-                body: serde_json::json!({"error": {"message": "gateway timeout"}}).to_string(),
-            },
-            completed_turn("c-done", "恢复后完成"),
-            plain_answer("完成说明。"),
-        ],
-        leveler_agent::CollaborationMode::Chat,
-    )
-    .await;
-
-    let runtime_client = client(&f);
-    let mut rx = runtime_client.subscribe_session(&f.session);
-    runtime_client
-        .send(ClientCommand::SubmitMessage {
-            session_id: f.session.clone(),
-            content: TASK.to_string(),
-            attachments: Vec::new(),
-        })
-        .await
-        .unwrap();
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let mut saw_recovery = false;
-    let mut turns;
-    loop {
-        while let Ok(event) = rx.try_recv() {
-            if matches!(event, RuntimeEvent::GoalRecovery { .. }) {
-                saw_recovery = true;
-            }
-        }
-        let db = f.app.open_database().await.unwrap();
-        turns = TurnRepository::new(&db).list(&f.session).await.unwrap();
-        if turns.len() >= 2 && turns.iter().all(|turn| turn.status != "running") {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the chat turn never recovered: {turns:?} goals={:?}",
-            goals(&f).await
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        saw_recovery,
-        "a bound goal is owed after the failed request"
-    );
-    assert_eq!(user_input_count(&f).await, 1);
-    wait_for_goal_settled(&f).await;
 }
 
 /// A plain Chat turn with no goal owes nothing: a transient provider failure

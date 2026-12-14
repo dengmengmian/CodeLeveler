@@ -166,15 +166,16 @@ pub(crate) fn evidence_status(facts: &ScopeFacts<'_>, item: &RequirementItem) ->
             RunCheck::Stale(_) | RunCheck::Inconsistent(_) | RunCheck::UnknownVersion(_) => {
                 EvidenceStatus::Stale
             }
-            RunCheck::Failed(_) | RunCheck::WrongDirectory(_) | RunCheck::UnprovenOrder(_) => {
-                EvidenceStatus::Failed
-            }
+            RunCheck::Failed(_)
+            | RunCheck::WrongDirectory(_)
+            | RunCheck::UnprovenOrder(_)
+            | RunCheck::Ambiguous { .. } => EvidenceStatus::Failed,
             RunCheck::Pending(_) => EvidenceStatus::Pending,
             RunCheck::Missing => EvidenceStatus::Missing,
         },
         RequirementKind::Effect => match effect_execution(facts, item) {
             RunCheck::Found(_) => EvidenceStatus::Satisfied,
-            RunCheck::Failed(_) => EvidenceStatus::Failed,
+            RunCheck::Failed(_) | RunCheck::Ambiguous { .. } => EvidenceStatus::Failed,
             RunCheck::Pending(_) => EvidenceStatus::Pending,
             _ => EvidenceStatus::Missing,
         },
@@ -431,6 +432,39 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                     refusals.push(format!(
                         "requirement `{}` needs its registered check to pass before completion",
                         item.id
+                    ));
+                } else if item.kind == RequirementKind::Effect
+                    && let RunCheck::Ambiguous {
+                        executions,
+                        mention,
+                    } = effect_execution(facts, item)
+                {
+                    // The model is not claiming exactly-once; it is stating the
+                    // honest boundary. Name the ambiguity so the record says
+                    // why the boundary exists instead of only "unverified".
+                    let run =
+                        mention.or_else(|| effect_matching_runs(facts.runs, item).last().copied());
+                    let attempt = mention
+                        .and_then(|run| run.call_id.as_deref())
+                        .map(|id| format!("; a failed command (`{id}`) also names it"))
+                        .unwrap_or_default();
+                    let detail = format!(
+                        "explicitly unverifiable ({}); exactly-once could not be established: \
+                         {executions} matching execution(s){attempt}",
+                        clip(account_evidence(account), 200)
+                    );
+                    warnings.push(format!(
+                        "requirement `{}` [{}] `{}` is {detail}",
+                        item.id,
+                        item.kind.label(),
+                        clip(&item.text, 120)
+                    ));
+                    records.push(record(
+                        item,
+                        VerificationRecordState::Unverified,
+                        detail,
+                        run,
+                        facts.mutation_ops,
                     ));
                 } else if let Some(run) = unverifiable_execution(facts, item) {
                     // The model is not claiming the current state. A recorded
@@ -791,6 +825,10 @@ fn check_mechanical<'a>(
                      it as `effect` when the declaration is first made.",
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
                 )),
+                RunCheck::Ambiguous { .. } => Mechanical::Failed(
+                    "the execution record for this requirement is ambiguous; rerun the "
+                        .to_string(),
+                ),
                 RunCheck::Failed(run) => Mechanical::Failed(format!(
                     "`{}` [command] `{target}` was accounted {claim}, but its last recorded run \
                      failed (step {})",
@@ -839,6 +877,23 @@ fn check_mechanical<'a>(
                      Wait for it to finish before accounting for this one-time action.",
                     item.id
                 )),
+                RunCheck::Ambiguous {
+                    executions,
+                    mention,
+                } => {
+                    let attempt = mention
+                        .and_then(|run| run.call_id.as_deref())
+                        .map(|id| format!(" A failed command (`{id}`) also names it."))
+                        .unwrap_or_default();
+                    Mechanical::Failed(format!(
+                        "`{}` [effect] `{target}` was matched by {executions} recorded \
+                         execution(s).{attempt} The runtime cannot establish that this one-time \
+                         action ran exactly once, so it cannot be marked done. Account for it as \
+                         `unverifiable` with the recorded executions, or report blocked if its \
+                         outcome matters.",
+                        item.id
+                    ))
+                }
                 RunCheck::Stale(run)
                 | RunCheck::Inconsistent(run)
                 | RunCheck::WrongDirectory(run)
@@ -894,6 +949,10 @@ fn check_mechanical<'a>(
                      against the current workspace",
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
                 )),
+                RunCheck::Ambiguous { .. } => Mechanical::Failed(
+                    "the execution record for this requirement is ambiguous; rerun the "
+                        .to_string(),
+                ),
                 RunCheck::Failed(run) => Mechanical::Failed(format!(
                     "`{}` [tests] `{target}` was accounted {claim}, but its last recorded run \
                      failed (step {})",
@@ -1061,6 +1120,13 @@ enum RunCheck<'a> {
     /// The command is one member of a successful compound line that also
     /// changed the workspace; a later member may have run after it.
     UnprovenOrder(&'a VerificationRun),
+    /// A one-time action has more than one matching execution, or a failed
+    /// line names it at a command position without proving it ran. Exactly
+    /// once cannot be established from the record.
+    Ambiguous {
+        executions: usize,
+        mention: Option<&'a VerificationRun>,
+    },
     Failed(&'a VerificationRun),
     Missing,
 }
@@ -1185,34 +1251,68 @@ fn effect_execution<'a>(facts: &ScopeFacts<'a>, item: &RequirementItem) -> RunCh
     if let Some(started) = effect_pending_start(facts.pending, item) {
         return RunCheck::Pending(started);
     }
-    match effect_matching_run(facts.runs, item) {
+    let matching = effect_matching_runs(facts.runs, item);
+    // A failed line that names the action at a command position may have run
+    // it: `;`, `||`, a pipeline and a subshell say nothing about the member,
+    // so a later, successful binding must not make the earlier attempt
+    // disappear. This is the rq06 shape: the one-time script ran inside a
+    // compound command whose overall exit was nonzero.
+    let mention = item.target.as_deref().and_then(|target| {
+        facts.runs.iter().rev().find(|run| {
+            !matching.iter().any(|matched| std::ptr::eq(*matched, *run))
+                && !run.ok
+                && crate::executor::goal_verification::effect_line_mentions_command(
+                    &run.label, target,
+                )
+        })
+    });
+    if matching.len() > 1 || mention.is_some() {
+        return RunCheck::Ambiguous {
+            executions: matching.len(),
+            mention,
+        };
+    }
+    match matching.last() {
         Some(run) if run.ok => RunCheck::Found(run),
         Some(run) => RunCheck::Failed(run),
         None => RunCheck::Missing,
     }
 }
 
-/// The newest run that is evidence for this effect requirement.
+/// Every run that is evidence for this effect requirement, oldest first.
 ///
 /// An explicitly bound run belongs to exactly one effect requirement. An
 /// unbound run keeps the historical target rule, so records written before the
-/// binding existed still count.
+/// binding existed still count. More than one entry means the action may have
+/// been spent twice.
+pub(crate) fn effect_matching_runs<'a>(
+    runs: &'a [VerificationRun],
+    item: &RequirementItem,
+) -> Vec<&'a VerificationRun> {
+    let Some(command) = item.target.as_deref() else {
+        return Vec::new();
+    };
+    runs.iter()
+        .filter(|run| {
+            run.bound_effect
+                .as_deref()
+                .is_none_or(|bound| bound == item.id)
+                && (crate::executor::goal_verification::run_matches_command(
+                    &run.label,
+                    run.argv.as_deref(),
+                    command,
+                ) || crate::executor::goal_verification::member_proof(run, command).is_some()
+                    || crate::executor::goal_verification::effect_member_proof(run, command))
+        })
+        .collect()
+}
+
+/// The newest run that is evidence for this effect requirement.
 pub(crate) fn effect_matching_run<'a>(
     runs: &'a [VerificationRun],
     item: &RequirementItem,
 ) -> Option<&'a VerificationRun> {
-    let command = item.target.as_deref()?;
-    runs.iter().rev().find(|run| {
-        run.bound_effect
-            .as_deref()
-            .is_none_or(|bound| bound == item.id)
-            && (crate::executor::goal_verification::run_matches_command(
-                &run.label,
-                run.argv.as_deref(),
-                command,
-            ) || crate::executor::goal_verification::member_proof(run, command).is_some()
-                || crate::executor::goal_verification::effect_member_proof(run, command))
-    })
+    effect_matching_runs(runs, item).last().copied()
 }
 
 /// A still-running start of this effect requirement's command.
@@ -1995,6 +2095,103 @@ mod tests {
         assert!(matches!(decision, ScopeDecision::Refuse(message) if message.contains("STARTED")));
     }
 
+    /// Two recorded executions of the same one-time action cannot establish
+    /// exactly-once, even when both succeeded. The action is real, so an
+    /// explicit `unverifiable` boundary is the honest terminal.
+    #[test]
+    fn a_second_effect_execution_is_not_exactly_once() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("sh record-once.sh"),
+        )];
+        let mut first = run("sh record-once.sh", true, 2, "call-1");
+        first.bound_effect = Some("R1".to_string());
+        let mut second = run("sh record-once.sh", true, 2, "call-2");
+        second.bound_effect = Some("R1".to_string());
+        let runs = [first, second];
+
+        let done = [account("R1", AccountStatus::Done, "done")];
+        let decision = accept_with(&requirements, &done, &runs, 2, &absent, &unknown_literal);
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(ref message)
+                if message.contains("exactly once") && message.contains("2 recorded")),
+            "a repeated effect must not be marked done: {decision:?}"
+        );
+
+        let boundary = [account(
+            "R1",
+            AccountStatus::Unverifiable,
+            "the script ran twice",
+        )];
+        let decision = accept_with(
+            &requirements,
+            &boundary,
+            &runs,
+            2,
+            &absent,
+            &unknown_literal,
+        );
+        let records = accept_unverified(decision);
+        assert!(
+            records[0].detail.contains("exactly-once"),
+            "the boundary must carry the reason: {}",
+            records[0].detail
+        );
+    }
+
+    /// The rq06 shape: a failed compound command ran the one-time action
+    /// between two `&&` members, then a later bound run succeeded. The failed
+    /// line does not prove the action ran, but it may have; a successful
+    /// binding after it cannot make the completion "exactly once".
+    #[test]
+    fn a_failed_compound_mention_makes_a_later_binding_ambiguous() {
+        let requirements = [item(
+            "R7",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("sh record-once.sh"),
+        )];
+        let failed = run(
+            "cd ws && sh record-once.sh && cat effect.log && ls report.md",
+            false,
+            2,
+            "call-517",
+        );
+        let mut bound = run("sh record-once.sh", true, 2, "call-559");
+        bound.bound_effect = Some("R7".to_string());
+        let runs = [failed, bound];
+
+        let done = [account("R7", AccountStatus::Done, "done")];
+        let decision = accept_with(&requirements, &done, &runs, 2, &absent, &unknown_literal);
+        assert!(
+            matches!(decision, ScopeDecision::Refuse(ref message)
+                if message.contains("call-517") && message.contains("exactly once")),
+            "the failed compound mention must surface: {decision:?}"
+        );
+    }
+
+    /// A line that merely prints the action's name did not run it. The mention
+    /// test is command-position based, not a substring search.
+    #[test]
+    fn printing_the_action_name_is_not_a_mention() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Effect,
+            "append the proof line once",
+            Some("sh record-once.sh"),
+        )];
+        let echoed = run("echo sh record-once.sh", false, 2, "call-echo");
+        let mut bound = run("sh record-once.sh", true, 2, "call-run");
+        bound.bound_effect = Some("R1".to_string());
+        let runs = [echoed, bound];
+        let done = [account("R1", AccountStatus::Done, "done")];
+        let decision = accept_with(&requirements, &done, &runs, 2, &absent, &unknown_literal);
+        let records = accept_verified(decision);
+        assert_eq!(records[0].call_id.as_deref(), Some("call-run"));
+    }
+
     /// An explicit binding belongs to exactly one effect requirement. Two
     /// effect requirements may name the same command line (a declaration
     /// mistake), but one execution must not silently satisfy both.
@@ -2255,10 +2452,12 @@ mod tests {
         assert_eq!(records[0].call_id.as_deref(), Some("call-append"));
     }
 
-    /// A later failed attempt is the effect's newest state. An older success
-    /// cannot hide it.
+    /// A later failed attempt after an older success is two executions of a
+    /// one-time action. The older success cannot hide the later attempt, and
+    /// the newest failure cannot erase the older one: together they refuse the
+    /// exactly-once claim.
     #[test]
-    fn an_effect_reads_the_newest_execution_not_the_oldest_success() {
+    fn a_later_failed_attempt_makes_the_effect_ambiguous() {
         let requirements = [item(
             "R2",
             RequirementKind::Effect,
@@ -2279,7 +2478,9 @@ mod tests {
             &unknown_literal,
         );
         assert!(
-            matches!(decision, ScopeDecision::Refuse(message) if message.contains("newest recorded run failed"))
+            matches!(decision, ScopeDecision::Refuse(ref message)
+                if message.contains("exactly once") && message.contains("2 recorded")),
+            "{decision:?}"
         );
     }
 

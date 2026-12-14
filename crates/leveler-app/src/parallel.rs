@@ -433,7 +433,10 @@ mod tests {
             tmp.path().join("configs"),
             tmp.path().join("state"),
         ))
-        .unwrap();
+        .unwrap()
+        // `parallel_edit` is a goal-only surface; this probe is about its
+        // candidate failure path, not about the chat default.
+        .with_collaboration(leveler_lifecycle::CollaborationMode::Goal);
         let error = app
             .parallel_edit(
                 &ModelRef::new("unconfigured", "model"),

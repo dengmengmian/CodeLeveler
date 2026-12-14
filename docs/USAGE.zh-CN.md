@@ -111,7 +111,7 @@ api_key_env = "A2AGENT_API_KEY"
 
 ## 命令行运行
 
-`leveler run "任务"` 执行任务到结束，加 `--collaboration chat` 可只获取一次回答。运行 `leveler run --help` 查看参数。
+`leveler run "任务"` 默认按 Chat 执行：模型会调查、改文件、跑工具并给出回答。加 `--collaboration goal` 才进入持久 Goal 生命周期，驱动到显式完成。运行 `leveler run --help` 查看参数。
 
 ```sh
 leveler run "为当前解析器补上空输入的回归测试" --parallel 2 --output jsonl

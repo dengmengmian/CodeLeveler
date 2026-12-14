@@ -328,9 +328,10 @@ pub enum Command {
         )]
         max_model_steps: Option<u32>,
         /// Collaboration axis: chat | plan | goal.
-        /// Default **goal** (a task is driven to completion). Use `chat` for
-        /// an ordinary conversation that ends when the model answers.
-        #[arg(long, default_value = "goal")]
+        /// Default **chat** (a conversation that ends when the model answers).
+        /// Use `goal` to drive the task through the durable goal lifecycle
+        /// until an explicit `update_goal` resolution.
+        #[arg(long, default_value = "chat")]
         collaboration: String,
         /// Run N agents concurrently in isolated worktrees and integrate the
         /// results (>=2 enables parallel multi-agent editing). Requires
@@ -1765,6 +1766,20 @@ mod tests {
         match cli.command {
             Some(Command::Run { collaboration, .. }) => {
                 assert_eq!(collaboration, "plan");
+            }
+            other => panic!("expected Run, got {other:?}"),
+        }
+    }
+
+    /// An unstated axis is a conversation. Driving a task to a durable goal is
+    /// a user decision, so `leveler run --collaboration goal` is how it is
+    /// stated; the default must not state it for the user.
+    #[test]
+    fn run_defaults_to_chat_collaboration() {
+        let cli = parse(&["leveler", "run", "fix it"]);
+        match cli.command {
+            Some(Command::Run { collaboration, .. }) => {
+                assert_eq!(collaboration, "chat");
             }
             other => panic!("expected Run, got {other:?}"),
         }

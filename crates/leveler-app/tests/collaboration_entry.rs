@@ -71,6 +71,27 @@ fn goal_complete_tool_call() -> MockResponse {
     ])
 }
 
+/// A model that tries to enter the Goal lifecycle from a Chat turn.
+fn commit_task_tool_call() -> MockResponse {
+    sse(vec![
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "id": "c-commit",
+            "type": "function",
+            "function": {
+                "name": "commit_task",
+                "arguments": serde_json::json!({
+                    "objective": "do the work",
+                    "acceptance": ["the work is done"],
+                    "task_relation": "new"
+                }).to_string()
+            }
+        }]}}]})
+        .to_string(),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string(),
+    ])
+}
+
 /// A model that tries to write a file, then reports its result: the shape a
 /// read-only overlay has to refuse.
 fn write_tool_call() -> MockResponse {
@@ -306,10 +327,10 @@ async fn the_interactive_create_axis_is_what_the_runtime_adopts() {
     );
 }
 
-/// A + D — an omitted wire field is the product default (goal) and survives a
+/// A + D — an omitted wire field is the product default (chat) and survives a
 /// reopen: the row, not a process default, is the source of truth.
 #[tokio::test]
-async fn omitted_axis_is_goal_and_survives_a_reopen() {
+async fn omitted_axis_is_chat_and_survives_a_reopen() {
     use leveler_local_transport::LocalRuntimeService;
 
     let (_tmp, _server, app, client) = harness(vec![]).await;
@@ -319,9 +340,9 @@ async fn omitted_axis_is_goal_and_survives_a_reopen() {
     )
     .unwrap();
     let session = client.create_session(omitted).await.unwrap().session.id;
-    assert_eq!(collaboration_of(&app, &session).await, "goal");
+    assert_eq!(collaboration_of(&app, &session).await, "chat");
 
-    // A later read of the same repository must not downgrade it.
+    // A later read of the same repository must not upgrade it.
     let reopened = Application::assemble(Layout::from_parts(
         _tmp.path().to_path_buf(),
         _tmp.path().join("configs"),
@@ -330,7 +351,7 @@ async fn omitted_axis_is_goal_and_survives_a_reopen() {
     .unwrap();
     assert_eq!(
         reopened.session_product_axes(&session).await.unwrap(),
-        leveler_agent::CollaborationMode::Goal
+        leveler_agent::CollaborationMode::Chat
     );
 }
 
@@ -505,6 +526,77 @@ async fn chat_session_ordinary_submit_excludes_the_goal_executor() {
         !bodies[0].contains("\"update_goal\""),
         "a Chat session must not carry the goal executor: {}",
         bodies[0]
+    );
+}
+
+/// M05 — a Chat turn cannot enter the Goal lifecycle by itself.
+///
+/// The mode is a product fact the user picks (`/goal <task>`, the mode picker,
+/// a confirmed plan). It is not a capability the model may acquire when it
+/// judges the task large: `commit_task` is not part of the Chat surface, and a
+/// call that still reaches the runtime creates no goal row.
+#[tokio::test]
+async fn a_chat_turn_cannot_create_a_goal_through_commit_task() {
+    use leveler_local_transport::{CollaborationMode, LocalRuntimeService};
+
+    let (_tmp, server, app, client) = harness(vec![
+        commit_task_tool_call(),
+        text("这个任务我直接在当前对话里完成。"),
+    ])
+    .await;
+    let session = client
+        .create_session(request("do it", CollaborationMode::Chat))
+        .await
+        .unwrap()
+        .session
+        .id;
+    let mut rx = client.subscribe();
+    client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "do the work".to_string(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_terminal(&mut rx).await;
+
+    let bodies = server.request_bodies().await;
+    assert!(!bodies.is_empty(), "the Chat turn must reach the model");
+    let tools = tool_names(&bodies[0]);
+    assert!(
+        !tools.iter().any(|name| name == "commit_task"),
+        "Chat must not advertise the goal-commit entry: {tools:?}"
+    );
+    assert!(
+        !bodies[0].contains("TASK COMMITMENT"),
+        "Chat must not coach the model to bind a durable goal: {}",
+        bodies[0]
+    );
+    assert!(
+        !bodies[0].contains("commit_task"),
+        "a normal Chat request must not name the retired tool at all: {}",
+        bodies[0]
+    );
+    assert_eq!(
+        goals_of(&app, &session).await.len(),
+        0,
+        "a model call cannot create a persistent goal without user authorization"
+    );
+    assert_eq!(collaboration_of(&app, &session).await, "chat");
+    assert!(
+        bodies.len() >= 2,
+        "the refused call must be reported back to the model: {bodies:?}"
+    );
+    assert!(
+        bodies[1].contains("not available") || bodies[1].contains("unknown tool"),
+        "the call is an ordinary unavailable tool in Chat: {}",
+        bodies[1]
+    );
+    assert!(
+        !bodies[1].contains("Goal mode") && !bodies[1].contains("can only be entered"),
+        "Chat must not expose a Goal control the user never opened: {}",
+        bodies[1]
     );
 }
 
@@ -1350,8 +1442,9 @@ async fn after_a_goal_completes_ordinary_messages_are_chat_turns() {
             "the ordinary agent keeps its full execution surface: {tools:?}"
         );
         assert!(
-            tools.iter().any(|name| name == "commit_task"),
-            "only an explicit model declaration may upgrade a Chat turn: {tools:?}"
+            !tools.iter().any(|name| name == "commit_task"),
+            "a plain message after a completed goal must stay in Chat; \
+             the model cannot re-enter the goal lifecycle by itself: {tools:?}"
         );
     }
     assert!(
