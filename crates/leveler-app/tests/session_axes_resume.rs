@@ -246,6 +246,16 @@ async fn full_side_question_keeps_the_observe_only_surface_with_unrestricted_aut
         leveler_execution::WriteScope::None,
         "Full does not widen the side question's role ceiling"
     );
+    assert!(
+        ctx.policy.confine_sensitive_reads,
+        "a side question's `read` tool keeps credential reads denied"
+    );
+    assert!(
+        ctx.execution_workspace()
+            .expect("a side question has a workspace")
+            .reads_confined(),
+        "a side question's `read` tool stays inside the workspace"
+    );
     assert!(registry.get("read").is_some());
     assert!(registry.get("command").is_some());
     assert!(registry.get("get_task").is_some());

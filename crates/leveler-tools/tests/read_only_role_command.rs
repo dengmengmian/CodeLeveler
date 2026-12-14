@@ -602,6 +602,10 @@ async fn a_read_only_command_on_a_review_snapshot_sees_only_that_object() {
     assert!(!log.is_error, "git metadata must be reachable: {log:?}");
     assert!(log.content.contains("base"), "{log:?}");
 
+    let show = run(ctx.clone(), "git show HEAD:a.rs").await;
+    assert!(!show.is_error, "git show must read the snapshot: {show:?}");
+    assert!(show.content.contains("fn a() {}"), "{show:?}");
+
     let sibling = run(ctx, &format!("git cat-file -e {live}")).await;
     assert!(
         sibling.is_error,

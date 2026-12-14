@@ -2337,7 +2337,13 @@ impl Application {
         if let Some(tool) = get_task {
             registry.register(tool);
         }
-        let tool_context = tool_context.with_role_read_only(true);
+        let tool_context = tool_context
+            .with_role_read_only(true)
+            // The role bit confines `command`; the `read` tool needs the
+            // same workspace and sensitive-read boundaries or the seat's
+            // read-only promise depends on which tool the model picks.
+            .with_confined_sensitive_reads()
+            .with_workspace_confined_reads();
         let definitions = registry.definitions();
         let optional: Vec<&str> = definitions
             .iter()

@@ -1545,6 +1545,7 @@ async fn run_review(
         None => executor,
     };
     let executor = executor
+        .with_review_read_confinement()
         .with_approver(approver)
         .with_budget_scope(review_id.to_string())
         .with_model_request_store(

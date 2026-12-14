@@ -2629,7 +2629,12 @@ impl Executor {
             // their in-process scans.
             tool_context = tool_context.without_language_servers();
         }
-        if matches!(role, AgentRole::Reviewer | AgentRole::Investigator) {
+        if profile.read_only() {
+            // Every read-only role, not only Reviewer/Investigator, keeps
+            // both path-read boundaries: the workspace confinement covers
+            // `read`, and the sensitive-read flag covers credential names
+            // under Full. Explorer and custom `read_only` agents resolve to
+            // this branch too.
             tool_context = tool_context
                 .with_confined_sensitive_reads()
                 .with_workspace_confined_reads();
@@ -3409,14 +3414,38 @@ impl Executor {
         self
     }
 
+    /// A manual Review's `read` tool follows the same object boundary as its
+    /// `command`: the seat may inspect the reviewed workspace and nothing
+    /// else. The command already carries the role's write ceiling; this adds
+    /// the path-read confinement that the tool list alone does not express.
+    pub fn with_review_read_confinement(mut self) -> Self {
+        self.tool_context = self
+            .tool_context
+            .with_confined_sensitive_reads()
+            .with_workspace_confined_reads();
+        self
+    }
+
     /// Replace this execution's workspace with the host-materialized review
     /// object. The host has already checked out the reviewed revision there;
     /// `read`, `command` and every path-based tool now answer for that tree
     /// instead of the live worktree. The role ceiling is unchanged: a
     /// read-only seat still cannot write either tree.
     pub fn with_review_object_workspace(mut self, root: &std::path::Path) -> Result<Self, String> {
-        let workspace = leveler_execution::Workspace::new(root)
+        let mut workspace = leveler_execution::Workspace::new(root)
             .map_err(|error| format!("无法打开审查对象工作区 {}: {error}", root.display()))?;
+        // The reviewer's path-read confinement is a property of the seat, not
+        // of the live worktree it replaced. A fixed-revision review must keep
+        // `read` inside the materialized object after this swap.
+        if self
+            .tool_context
+            .execution
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.reads_confined())
+        {
+            workspace = workspace.with_read_confinement(true);
+        }
         self.tool_context.execution.workspace = Some(Arc::new(workspace));
         self.tool_context = self.tool_context.with_review_object_workspace(true);
         Ok(self)
@@ -5206,6 +5235,18 @@ mod ownership_authority_tests {
         assert!(
             !explorer.tool_context.language_servers_enabled(),
             "every read-only role uses the in-process scan, not a language server"
+        );
+        assert!(
+            explorer.tool_context.policy.confine_sensitive_reads,
+            "every read-only role keeps credential reads denied, not only Reviewer/Investigator"
+        );
+        assert!(
+            explorer
+                .tool_context
+                .execution_workspace()
+                .expect("an explorer inherits the workspace")
+                .reads_confined(),
+            "every read-only role's path reads stay inside its object"
         );
         let names: Vec<String> = reviewer
             .request_tool_definitions()
