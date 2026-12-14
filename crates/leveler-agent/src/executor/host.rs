@@ -5525,6 +5525,55 @@ mod authorize_tests {
         assert!(read.is_ok(), "an investigation still reads");
     }
 
+    /// A depth-0 read-only seat (a side question) holds exactly the tools its
+    /// registry was composed with. A tool that exists only in the turn's
+    /// discovered overlay is not part of that seat and must not be executable
+    /// through the fallback path, even under FullAccess.
+    #[tokio::test]
+    async fn a_depth_zero_read_only_seat_cannot_run_a_discovered_only_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = Executor::new(
+            Arc::new(StubRuntime),
+            Arc::new(default_registry()),
+            ToolContext::new(
+                Workspace::new(dir.path()).unwrap(),
+                PermissionProfile::FullAccess,
+            )
+            .with_role_read_only(true),
+            ModelRef::new("mock", "m"),
+            0,
+        );
+        {
+            let mut discovered = exec.discovered.write().unwrap();
+            let mut overlay = leveler_tools::ToolRegistry::new();
+            overlay.register(Arc::new(FakeMcpTool {
+                name: "mcp__lab__read",
+                annotations: leveler_execution::McpAnnotations::default(),
+            }));
+            *discovered = Arc::new(overlay);
+        }
+        let mut approved = HashSet::new();
+        let admitted = exec
+            .admit(
+                call("mcp__lab__read", serde_json::json!({})),
+                exec.tool_context.clone(),
+                false,
+                &mut approved,
+                &CancellationToken::new(),
+            )
+            .await;
+        match admitted {
+            Err(AdmitError::Refused { reason, .. }) => {
+                assert!(
+                    reason.contains("read-only"),
+                    "the refusal must name the seat boundary: {reason}"
+                );
+            }
+            Err(_) => panic!("refused for a different reason"),
+            Ok(_) => panic!("a read-only seat executed a tool outside its registry"),
+        }
+    }
+
     #[tokio::test]
     async fn a_secret_apply_approval_records_the_exact_credential_use() {
         use leveler_execution::secret_vault::SecretVault;
