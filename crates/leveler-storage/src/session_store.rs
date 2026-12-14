@@ -195,7 +195,8 @@ impl SessionStore for Database {
         now: Timestamp,
     ) -> Result<(), crate::OwnershipError> {
         let updated = sqlx::query(
-            "UPDATE sessions SET status = ?2, state = ?3, updated_at = ?4 \
+            "UPDATE sessions SET status = ?2, state = ?3, updated_at = ?4, \
+             outcome = CASE WHEN ?2 = 'running' THEN NULL ELSE outcome END \
              WHERE id = ?1 AND EXISTS (SELECT 1 FROM tasks WHERE session_id = ?1 \
                  AND id = ?5 AND owner_runtime_id = ?6 AND owner_epoch = ?7)",
         )
@@ -227,8 +228,9 @@ impl SessionStore for Database {
     ) -> Result<(), crate::OwnershipError> {
         let updated = sqlx::query(
             "UPDATE sessions SET mode = ?2, sandbox = ?3, kind = ?4, status = ?5, \
-             state = ?6, updated_at = ?7 WHERE id = ?1 AND EXISTS (SELECT 1 FROM tasks \
-             WHERE session_id = ?1 AND id = ?8 AND owner_runtime_id = ?9 AND owner_epoch = ?10)",
+             state = ?6, updated_at = ?7, outcome = NULL WHERE id = ?1 AND EXISTS (SELECT 1 \
+             FROM tasks WHERE session_id = ?1 AND id = ?8 AND owner_runtime_id = ?9 \
+                 AND owner_epoch = ?10)",
         )
         .bind(id.as_str())
         .bind(mode)
@@ -408,6 +410,13 @@ impl SessionStore for MemorySessionStore {
             if let Some(session) = self.rows.lock().unwrap().get_mut(id.as_str()) {
                 session.status = status;
                 session.state = state;
+                if status == SessionStatus::Running {
+                    // A new Running generation makes the previous task
+                    // terminal historical. Keeping it here would make the
+                    // reaper's Interrupted projection look like it was
+                    // overwriting a live task terminal.
+                    session.outcome = None;
+                }
             }
         })
     }
@@ -434,6 +443,7 @@ impl SessionStore for MemorySessionStore {
                 session.kind = kind.to_string();
                 session.status = SessionStatus::Running;
                 session.state = state;
+                session.outcome = None;
             }
         })
     }

@@ -893,10 +893,31 @@ mod tests {
         sessions
             .create(&SessionRecord {
                 id: session.as_str().into(),
-                status: SessionStatus::Running,
-                state: AgentState::VerifyTask,
+                status: SessionStatus::Completed,
+                state: AgentState::Complete,
                 ..SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now())
             })
+            .await
+            .unwrap();
+        sessions
+            .rows
+            .lock()
+            .unwrap()
+            .get_mut(session.as_str())
+            .unwrap()
+            .outcome = Some(TaskOutcome::Completed);
+        // The next generation transitions through the production path. The
+        // previous task terminal is historical from here on.
+        sessions
+            .start_execution_owned(
+                &token,
+                &session,
+                "assisted",
+                false,
+                "direct",
+                AgentState::Execute,
+                leveler_core::now(),
+            )
             .await
             .unwrap();
         let old = turns

@@ -494,6 +494,10 @@ fn an_answer_after_a_restart_settles_the_question_and_continues_the_goal() {
             Some(UiTaskStatus::WaitingUser),
             "a question survives the boot that asked it"
         );
+        assert_ne!(
+            restored.status, "running",
+            "no turn is executing after the restart: a durable question is waiting, not running"
+        );
         assert!(
             restored.pending_interactions.iter().any(|item| matches!(
                 item,

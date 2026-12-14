@@ -898,11 +898,29 @@ mod tests {
     #[tokio::test]
     async fn interrupted_latest_owned_turn_updates_only_a_running_session() {
         let (db, session, token, _) = db_with_owned_goal().await;
-        sqlx::query("UPDATE sessions SET status = 'running', state = 'verify_task' WHERE id = ?1")
-            .bind(session.as_str())
-            .execute(db.pool())
-            .await
-            .unwrap();
+        // A previous task terminal left its outcome on the session row. The
+        // next generation starts through the production transition, which is
+        // the fact that makes the old terminal historical.
+        sqlx::query(
+            "UPDATE sessions SET status = 'completed', state = 'complete', \
+             outcome = 'completed' WHERE id = ?1",
+        )
+        .bind(session.as_str())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        SessionStore::start_execution_owned(
+            &db,
+            &token,
+            &session,
+            "assisted",
+            false,
+            "direct",
+            AgentState::Execute,
+            leveler_core::now(),
+        )
+        .await
+        .unwrap();
         let old = TurnRepository::new(&db)
             .start(&session, "chat", None, leveler_core::now())
             .await

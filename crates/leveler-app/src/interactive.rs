@@ -522,17 +522,72 @@ fn title_from_first_message(content: &str) -> Option<String> {
 fn session_status_wire(
     status: leveler_lifecycle::SessionStatus,
     task_status: leveler_client_protocol::UiTaskStatus,
+    live: bool,
 ) -> &'static str {
     use leveler_client_protocol::UiTaskStatus;
-    if status == leveler_lifecycle::SessionStatus::Running
-        && !matches!(
-            task_status,
-            UiTaskStatus::Running | UiTaskStatus::WaitingUser
-        )
-    {
-        "interrupted"
-    } else {
-        status.as_str()
+    if status == leveler_lifecycle::SessionStatus::Running {
+        return match task_status {
+            // `running` means a turn is executing here. A durable question
+            // with no live turn is waiting for the user after a restart, not
+            // running; the precise state travels in `task_status`.
+            UiTaskStatus::Running => "running",
+            UiTaskStatus::WaitingUser if live => "running",
+            // An owner that cannot be probed is not the same fact as a proven
+            // dead boot. Collapsing Unknown into interrupted would state more
+            // than the runtime knows.
+            UiTaskStatus::Unknown => "unknown",
+            _ => "interrupted",
+        };
+    }
+    status.as_str()
+}
+
+#[cfg(test)]
+mod session_status_wire_tests {
+    use super::*;
+    use leveler_client_protocol::UiTaskStatus;
+    use leveler_lifecycle::SessionStatus;
+
+    #[test]
+    fn a_durable_wait_is_not_running_without_a_live_turn() {
+        assert_eq!(
+            session_status_wire(SessionStatus::Running, UiTaskStatus::WaitingUser, false),
+            "interrupted",
+            "a restart leaves only the durable question; no turn is executing"
+        );
+        assert_eq!(
+            session_status_wire(SessionStatus::Running, UiTaskStatus::WaitingUser, true),
+            "running",
+            "a live turn waiting for its answer still owns the session"
+        );
+        assert_eq!(
+            session_status_wire(SessionStatus::Running, UiTaskStatus::Running, true),
+            "running"
+        );
+    }
+
+    #[test]
+    fn an_unknown_owner_is_not_reported_as_a_proven_interruption() {
+        assert_eq!(
+            session_status_wire(SessionStatus::Running, UiTaskStatus::Unknown, false),
+            "unknown"
+        );
+        assert_eq!(
+            session_status_wire(SessionStatus::Running, UiTaskStatus::Interrupted, false),
+            "interrupted"
+        );
+    }
+
+    #[test]
+    fn a_terminal_session_keeps_its_own_status() {
+        assert_eq!(
+            session_status_wire(SessionStatus::Completed, UiTaskStatus::Completed, false),
+            "completed"
+        );
+        assert_eq!(
+            session_status_wire(SessionStatus::Failed, UiTaskStatus::Failed, false),
+            "failed"
+        );
     }
 }
 
@@ -6447,7 +6502,7 @@ impl InProcessRuntimeClient {
                 goal: goal.clone(),
                 title: Some(goal),
                 original_request: Some(r.goal.clone()),
-                status: session_status_wire(r.status, task_status).into(),
+                status: session_status_wire(r.status, task_status, live).into(),
                 task_status: Some(task_status),
                 task_terminal: terminal,
                 declaration,
@@ -11797,7 +11852,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             runtime_active,
             !pending_interactions.is_empty(),
         )?;
-        let status = session_status_wire(record.status, task_status);
+        let status = session_status_wire(record.status, task_status, runtime_active);
 
         // The crash window: starts with no finish. A call is only crash
         // residue when no live turn owns it — while a turn runs here, its open
@@ -13357,7 +13412,7 @@ async fn compact_conversation(
                 mode: protocol_mode(mode),
                 permission_contract,
                 branch: app.layout.primary_workspace().and_then(detect_branch_label),
-                status: session_status_wire(record.status, task_status).into(),
+                status: session_status_wire(record.status, task_status, false).into(),
                 finalization_stage: live.finalization_stage,
                 messages,
                 // Compact is admitted like a turn, so no turn is running and
