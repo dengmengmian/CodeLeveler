@@ -311,19 +311,19 @@ async fn headless_plan_keeps_the_plan_contract() {
     assert_eq!(session_axes(&env, "plan smoke").await, vec!["plan"]);
 }
 
-/// D — an omitted `--collaboration` is the product default Goal.
+/// D — an omitted `--collaboration` is the product default Chat.
 #[tokio::test]
-async fn omitted_collaboration_is_goal() {
-    let server = MockServer::start_one(goal_complete_response()).await;
+async fn omitted_collaboration_is_chat() {
+    let server = MockServer::start_one(text_response("done")).await;
     let env = test_env(&server.base_url());
     let log = env.tmp.path().join("run.log");
-    let child = spawn_run(&env, &["--auto-approve", "goal default"], &log);
+    let child = spawn_run(&env, &["--auto-approve", "chat default"], &log);
     let status = wait_for(child, &log, Duration::from_secs(120)).await;
     assert!(status.success(), "leveler run failed:\n{}", read_log(&log));
     assert_eq!(
-        task_goals(&env, "goal default").await,
-        vec!["goal default"],
-        "an omitted `--collaboration` is the Goal default: it opened a goal"
+        task_goals(&env, "chat default").await,
+        Vec::<String>::new(),
+        "an omitted `--collaboration` is the Chat default: it opened no goal"
     );
 }
 

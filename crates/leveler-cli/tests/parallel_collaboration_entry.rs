@@ -328,9 +328,10 @@ async fn explicit_goal_parallel_axis_reaches_parent_and_children() {
     assert_candidate_count(&bodies, &log);
 }
 
-/// D — an omitted axis is the product default (goal) for the parallel path too.
+/// D — `--parallel` requires an explicit Goal. The Chat default is refused
+/// before any work instead of silently treating the axis as Goal.
 #[tokio::test]
-async fn omitted_parallel_axis_is_goal() {
+async fn omitted_parallel_axis_is_refused() {
     let server = MockServer::start_one(goal_complete_response()).await;
     let env = test_env(&server.base_url());
     let log = env.tmp.path().join("run.log");
@@ -340,12 +341,19 @@ async fn omitted_parallel_axis_is_goal() {
         &log,
     );
     let status = wait_for(child, &log, Duration::from_secs(120)).await;
-    assert!(status.success(), "leveler run failed:\n{}", read_log(&log));
-
+    let rendered = read_log(&log);
+    assert!(
+        !status.success(),
+        "an omitted axis must not be silently treated as goal:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("requires collaboration=goal"),
+        "the refusal must name the contract:\n{rendered}"
+    );
     assert_eq!(
         run_goal_counts(&env, "parallel default axis").await,
-        vec![0, 1, 1],
-        "an omitted axis must resolve to the product default (goal) for the candidates"
+        Vec::<usize>::new(),
+        "the refusal happens before any candidate session is created"
     );
 }
 
@@ -428,6 +436,8 @@ async fn parallel_preserves_network_denial_and_json_output() {
     let child = spawn_run(
         &env,
         &[
+            "--collaboration",
+            "goal",
             "--parallel",
             "2",
             "--deny-network",
@@ -518,6 +528,8 @@ exec {quoted_git} "$@"
             .arg(&env.repo)
             .arg("run")
             .args([
+                "--collaboration",
+                "goal",
                 "--parallel",
                 "2",
                 "--auto-approve",

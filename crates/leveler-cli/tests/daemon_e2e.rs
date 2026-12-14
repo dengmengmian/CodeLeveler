@@ -2812,9 +2812,9 @@ async fn global_open_resolves_repo_b_owner_while_repo_a_runtime_is_connected_bod
 /// goal executor, an explicit Chat switch must make the next answer terminal,
 /// and switching back to Goal must survive a reconnect.
 #[test]
-fn collaboration_entry_smoke_is_goal_by_default_and_switchable() {
+fn collaboration_entry_smoke_is_chat_by_default_and_switchable() {
     leveler_test_support::bounded_test(
-        "collaboration_entry_smoke_is_goal_by_default_and_switchable",
+        "collaboration_entry_smoke_is_chat_by_default_and_switchable",
         leveler_test_support::DEFAULT_TEST_TIMEOUT,
         collaboration_entry_smoke_body,
     );
@@ -2892,8 +2892,7 @@ async fn collaboration_entry_smoke_body() {
     let client = LocalSocketRuntimeClient::connect(&socket).await.unwrap();
 
     // 1) An ordinary wire client that omits the axis gets the product default
-    //    (Goal), and it survives the row. `leveler tui` does NOT take this
-    //    path: its own request states the interactive axis (chat) explicitly.
+    //    (Chat). An explicit axis is the only way into Goal.
     let session = client
         .create_session(CreateSessionRequest {
             request_id: None,
@@ -2912,8 +2911,8 @@ async fn collaboration_entry_smoke_body() {
     let snapshot = client.snapshot(&session).await.unwrap();
     assert_eq!(
         snapshot.collaboration.as_deref(),
-        Some("goal"),
-        "a new Coding Session must report goal, not chat"
+        Some("chat"),
+        "a new Coding Session must report chat, not goal"
     );
     let db_path = find_state_dir(&env).join("sessions.db");
     let db = leveler_storage::Database::connect(&db_path).await.unwrap();
@@ -2922,20 +2921,31 @@ async fn collaboration_entry_smoke_body() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(record.collaboration, "goal", "sessions.collaboration");
+    assert_eq!(record.collaboration, "chat", "sessions.collaboration");
     eprintln!(
         "[smoke] created {session}: sessions.collaboration={}",
         record.collaboration
     );
 
-    // 2) An ordinary composer submit enters the goal executor (update_goal is
-    //    only exposed when executor.goal_mode is on).
+    // 2) Explicit Goal: switch the axis and run the first turn as `/goal`
+    //    (update_goal is only exposed when executor.goal_mode is on).
+    client
+        .send_observed(ClientCommand::SetProductAxes {
+            session_id: session.clone(),
+            work_profile: "single".to_string(),
+            collaboration: "goal".to_string(),
+        })
+        .await
+        .unwrap();
+    let snapshot = client.snapshot(&session).await.unwrap();
+    assert_eq!(snapshot.collaboration.as_deref(), Some("goal"));
     let mut rx = client.subscribe();
     client
-        .send(ClientCommand::SubmitMessage {
+        .send(ClientCommand::RunGoal {
             session_id: session.clone(),
             content: "do the work".to_string(),
             attachments: vec![],
+            require_new_turn: false,
         })
         .await
         .unwrap();
@@ -2943,10 +2953,10 @@ async fn collaboration_entry_smoke_body() {
     let goal_body = server.request_bodies().await.swap_remove(0);
     assert!(
         goal_body.contains("\"update_goal\""),
-        "executor.goal_mode must be on for a default session: {goal_body}"
+        "executor.goal_mode must be on for a Goal session: {goal_body}"
     );
     eprintln!(
-        "[smoke] ordinary submit executor.goal_mode={}",
+        "[smoke] explicit goal executor.goal_mode={}",
         goal_body.contains("\"update_goal\"")
     );
     let task = TaskStore::task_for_session(&db, &session)
@@ -2961,7 +2971,8 @@ async fn collaboration_entry_smoke_body() {
     );
     eprintln!("[smoke] goals record: {:?}", goals);
 
-    // 3) Explicit Chat: the next ordinary question ends on its answer.
+    // 3) Back to Chat: the axis is durable, the next answer is the terminal,
+    //    and the Chat executor does not expose update_goal.
     client
         .send_observed(ClientCommand::SetProductAxes {
             session_id: session.clone(),
@@ -2992,10 +3003,6 @@ async fn collaboration_entry_smoke_body() {
         smoke_wait_terminal(&mut rx).await,
         "answered",
         "in Chat an assistant final IS the terminal (Answered)"
-    );
-    eprintln!(
-        "[smoke] chat collaboration={:?}, terminal=answered",
-        snapshot.collaboration
     );
 
     // 4) Back to Goal, durable across a reconnect.

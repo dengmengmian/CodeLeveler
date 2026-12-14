@@ -380,7 +380,13 @@ async fn resuming_a_session_keeps_its_persisted_axis() {
     let (goal_axis, goals) = run_and_read(
         &env,
         "drive the goal",
-        &["run", "--auto-approve", "drive the goal"],
+        &[
+            "run",
+            "--auto-approve",
+            "--collaboration",
+            "goal",
+            "drive the goal",
+        ],
     )
     .await;
     assert_eq!(goals, 1, "`leveler run` executes the goal profile");
@@ -454,11 +460,10 @@ async fn resuming_a_session_keeps_its_persisted_axis() {
     );
 }
 
-/// T9 — the headless entry is untouched: its axis is the coding-session axis
-/// (goal) unless the user states one, so the run opens a goal; a
-/// `--collaboration chat` run opens none.
+/// T9 — the headless entry defaults to Chat; an explicit `--collaboration
+/// goal` opens the goal profile, and an explicit chat run opens none.
 #[tokio::test]
-async fn the_headless_entry_keeps_its_goal_default() {
+async fn the_headless_entry_defaults_to_chat_and_accepts_an_explicit_goal() {
     let env = test_env("http://127.0.0.1:9");
 
     let (default_axis, goals) = run_and_read(
@@ -467,12 +472,24 @@ async fn the_headless_entry_keeps_its_goal_default() {
         &["run", "--auto-approve", "default axis"],
     )
     .await;
+    assert_eq!(goals, 0, "the headless default is Chat and opens no goal");
+    assert_eq!(default_axis, "chat");
+
+    let (goal_axis, goal_goals) = run_and_read(
+        &env,
+        "explicit goal",
+        &[
+            "run",
+            "--auto-approve",
+            "--collaboration",
+            "goal",
+            "explicit goal",
+        ],
+    )
+    .await;
+    assert_eq!(goal_goals, 1, "an explicit goal run opens its goal");
     assert_eq!(
-        goals, 1,
-        "the headless default runs the goal profile and opens its goal"
-    );
-    assert_eq!(
-        default_axis, "chat",
+        goal_axis, "chat",
         "the failed window's terminal ends the route it opened"
     );
 
