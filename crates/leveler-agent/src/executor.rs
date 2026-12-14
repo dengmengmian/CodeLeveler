@@ -3231,11 +3231,16 @@ impl Executor {
                  complete. Satisfying part of the objective and exempting the conflicting part \
                  is the same false completion. An objective that conflicts with a constraint \
                  that must not be changed is blocked.\n\
-                 Record the user's stated deliverables and constraints with declare_scope, each \
-                 anchored to the user's message by a verbatim source_quote or a source_span \
-                 naming its 1-based line range; the completion gate enforces exactly that \
-                 recorded set. Those records are owed outcomes and constraints, not plan steps. \
-                 A function, API or file that a design only proposes is not a current check.\n\
+                 The completion gate enforces the requirements you record with declare_scope, \
+                 not every deliverable you touch. Record a requirement only when the user states \
+                 an acceptance condition the runtime must check (an exact file or line, a command \
+                 or test that must pass), a one-time effect, or a constraint that must not be \
+                 waived. Ordinary implementation steps, files and plan items are your work, not \
+                 requirements: do not declare them. Anchor each recorded requirement to the \
+                 user's message with a verbatim source_quote or a source_span naming its 1-based \
+                 line range; the gate enforces exactly that recorded set. Those records are owed \
+                 outcomes and constraints, not plan steps. A function, API or file that a design \
+                 only proposes is not a current check.\n\
                  `answer_only` does not resolve the goal or drop an obligation it still owes.\n\
                  A delegated sub-task that returns is input to the goal, not a resolution of \
                  the goal.\n",

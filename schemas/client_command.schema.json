@@ -985,7 +985,7 @@
       }
     },
     {
-      "description": "Confirm a collaboration-plan proposal and auto-enter goal mode (K24).\n\nRetained for compatibility: current clients start goal work through `RunGoal`, and this handler is not reachable from the TUI or CLI.",
+      "description": "Confirm a plan and execute it in Chat.\n\nThis is the ordinary plan-confirmation path: the runtime persists the session axis as `chat` and starts an ordinary Chat turn whose user instruction is the confirmed plan. A durable Goal is a separate user choice (`RunGoal` or the Goal mode picker); a plan confirmation never creates one.",
       "type": "object",
       "required": [
         "content",
@@ -994,7 +994,7 @@
       ],
       "properties": {
         "content": {
-          "description": "Optional plan body; empty uses the last assistant proposal text.",
+          "description": "The plan body the user confirmed. Non-empty: the client owns the proposal text it is confirming.",
           "type": "string"
         },
         "session_id": {
@@ -1003,7 +1003,7 @@
         "type": {
           "type": "string",
           "enum": [
-            "confirm_plan_to_goal"
+            "confirm_plan"
           ]
         }
       }

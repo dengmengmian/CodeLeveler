@@ -348,29 +348,27 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             down to what already exists: `complete` means the objective AS THE USER STATED IT. \
             If it conflicts with something you must not change (a test pinning the opposite \
             behavior, a frozen interface, an explicit prohibition), do NOT narrow it into a \
-            weaker task — that is a false completion. Report `blocked`, name the exact conflict, \
-            and first revert edits that served only the abandoned attempt. Partial conflicts are the \
-            same rule: when only PART is satisfiable, delivering that part while exempting the \
-            rest is the same false completion; block naming what cannot be satisfied and why. \
-            Goal-wide evidence when the goal has NO recorded requirement set: `verification` = \
-            `passed` with one execution citation per line in `detail` (checked against the \
-            execution record, after your last change), or `not_applicable` with the reason. A \
-            command's name is never classified; a completion that changed the workspace with no \
-            citation is unverified, never verified. Cite a still-valid passing run; do not rerun \
-            only to mint a citation. A run from before the related change is stale. \
+            weaker task. Report `blocked`, name the exact conflict, and first revert edits that \
+            served only the abandoned attempt. Partial conflicts follow the same rule: when \
+            only PART is satisfiable, delivering that part while exempting the rest is the same \
+            false completion; block naming what cannot be satisfied and why. \
+            With NO recorded requirement set, `verification` = `passed` with one execution \
+            citation per line in `detail` (`call_id:<id>` or the exact command), or \
+            `not_applicable` with the reason. A command's name is never classified; a \
+            completion that changed the workspace with no citation is unverified, never \
+            verified. Cite a still-valid passing run; do not rerun only to mint a citation. \
             With a recorded requirement set, the runtime checks each active deliverable against \
-            its own execution and workspace record: `requirements` is optional and needed only \
-            for a `named` requirement without a registered check, or to report a requirement \
-            `not_done` or `unverifiable`. `verification` is not used for that goal. \
-            A requirement with a path, literal or declared command \
-            is checked against the workspace or recorded executions (a `tests` command must have \
-            a passing run). An `effect` is a one-time action: its recorded successful execution \
-            is the evidence even after later edits, so never rerun it just to refresh a \
-            citation; a stale execution you cannot re-establish is an `unverifiable` boundary, \
-            not a reason to repeat an irreversible action. A resident service is proven by a \
-            finite probe, never by the service process. A `named` requirement is model \
-            judgement; a registered check must pass and is cited in `check_call_id`. \
-            `unverifiable` is an explicit boundary, not an exemption from an observed fact.",
+            its own execution and workspace record. `requirements` is optional and needed only \
+            for a `named` requirement without a registered check, or to report `not_done` or \
+            `unverifiable`. `verification` is not used then. \
+            A requirement with a path, literal or declared command is checked against the \
+            workspace or the execution record (a `tests` command needs a passing run). An \
+            `effect` is one-time: its recorded successful execution is the evidence even after \
+            later edits, so never rerun it; a stale execution you cannot re-establish is an \
+            `unverifiable` boundary. A resident service is proven by a finite probe, never by \
+            the service process. A `named` requirement is model judgement; a registered check \
+            must pass and is cited in `check_call_id`. `unverifiable` is an explicit boundary, \
+            not an exemption from an observed fact.",
     );
     ToolDefinition {
         name: UPDATE_GOAL_TOOL.to_string(),
@@ -725,16 +723,18 @@ pub(crate) fn parse_requirement_verification(
 /// runtime supplies identity, order and durability.
 pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
     let description = String::from(
-        "Change this goal's recorded requirements when a user message adds, amends, replaces, \
-            waives or restores something. Add the requirements a user message states with \
-            `requirements`; change already recorded ones with `operations`. Changes use \
-            requirement ids from commit_task or get_goal_scope. Do not waive a check because it failed, or an \
+        "Record the acceptance conditions the user explicitly stated, one-time effects, or \
+            constraints the runtime must enforce. Do not record ordinary deliverables, files or \
+            plan steps: those are the model's work and are not a requirement. Add new \
+            requirements with `requirements`; change already recorded ones with `operations`. \
+            Changes use requirement ids from get_goal_scope. Do not waive a check because it failed, or an \
             obligation the user still owes. Every declaration is anchored to a user message in \
             this turn, an earlier message of this same goal, or their answer to your question: \
             each requirement and operation needs `source_quote` or `source_span`, and the runtime \
             checks the quote really occurs there (a span is extracted from the message itself), \
             so never paraphrase or invent one. `amend` changes fields of an active requirement \
-            but cannot change a mechanical `target`; `replace` retires an active requirement and mints a new id carrying the \
+            but cannot change a mechanical `target`; `replace` retires an active requirement and mints a new \
+            id carrying the \
             replacement, and a replacement that does not strictly strengthen an owed \
             requirement must quote user words other than the ones that declared it; `waive` \
             marks an active requirement no longer owed without deleting its history and also \
@@ -931,7 +931,7 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 40,
-                    "description": "Add the requirements this user message states (preferred for an initial declaration). `requirements` and `operations` count together toward one 40-item declaration per call.",
+                    "description": "Add the acceptance conditions this user message explicitly states. Ordinary deliverables and plan steps do not belong here. `requirements` and `operations` count together toward one 40-item declaration per call.",
                     "examples": [[{
                         "kind": "artifact",
                         "text": "the file the user asked for",

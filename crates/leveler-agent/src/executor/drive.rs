@@ -1895,7 +1895,7 @@ impl<'a> Drive<'a> {
             .as_ref()
             .and_then(|pending| pending.call_id.clone())
             .or_else(|| start_call_id.map(str::to_string));
-        super::goal_verification::record_background_result(
+        let recorded = super::goal_verification::record_background_result(
             &mut self.verification_runs,
             &mut self.pending_commands,
             &mut self.recorded_background_tasks,
@@ -1911,7 +1911,14 @@ impl<'a> Drive<'a> {
             model_step,
             self.ledger.total_mutation_ops,
             own_unknown,
-        )
+        );
+        if recorded {
+            // The terminal result changed the execution record. See the
+            // foreground path: the previous refusal's facts are gone.
+            self.repeated_gate_refusal = None;
+            self.requirements_refusal = None;
+        }
+        recorded
     }
 
     /// Reconcile at request admission against the registry and durable log.
@@ -3616,6 +3623,17 @@ impl Drive<'_> {
             .await
         {
             Ok(projection) => {
+                // The requirement set just changed. A refusal recorded against
+                // the previous set no longer describes the facts the gate
+                // reads, so the identical-refusal bound must start over. The
+                // T01 P1.5 sample stopped a goal with "the facts did not
+                // change" immediately after a successful amendment had
+                // changed them.
+                self.requirements_refusal = None;
+                self.repeated_gate_refusal = None;
+                self.goal_gate_recovery_rounds = 0;
+                self.requirements_refusal_recovery_granted = false;
+                self.requirements_refusal_recovery_pending = false;
                 let mut receipt = scope_receipt_text(&projection);
                 // Tell the model when the host accepted a metadata correction
                 // rather than a contract rewrite. Silence here would leave it
@@ -8790,6 +8808,12 @@ impl AgentHarness for Drive<'_> {
                                 .map(str::to_string),
                             check_start,
                         });
+                    // A new execution result is a new fact for the completion
+                    // gate. A refusal recorded against the previous record may
+                    // no longer apply; the bound must not stop the goal for
+                    // "no facts changed" when one just did.
+                    self.repeated_gate_refusal = None;
+                    self.requirements_refusal = None;
                     if self.verification_runs.len()
                         > super::goal_verification::MAX_VERIFICATION_RUNS
                     {

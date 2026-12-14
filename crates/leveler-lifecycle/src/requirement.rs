@@ -217,6 +217,23 @@ impl RequirementKind {
 
     /// Ordering for change validation: a change may strengthen this contract
     /// but never silently weaken it.
+    ///
+    /// A `named` contract with a registered verification is checked by the
+    /// runtime against a recorded execution, so it carries mechanical
+    /// strength even though its completion kind is model judgement. Reading
+    /// only the kind made a correction from a mistaken `content` literal to a
+    /// `named` plus an executable check look like a downgrade, and refused the
+    /// very repair the model needed to make.
+    pub(crate) fn evidence_strength_with(
+        self,
+        verification: Option<&RequirementVerification>,
+    ) -> u8 {
+        if self == Self::Named && verification.is_some() {
+            return EvidencePolicy::Mechanical.strength();
+        }
+        self.evidence_strength()
+    }
+
     pub(crate) fn evidence_strength(self) -> u8 {
         self.evidence_policy().map_or(0, |policy| policy.strength())
     }
@@ -882,16 +899,17 @@ fn apply_operation(
             // registered for. A stronger mechanical kind owns its own
             // evidence, so it does not inherit that registration.
             let keeps_registered_check = next_kind == RequirementKind::Named;
-            validate_verification(
-                next_kind,
-                verification.as_ref().or_else(|| {
-                    keeps_registered_check
-                        .then_some(items[index].verification.as_ref())
-                        .flatten()
-                }),
-            )?;
+            let preserved_verification = keeps_registered_check
+                .then_some(items[index].verification.as_ref())
+                .flatten();
+            let next_verification = verification.as_ref().or(preserved_verification);
+            validate_verification(next_kind, next_verification)?;
+            let current_strength = items[index]
+                .kind
+                .evidence_strength_with(items[index].verification.as_ref());
+            let next_strength = next_kind.evidence_strength_with(next_verification);
             if let Some(next) = kind
-                && next.evidence_strength() < items[index].kind.evidence_strength()
+                && next_strength < current_strength
             {
                 // A requirement the runtime can check cannot turn into model
                 // judgement in place. Retiring it through `replace` is an
@@ -947,9 +965,7 @@ fn apply_operation(
                 }
             };
             let cwd_changes = cwd.is_some() && next_cwd != items[index].cwd;
-            let strengthens = kind.is_some_and(|_| {
-                next_kind.evidence_strength() > items[index].kind.evidence_strength()
-            });
+            let strengthens = kind.is_some_and(|_| next_strength > current_strength);
             if target_changes && !strengthens && has_evidence {
                 return Err(ScopeError::TargetChangeRequiresReplace {
                     id: requirement_id.clone(),
@@ -1039,8 +1055,10 @@ fn apply_operation(
             // obligation does not lose evidence strength. `amend` is the
             // in-place path for a wrong declaration; a real change in what
             // the user owes must point at different user words.
-            let current_strength = items[index].kind.evidence_strength();
-            let replacement_strength = kind.evidence_strength();
+            let current_strength = items[index]
+                .kind
+                .evidence_strength_with(items[index].verification.as_ref());
+            let replacement_strength = kind.evidence_strength_with(verification.as_ref());
             let current_mechanical = matches!(
                 items[index].kind.evidence_policy(),
                 Some(EvidencePolicy::Mechanical)
@@ -1930,6 +1948,85 @@ mod tests {
         );
     }
 
+    /// A registered check is host verification. Correcting a mistaken
+    /// mechanical kind to `named` plus an executable check therefore keeps the
+    /// contract's strength; the user's own words and the requirement identity
+    /// are untouched.
+    #[test]
+    fn an_unevidenced_content_contract_can_become_a_verified_named_contract() {
+        let mut content = item(
+            "R1",
+            RequirementKind::Content,
+            "README documents the new power and mean operations",
+        );
+        content.target = Some("README.md".to_string());
+        content.source_quote = "Update the README".to_string();
+        let verification = RequirementVerification {
+            fingerprint: "v1:readme-grep".to_string(),
+            registered_by: "R1".to_string(),
+        };
+        let corrected = apply_scope_declaration_with_evidence(
+            &[content],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Named),
+                text: Some(
+                    "README documents the new operations with their usage lines".to_string(),
+                ),
+                target: None,
+                cwd: None,
+                source_quote: "Update the README".to_string(),
+                check: None,
+                verification: Some(verification),
+                reason: Some(
+                    "the user's words describe an outcome, not a literal file line".to_string(),
+                ),
+            }]),
+            Some(&[]),
+        )
+        .expect("a verified named contract is not weaker than a content literal");
+        assert_eq!(corrected.items[0].id, "R1", "identity must be preserved");
+        assert_eq!(corrected.items[0].kind, RequirementKind::Named);
+        assert_eq!(
+            corrected.items[0].source_quote, "Update the README",
+            "the user's declaring words are untouched"
+        );
+        assert!(corrected.items[0].verification.is_some());
+    }
+
+    /// Without a registered check, `named` is model judgement and the same
+    /// correction still lowers a mechanical contract. The gate must refuse it.
+    #[test]
+    fn a_named_contract_without_a_verification_is_still_weaker() {
+        let mut content = item(
+            "R1",
+            RequirementKind::Content,
+            "README documents the operations",
+        );
+        content.target = Some("README.md".to_string());
+        content.source_quote = "Update the README".to_string();
+        let error = apply_scope_declaration_with_evidence(
+            &[content],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Named),
+                text: None,
+                target: None,
+                cwd: None,
+                source_quote: "Update the README".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&[]),
+        )
+        .expect_err("journalled judgement is weaker than a mechanical literal");
+        assert!(
+            matches!(error, ScopeError::EvidencePolicyDowngrade { .. }),
+            "{error:?}"
+        );
+    }
+
     /// A different request may name a different test command. That is a new
     /// user statement, so it goes through `replace`; the same words cannot
     /// re-declare the contract they already declared.
@@ -2473,7 +2570,11 @@ mod tests {
             }),
         }])
         .expect("seed");
-        let projected = apply_scope_declaration(
+        // A registered named check is host-verified, so switching to `tests`
+        // is an equal-strength metadata repair until evidence exists. With
+        // evidence, the mechanical identity is frozen and `replace` is the
+        // only legal path.
+        let projected = apply_scope_declaration_with_evidence(
             &seeded.items,
             &declaration(vec![ScopeOperation::Amend {
                 requirement_id: "R1".to_string(),
@@ -2486,8 +2587,9 @@ mod tests {
                 verification: None,
                 reason: None,
             }]),
+            Some(&[]),
         )
-        .expect("a stronger mechanical kind may replace the registered judgement");
+        .expect("an unevidenced mechanical kind switch is metadata repair");
         assert_eq!(projected.items[0].kind, RequirementKind::Tests);
         assert_eq!(projected.items[0].target.as_deref(), Some("make check"));
         assert!(

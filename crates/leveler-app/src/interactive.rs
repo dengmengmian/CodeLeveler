@@ -7195,6 +7195,46 @@ impl InProcessRuntimeClient {
 
     /// Route an ordinary user message through the vision gate, then
     /// a chat/content or goal turn chosen by the session's collaboration axis.
+    /// Confirm a plan and execute it in the ordinary Chat loop.
+    ///
+    /// The axis write lands before the turn is staged: a Plan session is
+    /// read-only, so submitting the confirmed plan without switching first
+    /// would run another planning turn. A Goal is a separate user decision and
+    /// is never created here.
+    async fn handle_confirm_plan(
+        &self,
+        session_id: SessionId,
+        content: String,
+        origin: Option<&CommandId>,
+    ) -> Result<(), ClientError> {
+        let plan = content.trim();
+        if plan.is_empty() {
+            return Err(ClientError::Runtime(
+                "a confirmed plan needs the plan body it confirms".into(),
+            ));
+        }
+        let db = self
+            .app
+            .open_database()
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        SessionRepository::new(&db)
+            .set_turn_collaboration(&session_id, "chat", leveler_core::now())
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        let instruction = format!("Execute the confirmed plan:\n\n{plan}");
+        self.handle_submit_message(
+            session_id,
+            instruction,
+            Vec::new(),
+            origin,
+            None,
+            Vec::new(),
+            false,
+        )
+        .await
+    }
+
     async fn handle_submit_message(
         &self,
         session_id: SessionId,
@@ -9049,6 +9089,13 @@ impl InProcessRuntimeClient {
                 self.handle_resume_task(session_id, content, Some(origin))
                     .await
             }
+            ClientCommand::ConfirmPlan {
+                session_id,
+                content,
+            } => {
+                self.handle_confirm_plan(session_id, content, Some(origin))
+                    .await
+            }
             // The execution must carry the delivery identity that admitted
             // it; it is the only evidence that distinguishes this run from
             // another client's identical command in the same session.
@@ -9917,27 +9964,10 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             | ClientCommand::RenameSession { .. } => {
                 Err(ClientError::Runtime("snapshot version required".into()))
             }
-            ClientCommand::ConfirmPlanToGoal {
+            ClientCommand::ConfirmPlan {
                 session_id,
                 content,
-            } => {
-                let goal = if content.trim().is_empty() {
-                    "Execute the confirmed plan".to_string()
-                } else {
-                    content
-                };
-                let goal = self.prepare_secrets(&session_id, &goal, &[], false)?.text;
-                // Fail before the declaration is written: a confirmed plan
-                // needs an execution model.
-                let config = self.runtime_config(&session_id).await?;
-                let model = require_model(&config, &session_id)?;
-                self.persist_goal_declaration(&session_id, &goal).await?;
-                let cancel = self
-                    .stage_turn(&session_id, &goal, false, Vec::new(), None, None)
-                    .await?;
-                let accepted = self.spawn_goal_turn(session_id, goal, cancel, config, model);
-                await_turn_acceptance(accepted).await
-            }
+            } => self.handle_confirm_plan(session_id, content, None).await,
 
             ClientCommand::SteerCurrentTurn {
                 session_id,

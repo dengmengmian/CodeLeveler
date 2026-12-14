@@ -1374,6 +1374,262 @@ async fn a_scope_effect_target_that_names_a_runtime_tool_is_refused() {
     );
 }
 
+/// A successful scope repair changes the facts the completion gate reads. The
+/// identical-refusal bound must start over; otherwise the round that fixes the
+/// declaration is the round the stale verdict stops the goal with "the facts
+/// did not change". This is the T01 P1.5 sample's shape.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_successful_scope_repair_clears_the_stale_gate_refusal() {
+    let message = "Create the inventory report line.";
+    let f = fixture(
+        vec![
+            // Round 1: declare a content requirement that does not match the
+            // file.
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "content",
+                            "text": "line-that-is-not-present",
+                            "target": "src/lib.rs",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Rounds 2/4/6: the same refusal, separated by real work so each
+            // refusal is a fresh no-progress observation rather than a repeat
+            // stopped by the recovery path.
+            completed_turn("c-goal-1", "done"),
+            sse(vec![
+                tool_call_frame(
+                    "c-read-1",
+                    "read",
+                    serde_json::json!({"path": "src/lib.rs"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            completed_turn("c-goal-2", "done"),
+            sse(vec![
+                tool_call_frame(
+                    "c-read-2",
+                    "read",
+                    serde_json::json!({"path": "src/lib.rs"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            completed_turn("c-goal-3", "done"),
+            // Round 7: the repair. Before the fix these stale counts stopped
+            // the goal at the end of this successful round.
+            sse(vec![
+                tool_call_frame(
+                    "c-fix",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "amend",
+                            "requirement_id": "R1",
+                            "text": "pub fn old() {}",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Round 8: the corrected requirement is now present.
+            completed_turn("c-goal-5", "done"),
+            plain_answer("done"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the corrected requirement must settle the goal: {results:?}"
+    );
+    assert!(
+        !results
+            .iter()
+            .any(|text| text.contains("goal gate returned the same refusal")),
+        "a successful repair must not be judged against the stale verdict: {results:?}"
+    );
+}
+
+/// The D11 shape: a model declared a descriptive `content` requirement whose
+/// text is not a file line. The user's words describe an outcome, so the
+/// honest repair is `named` plus a registered executable check. That repair
+/// must be accepted before evidence exists, the check must run, and the goal
+/// must settle only when the check passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_misdeclared_content_requirement_is_repaired_as_a_verified_named_check() {
+    let message = "Update the README and make sure the documentation is checked.";
+    let f = fixture(
+        vec![
+            // Round 1: the mistaken declaration.
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "content",
+                            "text": "README documents the new operations",
+                            "target": "src/lib.rs",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Round 2: completion is refused because the literal is absent.
+            completed_turn("c-goal-1", "done"),
+            // Round 3: the structured repair, anchored to the same user words.
+            sse(vec![
+                tool_call_frame(
+                    "c-fix",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "amend",
+                            "requirement_id": "R1",
+                            "kind": "named",
+                            "text": "README documents the new operations",
+                            "verification": {
+                                "tool": "command",
+                                "arguments": {"command": "grep -q old src/lib.rs"}
+                            },
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Round 4: run the registered check.
+            sse(vec![
+                tool_call_frame(
+                    "c-check",
+                    "command",
+                    serde_json::json!({"command": "grep -q old src/lib.rs"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // Round 5: the check passed; completion may settle.
+            completed_turn("c-goal-2", "done"),
+            plain_answer("done"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("Metadata correction accepted")
+                || text.contains("Recorded 1 requirement operation")),
+        "the kind correction must be recorded: {results:?}"
+    );
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the verified named requirement must settle the goal: {results:?}"
+    );
+}
+
+/// The lightweight Goal path: ordinary work plus a cited execution, with no
+/// requirement declaration at all. The ledger is for user-stated acceptance
+/// conditions and effects, not for every deliverable; a Goal that never
+/// declares one still has an evidence-checked terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_without_a_declared_scope_completes_from_its_execution_record() {
+    let message = "Check that the old function is still present and report.";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-check",
+                    "command",
+                    serde_json::json!({"command": "grep -q old src/lib.rs"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-goal",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "checked",
+                        "verification": {
+                            "status": "passed",
+                            "detail": "grep -q old src/lib.rs"
+                        }
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            plain_answer("checked"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        !results
+            .iter()
+            .any(|text| text.contains("requirement operation")),
+        "the lightweight path must not require a scope declaration: {results:?}"
+    );
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the cited execution must settle the goal: {results:?}"
+    );
+}
+
 /// A declared one-time action cannot be spent by an ordinary unbound command.
 /// The refusal happens before dispatch, so the first attempt executes nothing;
 /// the bound retry is then the only execution.

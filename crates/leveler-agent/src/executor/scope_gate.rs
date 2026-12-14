@@ -787,8 +787,10 @@ fn check_mechanical<'a>(
                 LiteralState::Absent => Mechanical::Failed(format!(
                     "`{}` [content] `{}` is accounted {claim}, but it does not appear as a line \
                      of `{target}`. `content` compares the requirement's `text` to a file \
-                     line; if the record holds a description instead of the literal, amend \
-                     `text` with declare_scope.",
+                     line. If the record holds a description instead of the literal, amend \
+                     `text` to the exact line; if the user's words describe an outcome rather \
+                     than a literal, amend the kind to `named` with a registered `verification` \
+                     command before any evidence exists, then run that check.",
                     item.id,
                     clip(&item.text, 120)
                 )),

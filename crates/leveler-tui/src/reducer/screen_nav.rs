@@ -605,7 +605,24 @@ pub(super) fn handle_screen_key(state: &mut AppState, key: KeyEvent) -> Vec<Effe
                 scroll_screen_key(state, &key, false);
             }
         },
-        Screen::Plan | Screen::Review => {
+        Screen::Plan => match key.code {
+            // Enter is the user's explicit plan confirmation: execute the
+            // declared plan in Chat. It never creates a Goal; that is a
+            // separate `/goal` or mode-picker choice.
+            KeyCode::Enter if !state.is_busy() => {
+                if let Some(content) = plan_confirmation_text(state) {
+                    return vec![Effect::Send(ClientCommand::ConfirmPlan {
+                        session_id: state.session_id.clone(),
+                        content,
+                    })];
+                }
+            }
+            KeyCode::Esc => return back(state),
+            _ => {
+                scroll_screen_key(state, &key, true);
+            }
+        },
+        Screen::Review => {
             if key.code == KeyCode::Esc {
                 return back(state);
             } else {
@@ -958,6 +975,32 @@ pub(super) fn open_plan_screen(state: &mut AppState) {
         state.active_screen = Screen::Plan;
         state.screen_scroll = 0;
     }
+}
+
+/// The plan body a user confirms from the Plan page.
+///
+/// The newest declared plan is the proposal; this does not infer a plan from
+/// model prose. `None` means there is nothing to confirm.
+pub(super) fn plan_confirmation_text(state: &AppState) -> Option<String> {
+    let plan = state.plan.as_ref().or_else(|| {
+        state
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                crate::transcript::TranscriptItem::Plan(plan) => Some(plan),
+                _ => None,
+            })
+    })?;
+    if plan.steps.is_empty() {
+        return None;
+    }
+    let mut body = String::new();
+    for step in &plan.steps {
+        body.push_str(&format!("{}. {}\n", step.index, step.description));
+    }
+    Some(body.trim_end().to_string())
 }
 
 pub(super) fn open_goal_screen(state: &mut AppState) {

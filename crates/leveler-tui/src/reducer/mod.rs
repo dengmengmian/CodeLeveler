@@ -3939,6 +3939,9 @@ mod output_view_tests;
 mod pending_input_tests;
 
 #[cfg(test)]
+mod plan_confirm_tests;
+
+#[cfg(test)]
 mod disclosure_tests {
     use super::*;
     use crate::state::Boot;

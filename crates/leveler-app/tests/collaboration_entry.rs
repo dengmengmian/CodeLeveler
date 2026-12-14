@@ -24,7 +24,7 @@ use leveler_client_protocol::{
 use leveler_core::SessionId;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
-use leveler_storage::SessionRepository;
+use leveler_storage::{EngineStores, SessionRepository, TurnRepository};
 use leveler_test_support::{MockResponse, MockServer};
 
 fn isolate_global_config() {
@@ -802,6 +802,76 @@ async fn headless_chat_allows_the_workspace_write_plan_refuses() {
     assert!(
         tmp.path().join("plan-wrote.txt").exists(),
         "a chat turn has no read-only overlay: an ordinary workspace write is not held for approval"
+    );
+}
+
+/// C — a confirmed plan executes in the ordinary Chat loop. The axis write
+/// lands before the turn, no Goal row is created, and the model sees the plan
+/// without the Goal executor.
+#[tokio::test]
+async fn confirming_a_plan_executes_in_chat_and_never_creates_a_goal() {
+    use leveler_local_transport::{CollaborationMode, LocalRuntimeService};
+
+    let (_tmp, server, app, client) = harness(vec![text("implemented")]).await;
+    let session = client
+        .create_session(request("plan the work", CollaborationMode::Plan))
+        .await
+        .unwrap()
+        .session
+        .id;
+    assert_eq!(collaboration_of(&app, &session).await, "plan");
+
+    client
+        .send(ClientCommand::ConfirmPlan {
+            session_id: session.clone(),
+            content: "1. add power\n2. run the tests".to_string(),
+        })
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let db = app.open_database().await.unwrap();
+        let turns = TurnRepository::new(&db).list(&session).await.unwrap();
+        if !turns.is_empty() && turns.iter().all(|turn| turn.status != "running") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the confirmed plan did not settle: {turns:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(
+        collaboration_of(&app, &session).await,
+        "chat",
+        "plan confirmation must persist the Chat axis"
+    );
+    let db = app.open_database().await.unwrap();
+    let stores = EngineStores::from_database(&db);
+    let task = stores
+        .tasks
+        .task_for_session(&session)
+        .await
+        .unwrap()
+        .expect("the confirmed plan starts a task");
+    assert!(
+        stores.goals.for_task(&task).await.unwrap().is_empty(),
+        "an ordinary plan confirmation must not create a Goal"
+    );
+    let bodies = server.request_bodies().await;
+    assert!(
+        bodies
+            .iter()
+            .any(|body| body.contains("Execute the confirmed plan")
+                && body.contains("add power")
+                && body.contains("run the tests")),
+        "the Chat turn must carry the confirmed plan: {bodies:?}"
+    );
+    assert!(
+        bodies.iter().all(|body| !body.contains("\"update_goal\"")),
+        "a confirmed plan must run the Chat profile: {bodies:?}"
     );
 }
 

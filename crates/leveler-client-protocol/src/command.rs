@@ -465,13 +465,17 @@ pub enum ClientCommand {
         work_profile: String,
         collaboration: String,
     },
-    /// Confirm a collaboration-plan proposal and auto-enter goal mode (K24).
+    /// Confirm a plan and execute it in Chat.
     ///
-    /// Retained for compatibility: current clients start goal work through
-    /// `RunGoal`, and this handler is not reachable from the TUI or CLI.
-    ConfirmPlanToGoal {
+    /// This is the ordinary plan-confirmation path: the runtime persists the
+    /// session axis as `chat` and starts an ordinary Chat turn whose user
+    /// instruction is the confirmed plan. A durable Goal is a separate user
+    /// choice (`RunGoal` or the Goal mode picker); a plan confirmation never
+    /// creates one.
+    ConfirmPlan {
         session_id: SessionId,
-        /// Optional plan body; empty uses the last assistant proposal text.
+        /// The plan body the user confirmed. Non-empty: the client owns the
+        /// proposal text it is confirming.
         content: String,
     },
     /// Recompute and return the working-tree diff.
@@ -1037,7 +1041,7 @@ impl ClientCommand {
             | ClientCommand::SetPermissionProfile { session_id, .. }
             | ClientCommand::SetThinkingLevel { session_id, .. }
             | ClientCommand::SetProductAxes { session_id, .. }
-            | ClientCommand::ConfirmPlanToGoal { session_id, .. }
+            | ClientCommand::ConfirmPlan { session_id, .. }
             | ClientCommand::RequestDiff { session_id, .. }
             | ClientCommand::CompactContext { session_id }
             | ClientCommand::ClearConversation { session_id }
