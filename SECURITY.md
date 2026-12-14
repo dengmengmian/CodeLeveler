@@ -493,7 +493,9 @@ oversights. Reports that only restate them will be closed as known.
   private scratch/cache — enforced by Seatbelt (macOS), a mount namespace
   (Linux) or an AppContainer (Windows); a **fixed-revision review** also
   replaces the workspace with a self-contained snapshot, so the live worktree
-  and sibling objects are not readable. The
+  and sibling objects are not readable. The read seat pins Git's global config
+  to an empty config because a global config file can carry an inline
+  credential; the repository-local config stays readable. The
   runtime control namespace is the one deliberate exception for every confined
   command: Seatbelt/bwrap hide `<home>/run/sockets`, and the access token is
   never readable from a confined command. Keep secrets out of workspaces you

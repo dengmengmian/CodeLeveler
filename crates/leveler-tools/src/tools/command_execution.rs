@@ -412,6 +412,16 @@ impl CommandExecution {
         request.deny_env = context.policy.deny_env.as_ref().clone();
         request.deny_env.extend(isolation_deny);
         request.authority_env = authority_env;
+        if context.policy.role_read_only {
+            // The read seat denies the user's global Git config: it can carry
+            // an inline credential. Pin Git to an empty global config so
+            // ordinary read-only queries still start and read the repository
+            // config. Host authority; the model cannot choose this value.
+            request.authority_env.push((
+                "GIT_CONFIG_GLOBAL".to_string(),
+                if cfg!(windows) { "NUL" } else { "/dev/null" }.to_string(),
+            ));
+        }
         request.sandbox_write_roots = isolation
             .as_ref()
             .map(|iso| vec![iso.root().to_path_buf()])

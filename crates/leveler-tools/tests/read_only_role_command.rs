@@ -171,15 +171,32 @@ fn git_stdout(root: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// Whether a host-visible process whose command line contains `marker` is
+/// still alive. Linux's PID namespace hides the child from the host, so this
+/// is used for the macOS positive/negative checks.
+#[cfg(unix)]
+fn detached_alive(marker: &str) -> bool {
+    std::process::Command::new("pgrep")
+        .args(["-f", marker])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 /// A read-only command cannot leave a process behind by leaving its process
 /// group. The command below starts a `sleep` in a NEW session (the same thing
-/// `setsid` does) and exits immediately; the runtime must terminate it when the
+/// `setsid` does) and stays alive briefly so the test can observe that the
+/// detached process actually started; the runtime must terminate it when the
 /// command's own lifetime ends.
 ///
 /// The escape is identified by a unique script path, never by the pid the
 /// child prints: under the Linux PID namespace that pid is namespace-local
 /// (`4`, for example), and probing it on the host would address an unrelated
-/// kernel process. `pgrep -f` sees the host-visible command line.
+/// kernel process. `pgrep -f` sees the host-visible command line on macOS;
+/// Linux's enforcement is the namespace itself, so the positive-start probe
+/// is macOS-only.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
@@ -197,23 +214,43 @@ async fn a_setsid_escape_does_not_outlive_a_read_only_command() {
     .unwrap();
     let ctx = context(repo.path(), PermissionProfile::FullAccess);
     let line = format!(
-        "python3 -c \"import subprocess; subprocess.Popen(['/bin/sh','{}'], start_new_session=True); print('ok')\"",
+        "python3 -c \"import subprocess, time; subprocess.Popen(['/bin/sh','{}'], start_new_session=True); time.sleep(2); print('ok')\"",
         script.display()
     );
+    #[cfg(target_os = "macos")]
+    let probe = {
+        let marker = marker.clone();
+        tokio::spawn(async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if detached_alive(&marker) {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+    };
     let out = run(ctx, &line).await;
     assert!(!out.is_error, "{out:?}");
     assert!(out.content.contains("ok"), "{out:?}");
+    #[cfg(target_os = "macos")]
+    {
+        let observed = tokio::time::timeout(std::time::Duration::from_secs(5), probe)
+            .await
+            .expect("the detached-process probe must finish")
+            .expect("the detached-process probe must not panic");
+        assert!(
+            observed,
+            "the detached child never started; the test cannot prove cleanup"
+        );
+    }
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let alive = std::process::Command::new("pgrep")
-            .args(["-f", &marker])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
-        if !alive {
+        if !detached_alive(&marker) {
             break;
         }
         if std::time::Instant::now() >= deadline {
@@ -247,10 +284,23 @@ async fn a_read_only_command_cannot_reach_the_network_when_the_scope_denies_it()
 /// A context whose command runner sees an isolated HOME, so the test can put
 /// fake credential files in a location the product really would deny.
 fn context_with_home(root: &Path, profile: PermissionProfile, home: &Path) -> ToolContext {
+    context_with_home_and_env(root, profile, home, &[])
+}
+
+fn context_with_home_and_env(
+    root: &Path,
+    profile: PermissionProfile,
+    home: &Path,
+    extra: &[(&str, &Path)],
+) -> ToolContext {
     let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
         .filter(|(name, _)| name != "HOME")
         .collect();
     vars.push(("HOME".into(), home.as_os_str().to_owned()));
+    for (name, value) in extra {
+        vars.retain(|(existing, _)| existing != name);
+        vars.push(((*name).into(), value.as_os_str().to_owned()));
+    }
     let environment = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
         vars,
         std::env::current_dir().unwrap_or_default(),
@@ -337,6 +387,98 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     .await;
     assert!(aws.is_error, "{aws:?}");
     assert!(!aws.content.contains("AKIA-TEST"), "{aws:?}");
+}
+
+/// A toolchain root that is a credential store's parent must not widen the
+/// read seat to the credentials below it. Two real host layouts do this:
+/// `~/.rustup -> ~/.cargo` canonicalizes to the cargo home, and
+/// `MISE_DATA_DIR=~/.config` covers the gcloud credential store.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_command_cannot_read_credentials_through_a_toolchain_parent() {
+    let parent = tempfile::tempdir().unwrap();
+    let repo = repo();
+    let home = parent.path().join("home");
+    std::fs::create_dir_all(home.join(".cargo")).unwrap();
+    std::fs::create_dir_all(home.join(".config/gcloud")).unwrap();
+    std::fs::write(home.join(".cargo/credentials.toml"), "CARGO-SECRET-TOKEN\n").unwrap();
+    std::fs::write(
+        home.join(".config/gcloud/application_default_credentials.json"),
+        "GCLOUD-SECRET-TOKEN\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(home.join(".cargo"), home.join(".rustup")).unwrap();
+    let mise = home.join(".config");
+    let ctx = context_with_home_and_env(
+        repo.path(),
+        PermissionProfile::FullAccess,
+        &home,
+        &[("MISE_DATA_DIR", mise.as_path())],
+    );
+
+    for (path, token) in [
+        (home.join(".cargo/credentials.toml"), "CARGO-SECRET-TOKEN"),
+        (
+            home.join(".config/gcloud/application_default_credentials.json"),
+            "GCLOUD-SECRET-TOKEN",
+        ),
+    ] {
+        let out = run(ctx.clone(), &format!("cat {}", path.display())).await;
+        assert!(out.is_error, "{} must be denied: {out:?}", path.display());
+        assert!(
+            !out.content.contains(token),
+            "{} leaked a credential: {out:?}",
+            path.display()
+        );
+    }
+
+    // The task root is still readable; the fix narrows only the host roots.
+    let allowed = run(ctx, "cat a.rs").await;
+    assert!(!allowed.is_error, "{allowed:?}");
+    assert!(allowed.content.contains("fn a()"), "{allowed:?}");
+}
+
+/// Global Git config is a file a read-only seat used to receive. It can carry
+/// an inline credential, so it is no longer granted; Git's read-only queries
+/// still run because the command pins `GIT_CONFIG_GLOBAL` to an empty config.
+#[tokio::test]
+async fn a_read_only_command_cannot_read_inline_credentials_from_global_git_config() {
+    let parent = tempfile::tempdir().unwrap();
+    let repo = repo();
+    let home = parent.path().join("home");
+    std::fs::create_dir_all(home.join(".config/git")).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[http]\n\ttoken = GITCONFIG-SECRET-TOKEN\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".config/git/config"),
+        "[http]\n\ttoken = XDG-GIT-SECRET-TOKEN\n",
+    )
+    .unwrap();
+    let ctx = context_with_home(repo.path(), PermissionProfile::FullAccess, &home);
+
+    for (path, token) in [
+        (home.join(".gitconfig"), "GITCONFIG-SECRET-TOKEN"),
+        (home.join(".config/git/config"), "XDG-GIT-SECRET-TOKEN"),
+    ] {
+        let out = run(ctx.clone(), &format!("cat {}", path.display())).await;
+        assert!(out.is_error, "{} must be denied: {out:?}", path.display());
+        assert!(
+            !out.content.contains(token),
+            "{} leaked a credential: {out:?}",
+            path.display()
+        );
+    }
+
+    // Git reads its repository config and works with the global config denied.
+    let status = run(ctx.clone(), "git status --short").await;
+    assert!(!status.is_error, "{status:?}");
+    assert!(status.content.contains("exit: 0"), "{status:?}");
+    let log = run(ctx, "git log --oneline -1").await;
+    assert!(!log.is_error, "{log:?}");
+    assert!(log.content.contains("base"), "{log:?}");
 }
 
 /// The read fence is the role's, not the profile's: FullAccess does not widen

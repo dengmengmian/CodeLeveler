@@ -201,14 +201,17 @@ pub(crate) fn toolchain_read_roots(environment: &leveler_core::EnvSnapshot) -> V
         ] {
             roots.push(home.join(relative));
         }
-        // Git/global configuration is read by every `git` command. It is
-        // configuration, not a credential (credential helpers and the actual
-        // credential stores are separate files that stay denied).
+        // Git's global ignore/attributes files are configuration data, not
+        // credentials. The global config files are deliberately absent: they
+        // can carry an inline token (`http.extraHeader`, credential helper
+        // arguments). The read-only command pins `GIT_CONFIG_GLOBAL` to an
+        // empty config, so ordinary Git queries still run without reading
+        // them; repository-local config stays inside the task root.
         for relative in [
-            ".gitconfig",
-            ".config/git/config",
             ".gitignore_global",
             ".attributes_global",
+            ".config/git/ignore",
+            ".config/git/attributes",
         ] {
             roots.push(home.join(relative));
         }
@@ -332,10 +335,48 @@ fn is_broad_or_credential(path: &Path, home: Option<&Path>) -> bool {
     if path == Path::new("/") {
         return true;
     }
-    if let Some(home) = home
-        && (path == home || home.starts_with(path))
-    {
-        return true;
+    if let Some(home) = home {
+        if path == home || home.starts_with(path) {
+            return true;
+        }
+        // A root can be a credential store's parent even when no component
+        // names a credential: `~/.rustup -> ~/.cargo` canonicalizes to the
+        // cargo home (which holds `credentials.toml`), and a toolchain
+        // variable may point at `~/.config` (which holds gcloud and Git
+        // config). Reject any root that is an ancestor of a known credential
+        // path, not only a root that names one.
+        const HOME_CREDENTIALS: &[&str] = &[
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".kube",
+            ".docker/config.json",
+            ".netrc",
+            ".git-credentials",
+            ".gitconfig",
+            ".vault-token",
+            ".cargo/credentials.toml",
+            ".cargo/credentials",
+            ".config/gcloud",
+            ".config/git/config",
+            ".config/gh/hosts.yml",
+            ".config/containers/auth.json",
+            ".config/heroku",
+            ".config/hub",
+            ".config/op",
+            ".config/sops",
+            ".config/age",
+            ".npmrc",
+            ".pypirc",
+            ".password-store",
+            ".local/share/keyrings",
+        ];
+        for relative in HOME_CREDENTIALS {
+            let credential = home.join(relative);
+            if credential == path || credential.starts_with(path) {
+                return true;
+            }
+        }
     }
     const CREDENTIAL_COMPONENTS: &[&str] = &[
         ".ssh",
@@ -570,6 +611,77 @@ mod tests {
         assert!(roots.contains(&workspace.canonicalize().unwrap()));
     }
 
+    /// A toolchain root may itself be a credential store's parent. The final
+    /// review found two host layouts: `~/.rustup -> ~/.cargo` canonicalizes
+    /// to the directory holding `credentials.toml`, and `MISE_DATA_DIR=~/.config`
+    /// covers `~/.config/gcloud`. Filtering only the root's own components
+    /// leaves both readable.
+    #[cfg(unix)]
+    #[test]
+    fn a_toolchain_root_that_contains_a_credential_path_is_not_granted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(home.join(".cargo")).unwrap();
+        std::fs::create_dir_all(home.join(".config/gcloud")).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(home.join(".cargo/credentials.toml"), "token").unwrap();
+        std::fs::write(
+            home.join(".config/gcloud/application_default_credentials.json"),
+            "{}",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(home.join(".cargo"), home.join(".rustup")).unwrap();
+        let roots = confined_read_roots(
+            std::slice::from_ref(&workspace),
+            &[],
+            &env(
+                &home,
+                vec![(
+                    "MISE_DATA_DIR".into(),
+                    home.join(".config").to_string_lossy().into_owned(),
+                )],
+            ),
+        );
+        for denied in [home.join(".cargo"), home.join(".config")] {
+            let denied = denied.canonicalize().unwrap();
+            assert!(
+                !roots
+                    .iter()
+                    .any(|root| denied == *root || denied.starts_with(root)),
+                "{} must not be reachable through a parent toolchain root: {roots:?}",
+                denied.display()
+            );
+        }
+        assert!(roots.contains(&workspace.canonicalize().unwrap()));
+    }
+
+    /// Global Git config is an ordinary Git input, but it can carry an inline
+    /// credential. The read seat grants the ignore/attributes files and not
+    /// the config files; the command pins `GIT_CONFIG_GLOBAL` to an empty
+    /// config so Git's read-only queries still run.
+    #[test]
+    fn global_git_config_is_not_a_read_root() {
+        let roots = toolchain_read_roots(&env(Path::new("/home/u"), Vec::new()));
+        for denied in ["/home/u/.gitconfig", "/home/u/.config/git/config"] {
+            assert!(
+                !roots.iter().any(|root| root == Path::new(denied)),
+                "{denied} must not be granted to a read-only seat: {roots:?}"
+            );
+        }
+        for granted in [
+            "/home/u/.gitignore_global",
+            "/home/u/.attributes_global",
+            "/home/u/.config/git/ignore",
+            "/home/u/.config/git/attributes",
+        ] {
+            assert!(
+                roots.iter().any(|root| root == Path::new(granted)),
+                "{granted} must stay granted: {roots:?}"
+            );
+        }
+    }
+
     /// The final allowlist (after canonicalization and platform/toolchain
     /// expansion) still contains no ancestor of a credential path.
     #[test]
@@ -739,6 +851,35 @@ mod tests {
         assert!(
             git_metadata_roots(&worktree).is_empty(),
             "a commondir outside the worktree admin tree must not be authorized"
+        );
+    }
+
+    /// The admin-parent check is a separate refusal from the `/` and
+    /// workspace-ancestor checks. Cover it with a commondir that is neither
+    /// the root nor an ancestor of the worktree.
+    #[test]
+    fn a_commondir_beside_the_admin_tree_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("repo.git");
+        let other = dir.path().join("other");
+        let worktree = dir.path().join("tree");
+        std::fs::create_dir_all(common.join("worktrees/tree")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", common.join("worktrees/tree").display()),
+        )
+        .unwrap();
+        std::fs::write(
+            common.join("worktrees/tree/gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(common.join("worktrees/tree/commondir"), "../../../other\n").unwrap();
+        assert!(
+            git_metadata_roots(&worktree).is_empty(),
+            "a commondir that is not the admin parent must not be authorized"
         );
     }
 
