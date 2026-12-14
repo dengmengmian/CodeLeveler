@@ -1878,3 +1878,101 @@ async fn a_compacted_transcript_still_resolves_the_earlier_check() {
         "the check that ran before compaction is the cited evidence: {report:?}"
     );
 }
+
+/// A verified completion must settle when its only stale record is a one-time
+/// effect. The effect ran before a later edit; its execution fact cannot be
+/// refreshed (and must not be re-run), so the terminal must not withdraw the
+/// completion the scope gate accepted.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_one_time_effect_before_the_last_edit_does_not_withdraw_the_completion() {
+    let scope = tool_call_with_id(
+        "call-scope",
+        "declare_scope",
+        serde_json::json!({
+            "operations": [
+                {
+                    "op": "add",
+                    "kind": "effect",
+                    "text": "append the proof line once",
+                    "target": "printf 'proof\\n' >> evidence.log",
+                    "source_quote": OBJECTIVE
+                },
+                {
+                    "op": "add",
+                    "kind": "tests",
+                    "text": "the verifier passes",
+                    "target": "sh -c 'exit 0'",
+                    "source_quote": OBJECTIVE
+                }
+            ]
+        }),
+    );
+    let effect = tool_call_with_id(
+        "call-effect",
+        "command",
+        serde_json::json!({"command": "printf 'proof\\n' >> evidence.log"}),
+    );
+    let later_write = tool_call_with_id(
+        "call-write",
+        "write",
+        serde_json::json!({"path": "src/lib.rs", "content": "pub fn new() {}\n"}),
+    );
+    let check = tool_call_with_id(
+        "call-check",
+        "command",
+        serde_json::json!({"command": "sh -c 'exit 0'"}),
+    );
+    let complete = tool_call(
+        "update_goal",
+        serde_json::json!({
+            "status": "complete",
+            "summary": "effect ran once; the check passes",
+            "verification": {"status": "passed", "detail": "call_id:call-check"},
+            "requirements": [
+                {"id": "R1", "status": "done", "evidence": "call_id:call-effect"},
+                {"id": "R2", "status": "done", "evidence": "call_id:call-check"}
+            ]
+        }),
+    );
+    let f = fixture(
+        vec![scope, effect, later_write, check, complete, text("done")],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+    let mut rx = f.client.subscribe_session(&f.session);
+    submit(&f, OBJECTIVE).await;
+    wait_for(&mut rx, |event| is_turn_terminal(event).then_some(())).await;
+    wait_for_goal_state(&f, GoalState::Settled).await;
+    let goals = goals(&f).await;
+    assert_eq!(goals.len(), 1);
+    assert_eq!(goals[0].state, GoalState::Settled);
+    let db = f.app.open_database().await.unwrap();
+    let report = leveler_storage::EventRepository::new(&db)
+        .load(&f.session)
+        .await
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|row| {
+            let event = leveler_engine::EngineEvent::from_payload(&row.payload).ok()?;
+            match event {
+                leveler_engine::EngineEvent::TaskFinished {
+                    verification: Some(report),
+                    ..
+                } if report.status == leveler_lifecycle::VerificationStatus::Verified => {
+                    Some(report)
+                }
+                _ => None,
+            }
+        })
+        .expect("the effect plus current-state check completion is verified");
+    assert!(
+        report
+            .records
+            .iter()
+            .any(|record| record.kind == "effect"
+                && record.call_id.as_deref() == Some("call-effect")),
+        "the one-time effect is part of the settled report: {report:?}"
+    );
+}

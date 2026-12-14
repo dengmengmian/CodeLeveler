@@ -9,8 +9,8 @@ use leveler_context::{
 };
 use leveler_lifecycle::{
     EvidenceLedger, FindingConfidence, FindingDetails, FindingKind, FindingSeverity,
-    ObjectiveAnchor, PlanState, ProgressCaps, ReviewDimension, TurnPhase, VerificationRecordState,
-    VerificationReport, VerificationStatus,
+    ObjectiveAnchor, PlanState, ProgressCaps, RequirementKind, ReviewDimension, TurnPhase,
+    VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
 };
 use leveler_model::{
     CompactionRecord, ContentPart, ControlContext, FinishReason, Message, ModelError,
@@ -2530,16 +2530,15 @@ impl<'a> Drive<'a> {
     /// running; delivering it would report evidence that no longer matches
     /// the tree. Unverified requirements have no mechanical pass to expire.
     fn withdraw_stale_verified_completion(&mut self) -> bool {
-        let stale = self
-            .settled_goal
-            .as_ref()
-            .is_some_and(|(reason, _)| *reason == StopReason::Completed)
-            && self.completion_verification.as_ref().is_some_and(|report| {
-                report.records.iter().any(|record| {
-                    record.state == VerificationRecordState::Verified
-                        && record.workspace_version < self.ledger.total_mutation_ops
-                })
-            });
+        let stale =
+            self.settled_goal
+                .as_ref()
+                .is_some_and(|(reason, _)| *reason == StopReason::Completed)
+                && self.completion_verification.as_ref().is_some_and(|report| {
+                    report.records.iter().any(|record| {
+                        verified_record_is_stale(record, self.ledger.total_mutation_ops)
+                    })
+                });
         if !stale {
             return false;
         }
@@ -11918,6 +11917,19 @@ fn goal_refusal_preview(kind: &str, message: &str) -> String {
     format!("{GOAL_REFUSAL_TAG}{kind}]\n{}", preview(message))
 }
 
+/// Whether one verified record no longer describes the current workspace.
+///
+/// A verified current-state check expires when the tree moves past the version
+/// it observed. An `effect` record does not: its evidence is the execution
+/// fact of a one-time action, which later edits cannot re-establish and must
+/// not re-run. The scope gate already keeps such a run valid; expiring it here
+/// would withdraw a completion the gate just accepted, forever.
+fn verified_record_is_stale(record: &VerificationRecord, mutation_ops: u64) -> bool {
+    record.state == VerificationRecordState::Verified
+        && record.kind != RequirementKind::Effect.label()
+        && record.workspace_version < mutation_ops
+}
+
 #[cfg(test)]
 mod commit_declaration_tests {
     use super::{CommitDeclaration, UserAuthority, resolve_scope_source_spans};
@@ -14474,5 +14486,54 @@ mod compaction_control_tests {
             "## User messages carried through compaction (verbatim)\n- real message\n",
         );
         assert!(is_compaction_control_row(&control));
+    }
+}
+
+#[cfg(test)]
+mod completion_staleness_tests {
+    use super::verified_record_is_stale;
+    use leveler_lifecycle::{RequirementKind, VerificationRecord, VerificationRecordState};
+
+    fn verified(kind: RequirementKind, workspace_version: u64) -> VerificationRecord {
+        VerificationRecord {
+            requirement_id: "R1".to_string(),
+            requirement_text: None,
+            kind: kind.label().to_string(),
+            state: VerificationRecordState::Verified,
+            detail: String::new(),
+            call_id: Some("call-1".to_string()),
+            command: None,
+            exit_code: Some(0),
+            workspace_version,
+            started_workspace_version: Some(workspace_version),
+            finished_workspace_version: Some(workspace_version),
+            current_workspace_version: Some(workspace_version),
+            model_step: 1,
+        }
+    }
+
+    /// An effect is an execution fact, not a current-state check. A later
+    /// edit must not withdraw the completion that its one-time run proved:
+    /// the action cannot be re-run to refresh the version.
+    #[test]
+    fn a_verified_effect_survives_a_later_workspace_change() {
+        assert!(!verified_record_is_stale(
+            &verified(RequirementKind::Effect, 2),
+            5
+        ));
+    }
+
+    /// A current-state check still expires when the tree moves past the
+    /// version it observed.
+    #[test]
+    fn a_verified_current_state_check_expires_when_the_tree_moves() {
+        assert!(verified_record_is_stale(
+            &verified(RequirementKind::Tests, 2),
+            5
+        ));
+        assert!(!verified_record_is_stale(
+            &verified(RequirementKind::Tests, 5),
+            5
+        ));
     }
 }
