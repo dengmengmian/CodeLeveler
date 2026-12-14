@@ -352,12 +352,14 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             served only the abandoned attempt. Partial conflicts follow the same rule: when \
             only PART is satisfiable, delivering that part while exempting the rest is the same \
             false completion; block naming what cannot be satisfied and why. \
-            With NO recorded requirement set, `verification` = `passed` with one execution \
-            citation per line in `detail` (`call_id:<id>` or the exact command), or \
-            `not_applicable` with the reason. A command's name is never classified. A \
-            completion that changed the workspace MUST make one of those two declarations; \
-            an undeclared completion is refused, not accepted as unverified. Cite a \
-            still-valid passing run; do not rerun only to mint a citation. \
+            With NO recorded requirement set, cite `verification.citations` — one entry per \
+            executed check, each `{\"call_id\":\"<raw tool-call id>\"}` or \
+            `{\"command\":\"<exact command that ran>\"}` — or declare `not_applicable` with the \
+            reason. A command's name is never classified. A completion that changed the \
+            workspace MUST make one of those two declarations; an undeclared completion is \
+            refused, not accepted as unverified. Cite a still-valid passing run; do not rerun \
+            only to mint a citation. `verification.detail` remains the legacy free-text form \
+            (`call_id:<id>` or the exact command per line). \
             With a recorded requirement set, the runtime checks each active deliverable against \
             its own execution and workspace record. `requirements` is optional and needed only \
             for a `named` requirement without a registered check, or to report `not_done` or \
@@ -418,12 +420,46 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                             "type": "string",
                             "enum": ["passed", "not_applicable"]
                         },
+                        "citations": {
+                            "type": "array",
+                            "description": "Preferred for status=passed: one entry per executed \
+                                            check, with exactly one identity. The runtime \
+                                            resolves it against its own execution record; an \
+                                            unknown id or a command that did not run is \
+                                            refused. When present, this array is the evidence \
+                                            and `detail` is not read.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "call_id": {
+                                        "type": "string",
+                                        "description": "The raw tool-call id of the execution \
+                                                        (for example `call_abc`), not the \
+                                                        `call_id:` citation form."
+                                    },
+                                    "command": {
+                                        "type": "string",
+                                        "description": "The exact command line as it ran, \
+                                                        copied from the execution record."
+                                    }
+                                },
+                                "oneOf": [
+                                    {"required": ["call_id"]},
+                                    {"required": ["command"]}
+                                ],
+                                "additionalProperties": false
+                            }
+                        },
                         "detail": {
                             "type": "string",
-                            "description": "One citation per line: `call_id:<id>` or the exact command (a trailing result note is ignored). For not_applicable: why no executable check exists."
+                            "description": "For not_applicable: why no executable check exists. \
+                                            For status=passed this is the legacy free-text \
+                                            citation form, one per line: `call_id:<id>` or the \
+                                            exact command (a trailing result note is ignored). \
+                                            Prefer `citations`."
                         }
                     },
-                    "required": ["status", "detail"]
+                    "required": ["status"]
                 },
                 "requirements": {
                     "type": "array",
@@ -455,12 +491,15 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                             },
                             "check_call_id": {
                                 "type": "string",
-                                "description": "Optional. The raw tool-call id of an execution in \
-                                                this goal (for example `call_abc`), not the \
-                                                `call_id:` citation form. Only a recorded \
-                                                execution resolves; an unknown id is refused. \
-                                                When omitted, the runtime uses the newest \
-                                                matching run of the registered check."
+                                "description": "Optional. Only meaningful for a `named` \
+                                                requirement or one with a registered \
+                                                `verification`: the raw tool-call id of that \
+                                                execution in this goal (for example `call_abc`), \
+                                                not the `call_id:` citation form. A mechanical \
+                                                kind (artifact, content, command, tests, effect) \
+                                                is checked from its own target and the runtime's \
+                                                record; a redundant id there is ignored. An \
+                                                unknown id is refused where it is evidence."
                             }
                         },
                         "required": ["id", "status"],
@@ -2297,8 +2336,12 @@ mod plan_sync_contract_tests {
             .as_str()
             .expect("check_call_id description");
         assert!(
-            check.contains("Only a recorded execution resolves"),
-            "the runtime resolves the raw id against its record: {check}"
+            check.contains("Only meaningful for a `named` requirement"),
+            "the id is evidence only where it is read: {check}"
+        );
+        assert!(
+            check.contains("redundant id there is ignored"),
+            "a mechanical requirement is not blocked by a restated id: {check}"
         );
         assert!(
             check.contains("unknown id is refused"),
@@ -2308,6 +2351,46 @@ mod plan_sync_contract_tests {
             .as_str()
             .expect("requirements description");
         assert!(requirements.contains("Omit"), "{requirements}");
+    }
+
+    /// A completion cites an execution by its own identity, not by making the
+    /// model reproduce a command line or the legacy `call_id:` spelling. The
+    /// shape is part of the tool contract, so the model can generate it
+    /// directly and the runtime can resolve it deterministically.
+    #[test]
+    fn update_goal_advertises_structured_citations() {
+        let def = super::update_goal_tool_definition();
+        let verification = &def.input_schema["properties"]["verification"];
+        let citations = &verification["properties"]["citations"];
+        assert_eq!(citations["type"], "array");
+        let item = &citations["items"];
+        assert!(item["properties"]["call_id"]["type"] == "string", "{item}");
+        assert!(item["properties"]["command"]["type"] == "string", "{item}");
+        assert!(
+            item["oneOf"]
+                .as_array()
+                .is_some_and(|variants| variants.len() == 2),
+            "one structured identity per citation: {item}"
+        );
+        assert!(
+            verification["required"]
+                .as_array()
+                .is_some_and(|required| required == &vec![serde_json::json!("status")]),
+            "detail is the reason for not_applicable, not a universal requirement: \
+             {verification}"
+        );
+        let description = def.description.as_str();
+        assert!(
+            description.contains("verification.citations"),
+            "the primary citation protocol must be named where the model completes: {description}"
+        );
+        let detail = verification["properties"]["detail"]["description"]
+            .as_str()
+            .expect("detail description");
+        assert!(
+            detail.contains("legacy"),
+            "the free-text form is the legacy fallback: {detail}"
+        );
     }
 
     /// The conditional `target` contract is one fact. Repeating the same

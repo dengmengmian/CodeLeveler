@@ -3241,25 +3241,18 @@ impl Executor {
         }
         if self.goal_mode() {
             // The lifecycle contract only. How the work is done stays with the model.
+            // The false-completion and requirement-declaration rules have one
+            // owner each — the `update_goal` and `declare_scope` descriptions —
+            // so this always-on prefix states only the lifecycle facts those
+            // tools cannot own.
             let goal_prompt = String::from(
                 "\n\nGOAL MODE: this turn uses Goal mode.\n\
                  A Goal is resolved only through update_goal(status=\"complete\") or \
-                 update_goal(status=\"blocked\").\n\
+                 update_goal(status=\"blocked\"); it is not rewritten into an easier objective \
+                 to be marked complete.\n\
                  A silent or model-end response alone does not resolve the Goal.\n\
-                 The Goal must not be rewritten into an easier objective in order to mark it \
-                 complete. Satisfying part of the objective and exempting the conflicting part \
-                 is the same false completion. An objective that conflicts with a constraint \
-                 that must not be changed is blocked.\n\
-                 The completion gate enforces the requirements you record with declare_scope, \
-                 not every deliverable you touch. Record a requirement only when the user states \
-                 an acceptance condition the runtime must check (an exact file or line, a command \
-                 or test that must pass), a one-time effect, or a constraint that must not be \
-                 waived. Ordinary implementation steps, files and plan items are your work, not \
-                 requirements: do not declare them. Anchor each recorded requirement to the \
-                 user's message with a verbatim source_quote or a source_span naming its 1-based \
-                 line range; the gate enforces exactly that recorded set. Those records are owed \
-                 outcomes and constraints, not plan steps. A function, API or file that a design \
-                 only proposes is not a current check.\n\
+                 The completion gate enforces exactly the requirements recorded with \
+                 declare_scope; those tool contracts own the declaration and evidence rules.\n\
                  `answer_only` does not resolve the goal or drop an obligation it still owes.\n\
                  A delegated sub-task that returns is input to the goal, not a resolution of \
                  the goal.\n",
@@ -4700,8 +4693,12 @@ mod ownership_authority_tests {
             );
         }
         assert!(
-            prompt.contains("must not be rewritten into an easier objective"),
+            prompt.contains("it is not rewritten into an easier objective"),
             "false completion stays a contract"
+        );
+        assert!(
+            prompt.contains("those tool contracts own the declaration and evidence rules"),
+            "the requirement rules keep one owner (declare_scope/update_goal), not a second copy"
         );
         assert!(
             !prompt.contains("until every requirement is done"),
@@ -4751,13 +4748,18 @@ mod ownership_authority_tests {
         );
         assert!(prompt.contains("does not resolve the Goal"), "{prompt}");
         assert!(
-            prompt.contains("must not be rewritten into an easier objective"),
+            prompt.contains("it is not rewritten into an easier objective"),
             "{prompt}"
         );
-        assert!(prompt.contains("the same false completion"), "{prompt}");
+        // The false-completion details, requirement selection and evidence
+        // rules moved to the one tool that owns each: `update_goal` and
+        // `declare_scope`. The goal contract states the lifecycle and points
+        // at those owners instead of paying for a second copy.
+        assert!(
+            prompt.contains("those tool contracts own the declaration and evidence rules"),
+            "{prompt}"
+        );
         assert!(prompt.contains("not a resolution of the goal"), "{prompt}");
-        assert!(prompt.contains("not plan steps"), "{prompt}");
-        assert!(prompt.contains("not a current check"), "{prompt}");
         assert!(
             prompt.contains("`answer_only` does not resolve the goal"),
             "{prompt}"

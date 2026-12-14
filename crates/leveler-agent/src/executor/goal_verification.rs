@@ -809,10 +809,10 @@ pub(crate) fn decide_resolved(
                 return VerificationDecision::Refuse(
                     "the goal changed the workspace, but the completion declared no \
                      `verification`. Cite the execution that proves the result — \
-                     `verification.status = \"passed\"` with one `call_id:<id>` or the exact \
-                     command per line in `detail` — or declare `verification.status = \
-                     \"not_applicable\"` with the reason no executable check exists. The goal \
-                     remains active."
+                     `verification.status = \"passed\"` with a `citations` entry \
+                     (`{\"call_id\":\"<id>\"}` or `{\"command\":\"<exact command>\"}`) — or \
+                     declare `verification.status = \"not_applicable\"` with the reason no \
+                     executable check exists. The goal remains active."
                         .to_string(),
                 );
             }
@@ -830,10 +830,11 @@ pub(crate) fn decide_resolved(
         VerificationClaim::Passed(_) => {
             if modified {
                 return VerificationDecision::Refuse(
-                    "`verification.status = \"passed\"` names no execution. Cite the tool call \
-                     (`call_id:<id>`) or the exact command that proves the result, one per line \
-                     in `detail`, or declare `not_applicable` with the reason no executable \
-                     check exists."
+                    "`verification.status = \"passed\"` names no execution. Add a `citations` \
+                     entry naming the tool call (`{\"call_id\":\"<id>\"}`) or the exact \
+                     command that proves the result, or declare `not_applicable` with the \
+                     reason no executable check exists. The legacy `detail` form is still \
+                     accepted."
                         .to_string(),
                 );
             }
@@ -911,8 +912,8 @@ fn unmatched_citation(
     {
         return format!(
             "`{cited}` names a recorded tool call (`{}`), but a call-id citation must be \
-             written `call_id:<id>` with nothing appended. Cite `call_id:{bare_id}` for that \
-             execution, or cite its command exactly.",
+             written `call_id:<id>`. Cite `call_id:{bare_id}` for that execution; a trailing \
+             result note is allowed. Or cite its command exactly.",
             run.label
         );
     }
@@ -1138,7 +1139,91 @@ fn citable_commands(
     listed.join("; ")
 }
 
+/// Read the structured `verification.citations` array, if present.
+///
+/// Each entry names one execution by identity: a raw tool-call id or the exact
+/// command line. The parser encodes a call id as the same `call_id:<id>` token
+/// the legacy text form uses, so the resolution and refusal paths stay one
+/// implementation rather than two.
+fn parse_structured_citations(
+    verification: &serde_json::Value,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = verification.get("citations") else {
+        return Ok(None);
+    };
+    let items = value.as_array().ok_or_else(|| {
+        "`verification.citations` must be an array of {\"call_id\"} or {\"command\"} objects"
+            .to_string()
+    })?;
+    let mut citations = Vec::with_capacity(items.len());
+    for item in items {
+        let fields = item
+            .as_object()
+            .ok_or_else(|| "each `verification.citations` entry must be an object".to_string())?;
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "call_id" | "command"))
+        {
+            return Err(
+                "`verification.citations` entries accept only `call_id` or `command`".to_string(),
+            );
+        }
+        let call_id = fields.get("call_id").and_then(|value| value.as_str());
+        let command = fields.get("command").and_then(|value| value.as_str());
+        match (call_id.map(str::trim), command.map(str::trim)) {
+            (Some(id), None) if !id.is_empty() => {
+                if id.chars().any(char::is_whitespace) {
+                    return Err(
+                        "`verification.citations[].call_id` must be one raw tool-call id \
+                         (for example `call_abc`)"
+                            .to_string(),
+                    );
+                }
+                citations.push(format!("call_id:{id}"));
+            }
+            (None, Some(command)) if !command.is_empty() => {
+                citations.push(command.to_string());
+            }
+            (Some(_), Some(_)) => {
+                return Err(
+                    "each `verification.citations` entry needs exactly one of `call_id` or \
+                     `command`, not both"
+                        .to_string(),
+                );
+            }
+            (None, None) => {
+                return Err(
+                    "each `verification.citations` entry needs exactly one of `call_id` or \
+                     `command`; this entry has neither"
+                        .to_string(),
+                );
+            }
+            (Some(_), None) => {
+                return Err(
+                    "`verification.citations[].call_id` must be a non-empty raw tool-call id \
+                     (for example `call_abc`)"
+                        .to_string(),
+                );
+            }
+            (None, Some(_)) => {
+                return Err(
+                    "`verification.citations[].command` must be the exact non-empty command \
+                     line that ran"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(Some(citations))
+}
+
 /// Parse the optional `verification` object from `update_goal` arguments.
+///
+/// The structured `citations` array is the primary protocol. The original
+/// free-text `detail` form remains accepted for sessions and clients that
+/// still send it; when `citations` is present it is the evidence list and
+/// `detail` is not read. `not_applicable` states that no execution exists, so
+/// it cannot carry citations.
 ///
 /// `runs` is the task's real execution record. It is the authority for what
 /// one execution was, so a multi-line command (a quoted `sh -c` script, a
@@ -1161,9 +1246,23 @@ pub(crate) fn parse_claim(
         .get("detail")
         .and_then(|value| value.as_str())
         .unwrap_or("");
+    let citations = parse_structured_citations(verification)?;
     match status {
-        "passed" => Ok(VerificationClaim::Passed(claim_citations(detail, runs))),
-        "not_applicable" => Ok(VerificationClaim::NotApplicable(detail.to_string())),
+        "passed" => Ok(VerificationClaim::Passed(match citations {
+            Some(citations) => citations,
+            None => claim_citations(detail, runs),
+        })),
+        "not_applicable" => {
+            if citations.is_some_and(|citations| !citations.is_empty()) {
+                return Err(
+                    "`verification.citations` only applies to status=\"passed\". \
+                     `not_applicable` states that no executable check exists; put its reason in \
+                     `detail` and omit `citations`."
+                        .to_string(),
+                );
+            }
+            Ok(VerificationClaim::NotApplicable(detail.to_string()))
+        }
         other => Err(format!(
             "`verification.status` must be \"passed\" or \"not_applicable\" (got \"{other}\")"
         )),
@@ -1256,12 +1355,32 @@ fn cited_run_resolved<'a>(
     resolution: &CitationResolution,
 ) -> CitedRun<'a> {
     if let Some(rest) = cited.strip_prefix("call_id:") {
-        let id = rest.trim();
-        if id.is_empty() || id.chars().any(char::is_whitespace) {
+        let rest = rest.trim_start();
+        // The id is one identifier token. A result note appended to it is
+        // presentation, exactly as it is for a command citation: the note
+        // cannot change which execution the id names. It must still start
+        // with a note marker; an unrelated word is a malformed citation, not
+        // a note (`call_id:abc extra`).
+        let id_len = rest
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .map(|(index, _)| index)
+            .unwrap_or(rest.len());
+        let id = &rest[..id_len];
+        let trailing = &rest[id_len..];
+        let trailing_is_note = trailing.trim_start().is_empty()
+            || matches!(
+                trailing.trim_start().chars().next(),
+                Some(':' | '(' | '（' | '→' | '—' | '–')
+            )
+            || trailing.starts_with("->")
+            || trailing.starts_with("=>")
+            || trailing.starts_with('⇒');
+        if id.is_empty() || !trailing_is_note {
             return CitedRun::Refuse(
-                "citation format is invalid: `call_id:` must name one tool-call id and nothing \
-                 else. Cite `call_id:<id>` of the tool call that ran the check, or cite the \
-                 exact command."
+                "citation format is invalid: `call_id:` must name one tool-call id. Cite \
+                 `call_id:<id>` of the tool call that ran the check (a trailing result note is \
+                 allowed), or cite the exact command."
                     .to_string(),
             );
         }
@@ -2486,16 +2605,29 @@ mod tests {
     #[test]
     fn a_malformed_call_id_is_a_format_error() {
         let runs = [run_id("cargo test --lib", true, 2, 1, "ours")];
-        // A result note glued to the id has no whitespace, so the whitespace
-        // check alone read it as an id and answered "does not exist" — the
-        // wrong fact. Tool-call ids are identifiers; anything else appended to
-        // one is a format error.
-        for cited in [
-            "call_id:",
-            "call_id:ours extra",
-            "call_id:ours（21 passed）",
-            "call_id:ours(exit 0)",
-        ] {
+        // An appended result note is presentation and states the same
+        // execution, so it resolves. An unrelated trailing word is not a note
+        // and stays a format error.
+        for cited in ["call_id:ours（21 passed）", "call_id:ours(exit 0)"] {
+            let decision = decide(
+                &VerificationClaim::Passed(vec![cited.into()]),
+                &runs,
+                &[],
+                1,
+                false,
+            );
+            assert!(
+                matches!(
+                    decision,
+                    VerificationDecision::Accept {
+                        status: Some(VerificationStatus::Verified),
+                        ..
+                    }
+                ),
+                "{cited} names the recorded execution: {decision:?}"
+            );
+        }
+        for cited in ["call_id:", "call_id:ours extra"] {
             let decision = decide(
                 &VerificationClaim::Passed(vec![cited.into()]),
                 &runs,
@@ -3597,6 +3729,142 @@ mod tests {
                 warnings: Vec::new(),
             }
         );
+    }
+
+    /// A structured citation names the execution by its own identity, so the
+    /// model never has to reproduce command text (or the legacy `call_id:`
+    /// spelling). Both identity forms resolve through the same record.
+    #[test]
+    fn structured_citations_resolve_by_call_id_and_command() {
+        let mut by_id = vec![run("python3 -m pytest tests/ -v", true, 5, 1)];
+        by_id[0].call_id = Some("call_abc".into());
+        assert_eq!(
+            parse_claim(
+                &serde_json::json!({
+                    "verification": {
+                        "status": "passed",
+                        "citations": [{"call_id": "call_abc"}]
+                    }
+                }),
+                &by_id
+            ),
+            Ok(VerificationClaim::Passed(vec!["call_id:call_abc".into()]))
+        );
+        assert_eq!(
+            parse_claim(
+                &serde_json::json!({
+                    "verification": {
+                        "status": "passed",
+                        "citations": [{"command": "python3 -m pytest tests/ -v"}]
+                    }
+                }),
+                &by_id
+            ),
+            Ok(VerificationClaim::Passed(vec![
+                "python3 -m pytest tests/ -v".into()
+            ]))
+        );
+    }
+
+    /// The structured shape is one identity per entry. A half-formed entry is
+    /// a correction the model can make, never an implicit absence of evidence.
+    #[test]
+    fn a_structured_citation_names_exactly_one_identity() {
+        for (entry, expected) in [
+            (
+                serde_json::json!({"call_id": "call_a", "command": "go test ./..."}),
+                "exactly one",
+            ),
+            (serde_json::json!({}), "exactly one"),
+            (serde_json::json!({"call_id": "  "}), "call_id"),
+            (serde_json::json!({"command": "  "}), "command"),
+            (serde_json::json!({"path": "src/lib.rs"}), "call_id"),
+        ] {
+            let error = parse_claim(
+                &serde_json::json!({
+                    "verification": {"status": "passed", "citations": [entry]}
+                }),
+                &[],
+            )
+            .expect_err("an invalid citation shape must be refused");
+            assert!(
+                error.contains(expected),
+                "refusal must name the real shape problem `{expected}`: {error}"
+            );
+        }
+    }
+
+    /// `not_applicable` is a statement that no execution exists. Attaching
+    /// citations to it is contradictory, and silently ignoring them would hide
+    /// that contradiction.
+    #[test]
+    fn not_applicable_cannot_carry_execution_citations() {
+        let error = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "not_applicable",
+                    "detail": "documentation only",
+                    "citations": [{"command": "go test ./..."}]
+                }
+            }),
+            &[],
+        )
+        .expect_err("contradictory declaration must be refused");
+        assert!(error.contains("citations"), "{error}");
+        assert!(error.contains("not_applicable"), "{error}");
+    }
+
+    /// Models append a short result note to an id exactly as they do to a
+    /// command (`call_id:<id>: pytest (11 passed)`). The id is the identity;
+    /// the note cannot change which execution is cited, so refusing it spent a
+    /// real round for no evidence gain. Real GLM/DeepSeek P1.6a samples hit
+    /// this five times.
+    #[test]
+    fn a_legacy_call_id_citation_may_carry_a_result_note() {
+        let runs = vec![{
+            let mut run = run("python3 -m pytest tests/ -v", true, 5, 1);
+            run.call_id = Some("call_abc".into());
+            run
+        }];
+        let claim = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "detail": "call_id:call_abc: python3 -m pytest tests/ -v (11 passed)"
+                }
+            }),
+            &runs,
+        )
+        .expect("the id resolves; the note is presentation");
+        assert_eq!(
+            claim,
+            VerificationClaim::Passed(vec![
+                "call_id:call_abc: python3 -m pytest tests/ -v (11 passed)".into()
+            ])
+        );
+        assert_eq!(
+            decide(&claim, &runs, &[], 1, true),
+            VerificationDecision::Accept {
+                status: Some(VerificationStatus::Verified),
+                warnings: Vec::new(),
+            }
+        );
+        // The id itself still has to exist. A note never makes an unknown id
+        // into evidence.
+        let unknown = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "detail": "call_id:call_missing: python3 -m pytest tests/ -v"
+                }
+            }),
+            &runs,
+        )
+        .expect("a well-formed claim");
+        assert!(matches!(
+            decide(&unknown, &runs, &[], 1, true),
+            VerificationDecision::Refuse(_)
+        ));
     }
 
     #[test]

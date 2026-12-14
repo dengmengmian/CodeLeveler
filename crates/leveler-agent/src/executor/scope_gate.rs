@@ -23,8 +23,12 @@
 //!   mandatory evidence never settles as Completed.
 //!
 //! The model's `done` claim never overrides a fact the runtime can observe.
-//! A supplied account must also name a requirement this goal recorded and a
-//! tool-call id the runtime actually holds; an account cannot invent either.
+//! A supplied account must name a requirement this goal recorded. A
+//! `check_call_id` is checked against the execution record only where it is
+//! the evidence — a registered check or a model-judgement `named`
+//! requirement. Mechanical kinds are decided by their own target and the
+//! runtime's record; a redundant id there is ignored rather than turning
+//! bookkeeping into a refusal.
 
 use crate::executor::goal_verification::{PendingCommand, VerificationRun, registered_run};
 use leveler_lifecycle::{
@@ -407,8 +411,9 @@ pub(crate) fn validate_accounting(
              does not hold{check_note}. A completion account cannot create requirements.\n\
              Declare the user's acceptance conditions with `declare_scope` (each anchored to the \
              user's verbatim `source_quote`), or omit `requirements` and cite real executions in \
-             `verification.detail` (`call_id:<id>` or the exact command). The goal remains \
-             active.",
+             `verification.citations` (`{{\"call_id\":\"<id>\"}}` or \
+             `{{\"command\":\"<exact command>\"}}`; the legacy `detail` form still works). The goal \
+             remains active.",
             display_ids(&ids)
         ));
     }
@@ -427,6 +432,22 @@ pub(crate) fn validate_accounting(
         let Some(cited) = account.check_call_id.as_deref() else {
             continue;
         };
+        // A mechanical requirement's evidence is its own target and the
+        // runtime's execution/workspace record; `check_mechanical` never reads
+        // this id for those kinds. Validating a redundant id here refused a
+        // completion the runtime could already prove, and real models then
+        // spent rounds repairing bookkeeping the runtime owns. Keep the
+        // anti-fabrication check only where the id can actually be the
+        // evidence: a registered check or a model-judgement `named`
+        // requirement. Artifact/tests/command/effect accounts are decided by
+        // their own facts below.
+        let id_is_evidence = active
+            .iter()
+            .find(|item| item.id == account.id)
+            .is_some_and(|item| item.verification.is_some() || item.kind == RequirementKind::Named);
+        if !id_is_evidence {
+            continue;
+        }
         if pending
             .iter()
             .any(|started| started.call_id.as_deref() == Some(cited))
@@ -484,8 +505,8 @@ pub(crate) fn validate_accounting(
     }
     message.push_str(
         "The goal remains active. Account only the ids this goal recorded, and cite executions \
-         that exist, or omit `requirements` and use `verification.detail` for a goal without a \
-         requirement set.",
+         that exist, or omit `requirements` and use `verification.citations` for a goal without \
+         a requirement set.",
     );
     Err(message)
 }
@@ -1853,9 +1874,9 @@ mod tests {
     fn a_fabricated_check_call_id_is_refused() {
         let requirements = [item(
             "R1",
-            RequirementKind::Command,
-            "the check passes",
-            Some("sh test.sh"),
+            RequirementKind::Named,
+            "the report reads well",
+            None,
         )];
         let mut with_check = account("R1", AccountStatus::Done, "it ran");
         with_check.check_call_id = Some("call:doc".to_string());
@@ -1872,13 +1893,55 @@ mod tests {
         assert!(error.contains("no execution record"), "{error}");
     }
 
+    /// A mechanical requirement is decided by its own target and the runtime's
+    /// record. A redundant `check_call_id` on that account is not evidence in
+    /// this gate, so it must not turn a provable completion into a bookkeeping
+    /// refusal. Real GLM P2-A sample: every active requirement was mechanical,
+    /// the model restated a fabricated id, and the goal stopped Incomplete
+    /// although the runtime could check every target itself.
     #[test]
-    fn a_real_check_call_id_is_accepted() {
+    fn a_mechanical_requirement_ignores_a_redundant_check_call_id() {
         let requirements = [item(
             "R1",
             RequirementKind::Command,
             "the check passes",
             Some("sh test.sh"),
+        )];
+        let mut with_check = account("R1", AccountStatus::Done, "it ran");
+        with_check.check_call_id = Some("call-invented".to_string());
+        let runs = [run("sh test.sh", true, 0, "call-real")];
+        validate_accounting(
+            &requirements,
+            &[with_check.clone()],
+            &runs,
+            &[],
+            &crate::executor::goal_verification::CitationResolution::new(),
+        )
+        .expect("the mechanical record is the evidence, not the redundant id");
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&[with_check]),
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 0,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        let ScopeDecision::Accept { records, .. } = decision else {
+            panic!("the target passed; the redundant id cannot refuse it: {decision:?}");
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, VerificationRecordState::Verified);
+        assert!(records[0].detail.contains("sh test.sh"), "{records:?}");
+    }
+
+    #[test]
+    fn a_real_check_call_id_is_accepted() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Named,
+            "the report reads well",
+            None,
         )];
         let mut with_check = account("R1", AccountStatus::Done, "it ran");
         with_check.check_call_id = Some("call-real".to_string());
@@ -1920,9 +1983,9 @@ mod tests {
         use crate::executor::goal_verification::{CitationMiss, CitationResolution};
         let requirements = [item(
             "R1",
-            RequirementKind::Command,
-            "the check passes",
-            Some("sh test.sh"),
+            RequirementKind::Named,
+            "the report reads well",
+            None,
         )];
         let mut with_check = account("R1", AccountStatus::Done, "it ran");
         with_check.check_call_id = Some("call-foreign".to_string());
