@@ -122,6 +122,7 @@ enum TabAction {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TabInput {
     /// What to do with the page or tab.
     action: TabAction,
@@ -306,6 +307,7 @@ enum ActAction {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ActInput {
     /// The interaction to perform.
     action: ActAction,
@@ -453,6 +455,7 @@ enum InspectWhat {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct InspectInput {
     /// Which channel to read.
     what: InspectWhat,

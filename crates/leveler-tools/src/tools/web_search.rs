@@ -36,6 +36,7 @@ const DEFAULT_COUNT: usize = 5;
 const MAX_COUNT: usize = 10;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// What to search the web for.
     query: String,

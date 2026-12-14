@@ -18,6 +18,7 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 const MAX_SCAN_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// The symbol name to locate (function, type, class, ...).
     symbol: String,

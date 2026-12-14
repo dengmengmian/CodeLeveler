@@ -27,6 +27,7 @@ const DEFAULT_MAX_BYTES: usize = 512 * 1024;
 const HARD_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// Absolute http(s) URL to fetch.
     url: String,

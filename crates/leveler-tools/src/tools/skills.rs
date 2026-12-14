@@ -25,6 +25,7 @@ pub const DELETE_SKILL_TOOL: &str = "delete_skill";
 pub const SKILL_AUTHORING_TOOLS: &[&str] = &[SAVE_SKILL_TOOL, DELETE_SKILL_TOOL];
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct LoadInput {
     /// The skill name (as listed in the skills index).
     name: String,

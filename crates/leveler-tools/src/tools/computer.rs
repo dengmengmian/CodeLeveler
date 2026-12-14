@@ -45,6 +45,7 @@ enum ObserveAction {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ObserveInput {
     /// What to observe.
     action: ObserveAction,
@@ -279,6 +280,7 @@ impl From<ModifierInput> for Modifier {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ActInput {
     /// What to do.
     action: ActAction,

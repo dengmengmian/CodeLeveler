@@ -21,6 +21,7 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 const WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// File to report diagnostics for, relative to the workspace root.
     path: String,

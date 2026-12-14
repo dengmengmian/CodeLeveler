@@ -27,6 +27,7 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_IMAGES: usize = 8;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// Path to one image file, relative to the repository root.
     #[serde(default)]

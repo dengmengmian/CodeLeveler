@@ -37,6 +37,7 @@ enum Action {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct HistoryInput {
     action: Action,
     /// 1-based event ordinal. `outline` starts here; `read` starts here.

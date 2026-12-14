@@ -17,6 +17,7 @@ use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 const MAX_BLOCK_LINES: usize = 200;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// The symbol name (function, type, class, ...) to read.
     symbol: String,

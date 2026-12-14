@@ -37,6 +37,7 @@ enum ApplyOperation {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ApplyInput {
     /// The captured secret reference, exactly as it appears in the user's
     /// message: `[secret:sec_…]` -> `sec_…`.
@@ -57,6 +58,7 @@ fn default_target() -> String {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct InspectInput {
     /// Dotenv file relative to the workspace. Defaults to `.env`.
     #[serde(default = "default_target")]
@@ -640,6 +642,7 @@ fn short_reference(reference: &SecretRef) -> String {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct GenerateInput {
     /// A short owner-facing file name, e.g. `panel-password`. Letters, digits,
     /// dot, dash and underscore only; no directory component.

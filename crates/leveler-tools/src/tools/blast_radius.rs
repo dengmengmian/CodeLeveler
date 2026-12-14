@@ -23,6 +23,7 @@ const DEFAULT_DEPTH: usize = 2;
 const MAX_DEPTH: usize = 5;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Input {
     /// The symbol whose change-impact to estimate.
     symbol: String,

@@ -28,6 +28,7 @@ use leveler_execution::RiskLevel;
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ReadRulesInput {
     /// A rules source path exactly as shown in the prompt, e.g. `AGENTS.md`
     /// or `src/AGENTS.md`. Omit to list every source and section.

@@ -18,6 +18,7 @@ use leveler_execution::{BackgroundTaskRegistry, BackgroundTaskStatus, RiskLevel}
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TaskIdInput {
     /// Task id returned by `command` with background=true.
     task_id: String,
@@ -57,6 +58,7 @@ const WAIT_IDLE_SECS: u64 = 180;
 const LAUNCHER_FAILURE_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct WaitInput {
     task_id: String,
     /// Optional log cursor for an independent reader. Pass next_cursor from
