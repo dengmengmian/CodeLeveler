@@ -354,13 +354,15 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             false completion; block naming what cannot be satisfied and why. \
             With NO recorded requirement set, `verification` = `passed` with one execution \
             citation per line in `detail` (`call_id:<id>` or the exact command), or \
-            `not_applicable` with the reason. A command's name is never classified; a \
-            completion that changed the workspace with no citation is unverified, never \
-            verified. Cite a still-valid passing run; do not rerun only to mint a citation. \
+            `not_applicable` with the reason. A command's name is never classified. A \
+            completion that changed the workspace MUST make one of those two declarations; \
+            an undeclared completion is refused, not accepted as unverified. Cite a \
+            still-valid passing run; do not rerun only to mint a citation. \
             With a recorded requirement set, the runtime checks each active deliverable against \
             its own execution and workspace record. `requirements` is optional and needed only \
             for a `named` requirement without a registered check, or to report `not_done` or \
-            `unverifiable`. `verification` is not used then. \
+            `unverifiable`. It names only ids this goal recorded; supplying it without a \
+            recorded set is refused. `verification` is not used then. \
             A requirement with a path, literal or declared command is checked against the \
             workspace or the execution record (a `tests` command needs a passing run). An \
             `effect` is one-time: its recorded successful execution is the evidence even after \
@@ -405,9 +407,12 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                 "verification": {
                     "type": "object",
                     "description": "Only for a goal with no recorded requirement set: the \
-                                    executions you cite as evidence. With a requirement set, the \
-                                    runtime checks each requirement against its own record and \
-                                    this field is not used.",
+                                    executions you cite as evidence. Required when the goal \
+                                    changed the workspace; a changed completion that neither \
+                                    cites an execution nor declares `not_applicable` is \
+                                    refused. With a requirement set, the runtime checks each \
+                                    requirement against its own record and this field is not \
+                                    used.",
                     "properties": {
                         "status": {
                             "type": "string",
@@ -426,11 +431,13 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                     // deliverables in THIS goal, which the schema cannot know
                     // when the tool is defined. `parse_accounting` enforces the
                     // real cap and names it in the refusal.
-                    "description": "Optional. Omit when every active deliverable is mechanically \
-                                    checkable: the runtime accounts those from its own execution \
-                                    and workspace record. Add an entry only for a model-judgement \
-                                    `named` requirement, or to report `not_done` / `unverifiable`. \
-                                    Keyed by id, not by restating the requirement text.",
+                    "description": "Optional, and only for a recorded requirement set. Omit \
+                                    when every active deliverable is mechanically checkable: \
+                                    the runtime accounts those from its own execution and \
+                                    workspace record. Add an entry only for a model-judgement \
+                                    `named` requirement, or to report `not_done` / \
+                                    `unverifiable`. Keyed by the requirement id this goal \
+                                    recorded; an account for any other id is refused.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -448,7 +455,12 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                             },
                             "check_call_id": {
                                 "type": "string",
-                                "description": "Optional. The runtime binds the newest matching passing run of the registered check. Set this only to name another run; an older run is refused."
+                                "description": "Optional. The raw tool-call id of an execution in \
+                                                this goal (for example `call_abc`), not the \
+                                                `call_id:` citation form. Only a recorded \
+                                                execution resolves; an unknown id is refused. \
+                                                When omitted, the runtime uses the newest \
+                                                matching run of the registered check."
                             }
                         },
                         "required": ["id", "status"],
@@ -2285,8 +2297,12 @@ mod plan_sync_contract_tests {
             .as_str()
             .expect("check_call_id description");
         assert!(
-            check.contains("newest matching passing run"),
-            "the runtime binds the latest run: {check}"
+            check.contains("Only a recorded execution resolves"),
+            "the runtime resolves the raw id against its record: {check}"
+        );
+        assert!(
+            check.contains("unknown id is refused"),
+            "a fabricated citation must not be silently accepted: {check}"
         );
         let requirements = def.input_schema["properties"]["requirements"]["description"]
             .as_str()

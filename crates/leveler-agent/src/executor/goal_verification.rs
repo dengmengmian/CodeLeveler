@@ -11,10 +11,12 @@
 //! A Goal that changed files must close in one of two honest ways: cite
 //! verification that mechanically matches the record, or declare
 //! `not_applicable` with a reason (the completion is then accepted with a
-//! warning, never as a silently verified success). A read-only goal owes no
-//! executable fact: `not_applicable` there is a normal completion with no
-//! boundary. A failed test/build in the task is hard evidence and cannot be
-//! overridden by either declaration.
+//! warning, never as a silently verified success). An undeclared completion is
+//! refused: the runtime does not record Completed while its own warning says
+//! the evidence is insufficient. A read-only goal owes no executable fact:
+//! `not_applicable` there is a normal completion with no boundary. A failed
+//! test/build in the task is hard evidence and cannot be overridden by either
+//! declaration.
 //!
 //! Everything here is a fact about commands and exit codes. No LLM call, no
 //! keyword reading of the user's goal, no opinion about whether the change is
@@ -415,16 +417,18 @@ pub(crate) fn version_refusal(run: &VerificationRun, mutation_ops: u64) -> Optio
              version {finished} (current: {mutation_ops}): the workspace changed while it was \
              running, so this execution cannot establish verification for the current workspace \
              version. If this is a current-state check, run it again against the current \
-             workspace; if it is a one-time or irreversible action, do not repeat it — account \
-             for it as `unverifiable` with the recorded execution instead.",
+             workspace; if it is a one-time or irreversible action, do not repeat it — declare \
+             it as an `effect` requirement so the recorded execution is the evidence, or report \
+             blocked if its outcome cannot be established.",
             run.label
         )),
         VersionApplicability::UnknownStart => Some(format!(
             "`{}`{execution} has no recorded execution start version, so the runtime cannot \
              establish which workspace version it verified (current: {mutation_ops}). If this \
              is a current-state check, run it again against the current workspace; if it is a \
-             one-time or irreversible action, do not repeat it — account for it as \
-             `unverifiable` with the recorded execution instead.",
+             one-time or irreversible action, do not repeat it — declare it as an `effect` \
+             requirement so the recorded execution is the evidence, or report blocked if its \
+             outcome cannot be established.",
             run.label
         )),
         VersionApplicability::Stale => {
@@ -433,8 +437,9 @@ pub(crate) fn version_refusal(run: &VerificationRun, mutation_ops: u64) -> Optio
                 "`{}`{execution} verification expired: it passed at workspace version {}, and \
                  the workspace is now at version {} ({} later change{}). If this is a \
                  current-state check, re-run it against the current workspace. If the user \
-                 asked for a one-time or irreversible action, do not repeat it: account for \
-                 that requirement as `unverifiable` with the recorded execution instead.",
+                 asked for a one-time or irreversible action, do not repeat it: declare it as \
+                 an `effect` requirement so the recorded execution is the evidence, or report \
+                 blocked if its outcome cannot be established.",
                 run.label,
                 run.mutation_ops,
                 mutation_ops,
@@ -767,11 +772,15 @@ pub(crate) fn decide_resolved(
         }
         VerificationClaim::NotApplicable(reason) => {
             let reason = reason.trim();
-            let why = if reason.is_empty() {
-                "no reason given"
-            } else {
-                reason
-            };
+            if reason.is_empty() {
+                return VerificationDecision::Refuse(
+                    "`verification.status = \"not_applicable\"` needs the reason no executable \
+                     check exists; the `detail` is empty. State the reason, or cite the \
+                     executions that prove the result."
+                        .to_string(),
+                );
+            }
+            let why = reason;
             if !modified {
                 // Nothing in this goal changed the workspace, so there is no
                 // executable fact the completion owes. The model's reason is
@@ -789,29 +798,48 @@ pub(crate) fn decide_resolved(
                 )],
             }
         }
-        // An empty `passed.commands` list is not evidence. Treat it like an
-        // omission. The runtime does not force a command to exist (a Goal may
-        // have no executable check), and it does not wait for the user: the
-        // completion is accepted with an explicit unverified boundary when the
-        // workspace changed, and carries no verdict when there was nothing to
-        // verify.
-        VerificationClaim::Passed(_) | VerificationClaim::Missing => {
+        // A completion that changed the workspace must say how it was
+        // checked. An absent declaration is not evidence, and the old path
+        // accepted it with an "insufficient evidence" warning while still
+        // recording Completed — the P16-D20 false-completion shape. The model
+        // can still close honestly: cite the executions, or declare
+        // `not_applicable` explicitly.
+        VerificationClaim::Missing => {
             if modified {
-                VerificationDecision::Accept {
-                    status: Some(VerificationStatus::Unverified),
-                    warnings: vec![
-                        "goal completed without executable verification (no check was declared \
-                         after the last file change); insufficient evidence"
-                            .to_string(),
-                    ],
-                }
-            } else {
-                // A read-only goal has nothing to verify; its answer is the
-                // deliverable.
-                VerificationDecision::Accept {
-                    status: None,
-                    warnings: Vec::new(),
-                }
+                return VerificationDecision::Refuse(
+                    "the goal changed the workspace, but the completion declared no \
+                     `verification`. Cite the execution that proves the result — \
+                     `verification.status = \"passed\"` with one `call_id:<id>` or the exact \
+                     command per line in `detail` — or declare `verification.status = \
+                     \"not_applicable\"` with the reason no executable check exists. The goal \
+                     remains active."
+                        .to_string(),
+                );
+            }
+            // A read-only goal has nothing to verify; its answer is the
+            // deliverable.
+            VerificationDecision::Accept {
+                status: None,
+                warnings: Vec::new(),
+            }
+        }
+        // `passed` with no citation names no execution. It used to be treated
+        // like an omission and accepted as unverified; it is unparseable
+        // evidence and refuses instead. A non-empty citation list was handled
+        // by the first arm.
+        VerificationClaim::Passed(_) => {
+            if modified {
+                return VerificationDecision::Refuse(
+                    "`verification.status = \"passed\"` names no execution. Cite the tool call \
+                     (`call_id:<id>`) or the exact command that proves the result, one per line \
+                     in `detail`, or declare `not_applicable` with the reason no executable \
+                     check exists."
+                        .to_string(),
+                );
+            }
+            VerificationDecision::Accept {
+                status: None,
+                warnings: Vec::new(),
             }
         }
     }
@@ -2564,7 +2592,8 @@ mod tests {
         assert!(message.contains("3 later changes"), "{message}");
         // A stale citation must not order a one-shot action to run again.
         assert!(message.contains("do not repeat it"), "{message}");
-        assert!(message.contains("unverifiable"), "{message}");
+        assert!(message.contains("effect"), "{message}");
+        assert!(message.contains("report blocked"), "{message}");
         assert!(!message.contains(".rs"), "no invented path: {message}");
     }
 
@@ -3367,56 +3396,24 @@ mod tests {
         }
     }
 
-    /// A failed command is a fact, not by itself a verdict on the goal. The
-    /// runtime does not classify the command's name, so without a declaration
-    /// tying it to the objective it accepts the completion as unverified and
-    /// says so rather than hard-blocking on prose it cannot read.
+    /// A completion that changed the workspace must state HOW it was checked.
+    ///
+    /// Accepting an undeclared completion with an "insufficient evidence"
+    /// warning was the third path that let a real GLM run settle a goal it had
+    /// not verified (P16-D20): the runtime itself said the evidence was
+    /// insufficient and still recorded Completed. The model can still close a
+    /// goal honestly — cite an execution, or declare `not_applicable` with the
+    /// reason no executable check exists — but it must make that declaration.
     #[test]
-    fn a_failed_command_without_a_claim_completes_unverified_not_verified() {
-        let runs = vec![run("cargo test", false, 5, 2)];
-        match decide(&VerificationClaim::Missing, &runs, &[], 2, true) {
-            VerificationDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                warnings,
-            } => assert!(
-                warnings
-                    .iter()
-                    .any(|warning| warning.contains("without executable verification")),
-                "{warnings:?}"
-            ),
-            other => panic!("expected an unverified acceptance, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_undeclared_success_still_completes_only_as_unverified() {
-        let runs = vec![
-            run("cargo test", false, 5, 2),
-            run("cargo test", true, 7, 2),
-        ];
-        match decide(&VerificationClaim::Missing, &runs, &[], 2, true) {
-            VerificationDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                ..
-            } => {}
-            other => panic!("no machine-readable declaration means unverified: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn changed_files_without_a_declaration_are_unverified_and_read_only_goals_have_no_verdict() {
+    fn changed_files_without_a_verification_declaration_are_refused() {
         match decide(&VerificationClaim::Missing, &[], &[], 0, true) {
-            VerificationDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                warnings,
-            } => assert!(
-                warnings
-                    .iter()
-                    .any(|warning| warning.contains("without executable verification")),
-                "{warnings:?}"
-            ),
-            other => panic!("changed files without evidence are unverified: {other:?}"),
+            VerificationDecision::Refuse(message) => {
+                assert!(message.contains("no `verification`"), "{message}");
+                assert!(message.contains("not_applicable"), "{message}");
+            }
+            other => panic!("a modified workspace without a declaration must refuse: {other:?}"),
         }
+        // A read-only goal owes no executable fact; no declaration is required.
         assert_eq!(
             decide(&VerificationClaim::Missing, &[], &[], 0, false),
             VerificationDecision::Accept {
@@ -3426,16 +3423,40 @@ mod tests {
         );
     }
 
+    /// A real passing run the model never cites cannot silently stand in for
+    /// the declaration it omitted.
     #[test]
-    fn an_undeclared_pass_that_predates_the_change_completes_unverified() {
+    fn an_undeclared_pass_after_a_change_is_refused() {
         let runs = vec![run("go test ./...", true, 4, 1)];
-        match decide(&VerificationClaim::Missing, &runs, &[], 3, true) {
-            VerificationDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                ..
-            } => {}
-            other => panic!("nothing was declared, so the boundary is unverified: {other:?}"),
-        }
+        assert!(matches!(
+            decide(&VerificationClaim::Missing, &runs, &[], 3, true),
+            VerificationDecision::Refuse(message) if message.contains("no `verification`")
+        ));
+    }
+
+    /// `passed` with no citation names no execution. Treating it like an
+    /// omission used to accept the completion as unverified; it is now
+    /// unparseable evidence and refuses.
+    #[test]
+    fn a_passed_claim_with_no_citation_is_refused() {
+        assert!(matches!(
+            decide(&VerificationClaim::Passed(Vec::new()), &[], &[], 0, true),
+            VerificationDecision::Refuse(message) if message.contains("names no execution")
+        ));
+    }
+
+    #[test]
+    fn not_applicable_without_a_reason_is_refused() {
+        assert!(matches!(
+            decide(
+                &VerificationClaim::NotApplicable("   ".into()),
+                &[],
+                &[],
+                0,
+                true
+            ),
+            VerificationDecision::Refuse(message) if message.contains("needs the reason")
+        ));
     }
 
     /// A background test's result is collected after it exits, which can be

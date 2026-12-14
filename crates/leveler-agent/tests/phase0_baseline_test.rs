@@ -572,7 +572,11 @@ async fn engine_stamps_running_and_terminal_session_status_itself() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "done"}),
+            serde_json::json!({
+                "status": "complete",
+                "summary": "done",
+                "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}
+            }),
         ),
     ])
     .await;

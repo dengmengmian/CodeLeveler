@@ -6654,7 +6654,10 @@ async fn a_plan_is_still_recorded_it_simply_has_no_authority() {
         assistant_tool_call(
             "c4",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "shipped"}),
+            serde_json::json!({
+                "status": "complete", "summary": "shipped",
+                "verification": {"status": "not_applicable", "detail": "test fixture: file deliverables"}
+            }),
         ),
     ]));
     let executor = Executor::new(

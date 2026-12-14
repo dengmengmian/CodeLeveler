@@ -291,7 +291,7 @@ fn patch_then_resolve() -> Vec<ModelResponse> {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the function"}),
+            serde_json::json!({"status": "complete", "summary": "added the function", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
     ]
 }
@@ -437,7 +437,7 @@ async fn factory_reasoning_override_reaches_every_model_request() {
     let mut h = harness(vec![tool_call(
         "g1",
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "done"}),
+        serde_json::json!({"status": "complete", "summary": "done", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
     )])
     .await;
     h.engine.factory.overrides = Some(leveler_agent::coding::ExecutionOverrides {
@@ -472,7 +472,7 @@ async fn main_reasoning_override_reaches_parent_requests_but_not_child_requests(
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "done"}),
+            serde_json::json!({"status": "complete", "summary": "done", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
     ])
     .await;
@@ -714,7 +714,7 @@ async fn a_failed_terminal_commit_leaves_no_half_visible_task_fact() {
     let mut h = harness(vec![tool_call(
         "g1",
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "done"}),
+        serde_json::json!({"status": "complete", "summary": "done", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
     )])
     .await;
     h.engine.engine.stores.terminal = Arc::new(FailingTerminal {
@@ -802,7 +802,7 @@ async fn a_failed_transcript_append_fails_the_turn_loudly() {
     let mut h = harness(vec![tool_call(
         "g1",
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "done"}),
+        serde_json::json!({"status": "complete", "summary": "done", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
     )])
     .await;
     h.engine.engine.stores.messages = Arc::new(FailingMessages);
@@ -1102,7 +1102,7 @@ async fn running_a_legacy_session_backfills_its_task_and_stamps_task_started() {
     let mut h = harness(vec![tool_call(
         "g1",
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "done"}),
+        serde_json::json!({"status": "complete", "summary": "done", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
     )])
     .await;
     h.engine.factory.allow_delegation = false;
@@ -1287,7 +1287,7 @@ async fn pure_qa_with_green_gates_is_completed_with_verification_not_run() {
     let h = harness(vec![tool_call(
         "g1",
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "auth uses JWT sessions"}),
+        serde_json::json!({"status": "complete", "summary": "auth uses JWT sessions", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
     )])
     .await;
     let mut s = spec(&h);
@@ -1338,7 +1338,7 @@ async fn a_branch_switch_does_not_inherit_the_projects_test_gate() {
             tool_call(
                 "g1",
                 "update_goal",
-                serde_json::json!({"status": "complete", "summary": "switched to feat"}),
+                serde_json::json!({"status": "complete", "summary": "switched to feat", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
             ),
         ],
         PermissionProfile::FullAccess,
@@ -1457,7 +1457,7 @@ async fn delete_file_with_green_gates_and_no_understand_is_verified() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "deleted quicksort.py"}),
+            serde_json::json!({"status": "complete", "summary": "deleted quicksort.py", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // no understand response → fallback + mutation-derived AC
     ];
@@ -1501,7 +1501,7 @@ async fn top_level_goal_runs_until_terminal_past_the_old_model_round_budget() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "inspection complete"}),
+            serde_json::json!({"status": "complete", "summary": "inspection complete", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
     ])
     .await;
@@ -2100,7 +2100,7 @@ async fn a_stalled_goal_ends_after_one_turn() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "reached after an explicit resume"}),
+            serde_json::json!({"status": "complete", "summary": "reached after an explicit resume", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
     ])
     .await;
@@ -2317,7 +2317,7 @@ async fn harness_reviewer_cannot_modify_the_code_it_reviews() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+            serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -2526,7 +2526,7 @@ async fn unlaunchable_review_leaves_a_persisted_trace() {
             tool_call(
                 "g1",
                 "update_goal",
-                serde_json::json!({"status": "complete", "summary": "login added"}),
+                serde_json::json!({"status": "complete", "summary": "login added", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
             ),
         ]),
         profile_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -2642,7 +2642,7 @@ async fn ceilinged_reviewer_is_bounded_and_keeps_partial_findings() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "login added"}),
+            serde_json::json!({"status": "complete", "summary": "login added", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent's delivery round answers before the reviewer starts.
         text("login added"),
@@ -2753,7 +2753,7 @@ async fn a_reviewer_finding_is_adopted_without_gating_the_closure() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+            serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -2822,7 +2822,7 @@ async fn a_reviewer_observation_does_not_refuse_the_closure() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+            serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -2875,7 +2875,7 @@ async fn persisted_findings_reload_without_duplication() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added login"}),
+            serde_json::json!({"status": "complete", "summary": "added login", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -2937,7 +2937,7 @@ async fn a_reviewer_finding_reaches_the_terminal_contribution_trace() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+            serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -3016,7 +3016,7 @@ async fn a_reviewer_without_findings_reports_a_measured_zero_not_null() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+            serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -3161,7 +3161,7 @@ async fn a_harness_launched_review_is_accounted_and_folded_into_the_session() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+            serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         // The parent resolved without a sentence, so its delivery round writes
         // one before the reviewer child runs.
@@ -3277,7 +3277,7 @@ async fn runtime_spend_admission_reconciles_with_the_durable_ledger() {
             tool_call(
                 "g1",
                 "update_goal",
-                serde_json::json!({"status": "complete", "summary": "added the login entry point"}),
+                serde_json::json!({"status": "complete", "summary": "added the login entry point", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
             ),
             5_000,
             4_500,
@@ -3403,7 +3403,7 @@ async fn a_goal_task_longer_than_a_small_step_count_still_completes() {
     responses.push(tool_call(
         "g1",
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "inspected and added a function"}),
+        serde_json::json!({"status": "complete", "summary": "inspected and added a function", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
     ));
 
     // Distinct files so every read is novel progress: the run is long because
@@ -3463,7 +3463,7 @@ async fn a_resolution_without_a_sentence_gets_one_delivery_round() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "read the library"}),
+            serde_json::json!({"status": "complete", "summary": "read the library", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         text("I read src/lib.rs; the function is unchanged and needs no edit."),
     ])
@@ -3501,7 +3501,7 @@ async fn a_resolution_that_never_produces_an_answer_is_reported_as_such() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "read the library"}),
+            serde_json::json!({"status": "complete", "summary": "read the library", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         text(""),
         text(""),
@@ -3569,7 +3569,7 @@ async fn a_second_post_settlement_tool_round_still_gets_a_delivery() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "read the library"}),
+            serde_json::json!({"status": "complete", "summary": "read the library", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         read_call_named("c2", "src/lib.rs"),
         read_call_named("c3", "src/lib.rs"),
@@ -3619,7 +3619,7 @@ async fn one_post_settlement_check_then_the_answer_is_the_delivery() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "read the library"}),
+            serde_json::json!({"status": "complete", "summary": "read the library", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         read_call_named("c2", "src/lib.rs"),
         text("完整结论：再读了一次，函数没变。"),
@@ -3701,7 +3701,7 @@ async fn a_process_sentence_is_not_the_final_answer_when_tools_follow() {
         tool_call(
             "g1",
             "update_goal",
-            serde_json::json!({"status": "complete", "summary": "read the library"}),
+            serde_json::json!({"status": "complete", "summary": "read the library", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
         ),
         read_call_named("c2", "src/lib.rs"),
         read_call_named("c3", "src/lib.rs"),
@@ -3796,7 +3796,7 @@ async fn prose_beside_a_work_tool_does_not_end_the_turn() {
                 (
                     "g1",
                     "update_goal",
-                    serde_json::json!({"status": "complete", "summary": "read the library"}),
+                    serde_json::json!({"status": "complete", "summary": "read the library", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
                 ),
                 ("c1", "read", serde_json::json!({"path": "src/lib.rs"})),
             ],
@@ -3891,7 +3891,7 @@ async fn the_step_ceiling_is_per_drive_and_resume_continues_task_spend() {
                 tool_call(
                     "g1",
                     "update_goal",
-                    serde_json::json!({"status": "complete", "summary": "done"}),
+                    serde_json::json!({"status": "complete", "summary": "done", "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}}),
                 ),
             ])),
             registry: Arc::new(default_registry()),
@@ -3970,7 +3970,8 @@ async fn harness_reviewer_uses_parent_residual_token_budget() {
                 "done",
                 "update_goal",
                 serde_json::json!({
-                    "status": "complete", "summary": "added login"
+                    "status": "complete", "summary": "added login",
+                    "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}
                 }),
             ),
             99_980,

@@ -2853,6 +2853,26 @@ impl Drive<'_> {
                 }
             }
         }
+        // A requirement account can name the execution it rests on. It is a
+        // citation too: the same durable resolution decides whether it exists
+        // in this goal, in another lineage, or nowhere.
+        if let Some(items) = arguments
+            .get("requirements")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let Some(id) = item
+                    .get("check_call_id")
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    continue;
+                };
+                let id = id.trim();
+                if !id.is_empty() && !id.chars().any(char::is_whitespace) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
         ids.retain(|id| {
             !self
                 .verification_runs
@@ -7030,6 +7050,89 @@ impl AgentHarness for Drive<'_> {
                         None => Vec::new(),
                     };
                     let owed = requirements.iter().filter(|item| item.is_owed()).count();
+                    // `requirements` is part of the completion claim even when
+                    // the goal recorded no set. It used to be parsed only for
+                    // owed requirements, so a model could name eight
+                    // requirements with fabricated call ids and the runtime
+                    // silently dropped them — the P16-D20 false completion.
+                    // Every supplied account is now validated against the
+                    // recorded set and the execution record before any
+                    // resolution gate runs.
+                    let citation_resolution =
+                        self.hydrate_cited_executions(&call.arguments).await?;
+                    let accounting = match scope_gate::parse_accounting(&call.arguments, owed) {
+                        Ok(accounting) => accounting,
+                        Err(message) => {
+                            self.note_refused_completion(
+                                &round_prose,
+                                declares_answer,
+                                revises_answer,
+                                round_has_work,
+                            );
+                            denied_calls_this_round += 1;
+                            (self.observer)(AgentEvent::GoalIntercepted {
+                                kind: "invalid_requirements".to_string(),
+                                detail: message.clone(),
+                            });
+                            (self.observer)(AgentEvent::ToolResult {
+                                exit_code: None,
+                                stop: None,
+                                execution_status: None,
+                                id: call.id.as_str().to_string(),
+                                name: UPDATE_GOAL_TOOL.to_string(),
+                                is_error: true,
+                                preview: goal_refusal_preview("invalid_requirements", &message),
+                                applied_diff: None,
+                            });
+                            results[index] = Some(ContentPart::ToolResult {
+                                result: ToolResultContent {
+                                    call_id: call.id,
+                                    content: message,
+                                    is_error: true,
+                                },
+                            });
+                            continue;
+                        }
+                    };
+                    if let Some(accounts) = accounting.as_deref()
+                        && let Err(message) = scope_gate::validate_accounting(
+                            &requirements,
+                            accounts,
+                            &self.verification_runs,
+                            &self.pending_commands,
+                            &citation_resolution,
+                        )
+                    {
+                        self.note_refused_completion(
+                            &round_prose,
+                            declares_answer,
+                            revises_answer,
+                            round_has_work,
+                        );
+                        denied_calls_this_round += 1;
+                        (self.observer)(AgentEvent::GoalIntercepted {
+                            kind: "invalid_requirements".to_string(),
+                            detail: message.clone(),
+                        });
+                        (self.observer)(AgentEvent::ToolResult {
+                            exit_code: None,
+                            stop: None,
+                            execution_status: None,
+                            id: call.id.as_str().to_string(),
+                            name: UPDATE_GOAL_TOOL.to_string(),
+                            is_error: true,
+                            preview: goal_refusal_preview("invalid_requirements", &message),
+                            applied_diff: None,
+                        });
+                        results[index] = Some(ContentPart::ToolResult {
+                            result: ToolResultContent {
+                                call_id: call.id,
+                                content: message,
+                                is_error: true,
+                            },
+                        });
+                        continue;
+                    }
                     // With a recorded requirement set, each owed requirement is
                     // checked against its own execution/workspace evidence. The
                     // goal-wide citation is for goals without such a set: it
@@ -7041,10 +7144,8 @@ impl AgentHarness for Drive<'_> {
                         // refused attempt's declaration is the answer candidate,
                         // and a revision must be able to replace an earlier
                         // candidate. Citations older than the bounded live
-                        // record are resolved from the durable log before the
-                        // gate judges them.
-                        let citation_resolution =
-                            self.hydrate_cited_executions(&call.arguments).await?;
+                        // record were resolved from the durable log above,
+                        // before the account gate judged them.
                         let claim = match super::goal_verification::parse_claim(
                             &call.arguments,
                             &self.verification_runs,
@@ -7146,44 +7247,6 @@ impl AgentHarness for Drive<'_> {
                     // the runtime can check mechanically are checked against
                     // the workspace and the command record.
                     if owed > 0 {
-                        // The accounting cap follows the requirement set: a long
-                        // but legitimate task must be able to account for every
-                        // requirement it has. The floor keeps a short goal from
-                        // accepting an unbounded array.
-                        let accounting = match scope_gate::parse_accounting(&call.arguments, owed) {
-                            Ok(accounting) => accounting,
-                            Err(message) => {
-                                self.note_refused_completion(
-                                    &round_prose,
-                                    declares_answer,
-                                    revises_answer,
-                                    round_has_work,
-                                );
-                                denied_calls_this_round += 1;
-                                (self.observer)(AgentEvent::GoalIntercepted {
-                                    kind: "invalid_requirements".to_string(),
-                                    detail: message.clone(),
-                                });
-                                (self.observer)(AgentEvent::ToolResult {
-                                    exit_code: None,
-                                    stop: None,
-                                    execution_status: None,
-                                    id: call.id.as_str().to_string(),
-                                    name: UPDATE_GOAL_TOOL.to_string(),
-                                    is_error: true,
-                                    preview: goal_refusal_preview("invalid_requirements", &message),
-                                    applied_diff: None,
-                                });
-                                results[index] = Some(ContentPart::ToolResult {
-                                    result: ToolResultContent {
-                                        call_id: call.id,
-                                        content: message,
-                                        is_error: true,
-                                    },
-                                });
-                                continue;
-                            }
-                        };
                         let workspace = self.executor.tool_context.execution.workspace.as_deref();
                         let recorded = epoch_modified_paths(&self.progress, &self.modified_files);
                         let artifact =

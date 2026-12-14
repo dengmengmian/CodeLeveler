@@ -16,10 +16,15 @@
 //!   and the declared command's execution record is its evidence contract;
 //! - a `named` requirement is a model judgement: a delivered `done` account is
 //!   recorded as `Reported`, a normal completion. A registered acceptance check
-//!   makes it mechanical instead, and `unverifiable` remains the explicit
-//!   boundary for a delivery the model cannot establish.
+//!   makes it mechanical instead.
+//! - an owed requirement with no establishable evidence refuses completion.
+//!   `unverifiable` is an honest statement, but it is not success: the model
+//!   must establish the fact or report blocked. A completion with unverified
+//!   mandatory evidence never settles as Completed.
 //!
 //! The model's `done` claim never overrides a fact the runtime can observe.
+//! A supplied account must also name a requirement this goal recorded and a
+//! tool-call id the runtime actually holds; an account cannot invent either.
 
 use crate::executor::goal_verification::{PendingCommand, VerificationRun, registered_run};
 use leveler_lifecycle::{
@@ -252,10 +257,10 @@ fn registered_status(
 pub(crate) enum ScopeDecision {
     /// Completion may proceed. `status` is `None` when nothing was owed;
     /// otherwise `Verified` when every owed requirement has a mechanical
-    /// record, `Reported` when the mechanical checks held and the rest are
-    /// delivered model judgements, and `Unverified` when at least one
-    /// requirement's required evidence is missing. `warnings` and `records`
-    /// are persisted on the terminal.
+    /// record, or `Reported` when the checks held and the rest are delivered
+    /// model judgements. An owed requirement whose evidence is missing is a
+    /// [`ScopeDecision::Refuse`], never an accepted `Unverified` status.
+    /// `warnings` and `records` are persisted on the terminal.
     Accept {
         status: Option<VerificationStatus>,
         warnings: Vec<String>,
@@ -343,19 +348,183 @@ pub(crate) fn parse_accounting(
             check_call_id: match item.get("check_call_id") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(serde_json::Value::String(id))
-                    if !id.is_empty() && id.len() <= 256 && id.trim() == id =>
+                    if !id.is_empty()
+                        && id.len() <= 256
+                        && id.trim() == id
+                        && !id.chars().any(char::is_whitespace) =>
                 {
                     Some(id.clone())
                 }
                 _ => {
                     return Err(
-                        "`requirements[].check_call_id` must name a single tool call".to_string(),
+                        "`requirements[].check_call_id` must name one tool call by its raw id \
+                         (for example `call_abc`); a command or a `call_id:` citation belongs in \
+                         `evidence`, not here"
+                            .to_string(),
                     );
                 }
             },
         });
     }
     Ok(Some(accounts))
+}
+
+/// Validate the model's accounts against the goal's recorded requirement set
+/// and execution record. An account cannot create a requirement, name another
+/// goal's call, or cite an execution the runtime never recorded.
+pub(crate) fn validate_accounting(
+    requirements: &[RequirementItem],
+    accounts: &[RequirementAccount],
+    runs: &[VerificationRun],
+    pending: &[PendingCommand],
+    resolution: &crate::executor::goal_verification::CitationResolution,
+) -> Result<(), String> {
+    if accounts.is_empty() {
+        return Ok(());
+    }
+    let active: Vec<&RequirementItem> = requirements
+        .iter()
+        .filter(|item| item.state == leveler_lifecycle::RequirementState::Active)
+        .collect();
+    if active.is_empty() {
+        let ids: Vec<&str> = accounts.iter().map(|account| account.id.as_str()).collect();
+        let checks: Vec<&str> = accounts
+            .iter()
+            .filter_map(|account| account.check_call_id.as_deref())
+            .collect();
+        let check_note = if checks.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; their `check_call_id` values ({}) name no execution record either",
+                display_ids(&checks)
+            )
+        };
+        return Err(format!(
+            "update_goal(complete) was refused: the goal has no active deliverable \
+             requirements, so `requirements` cannot be accounted as completion evidence.\n\
+             - the goal recorded no requirement set; the account(s) {} name ids the runtime \
+             does not hold{check_note}. A completion account cannot create requirements.\n\
+             Declare the user's acceptance conditions with `declare_scope` (each anchored to the \
+             user's verbatim `source_quote`), or omit `requirements` and cite real executions in \
+             `verification.detail` (`call_id:<id>` or the exact command). The goal remains \
+             active.",
+            display_ids(&ids)
+        ));
+    }
+    let active_ids: Vec<&str> = active.iter().map(|item| item.id.as_str()).collect();
+    let mut refusals: Vec<String> = Vec::new();
+    for account in accounts {
+        if !active.iter().any(|item| item.id == account.id) {
+            refusals.push(format!(
+                "`{}` is not an active requirement of this goal; account only its active \
+                 deliverable ids ({})",
+                account.id,
+                display_ids(&active_ids)
+            ));
+            continue;
+        }
+        let Some(cited) = account.check_call_id.as_deref() else {
+            continue;
+        };
+        if pending
+            .iter()
+            .any(|started| started.call_id.as_deref() == Some(cited))
+        {
+            refusals.push(format!(
+                "requirement `{}` cites `{cited}`, which has only STARTED and reported no \
+                 result yet; wait for its result or cite a finished execution",
+                account.id
+            ));
+            continue;
+        }
+        if let Some(run) = runs
+            .iter()
+            .find(|run| run.call_id.as_deref() == Some(cited))
+        {
+            if !run.ok || run.exit_code != Some(0) {
+                refusals.push(format!(
+                    "requirement `{}` cites `{cited}`, but that execution failed (step {}); a \
+                     failed run cannot prove a requirement",
+                    account.id, run.model_step
+                ));
+            }
+            continue;
+        }
+        let why = match resolution.get(cited) {
+            Some(crate::executor::goal_verification::CitationMiss::OtherLineage) => format!(
+                "`{cited}` belongs to another turn lineage, so it cannot vouch for this goal"
+            ),
+            _ => format!("no execution record in this goal has tool-call id `{cited}`"),
+        };
+        refusals.push(format!(
+            "requirement `{}` cites `{cited}`, but {why}. Use the raw tool-call id the runtime \
+             printed (for example `call_abc`), not a command or a `call_id:` citation form",
+            account.id
+        ));
+    }
+    if refusals.is_empty() {
+        return Ok(());
+    }
+    let mut message = String::from(
+        "update_goal(complete) was refused: the `requirements` account does not match this \
+         goal's recorded evidence.\n",
+    );
+    for refusal in &refusals {
+        message.push_str("- ");
+        message.push_str(refusal);
+        message.push('\n');
+    }
+    let citable = recent_call_ids(runs);
+    if !citable.is_empty() {
+        message.push_str(&format!(
+            "Recorded tool calls that can be cited: {citable}. The runtime already holds the \
+             execution; the id is only its name.\n"
+        ));
+    }
+    message.push_str(
+        "The goal remains active. Account only the ids this goal recorded, and cite executions \
+         that exist, or omit `requirements` and use `verification.detail` for a goal without a \
+         requirement set.",
+    );
+    Err(message)
+}
+
+fn display_ids(ids: &[&str]) -> String {
+    let listed: Vec<String> = ids.iter().take(8).map(|id| format!("`{id}`")).collect();
+    if ids.len() > listed.len() {
+        format!(
+            "{}, …and {} more",
+            listed.join(", "),
+            ids.len() - listed.len()
+        )
+    } else {
+        listed.join(", ")
+    }
+}
+
+/// The newest recorded executions the model can cite, for an actionable
+/// refusal. Bounded: the model's transcript holds the full record.
+fn recent_call_ids(runs: &[VerificationRun]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut listed: Vec<String> = Vec::new();
+    for run in runs.iter().rev() {
+        let Some(id) = run.call_id.as_deref() else {
+            continue;
+        };
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        listed.push(format!(
+            "`{id}` = `{}` (step {})",
+            run.label, run.model_step
+        ));
+        if listed.len() >= 5 {
+            break;
+        }
+    }
+    listed.join("; ")
 }
 
 /// Decide whether the completion accounts for every active deliverable.
@@ -374,7 +543,7 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
     }
     let accounting = facts.accounting.unwrap_or(&[]);
     let mut refusals: Vec<String> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
+    let warnings: Vec<String> = Vec::new();
     let mut records: Vec<VerificationRecord> = Vec::with_capacity(owed.len());
 
     for item in &owed {
@@ -389,7 +558,8 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                 refusals.push(format!(
                     "`{}` [{}] `{}` has no account; its completion contract is model judgement, \
                      so the runtime cannot determine it. Add an entry with id `{}`: status `done` \
-                     with your evidence, or `unverifiable` with the reason.",
+                     with your evidence, or `unverifiable` with the reason (the goal stays active \
+                     until the requirement is established or reported blocked).",
                     item.id,
                     item.kind.label(),
                     clip(&item.text, 120),
@@ -440,101 +610,62 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                     } = effect_execution(facts, item)
                 {
                     // The model is not claiming exactly-once; it is stating the
-                    // honest boundary. Name the ambiguity so the record says
-                    // why the boundary exists instead of only "unverified".
-                    let run =
-                        mention.or_else(|| effect_matching_runs(facts.runs, item).last().copied());
+                    // honest boundary. That is not a success: name the
+                    // ambiguity so the model must establish the fact or report
+                    // blocked.
                     let attempt = mention
                         .and_then(|run| run.call_id.as_deref())
                         .map(|id| format!("; a failed command (`{id}`) also names it"))
                         .unwrap_or_default();
-                    let detail = format!(
-                        "explicitly unverifiable ({}); exactly-once could not be established: \
-                         {executions} matching execution(s){attempt}",
-                        clip(account_evidence(account), 200)
-                    );
-                    warnings.push(format!(
-                        "requirement `{}` [{}] `{}` is {detail}",
+                    refusals.push(format!(
+                        "requirement `{}` [{}] `{}` is unverifiable ({}); exactly-once could \
+                         not be established: {executions} matching execution(s){attempt}. \
+                         Establish the one-time fact or report blocked.",
                         item.id,
                         item.kind.label(),
-                        clip(&item.text, 120)
-                    ));
-                    records.push(record(
-                        item,
-                        VerificationRecordState::Unverified,
-                        detail,
-                        run,
-                        facts.mutation_ops,
+                        clip(&item.text, 120),
+                        clip(account_evidence(account), 200)
                     ));
                 } else if let Some(run) = unverifiable_execution(facts, item) {
-                    // The model is not claiming the current state. A recorded
-                    // execution is a real historical fact, and marking it
-                    // unverified is the honest boundary — refusing it as a
-                    // contradiction is what forced a real one-shot resume to
-                    // repeat an irreversible action or end Incomplete.
+                    // A recorded execution is a real historical fact, but the
+                    // model is not claiming the current state. That boundary
+                    // is not a successful settlement; the model must either
+                    // re-establish the fact or report the real obstruction.
                     let execution = run
                         .call_id
                         .as_deref()
                         .map(|id| format!(" (execution `{id}`)"))
                         .unwrap_or_default();
-                    let detail = format!(
-                        "explicitly unverifiable ({}); the newest recorded execution `{}`{}\
-                         {} at workspace version {} cannot establish the current workspace \
-                         state",
+                    refusals.push(format!(
+                        "requirement `{}` [{}] `{}` is explicitly unverifiable ({}); the newest \
+                         recorded execution `{}`{}{} at workspace version {} cannot establish \
+                         the current workspace state. Re-run it against the current workspace \
+                         and cite that execution, or report blocked if it cannot be repeated.",
+                        item.id,
+                        item.kind.label(),
+                        clip(&item.text, 120),
                         clip(account_evidence(account), 200),
                         run.label,
                         execution,
                         exit_description(run),
                         run.mutation_ops
-                    );
-                    warnings.push(format!(
-                        "requirement `{}` [{}] `{}` is {detail}",
-                        item.id,
-                        item.kind.label(),
-                        clip(&item.text, 120)
-                    ));
-                    records.push(record(
-                        item,
-                        VerificationRecordState::Unverified,
-                        detail,
-                        Some(run),
-                        facts.mutation_ops,
                     ));
                 } else if let Some(refusal) = contradicted(facts, item, account) {
                     refusals.push(refusal);
                 } else {
-                    let detail = format!(
-                        "explicitly unverifiable ({}); the completion carries an unverified \
-                         boundary",
-                        clip(account_evidence(account), 200)
-                    );
-                    warnings.push(format!(
-                        "requirement `{}` [{}] `{}` is {detail}",
+                    refusals.push(format!(
+                        "requirement `{}` [{}] `{}` is explicitly unverifiable ({}); the \
+                         completion cannot be recorded as done. Provide the evidence, or report \
+                         blocked with the obstruction.",
                         item.id,
                         item.kind.label(),
-                        clip(&item.text, 120)
-                    ));
-                    records.push(record(
-                        item,
-                        VerificationRecordState::Unverified,
-                        detail,
-                        None,
-                        facts.mutation_ops,
+                        clip(&item.text, 120),
+                        clip(account_evidence(account), 200)
                     ));
                 }
             }
             AccountStatus::Done => match check_mechanical(facts, item, account, "done") {
                 Mechanical::Failed(refusal) => refusals.push(refusal),
-                Mechanical::Unverified(warning, run) => {
-                    warnings.push(warning.clone());
-                    records.push(record(
-                        item,
-                        VerificationRecordState::Unverified,
-                        warning,
-                        run,
-                        facts.mutation_ops,
-                    ));
-                }
                 Mechanical::Satisfied(run) => {
                     let detail = match run {
                         Some(run) if item.verification.is_some() => format!(
@@ -693,10 +824,6 @@ enum Mechanical<'a> {
     NotCheckable,
     /// The fact is observable and contradicts the account.
     Failed(String),
-    /// Checked where possible, but the observation boundary is unknown or the
-    /// available evidence is only partial. The run, when present, is the real
-    /// execution the record rests on.
-    Unverified(String, Option<&'a VerificationRun>),
 }
 
 fn check_mechanical<'a>(
@@ -743,15 +870,13 @@ fn check_mechanical<'a>(
                     item.id,
                     clip(&item.text, 120)
                 )),
-                ArtifactState::Unknown => Mechanical::Unverified(
-                    format!(
-                        "requirement `{}` [artifact] `{}` is accounted {claim}, but the runtime could \
-                         not inspect `{target}`; it is unverified",
-                        item.id,
-                        clip(&item.text, 120)
-                    ),
-                    None,
-                ),
+                ArtifactState::Unknown => Mechanical::Failed(format!(
+                    "requirement `{}` [artifact] `{}` is accounted {claim}, but the runtime could \
+                     not inspect `{target}`. The goal cannot settle on an unobservable fact; \
+                     make the path inspectable or report blocked.",
+                    item.id,
+                    clip(&item.text, 120)
+                )),
             }
         }
         RequirementKind::ArtifactAbsent => {
@@ -769,15 +894,13 @@ fn check_mechanical<'a>(
                     item.id,
                     clip(&item.text, 120)
                 )),
-                ArtifactState::Unknown => Mechanical::Unverified(
-                    format!(
-                        "requirement `{}` [absent-artifact] `{}` is accounted deleted, but the \
-                         runtime could not inspect `{target}`; it is unverified",
-                        item.id,
-                        clip(&item.text, 120)
-                    ),
-                    None,
-                ),
+                ArtifactState::Unknown => Mechanical::Failed(format!(
+                    "requirement `{}` [absent-artifact] `{}` is accounted deleted, but the \
+                     runtime could not inspect `{target}`. The goal cannot settle on an \
+                     unobservable fact; make the path inspectable or report blocked.",
+                    item.id,
+                    clip(&item.text, 120)
+                )),
             }
         }
         RequirementKind::Content => {
@@ -794,15 +917,13 @@ fn check_mechanical<'a>(
                     item.id,
                     clip(&item.text, 120)
                 )),
-                LiteralState::Unknown => Mechanical::Unverified(
-                    format!(
-                        "requirement `{}` [content] `{}` is accounted {claim}, but the runtime could \
-                         not read `{target}`; it is unverified",
-                        item.id,
-                        clip(&item.text, 120)
-                    ),
-                    None,
-                ),
+                LiteralState::Unknown => Mechanical::Failed(format!(
+                    "requirement `{}` [content] `{}` is accounted {claim}, but the runtime could \
+                     not read `{target}`. The goal cannot settle on an unobservable fact; make \
+                     the file readable or report blocked.",
+                    item.id,
+                    clip(&item.text, 120)
+                )),
             }
         }
         RequirementKind::Command => {
@@ -822,9 +943,9 @@ fn check_mechanical<'a>(
                     "`{}` [command] `{target}` last passed at workspace version {}; the \
                      workspace is now at version {} (step {}). If this is a current-state \
                      check, run it against the current workspace. If the user asked for a \
-                     one-time or irreversible action, do not rerun it: account that \
-                     requirement as `unverifiable` with the recorded execution, or declare \
-                     it as `effect` when the declaration is first made.",
+                     one-time or irreversible action, do not rerun it: declare it as an \
+                     `effect` requirement so the recorded execution is the evidence, or report \
+                     blocked if its outcome cannot be established.",
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
                 )),
                 RunCheck::Ambiguous { .. } => Mechanical::Failed(
@@ -890,9 +1011,9 @@ fn check_mechanical<'a>(
                     Mechanical::Failed(format!(
                         "`{}` [effect] `{target}` was matched by {executions} recorded \
                          execution(s).{attempt} The runtime cannot establish that this one-time \
-                         action ran exactly once, so it cannot be marked done. Account for it as \
-                         `unverifiable` with the recorded executions, or report blocked if its \
-                         outcome matters.",
+                         action ran exactly once, so it cannot be marked done. Report blocked \
+                         naming the recorded executions; `unverifiable` alone cannot complete \
+                         the goal.",
                         item.id
                     ))
                 }
@@ -922,19 +1043,16 @@ fn check_mechanical<'a>(
         }
         RequirementKind::Tests => {
             // A requirement persisted before `tests` required a `target`
-            // cannot be matched to a run. It stays finishable at the explicit
-            // unverified boundary instead of blocking a legally recorded goal.
+            // cannot be matched to a run. It is not a pass: the model must
+            // amend the declaration with the exact command (or report blocked).
             let Some(target) = item.target.as_deref() else {
-                return Mechanical::Unverified(
-                    format!(
-                        "requirement `{}` [tests] `{}` was recorded without a declared test \
-                         command, so no recorded run can be matched to it; the completion \
-                         carries an unverified boundary",
-                        item.id,
-                        clip(&item.text, 120)
-                    ),
-                    None,
-                );
+                return Mechanical::Failed(format!(
+                    "requirement `{}` [tests] `{}` was recorded without a declared test \
+                     command, so no recorded run can be matched to it. Amend the declaration \
+                     with the exact command, or report blocked.",
+                    item.id,
+                    clip(&item.text, 120)
+                ));
             };
             match successful_run(facts, item) {
                 // The runtime recorded the declared command and it exited 0.
@@ -1591,17 +1709,6 @@ mod tests {
         }
     }
 
-    fn accept_unverified(decision: ScopeDecision) -> Vec<VerificationRecord> {
-        match decision {
-            ScopeDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                records,
-                ..
-            } => records,
-            other => panic!("expected an unverified acceptance, got {other:?}"),
-        }
-    }
-
     fn unknown_literal(_: &str, _: &str) -> LiteralState {
         LiteralState::Unknown
     }
@@ -1622,7 +1729,10 @@ mod tests {
             panic!("an unaccounted requirement must refuse completion");
         };
         assert!(message.contains("R2"), "{message}");
-        assert!(!message.contains("R1`"), "{message}");
+        assert!(
+            !message.contains("`R1` [deliverable] `docs` has no account"),
+            "{message}"
+        );
         assert!(message.contains("no account"), "{message}");
     }
 
@@ -1687,6 +1797,140 @@ mod tests {
         assert!(message.contains("R1"), "{message}");
         assert!(message.contains("model judgement"), "{message}");
         assert!(message.contains("no account"), "{message}");
+    }
+
+    /// `update_goal(complete).requirements` is account data for a recorded
+    /// set. Supplying accounts when the goal never declared one used to be
+    /// silently ignored — the exact P16-D20 shape: eight requirements with
+    /// `check_call_id: "call:doc"` were dropped and the goal settled. The
+    /// runtime now refuses and names the two honest paths.
+    #[test]
+    fn accounts_without_a_recorded_requirement_set_are_refused() {
+        let accounts = [RequirementAccount {
+            id: "R1".to_string(),
+            status: AccountStatus::Done,
+            evidence: Some("stats CLI prints exact output".to_string()),
+            check_call_id: Some("call:doc".to_string()),
+        }];
+        let error = validate_accounting(
+            &[],
+            &accounts,
+            &[],
+            &[],
+            &crate::executor::goal_verification::CitationResolution::new(),
+        )
+        .expect_err("accounts cannot create a requirement set");
+        assert!(error.contains("no active deliverable"), "{error}");
+        assert!(error.contains("declare_scope"), "{error}");
+        assert!(error.contains("verification"), "{error}");
+    }
+
+    #[test]
+    fn an_account_for_an_unknown_requirement_is_refused() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Command,
+            "the check passes",
+            Some("sh test.sh"),
+        )];
+        let accounts = [account("R9", AccountStatus::Done, "it ran")];
+        let error = validate_accounting(
+            &requirements,
+            &accounts,
+            &[],
+            &[],
+            &crate::executor::goal_verification::CitationResolution::new(),
+        )
+        .expect_err("an account must name an active requirement");
+        assert!(error.contains("R9"), "{error}");
+        assert!(error.contains("not an active requirement"), "{error}");
+    }
+
+    /// A real passing command does not make a fabricated citation valid. The
+    /// citation is a claim about an execution, and an id the record does not
+    /// hold is not evidence of one.
+    #[test]
+    fn a_fabricated_check_call_id_is_refused() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Command,
+            "the check passes",
+            Some("sh test.sh"),
+        )];
+        let mut with_check = account("R1", AccountStatus::Done, "it ran");
+        with_check.check_call_id = Some("call:doc".to_string());
+        let runs = [run("sh test.sh", true, 0, "call-real")];
+        let error = validate_accounting(
+            &requirements,
+            &[with_check],
+            &runs,
+            &[],
+            &crate::executor::goal_verification::CitationResolution::new(),
+        )
+        .expect_err("a nonexistent call id is not evidence");
+        assert!(error.contains("call:doc"), "{error}");
+        assert!(error.contains("no execution record"), "{error}");
+    }
+
+    #[test]
+    fn a_real_check_call_id_is_accepted() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Command,
+            "the check passes",
+            Some("sh test.sh"),
+        )];
+        let mut with_check = account("R1", AccountStatus::Done, "it ran");
+        with_check.check_call_id = Some("call-real".to_string());
+        let runs = [run("sh test.sh", true, 0, "call-real")];
+        validate_accounting(
+            &requirements,
+            &[with_check],
+            &runs,
+            &[],
+            &crate::executor::goal_verification::CitationResolution::new(),
+        )
+        .expect("a recorded call id is valid evidence attribution");
+    }
+
+    #[test]
+    fn a_failed_check_call_id_is_refused() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Named,
+            "the report reads well",
+            None,
+        )];
+        let mut with_check = account("R1", AccountStatus::Done, "it ran");
+        with_check.check_call_id = Some("call-failed".to_string());
+        let runs = [run("sh check.sh", false, 0, "call-failed")];
+        let error = validate_accounting(
+            &requirements,
+            &[with_check],
+            &runs,
+            &[],
+            &crate::executor::goal_verification::CitationResolution::new(),
+        )
+        .expect_err("a failed execution is not evidence");
+        assert!(error.contains("failed"), "{error}");
+    }
+
+    #[test]
+    fn a_check_call_id_from_another_lineage_is_refused() {
+        use crate::executor::goal_verification::{CitationMiss, CitationResolution};
+        let requirements = [item(
+            "R1",
+            RequirementKind::Command,
+            "the check passes",
+            Some("sh test.sh"),
+        )];
+        let mut with_check = account("R1", AccountStatus::Done, "it ran");
+        with_check.check_call_id = Some("call-foreign".to_string());
+        let mut resolution = CitationResolution::new();
+        resolution.insert("call-foreign".to_string(), CitationMiss::OtherLineage);
+        let error = validate_accounting(&requirements, &[with_check], &[], &[], &resolution)
+            .expect_err("another lineage cannot vouch for this goal");
+        assert!(error.contains("another"), "{error}");
     }
 
     /// Auto-accounting is not a lowered gate: a stale run is still refused for
@@ -2135,11 +2379,12 @@ mod tests {
             &absent,
             &unknown_literal,
         );
-        let records = accept_unverified(decision);
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("an ambiguous one-time action cannot settle success: {decision:?}");
+        };
         assert!(
-            records[0].detail.contains("exactly-once"),
-            "the boundary must carry the reason: {}",
-            records[0].detail
+            message.contains("exactly-once"),
+            "the refusal must carry the reason: {message}"
         );
     }
 
@@ -2323,12 +2568,13 @@ mod tests {
         );
     }
 
-    /// An explicit `unverifiable` account on a command that really ran is an
-    /// honest boundary, not a contradiction: the historical execution is a
-    /// fact, and the current workspace state is simply unknown. Refusing it
-    /// left a real one-shot resume with no legal completion.
+    /// An explicit `unverifiable` account on a command that really ran names a
+    /// historical fact but not the current workspace state. That is not a
+    /// success: the model must re-establish the fact, declare the action as an
+    /// `effect` when its semantics are one-time, or report blocked rather than
+    /// repeat an irreversible action.
     #[test]
-    fn an_unverifiable_stale_command_is_an_explicit_boundary() {
+    fn an_unverifiable_stale_command_is_refused_with_the_recorded_execution_named() {
         let requirements = [item(
             "R2",
             RequirementKind::Command,
@@ -2354,14 +2600,15 @@ mod tests {
             &absent,
             &unknown_literal,
         );
-        let records = accept_unverified(decision);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].call_id.as_deref(), Some("call-append"));
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a stale one-time command cannot settle success: {decision:?}");
+        };
+        assert!(message.contains("call-append"), "{message}");
         assert!(
-            records[0].detail.contains("unverifiable"),
-            "{}",
-            records[0].detail
+            message.contains("cannot establish the current workspace state"),
+            "{message}"
         );
+        assert!(message.contains("report blocked"), "{message}");
     }
 
     /// Without any observed execution there is no historical fact to preserve;
@@ -2979,10 +3226,12 @@ mod tests {
         assert_eq!(records[0].model_step, 1);
     }
 
-    /// One requirement resting on the model's account is enough to make the
-    /// aggregate unverified, and the verified record keeps its own state.
+    /// An owed requirement whose evidence the runtime cannot establish is an
+    /// incomplete completion, not a success with a boundary. P16-D20 settled a
+    /// goal whose own claims were unverified; the gate now keeps it active so
+    /// the model must produce evidence or report the real obstruction.
     #[test]
-    fn one_unverifiable_requirement_makes_the_aggregate_unverified() {
+    fn one_unverified_owed_requirement_refuses_completion() {
         let requirements = [
             item("R1", RequirementKind::Artifact, "report", Some("done.txt")),
             item("R2", RequirementKind::Named, "nice messages", None),
@@ -2993,18 +3242,12 @@ mod tests {
         ];
         let present = |_: &str, _: ArtifactCheck| ArtifactState::Present;
         let decision = accept_with(&requirements, &accounts, &[], 0, &present, &unknown_literal);
-        match decision {
-            ScopeDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                records,
-                ..
-            } => {
-                assert_eq!(records.len(), 2);
-                assert_eq!(records[0].state, VerificationRecordState::Verified);
-                assert_eq!(records[1].state, VerificationRecordState::Unverified);
-            }
-            other => panic!("one unverified boundary makes the whole unverified: {other:?}"),
-        }
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("an unverified owed requirement must not settle success: {decision:?}");
+        };
+        assert!(message.contains("R2"), "{message}");
+        assert!(message.contains("unverifiable"), "{message}");
+        assert!(message.contains("cannot be recorded as done"), "{message}");
     }
 
     /// A `tests` requirement declares the command whose passing run is its
@@ -3376,10 +3619,10 @@ mod tests {
     }
 
     /// Requirements persisted before `tests` required a `target` cannot be
-    /// matched to a run. They remain finishable at the explicit unverified
-    /// boundary instead of blocking a goal that was legally recorded.
+    /// matched to a run. That is not a pass with a boundary: the model must
+    /// repair the declaration or report the real obstruction.
     #[test]
-    fn a_legacy_tests_requirement_without_a_target_is_unverified() {
+    fn a_legacy_tests_requirement_without_a_target_is_refused() {
         let requirements = [item(
             "R1",
             RequirementKind::Tests,
@@ -3396,15 +3639,12 @@ mod tests {
             &absent,
             &unknown_literal,
         );
-        let records = accept_unverified(decision);
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].state, VerificationRecordState::Unverified);
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a targetless tests requirement cannot settle success: {decision:?}");
+        };
         assert!(
-            records[0]
-                .detail
-                .contains("without a declared test command"),
-            "{}",
-            records[0].detail
+            message.contains("without a declared test command"),
+            "{message}"
         );
     }
 
@@ -3440,11 +3680,11 @@ mod tests {
         }
     }
 
-    /// `unverifiable` is the model's own explicit boundary. It still carries
-    /// an unverified record and a warning: the requirement was not delivered
-    /// on the model's account.
+    /// `unverifiable` is the model's own explicit boundary. It is not a
+    /// successful settlement: the requirement was not delivered on the
+    /// model's account and has no mechanical evidence.
     #[test]
-    fn an_explicitly_unverifiable_named_requirement_keeps_its_boundary() {
+    fn an_explicitly_unverifiable_named_requirement_is_refused() {
         let requirements = [item("R1", RequirementKind::Named, "页面视觉效果", None)];
         let accounts = [account(
             "R1",
@@ -3452,17 +3692,11 @@ mod tests {
             "no executable check exists",
         )];
         let decision = accept_with(&requirements, &accounts, &[], 0, &absent, &unknown_literal);
-        match decision {
-            ScopeDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                warnings,
-                records,
-            } => {
-                assert_eq!(records[0].state, VerificationRecordState::Unverified);
-                assert!(warnings[0].contains("unverifiable"), "{warnings:?}");
-            }
-            other => panic!("an explicit boundary is still a boundary: {other:?}"),
-        }
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("an explicit boundary cannot settle success: {decision:?}");
+        };
+        assert!(message.contains("unverifiable"), "{message}");
+        assert!(message.contains("R1"), "{message}");
     }
 
     /// A mechanical requirement and a delivered model judgement aggregate to
@@ -3669,7 +3903,8 @@ mod tests {
     }
 
     /// A reported delivery never masks a requirement whose evidence is
-    /// missing.
+    /// missing: the goal stays active until that requirement is either
+    /// evidenced or reported blocked.
     #[test]
     fn a_reported_delivery_does_not_mask_an_unverified_requirement() {
         let requirements = [
@@ -3681,17 +3916,10 @@ mod tests {
             account("R2", AccountStatus::Unverifiable, "no executable check"),
         ];
         let decision = accept_with(&requirements, &accounts, &[], 0, &absent, &unknown_literal);
-        match decision {
-            ScopeDecision::Accept {
-                status: Some(VerificationStatus::Unverified),
-                records,
-                ..
-            } => {
-                assert_eq!(records[0].state, VerificationRecordState::Reported);
-                assert_eq!(records[1].state, VerificationRecordState::Unverified);
-            }
-            other => panic!("one unverified boundary makes the aggregate unverified: {other:?}"),
-        }
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!("a reported delivery cannot cover an unverified requirement: {decision:?}");
+        };
+        assert!(message.contains("R2"), "{message}");
     }
 
     /// The reported contract is a delivery. When the terminal has no final
@@ -3827,5 +4055,26 @@ mod tests {
             }))
             .collect::<Vec<_>>()});
         assert!(parse_accounting(&arguments, 1).is_err());
+        // `check_call_id` is the raw tool-call id. A command or the
+        // `call_id:` citation form is not an id and would never resolve.
+        let arguments = serde_json::json!({"requirements": [{
+            "id": "R1",
+            "status": "done",
+            "check_call_id": "call_id:sh record-once.sh"
+        }]});
+        assert!(parse_accounting(&arguments, 1).is_err());
+        let arguments = serde_json::json!({"requirements": [{
+            "id": "R1",
+            "status": "done",
+            "check_call_id": "call_ab12"
+        }]});
+        assert_eq!(
+            parse_accounting(&arguments, 1)
+                .expect("parses")
+                .expect("present")[0]
+                .check_call_id
+                .as_deref(),
+            Some("call_ab12")
+        );
     }
 }

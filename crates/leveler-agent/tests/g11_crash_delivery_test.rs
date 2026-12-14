@@ -264,6 +264,7 @@ fn declared_answer() -> ModelResponse {
             "status": "complete",
             "summary": "Goal complete.",
             "deliver_answer": true,
+            "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}
         }),
     )
 }
@@ -333,6 +334,7 @@ fn duplicate_delivery() -> ModelResponse {
             "status": "complete",
             "summary": "Goal complete.",
             "deliver_answer": true,
+            "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}
         }),
     )
 }

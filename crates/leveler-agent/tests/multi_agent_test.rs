@@ -4964,7 +4964,11 @@ async fn goal_completion_is_refused_while_children_are_outstanding() {
                 vec![tool_call_part(
                     "g2",
                     "update_goal",
-                    serde_json::json!({"status": "complete", "summary": "integrated"}),
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "integrated",
+                        "verification": {"status": "not_applicable", "detail": "test fixture: delegated change"}
+                    }),
                 )],
                 FinishReason::ToolCalls,
             ),
@@ -5335,7 +5339,11 @@ async fn the_completion_gate_drain_keeps_same_batch_parent_spend() {
                 vec![tool_call_part(
                     "g2",
                     "update_goal",
-                    serde_json::json!({"status": "complete", "summary": "integrated"}),
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "integrated",
+                        "verification": {"status": "not_applicable", "detail": "test fixture: delegated change"}
+                    }),
                 )],
                 FinishReason::ToolCalls,
             ),

@@ -144,7 +144,11 @@ fn complete_call(id: &str) -> ModelResponse {
     tool_call(
         id,
         "update_goal",
-        serde_json::json!({"status": "complete", "summary": "added the function"}),
+        serde_json::json!({
+            "status": "complete",
+            "summary": "added the function",
+            "verification": {"status": "not_applicable", "detail": "test fixture: no executable check"}
+        }),
     )
 }
 

@@ -1630,6 +1630,205 @@ async fn a_goal_without_a_declared_scope_completes_from_its_execution_record() {
     );
 }
 
+/// P16-D20: a Goal that never recorded a requirement set cannot settle by
+/// naming requirements in `update_goal(complete)`. The runtime used to parse
+/// the array only when `owed > 0`, so eight fabricated accounts were silently
+/// dropped and a business-failing run was recorded as Completed. The account
+/// now refuses, and the retry must cite a real execution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completion_cannot_account_requirements_the_goal_never_declared() {
+    let message = "Add the marker and run the check.";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-write",
+                    "write",
+                    serde_json::json!({"path": "src/lib.rs", "content": "pub fn marker() {}\n"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-check",
+                    "command",
+                    serde_json::json!({"command": "grep -q marker src/lib.rs"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-ghost",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "wrote the marker",
+                        "requirements": [
+                            {
+                                "id": "R1",
+                                "status": "done",
+                                "check_call_id": "call:doc",
+                                "evidence": "the marker exists"
+                            },
+                            {
+                                "id": "R2",
+                                "status": "done",
+                                "check_call_id": "call:run-tests",
+                                "evidence": "the tests pass"
+                            }
+                        ]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-good",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "wrote the marker",
+                        "verification": {
+                            "status": "passed",
+                            "detail": "call_id:c-check"
+                        }
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            plain_answer("The marker is in place; the check passed."),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    run_goal_turn(&f, message).await;
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("no active deliverable requirements")),
+        "the ghost account must be refused by name: {results:?}"
+    );
+    assert!(
+        results.iter().any(|text| text.contains("call:doc")),
+        "the fabricated id must be named: {results:?}"
+    );
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the real citation must settle the goal: {results:?}"
+    );
+}
+
+/// A changed Goal must state how it was checked. The old third path recorded
+/// Completed with an "insufficient evidence" warning; it now refuses and keeps
+/// the goal active until the model cites a real run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_goal_cannot_complete_without_a_verification_declaration() {
+    let message = "Add the marker and run the check.";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame(
+                    "c-write",
+                    "write",
+                    serde_json::json!({"path": "src/lib.rs", "content": "pub fn marker() {}\n"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-undocumented",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "wrote the marker"
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-check",
+                    "command",
+                    serde_json::json!({"command": "grep -q marker src/lib.rs"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            sse(vec![
+                tool_call_frame(
+                    "c-documented",
+                    "update_goal",
+                    serde_json::json!({
+                        "status": "complete",
+                        "summary": "wrote the marker",
+                        "verification": {
+                            "status": "passed",
+                            "detail": "call_id:c-check"
+                        }
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            plain_answer("The marker is in place; the check passed."),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    run_goal_turn(&f, message).await;
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("no `verification`")),
+        "an undeclared changed completion must be refused: {results:?}"
+    );
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the declared citation must settle the goal: {results:?}"
+    );
+}
+
+/// A read-only Goal owes no executable fact. Requiring a declaration there
+/// would block a legitimate answer-only goal, so the contract stops at the
+/// workspace-change boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_only_goal_completes_without_a_verification_declaration() {
+    let message = "Report what the existing function does.";
+    let f = fixture(
+        vec![
+            sse(vec![
+                tool_call_frame("c-read", "read", serde_json::json!({"path": "src/lib.rs"})),
+                finish_frame("tool_calls"),
+            ]),
+            completed_turn("c-complete", "reported"),
+            plain_answer("The function is present and unchanged."),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    run_goal_turn(&f, message).await;
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "a read-only goal settles without an executable check: {results:?}"
+    );
+}
+
 /// `effect_id` is a dead control when the goal owes no effect: advertising it
 /// invited the model to bind a `tests`/`command` requirement to an effect id
 /// and spend a round on the refusal. The field appears only after an effect
@@ -1998,11 +2197,7 @@ fn running_second_goal() -> Vec<MockResponse> {
                 serde_json::json!({
                     "status": "complete",
                     "summary": "export-b1.txt 已创建并验收",
-                    "verification": {"status": "passed", "detail": "sh ./verify.sh"},
-                    "requirements": [
-                        {"requirement": "export-b1.txt", "status": "done",
-                         "evidence": "created export-b1.txt"}
-                    ]
+                    "verification": {"status": "passed", "detail": "sh ./verify.sh"}
                 }),
             ),
             finish_frame("tool_calls"),

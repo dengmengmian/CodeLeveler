@@ -1059,12 +1059,7 @@ async fn a_repository_named_suite_survives_the_next_work_window() {
                     serde_json::json!({
                         "status": "complete",
                         "summary": "本地全套已启动，13 组真实回归全过",
-                        "verification": {"status": "passed", "detail": "bin/make regression"},
-                        "requirements": [{
-                            "requirement": "tests",
-                            "status": "done",
-                            "evidence": "bin/make regression 退出码 0：13 组用例、191 条断言通过"
-                        }]
+                        "verification": {"status": "passed", "detail": "bin/make regression"}
                     }),
                 ),
                 finish_frame("tool_calls"),
@@ -1184,12 +1179,7 @@ async fn a_finished_background_command_is_evidence_after_resume() {
                     serde_json::json!({
                         "status": "complete",
                         "summary": "the suite passed",
-                        "verification": {"status": "passed", "detail": cited},
-                        "requirements": [{
-                            "requirement": "tests",
-                            "status": "done",
-                            "evidence": cited
-                        }]
+                        "verification": {"status": "passed", "detail": cited}
                     }),
                 ),
                 finish_frame("tool_calls"),
@@ -1400,12 +1390,7 @@ async fn a_background_check_running_through_an_edit_cannot_close_the_goal() {
                 serde_json::json!({
                     "status": "complete",
                     "summary": "the suite passed",
-                    "verification": {"status": "passed", "detail": "call_id:b1"},
-                    "requirements": [{
-                        "requirement": "tests",
-                        "status": "done",
-                        "evidence": "call_id:b1"
-                    }]
+                    "verification": {"status": "passed", "detail": "call_id:b1"}
                 }),
             ),
             finish_frame("tool_calls"),
@@ -1482,12 +1467,7 @@ async fn a_started_command_is_not_rebuilt_as_a_pass() {
                     serde_json::json!({
                         "status": "complete",
                         "summary": "the suite passed",
-                        "verification": {"status": "passed", "detail": cited},
-                        "requirements": [{
-                            "requirement": "tests",
-                            "status": "done",
-                            "evidence": cited
-                        }]
+                        "verification": {"status": "passed", "detail": cited}
                     }),
                 ),
                 finish_frame("tool_calls"),
@@ -1844,13 +1824,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal() {
                     serde_json::json!({
                         "status": "complete",
                         "summary": "两个阶段都已交付",
-                        "verification": {"status": "not_applicable", "detail": "file deliverables"},
-                        "requirements": [
-                            {"requirement": "stage-1.txt", "status": "done",
-                             "evidence": "created stage-1.txt"},
-                            {"requirement": "stage-2.txt", "status": "done",
-                             "evidence": "created stage-2.txt"}
-                        ]
+                        "verification": {"status": "not_applicable", "detail": "file deliverables"}
                     }),
                 ),
                 finish_frame("tool_calls"),
