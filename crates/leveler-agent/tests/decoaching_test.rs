@@ -220,17 +220,14 @@ async fn goal_mode_states_the_resolution_contract_only() {
     assert!(goal.text.contains("does not resolve the Goal"));
     assert!(
         goal.text
-            .contains("it is not rewritten into an easier objective")
+            .contains("must not be rewritten into an easier objective")
     );
     // The gate enforces a recorded set, so the contract must state who records
-    // it. The declaration shape (including source_quote) is owned by the
-    // `declare_scope` tool description; repeating it here was a second copy.
+    // it. This is protocol, not strategy: the model reads the user's words and
+    // supplies the declaration; the runtime supplies identity and durability.
     assert!(
-        goal.text.contains("declare_scope")
-            && goal
-                .text
-                .contains("those tool contracts own the declaration and evidence rules"),
-        "the goal contract names the only scope writer and its contract owner: {}",
+        goal.text.contains("declare_scope") && goal.text.contains("source_quote"),
+        "the goal contract names the only scope writer: {}",
         goal.text
     );
     for banned in [
