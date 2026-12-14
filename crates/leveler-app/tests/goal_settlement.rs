@@ -118,7 +118,9 @@ async fn fixture(responses: Vec<MockResponse>) -> Fixture {
         tmp.path().join("configs"),
         tmp.path().join("state"),
     );
-    let app = Application::assemble(layout).unwrap();
+    let app = Application::assemble(layout)
+        .unwrap()
+        .with_collaboration(leveler_agent::CollaborationMode::Goal);
     let session = app
         .create_session(&ModelRef::new("mock", "m"), "keep working")
         .await
