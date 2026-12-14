@@ -34,6 +34,7 @@ enum StepStatus {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PlanItem {
     /// Step text.
     step: String,
@@ -50,6 +51,7 @@ struct PlanItem {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Args {
     /// Optional note about this plan update.
     #[serde(default)]
@@ -282,6 +284,26 @@ mod tests {
     fn the_schema_forbids_an_empty_plan() {
         let schema = UpdatePlanTool.input_schema();
         assert_eq!(schema["properties"]["plan"]["minItems"], 1, "{schema}");
+    }
+
+    /// The published shape and the parser agree on undeclared fields: a typo
+    /// must be refused, not silently dropped while the plan changes anyway.
+    #[test]
+    fn the_schema_is_closed_and_unknown_fields_are_refused() {
+        let schema = UpdatePlanTool.input_schema();
+        assert_eq!(schema["additionalProperties"], false, "{schema}");
+        assert_eq!(
+            schema["properties"]["plan"]["items"]["additionalProperties"], false,
+            "{schema}"
+        );
+        let error = parse_input::<Args>(
+            "update_plan",
+            serde_json::json!({
+                "plan": [{"step": "read", "status": "pending", "__typo": true}],
+            }),
+        )
+        .expect_err("an undeclared plan-item field must be refused");
+        assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
     /// The description states what the call records and whose judgement

@@ -163,11 +163,13 @@ fn user_input_input_schema() -> serde_json::Value {
                             "description": "multi only: most picks the user may make (default: all options)."
                         }
                     },
-                    "required": ["question", "kind"]
+                    "required": ["question", "kind"],
+                    "additionalProperties": false
                 }
             }
         },
-        "required": []
+        "required": [],
+        "additionalProperties": false
     })
 }
 
@@ -477,7 +479,8 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                     }
                 }
             },
-            "required": ["status", "summary"]
+            "required": ["status", "summary"],
+            "additionalProperties": false
         }),
     }
 }
@@ -1333,7 +1336,8 @@ pub(crate) fn spawn_agent_tool_definition() -> ToolDefinition {
                     "description": "Defaults to true: the call returns the child's id immediately and the runtime reports settlement later. false: this call waits for the child's result."
                 }
             },
-            "required": ["task", "title"]
+            "required": ["task", "title"],
+            "additionalProperties": false
         }),
     }
 }
@@ -1362,7 +1366,8 @@ pub(crate) fn claim_write_scope_tool_definition() -> ToolDefinition {
                     "description": "Relative files or directories to own exclusively (a directory covers its whole subtree, e.g. 'src/output/'). Claim the smallest scope that covers your work — never the repository root."
                 }
             },
-            "required": ["paths"]
+            "required": ["paths"],
+            "additionalProperties": false
         }),
     }
 }
@@ -1452,7 +1457,8 @@ pub(crate) fn report_finding_tool_definition() -> ToolDefinition {
                     "description": "Review only: whether the reviewer actually reproduced it."
                 }
             },
-            "required": ["kind", "summary"]
+            "required": ["kind", "summary"],
+            "additionalProperties": false
         }),
     }
 }
@@ -1523,7 +1529,8 @@ pub(crate) fn adjudicate_finding_tool_definition() -> ToolDefinition {
                     "description": "Required for `duplicate`: the id of the surviving finding."
                 }
             },
-            "required": ["finding_id", "disposition"]
+            "required": ["finding_id", "disposition"],
+            "additionalProperties": false
         }),
     }
 }
@@ -1613,7 +1620,8 @@ pub(crate) fn report_review_tool_definition() -> ToolDefinition {
                                 "description": "What this dimension could not cover."
                             }
                         },
-                        "required": ["dimension", "status"]
+                        "required": ["dimension", "status"],
+                        "additionalProperties": false
                     }
                 },
                 "limitations": {
@@ -1628,11 +1636,13 @@ pub(crate) fn report_review_tool_definition() -> ToolDefinition {
                             },
                             "detail": { "type": "string" }
                         },
-                        "required": ["kind", "detail"]
+                        "required": ["kind", "detail"],
+                        "additionalProperties": false
                     }
                 }
             },
-            "required": ["report", "formal_findings", "conclusion"]
+            "required": ["report", "formal_findings", "conclusion"],
+            "additionalProperties": false
         }),
     }
 }
@@ -2163,7 +2173,8 @@ pub(crate) fn request_permissions_tool_definition() -> ToolDefinition {
                     "description": "Shorthand for network=true and filesystem=unrestricted."
                 }
             },
-            "required": ["action"]
+            "required": ["action"],
+            "additionalProperties": false
         }),
     }
 }
@@ -3552,6 +3563,38 @@ mod effect_target_tests {
             jsonschema::validator_for(&broken).is_err(),
             "the schema compiler must reject a non-schema property value"
         );
+    }
+
+    /// The injected surface publishes the same closure contract as the
+    /// registry tools: an undeclared top-level field is refused by the shape
+    /// the provider sees, not silently ignored by the handler.
+    #[test]
+    fn every_injected_top_level_schema_is_closed() {
+        for def in [
+            request_user_input_tool_definition(),
+            update_goal_tool_definition(),
+            get_goal_scope_tool_definition(),
+            declare_scope_tool_definition(),
+            declare_intent_tool_definition(),
+            commit_task_tool_definition(),
+            spawn_agent_tool_definition(),
+            review_investigation_tool_definition(),
+            claim_write_scope_tool_definition(),
+            report_finding_tool_definition(),
+            adjudicate_finding_tool_definition(),
+            report_review_tool_definition(),
+            report_investigation_tool_definition(),
+            request_permissions_tool_definition(),
+            crate::capability::control_definition(),
+        ] {
+            assert_eq!(
+                def.input_schema.get("additionalProperties"),
+                Some(&serde_json::Value::Bool(false)),
+                "{}: injected schema must be closed: {}",
+                def.name,
+                def.input_schema
+            );
+        }
     }
 
     /// A file the user asked to produce is not a one-time action. The gate can
