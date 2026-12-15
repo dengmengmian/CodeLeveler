@@ -1062,6 +1062,14 @@ pub struct Application {
     context_usage_anchors: std::sync::Mutex<
         std::collections::HashMap<String, (String, leveler_model::SharedContextUsageAnchor)>,
     >,
+    /// File observations recorded by `read`/`write`/`edit`, keyed by session
+    /// scope. Every turn builds its own engine but keeps the session's
+    /// observations, so a later turn may write a file an earlier turn read.
+    /// A process restart starts empty, which is what makes the resume guard
+    /// require a fresh read for an unobserved existing file.
+    file_states: std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<leveler_context::FileStateTracker>>,
+    >,
     /// Process-local custody for credentials the user captured. Shared by the
     /// command admission path and every tool context of this runtime, so one
     /// authority answers "is this reference usable in this session".
@@ -1148,6 +1156,24 @@ impl Application {
             std::sync::Arc::new(std::sync::Mutex::new(None));
         map.insert(scope.to_string(), (model_key, slot.clone()));
         slot
+    }
+
+    /// The session's process-lived file observations. A session-less execution
+    /// gets a private tracker because no later turn can share it.
+    fn file_state_for(
+        &self,
+        scope: Option<&str>,
+    ) -> std::sync::Arc<leveler_context::FileStateTracker> {
+        let Some(scope) = scope else {
+            return std::sync::Arc::new(leveler_context::FileStateTracker::default());
+        };
+        let mut map = self
+            .file_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(scope.to_string())
+            .or_insert_with(|| std::sync::Arc::new(leveler_context::FileStateTracker::default()))
+            .clone()
     }
 
     fn permission_profile_for(
@@ -1465,6 +1491,7 @@ impl Application {
             ),
             default_model_notice: std::sync::Mutex::new(None),
             context_usage_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
+            file_states: std::sync::Mutex::new(std::collections::HashMap::new()),
             startup_recovery: std::sync::Arc::new(startup_recovery::StartupRecovery::new()),
             permission_profiles: std::sync::Mutex::new(std::collections::HashMap::new()),
             definition_trust_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2512,7 +2539,7 @@ impl Application {
         // servers and tool policy all come from this snapshot, so a reload in
         // the middle of the turn cannot mix two configurations.
         let snapshot = self.config.snapshot();
-        let (available_packs, tool_context, mut registry) = self
+        let (available_packs, mut tool_context, mut registry) = self
             .compose_tool_surface(
                 &snapshot,
                 model,
@@ -2523,6 +2550,9 @@ impl Application {
                 session_scope,
             )
             .await?;
+        // Observations belong to the session window across its turns, not to
+        // one freshly built tool context. A new process starts empty.
+        tool_context.execution.file_state = self.file_state_for(session_scope);
         let unrestricted = tool_context.policy.unrestricted_execution();
         // Whether a person can answer a question in THIS turn. The interactive
         // runtime attaches a UI clarifier; `AutoClarify` (headless run, eval)
