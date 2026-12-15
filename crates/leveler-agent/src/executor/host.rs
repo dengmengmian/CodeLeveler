@@ -2287,7 +2287,10 @@ mod authorize_tests {
                     "apply_patch",
                     serde_json::json!({"patch":"*** Begin Patch\n*** Add File: plan-wrote.txt\n+x\n*** End Patch"}),
                 ),
-                call("command", serde_json::json!({"command":"touch plan-wrote.txt"})),
+                call(
+                    "command",
+                    serde_json::json!({"command":"touch plan-wrote.txt"}),
+                ),
             ] {
                 match resolve(&executor, &action).await {
                     PolicyResolution::Deny(denial) => {
@@ -2309,7 +2312,11 @@ mod authorize_tests {
                         &CancellationToken::new(),
                     )
                     .await;
-                assert!(admitted.is_err(), "{mode:?} {} must not be admitted", action.name);
+                assert!(
+                    admitted.is_err(),
+                    "{mode:?} {} must not be admitted",
+                    action.name
+                );
             }
             assert_eq!(approver.asks(), 0, "Plan refusals never ask for approval");
             assert!(!dir.path().join("plan-wrote.txt").exists());

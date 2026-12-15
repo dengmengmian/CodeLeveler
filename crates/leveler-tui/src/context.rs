@@ -1060,7 +1060,10 @@ mod tests {
         assert!(hard.contains("hard capacity"), "{hard}");
         acc.last_compaction.as_mut().unwrap().trigger = None;
         let legacy = compaction_line(&acc, crate::Locale::En.text());
-        assert!(!legacy.contains("threshold") && !legacy.contains("capacity"), "{legacy}");
+        assert!(
+            !legacy.contains("threshold") && !legacy.contains("capacity"),
+            "{legacy}"
+        );
     }
 
     #[test]

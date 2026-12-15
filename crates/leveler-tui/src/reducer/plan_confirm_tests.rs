@@ -113,7 +113,10 @@ fn enter_on_the_plan_page_is_inert_while_a_turn_is_running() {
         &mut state,
         Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
     );
-    assert!(effects.is_empty(), "a busy plan cannot be confirmed: {effects:?}");
+    assert!(
+        effects.is_empty(),
+        "a busy plan cannot be confirmed: {effects:?}"
+    );
 }
 
 #[test]

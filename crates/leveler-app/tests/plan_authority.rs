@@ -259,8 +259,14 @@ async fn plan_write_is_denied_even_with_auto_approve() {
     );
     assert_eq!(collaboration_of(&app, &session).await, "plan");
     let bodies = server.request_bodies().await;
-    assert!(bodies[0].contains("update_plan"), "plan keeps the plan control");
-    assert!(!bodies[0].contains("\"update_goal\""), "plan has no goal executor");
+    assert!(
+        bodies[0].contains("update_plan"),
+        "plan keeps the plan control"
+    );
+    assert!(
+        !bodies[0].contains("\"update_goal\""),
+        "plan has no goal executor"
+    );
     let db = app.open_database().await.unwrap();
     let stores = EngineStores::from_database(&db);
     let event_types = stores
@@ -284,12 +290,8 @@ async fn plan_write_is_denied_even_with_auto_approve() {
 async fn plan_clarification_answer_never_authorizes_implementation() {
     use leveler_local_transport::CollaborationMode;
 
-    let (tmp, _server, app, client) = harness(vec![
-        ask_question(),
-        write_plan_file(),
-        text("plan ready"),
-    ])
-    .await;
+    let (tmp, _server, app, client) =
+        harness(vec![ask_question(), write_plan_file(), text("plan ready")]).await;
     let session = client
         .create_session(request(
             "plan the change",
@@ -326,7 +328,11 @@ async fn plan_clarification_answer_never_authorizes_implementation() {
         "a clarification answer is data, not implementation authorization"
     );
     assert_eq!(collaboration_of(&app, &session).await, "plan");
-    assert_eq!(turn_count(&app, &session).await, 1, "the answer continues the same turn");
+    assert_eq!(
+        turn_count(&app, &session).await,
+        1,
+        "the answer continues the same turn"
+    );
 }
 
 /// Confirming a plan requires the explicit Plan axis and the exact current
@@ -378,7 +384,10 @@ async fn plan_confirmation_requires_plan_axis_and_current_declaration() {
             content: "0. something else".to_string(),
         })
         .await;
-    assert!(stale.is_err(), "a body that does not match the declared plan is refused");
+    assert!(
+        stale.is_err(),
+        "a body that does not match the declared plan is refused"
+    );
     assert_eq!(collaboration_of(&app, &session).await, "plan");
 
     client

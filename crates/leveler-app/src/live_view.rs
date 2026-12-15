@@ -583,10 +583,7 @@ mod task_cancel_cleanup_tests {
             None,
             None,
         );
-        views.apply(
-            &session_id,
-            &RuntimeEvent::ContextUsage { accounting },
-        );
+        views.apply(&session_id, &RuntimeEvent::ContextUsage { accounting });
         assert!(views.view(&session_id).context_usage.is_some());
         views.apply(
             &session_id,

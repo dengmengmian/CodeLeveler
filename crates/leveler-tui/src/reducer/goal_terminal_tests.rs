@@ -112,8 +112,7 @@ fn an_incomplete_turn_pauses_the_goal_instead_of_showing_running() {
     reduce(
         &mut state,
         Action::Runtime(RuntimeEvent::TurnIncomplete {
-            reason: "the goal gate refused 3 times in a row; report blocked or fix evidence"
-                .into(),
+            reason: "the goal gate refused 3 times in a row; report blocked or fix evidence".into(),
         }),
     );
     let goal = state.active_goal.as_ref().expect("the goal stays owed");

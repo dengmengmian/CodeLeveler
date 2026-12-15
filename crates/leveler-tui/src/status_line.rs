@@ -309,10 +309,7 @@ pub(crate) fn footer_ctx_chip(state: &AppState) -> Option<String> {
         FooterContextAxis::Capacity => state.t().footer_context_capacity,
         FooterContextAxis::Window => state.t().footer_context_window,
     };
-    Some(format!(
-        "{percent}%/{} {label}",
-        fmt_tokens_compact(total)
-    ))
+    Some(format!("{percent}%/{} {label}", fmt_tokens_compact(total)))
 }
 
 /// Prefix-cache hit rate when the provider reported cached tokens.
@@ -956,10 +953,7 @@ mod tests {
         // and the chip names its denominator.
         state.token_input = 41_181;
         state.context_window_tokens = 1_048_576;
-        assert_eq!(
-            footer_ctx_chip(&state).as_deref(),
-            Some("3%/1M 模型窗口")
-        );
+        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("3%/1M 模型窗口"));
     }
 
     /// One estimator for the product: this module reports the same number for
@@ -1002,10 +996,7 @@ mod tests {
         let mut state = test_state();
         state.token_input = 41_181;
         state.context_window_tokens = 1_048_576;
-        assert_eq!(
-            footer_ctx_chip(&state).as_deref(),
-            Some("3%/1M 模型窗口")
-        );
+        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("3%/1M 模型窗口"));
         assert_eq!(footer_cache_chip(&state), None);
         assert_eq!(
             footer_usage_line(&state, 30)
@@ -1050,8 +1041,7 @@ mod tests {
             None,
         );
         accounting.used_tokens = used;
-        accounting
-            .with_input_budget(Some(capacity), Some(reservation), Some(0))
+        accounting.with_input_budget(Some(capacity), Some(reservation), Some(0))
     }
 
     /// The footer measures the SAME axis as compaction: projected input over
@@ -1063,11 +1053,7 @@ mod tests {
     fn footer_ctx_chip_uses_the_effective_input_capacity() {
         let mut state = test_state();
         state.context.loaded = Some(accounting_with(
-            1_048_576,
-            393_216,
-            334_233,
-            100_000,
-            655_360,
+            1_048_576, 393_216, 334_233, 100_000, 655_360,
         ));
         assert_eq!(
             footer_ctx_chip(&state).as_deref(),
@@ -1092,13 +1078,7 @@ mod tests {
     #[test]
     fn the_context_chip_never_splices_provider_tokens_into_the_projection() {
         let mut state = test_state();
-        state.context.loaded = Some(accounting_with(
-            128_000,
-            96_000,
-            81_600,
-            10_000,
-            32_000,
-        ));
+        state.context.loaded = Some(accounting_with(128_000, 96_000, 81_600, 10_000, 32_000));
         state.token_input = 20_000;
         assert_eq!(
             footer_ctx_chip(&state).as_deref(),
@@ -1125,10 +1105,7 @@ mod tests {
         );
         window_only.used_tokens = 10_000;
         state.context.loaded = Some(window_only);
-        assert_eq!(
-            footer_ctx_chip(&state).as_deref(),
-            Some("7%/128k 模型窗口")
-        );
+        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("7%/128k 模型窗口"));
     }
 
     /// Bar fill and color read the same compaction axis: capacity for the
@@ -1140,11 +1117,7 @@ mod tests {
         state.token_input = 1000;
         state.token_cached = 970;
         state.context.loaded = Some(accounting_with(
-            1_048_576,
-            655_360,
-            622_592,
-            100_000,
-            393_216,
+            1_048_576, 655_360, 622_592, 100_000, 393_216,
         ));
         assert_eq!(
             footer_ctx_chip(&state).as_deref(),
@@ -1158,13 +1131,7 @@ mod tests {
             (500_000, false, 76, 7, state.theme.status.warning),
             (630_000, true, 96, 8, state.theme.status.error),
         ] {
-            let accounting = accounting_with(
-                1_048_576,
-                655_360,
-                622_592,
-                used,
-                393_216,
-            );
+            let accounting = accounting_with(1_048_576, 655_360, 622_592, used, 393_216);
             assert_eq!(
                 accounting.fold_state,
                 if fold_soft {
