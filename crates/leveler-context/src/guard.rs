@@ -57,6 +57,9 @@ pub struct FileStateTracker {
     /// when observed. A path whose target changes (symlink/parent swap) must
     /// not silently reach a different object that happens to be observed too.
     identities: Mutex<HashMap<PathBuf, PathBuf>>,
+    /// Access metadata captured alongside the content observation. A permission
+    /// change is an external modification even when the bytes are unchanged.
+    metadata: Mutex<HashMap<PathBuf, u64>>,
     /// A resumed process has no in-memory observations. When set, an existing
     /// file with no observation is NOT "untracked and therefore writable": it
     /// is an unknown version, and the writer must read it again first. New
@@ -78,6 +81,12 @@ pub enum Staleness {
 }
 
 impl FileStateTracker {
+    /// Platform access metadata that matters to an external change check.
+    fn metadata_token(path: &Path) -> Option<u64> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(metadata_token_of(&meta))
+    }
+
     /// Fingerprint an in-memory byte slice using the same incremental algorithm
     /// as [`ContentFingerprint`].
     pub fn fingerprint(content: &[u8]) -> u64 {
@@ -111,6 +120,12 @@ impl FileStateTracker {
             .lock()
             .unwrap()
             .insert(path.to_path_buf(), fingerprint);
+        if let Some(token) = Self::metadata_token(path) {
+            self.metadata
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), token);
+        }
     }
 
     /// Bind the path the model requested to the canonical object its read
@@ -138,6 +153,7 @@ impl FileStateTracker {
     /// the dead one.
     pub fn forget(&self, path: &Path) {
         self.seen.lock().unwrap().remove(path);
+        self.metadata.lock().unwrap().remove(path);
         self.identities
             .lock()
             .unwrap()
@@ -150,7 +166,15 @@ impl FileStateTracker {
     /// it"; the writer's refusal must not claim the former for the latter.
     pub fn staleness(&self, path: &Path, current: &[u8]) -> Staleness {
         match self.seen.lock().unwrap().get(path) {
-            Some(&known) if known == Self::fingerprint(current) => Staleness::Unchanged,
+            Some(&known) if known == Self::fingerprint(current) => {
+                if let Some(&observed) = self.metadata.lock().unwrap().get(path)
+                    && let Some(current) = Self::metadata_token(path)
+                    && current != observed
+                {
+                    return Staleness::Changed;
+                }
+                Staleness::Unchanged
+            }
             Some(_) => Staleness::Changed,
             // Untracked is normally "the agent never claimed to know it".
             // After a restart the observation was lost, not absent: fail
@@ -159,6 +183,17 @@ impl FileStateTracker {
             None => Staleness::Unchanged,
         }
     }
+}
+
+#[cfg(unix)]
+fn metadata_token_of(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::PermissionsExt;
+    u64::from(meta.permissions().mode() & 0o7777)
+}
+
+#[cfg(not(unix))]
+fn metadata_token_of(meta: &std::fs::Metadata) -> u64 {
+    u64::from(meta.permissions().readonly())
 }
 
 #[cfg(test)]

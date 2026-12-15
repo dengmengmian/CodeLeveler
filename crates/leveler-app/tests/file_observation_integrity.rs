@@ -372,7 +372,6 @@ async fn symlink_retarget_to_an_observed_file_still_refuses_write() {
 }
 
 #[cfg(unix)]
-#[cfg(unix)]
 #[tokio::test]
 async fn symlink_retarget_to_an_observed_file_still_refuses_edit() {
     let mut responses = Vec::new();
@@ -593,4 +592,35 @@ async fn two_sessions_do_not_share_file_observations() {
         completed[0].2
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn permission_change_between_turns_refuses_write_and_preserves_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut responses = Vec::new();
+    responses.extend(read_turn("r1", "file.txt"));
+    responses.extend(write_turn("w2", "file.txt", "agent\n"));
+    let mut f = fixture(responses).await;
+    let path = f.tmp.path().join("file.txt");
+    std::fs::write(&path, "original\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let first = run_turn(&mut f, "read file.txt", 1).await;
+    assert!(first[0].1, "read failed: {}", first[0].2);
+
+    // The user makes the file read-only through an external process without
+    // changing its bytes. The agent's earlier observation no longer describes
+    // the file's current access permissions, so overwriting must be refused.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let second = run_turn(&mut f, "replace file.txt", 2).await;
+    assert_eq!(second.len(), 1);
+    assert!(
+        !second[0].1,
+        "write after an external permission change must be refused: {}",
+        second[0].2
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original\n");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o444, "external permissions must be preserved");
 }
