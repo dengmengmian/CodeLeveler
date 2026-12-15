@@ -2759,6 +2759,78 @@ fn pending_identity(
         .or_else(|| started.call_id.as_ref().map(|id| format!("call:{id}")))
 }
 
+/// Call ids one completion's arguments name, for durable hydration.
+///
+/// The live verification record is bounded, so a cited execution older than
+/// that window is loaded by id from the goal's durable log. The structured
+/// `citations` array is the primary protocol and names the same executions as
+/// the legacy `call_id:` detail lines; both must be collected here or a valid
+/// citation would be refused after a fold or on resume.
+///
+/// A requirement account can also name the execution it rests on. It is a
+/// citation too: the same durable resolution decides whether it exists in this
+/// goal, in another lineage, or nowhere.
+fn cited_call_ids(arguments: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        let id = id.trim();
+        if !id.is_empty()
+            && !id.chars().any(char::is_whitespace)
+            && !ids.iter().any(|seen| seen == id)
+        {
+            ids.push(id.to_string());
+        }
+    };
+    if let Some(verification) = arguments.get("verification") {
+        if let Some(detail) = verification
+            .get("detail")
+            .and_then(serde_json::Value::as_str)
+        {
+            for line in detail.lines() {
+                let line = line.trim();
+                let Some(rest) = line.strip_prefix("call_id:") else {
+                    continue;
+                };
+                let rest = rest.trim();
+                push(rest);
+                // The legacy form may append a presentation note; hydrate the
+                // id it names, not the note text.
+                let (id, trailing) = super::goal_verification::split_cited_call_id(rest);
+                if !id.is_empty()
+                    && !trailing.is_empty()
+                    && super::goal_verification::is_citation_note(trailing)
+                {
+                    push(id);
+                }
+            }
+        }
+        if let Some(citations) = verification
+            .get("citations")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in citations {
+                if let Some(id) = item.get("call_id").and_then(serde_json::Value::as_str) {
+                    push(id);
+                }
+            }
+        }
+    }
+    if let Some(items) = arguments
+        .get("requirements")
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in items {
+            if let Some(id) = item
+                .get("check_call_id")
+                .and_then(serde_json::Value::as_str)
+            {
+                push(id);
+            }
+        }
+    }
+    ids
+}
+
 impl Drive<'_> {
     /// Fold the bound goal's durable verification record into this window's
     /// live ledger, once per goal.
@@ -2836,43 +2908,7 @@ impl Drive<'_> {
         let Some(source) = self.executor.goal_verification_source().cloned() else {
             return Ok(resolution);
         };
-        let mut ids: Vec<String> = Vec::new();
-        if let Some(detail) = arguments
-            .get("verification")
-            .and_then(|verification| verification.get("detail"))
-            .and_then(serde_json::Value::as_str)
-        {
-            for line in detail.lines() {
-                let line = line.trim();
-                let Some(rest) = line.strip_prefix("call_id:") else {
-                    continue;
-                };
-                let id = rest.trim();
-                if !id.is_empty() && !id.chars().any(char::is_whitespace) {
-                    ids.push(id.to_string());
-                }
-            }
-        }
-        // A requirement account can name the execution it rests on. It is a
-        // citation too: the same durable resolution decides whether it exists
-        // in this goal, in another lineage, or nowhere.
-        if let Some(items) = arguments
-            .get("requirements")
-            .and_then(serde_json::Value::as_array)
-        {
-            for item in items {
-                let Some(id) = item
-                    .get("check_call_id")
-                    .and_then(serde_json::Value::as_str)
-                else {
-                    continue;
-                };
-                let id = id.trim();
-                if !id.is_empty() && !id.chars().any(char::is_whitespace) {
-                    ids.push(id.to_string());
-                }
-            }
-        }
+        let mut ids = cited_call_ids(arguments);
         ids.retain(|id| {
             !self
                 .verification_runs
@@ -11725,6 +11761,63 @@ fn artifact_state(
         }
     }
     ArtifactState::Absent
+}
+
+#[cfg(test)]
+mod citation_hydration_tests {
+    use super::cited_call_ids;
+
+    /// The structured protocol is the primary one: a call id it names must be
+    /// loaded from durable history exactly like a legacy `call_id:` line. The
+    /// live record is bounded, so omitting it here refuses a real execution
+    /// after a fold or on resume.
+    #[test]
+    fn structured_citations_hydrate_the_ids_they_name() {
+        let ids = cited_call_ids(&serde_json::json!({
+            "verification": {
+                "status": "passed",
+                "citations": [
+                    {"call_id": "call_abc"},
+                    {"command": "python3 -m unittest"}
+                ]
+            },
+            "requirements": [
+                {"id": "R1", "status": "done", "check_call_id": "call_req"}
+            ]
+        }));
+        assert_eq!(
+            ids,
+            vec!["call_abc".to_string(), "call_req".to_string()],
+            "only call identities are loadable; a command citation resolves from the record"
+        );
+    }
+
+    /// A legacy line with a result note names the id before the note. The
+    /// id-to-note split must match the gate's own parser, or the durable load
+    /// queries text no execution ever had.
+    #[test]
+    fn a_legacy_note_hydrates_the_id_not_the_note() {
+        let ids = cited_call_ids(&serde_json::json!({
+            "verification": {
+                "status": "passed",
+                "detail": "call_id:call_abc -> 11 passed\ncall_id:call_xyz: second"
+            }
+        }));
+        assert_eq!(ids, vec!["call_abc".to_string(), "call_xyz".to_string()]);
+    }
+
+    /// A raw id may contain characters the legacy token scanner stops at. It
+    /// is still hydrated verbatim, so the gate can match the recorded id.
+    #[test]
+    fn a_raw_id_with_punctuation_is_hydrated_verbatim() {
+        let ids = cited_call_ids(&serde_json::json!({
+            "verification": {
+                "status": "passed",
+                "citations": [{"call_id": "call:region:7"}]
+            }
+        }));
+        assert_eq!(ids, vec!["call:region:7".to_string()]);
+    }
 }
 
 #[cfg(test)]

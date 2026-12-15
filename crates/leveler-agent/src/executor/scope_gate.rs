@@ -1935,6 +1935,37 @@ mod tests {
         assert!(records[0].detail.contains("sh test.sh"), "{records:?}");
     }
 
+    /// Ignoring the redundant id does not lower the mechanical contract. A
+    /// recorded passing call of a different command is not the requirement's
+    /// evidence; its own target still has to appear in the record.
+    #[test]
+    fn a_redundant_check_call_id_cannot_stand_in_for_mechanical_evidence() {
+        let requirements = [item(
+            "R1",
+            RequirementKind::Command,
+            "the check passes",
+            Some("sh test.sh"),
+        )];
+        let mut with_check = account("R1", AccountStatus::Done, "it ran");
+        with_check.check_call_id = Some("call-real".to_string());
+        let runs = [run("sh other.sh", true, 0, "call-real")];
+        let decision = decide(&ScopeFacts {
+            requirements: &requirements,
+            accounting: Some(&[with_check]),
+            runs: &runs,
+            pending: &[],
+            mutation_ops: 0,
+            artifact: &absent,
+            literal: &unknown_literal,
+        });
+        let ScopeDecision::Refuse(message) = decision else {
+            panic!(
+                "an unrelated passing call is not the declared command's evidence: {decision:?}"
+            );
+        };
+        assert!(message.contains("no successful run"), "{message}");
+    }
+
     #[test]
     fn a_real_check_call_id_is_accepted() {
         let requirements = [item(

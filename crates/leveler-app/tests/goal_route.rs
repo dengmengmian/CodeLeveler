@@ -1297,6 +1297,13 @@ async fn a_yield_at_the_users_pause_boundary_parks_the_goal_paused() {
         .await
         .unwrap();
     settled(&f, 1).await;
+    // The pause is persisted in the task's terminal transaction, which lands
+    // after the turn row stops running. Reading the goal at `settled` observes
+    // the window before that commit about once in ten runs.
+    wait_for_goals(&f, |goals| {
+        goals.len() == 1 && goals[0].user_paused_at.is_some()
+    })
+    .await;
 
     let goals = goals(&f).await;
     let db = f.app.open_database().await.unwrap();

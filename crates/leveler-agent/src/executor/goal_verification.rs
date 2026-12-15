@@ -1147,6 +1147,7 @@ fn citable_commands(
 /// implementation rather than two.
 fn parse_structured_citations(
     verification: &serde_json::Value,
+    runs: &[VerificationRun],
 ) -> Result<Option<Vec<String>>, String> {
     let Some(value) = verification.get("citations") else {
         return Ok(None);
@@ -1168,10 +1169,29 @@ fn parse_structured_citations(
                 "`verification.citations` entries accept only `call_id` or `command`".to_string(),
             );
         }
-        let call_id = fields.get("call_id").and_then(|value| value.as_str());
-        let command = fields.get("command").and_then(|value| value.as_str());
-        match (call_id.map(str::trim), command.map(str::trim)) {
-            (Some(id), None) if !id.is_empty() => {
+        let call_id = fields
+            .get("call_id")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let command = fields
+            .get("command")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|command| !command.is_empty());
+        match (call_id, command) {
+            // A model may fill both fields for one execution. The recorded
+            // raw id is the primary identity; when it is not in the record,
+            // the exact command is the identity. A recorded id is never
+            // bypassed: its own pass/failure still decides the claim.
+            (Some(id), Some(command)) => {
+                if runs.iter().any(|run| run.call_id.as_deref() == Some(id)) {
+                    citations.push(format!("call_id:{id}"));
+                } else {
+                    citations.push(command.to_string());
+                }
+            }
+            (Some(id), None) => {
                 if id.chars().any(char::is_whitespace) {
                     return Err(
                         "`verification.citations[].call_id` must be one raw tool-call id \
@@ -1179,36 +1199,22 @@ fn parse_structured_citations(
                             .to_string(),
                     );
                 }
+                if id.starts_with("call_id:") {
+                    return Err(
+                        "`verification.citations[].call_id` must be the raw tool-call id, not \
+                         the `call_id:` citation form"
+                            .to_string(),
+                    );
+                }
                 citations.push(format!("call_id:{id}"));
             }
-            (None, Some(command)) if !command.is_empty() => {
+            (None, Some(command)) => {
                 citations.push(command.to_string());
-            }
-            (Some(_), Some(_)) => {
-                return Err(
-                    "each `verification.citations` entry needs exactly one of `call_id` or \
-                     `command`, not both"
-                        .to_string(),
-                );
             }
             (None, None) => {
                 return Err(
                     "each `verification.citations` entry needs exactly one of `call_id` or \
                      `command`; this entry has neither"
-                        .to_string(),
-                );
-            }
-            (Some(_), None) => {
-                return Err(
-                    "`verification.citations[].call_id` must be a non-empty raw tool-call id \
-                     (for example `call_abc`)"
-                        .to_string(),
-                );
-            }
-            (None, Some(_)) => {
-                return Err(
-                    "`verification.citations[].command` must be the exact non-empty command \
-                     line that ran"
                         .to_string(),
                 );
             }
@@ -1224,6 +1230,11 @@ fn parse_structured_citations(
 /// still send it; when `citations` is present it is the evidence list and
 /// `detail` is not read. `not_applicable` states that no execution exists, so
 /// it cannot carry citations.
+///
+/// An entry may carry both `call_id` and `command` for one execution (real
+/// GLM samples did). The raw call id is the identity when the record holds
+/// it; otherwise the exact command is. A recorded id is never bypassed by
+/// the redundant command: a failed or stale recorded id still refuses.
 ///
 /// `runs` is the task's real execution record. It is the authority for what
 /// one execution was, so a multi-line command (a quoted `sh -c` script, a
@@ -1246,7 +1257,7 @@ pub(crate) fn parse_claim(
         .get("detail")
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let citations = parse_structured_citations(verification)?;
+    let citations = parse_structured_citations(verification, runs)?;
     match status {
         "passed" => Ok(VerificationClaim::Passed(match citations {
             Some(citations) => citations,
@@ -1356,55 +1367,98 @@ fn cited_run_resolved<'a>(
 ) -> CitedRun<'a> {
     if let Some(rest) = cited.strip_prefix("call_id:") {
         let rest = rest.trim_start();
-        // The id is one identifier token. A result note appended to it is
-        // presentation, exactly as it is for a command citation: the note
-        // cannot change which execution the id names. It must still start
-        // with a note marker; an unrelated word is a malformed citation, not
-        // a note (`call_id:abc extra`).
-        let id_len = rest
-            .char_indices()
-            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-            .map(|(index, _)| index)
-            .unwrap_or(rest.len());
-        let id = &rest[..id_len];
-        let trailing = &rest[id_len..];
-        let trailing_is_note = trailing.trim_start().is_empty()
-            || matches!(
-                trailing.trim_start().chars().next(),
-                Some(':' | '(' | '（' | '→' | '—' | '–')
-            )
-            || trailing.starts_with("->")
-            || trailing.starts_with("=>")
-            || trailing.starts_with('⇒');
-        if id.is_empty() || !trailing_is_note {
-            return CitedRun::Refuse(
-                "citation format is invalid: `call_id:` must name one tool-call id. Cite \
-                 `call_id:<id>` of the tool call that ran the check (a trailing result note is \
-                 allowed), or cite the exact command."
-                    .to_string(),
-            );
+        // The recorded id is the authority. A provider may mint an id with a
+        // character the legacy identifier-token scanner stops at (`:`), so an
+        // exact recorded id resolves verbatim before any token splitting.
+        if rest.is_empty() {
+            return CitedRun::Refuse(call_id_format_refusal());
         }
-        return match runs
+        if let Some(run) = runs
             .iter()
             .rev()
-            .find(|run| run.call_id.as_deref() == Some(id))
+            .find(|run| run.call_id.as_deref() == Some(rest))
         {
-            Some(run) => CitedRun::Found(run),
-            None => CitedRun::Refuse(match resolution.get(id) {
-                Some(CitationMiss::OtherLineage) => format!(
-                    "citation does not exist in this task: call_id `{id}` belongs to another turn \
-                     lineage, so it cannot vouch for this goal."
-                ),
-                _ => format!(
-                    "citation does not exist: no execution record in this task has call_id `{id}`."
-                ),
-            }),
-        };
+            return CitedRun::Found(run);
+        }
+        // A result note appended to the id is presentation: the note cannot
+        // change which execution the id names. Try the longest recorded id
+        // that the citation starts with, so `call:region:7 -> exit 0` still
+        // names that execution and an unrelated trailing word does not.
+        let mut best: Option<(&str, &VerificationRun)> = None;
+        for run in runs.iter().rev() {
+            let Some(id) = run.call_id.as_deref().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            if rest.starts_with(id)
+                && is_citation_note(&rest[id.len()..])
+                && best.is_none_or(|(best_id, _)| id.len() > best_id.len())
+            {
+                best = Some((id, run));
+            }
+        }
+        if let Some((_, run)) = best {
+            return CitedRun::Found(run);
+        }
+        let (id, trailing) = split_cited_call_id(rest);
+        if id.is_empty() || !is_citation_note(trailing) {
+            return CitedRun::Refuse(call_id_format_refusal());
+        }
+        return CitedRun::Refuse(match resolution.get(id) {
+            Some(CitationMiss::OtherLineage) => format!(
+                "citation does not exist in this task: call_id `{id}` belongs to another turn \
+                 lineage, so it cannot vouch for this goal."
+            ),
+            _ => format!(
+                "citation does not exist: no execution record in this task has call_id `{id}`."
+            ),
+        });
     }
     if let Some(run) = runs.iter().rev().find(|run| run_cites(run, cited)) {
         return CitedRun::Found(run);
     }
     CitedRun::Unmatched
+}
+
+fn call_id_format_refusal() -> String {
+    "citation format is invalid: `call_id:` must name one tool-call id. Cite \
+     `call_id:<id>` of the tool call that ran the check (a trailing result note is \
+     allowed), or cite the exact command."
+        .to_string()
+}
+
+/// The id token at the start of a legacy `call_id:` remainder, and the text
+/// after it.
+///
+/// An immediately following arrow (`call_id:abc-> exit 0`) puts the `-` inside
+/// the identifier-token scan; that `-` belongs to the note marker, not to the
+/// id.
+pub(crate) fn split_cited_call_id(rest: &str) -> (&str, &str) {
+    let rest = rest.trim_start();
+    let mut id_len = rest
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .map(|(index, _)| index)
+        .unwrap_or(rest.len());
+    if id_len > 0 && rest.as_bytes()[id_len - 1] == b'-' && rest[id_len..].starts_with('>') {
+        id_len -= 1;
+    }
+    (&rest[..id_len], &rest[id_len..])
+}
+
+/// Whether the text after a call id starts a presentation note.
+///
+/// The marker set is the one command citations already accept, so a model that
+/// writes `call_id:<id> -> exit 0` sees the same rule as `cmd -> exit 0`.
+pub(crate) fn is_citation_note(trailing: &str) -> bool {
+    let note = trailing.trim_start();
+    note.is_empty()
+        || matches!(
+            note.chars().next(),
+            Some(':' | '(' | '（' | '→' | '—' | '–')
+        )
+        || note.starts_with("->")
+        || note.starts_with("=>")
+        || note.starts_with('⇒')
 }
 
 /// Whether a recorded command is exactly the command a requirement names.
@@ -2608,7 +2662,12 @@ mod tests {
         // An appended result note is presentation and states the same
         // execution, so it resolves. An unrelated trailing word is not a note
         // and stays a format error.
-        for cited in ["call_id:ours（21 passed）", "call_id:ours(exit 0)"] {
+        for cited in [
+            "call_id:ours（21 passed）",
+            "call_id:ours(exit 0)",
+            "call_id:ours -> exit 0",
+            "call_id:ours=>21 passed",
+        ] {
             let decision = decide(
                 &VerificationClaim::Passed(vec![cited.into()]),
                 &runs,
@@ -3766,19 +3825,57 @@ mod tests {
         );
     }
 
+    /// A raw tool-call id is whatever the provider minted. The identifier-token
+    /// scanner must not truncate it at a character such as `:`; the recorded id
+    /// is the authority, so a structured citation resolves verbatim.
+    #[test]
+    fn a_structured_citation_resolves_a_raw_id_verbatim() {
+        let mut by_id = vec![run("sh check.sh", true, 2, 1)];
+        by_id[0].call_id = Some("call:region:7".into());
+        let claim = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "citations": [{"call_id": "call:region:7"}]
+                }
+            }),
+            &by_id,
+        )
+        .expect("a structured raw id is well formed");
+        assert_eq!(
+            decide(&claim, &by_id, &[], 1, true),
+            VerificationDecision::Accept {
+                status: Some(VerificationStatus::Verified),
+                warnings: Vec::new(),
+            }
+        );
+        // The same raw id with a presentation note still names that execution.
+        let claim = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "citations": [{"call_id": "call:region:7 -> exit 0"}]
+                }
+            }),
+            &by_id,
+        )
+        .expect_err("a structured call_id is one raw id, not a citation sentence");
+        assert!(claim.contains("tool-call id"), "{claim}");
+    }
+
     /// The structured shape is one identity per entry. A half-formed entry is
     /// a correction the model can make, never an implicit absence of evidence.
     #[test]
     fn a_structured_citation_names_exactly_one_identity() {
         for (entry, expected) in [
-            (
-                serde_json::json!({"call_id": "call_a", "command": "go test ./..."}),
-                "exactly one",
-            ),
             (serde_json::json!({}), "exactly one"),
             (serde_json::json!({"call_id": "  "}), "call_id"),
             (serde_json::json!({"command": "  "}), "command"),
             (serde_json::json!({"path": "src/lib.rs"}), "call_id"),
+            (
+                serde_json::json!({"call_id": "call_id:call_abc"}),
+                "raw tool-call id",
+            ),
         ] {
             let error = parse_claim(
                 &serde_json::json!({
@@ -3792,6 +3889,83 @@ mod tests {
                 "refusal must name the real shape problem `{expected}`: {error}"
             );
         }
+    }
+
+    /// A model may fill both identity fields for one execution. The raw call
+    /// id is the primary identity when the record holds it; otherwise the
+    /// exact command is. The recorded id is never bypassed: its pass or
+    /// failure is still the gate's decision.
+    #[test]
+    fn a_dual_identity_citation_uses_the_recorded_identity() {
+        let mut recorded = vec![run("sh check.sh", true, 2, 1)];
+        recorded[0].call_id = Some("call_real".into());
+
+        let claim = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "citations": [{"call_id": "call_real", "command": "echo other"}]
+                }
+            }),
+            &recorded,
+        )
+        .expect("a dual entry is well formed");
+        assert_eq!(
+            claim,
+            VerificationClaim::Passed(vec!["call_id:call_real".into()]),
+            "the recorded id is the primary identity"
+        );
+        assert!(matches!(
+            decide(&claim, &recorded, &[], 1, true),
+            VerificationDecision::Accept {
+                status: Some(VerificationStatus::Verified),
+                ..
+            }
+        ));
+
+        let claim = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "citations": [{"call_id": "call_missing", "command": "sh check.sh"}]
+                }
+            }),
+            &recorded,
+        )
+        .expect("the exact command is the usable identity");
+        assert_eq!(
+            claim,
+            VerificationClaim::Passed(vec!["sh check.sh".into()]),
+            "an unrecorded id falls back to the exact command"
+        );
+        assert!(matches!(
+            decide(&claim, &recorded, &[], 1, true),
+            VerificationDecision::Accept {
+                status: Some(VerificationStatus::Verified),
+                ..
+            }
+        ));
+
+        let mut failed = recorded.clone();
+        failed[0].ok = false;
+        failed[0].exit_code = Some(1);
+        let claim = parse_claim(
+            &serde_json::json!({
+                "verification": {
+                    "status": "passed",
+                    "citations": [{"call_id": "call_real", "command": "echo other"}]
+                }
+            }),
+            &failed,
+        )
+        .expect("a dual entry is well formed");
+        assert!(
+            matches!(
+                decide(&claim, &failed, &[], 1, true),
+                VerificationDecision::Refuse(_)
+            ),
+            "a recorded failed id is not replaced by the redundant command"
+        );
     }
 
     /// `not_applicable` is a statement that no execution exists. Attaching
