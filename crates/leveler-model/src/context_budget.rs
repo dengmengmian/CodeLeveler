@@ -83,6 +83,23 @@ pub fn effective_output_budget(
 /// anchor across turns. A fresh handle starts unanchored.
 pub type SharedContextUsageAnchor = Arc<Mutex<Option<ContextUsageAnchor>>>;
 
+/// First-line prefix of the host-rebuilt deterministic execution-facts row.
+///
+/// The row is re-derived from durable owners on every request (progress
+/// counters, plan state, verification runs), so its bytes change between
+/// turns without changing the conversation prefix around it. It is harness
+/// metadata, not history: the provider usage anchor must look through it.
+pub const RETAINED_EXECUTION_FACTS_PREFIX: &str = "## Retained execution facts";
+
+/// Whether `message` is the host-rebuilt deterministic facts row rather than
+/// conversation content (a user message quoting the marker is not this row).
+fn is_rebuilt_facts_row(message: &Message) -> bool {
+    message.role == Role::System
+        && message
+            .text_content()
+            .starts_with(RETAINED_EXECUTION_FACTS_PREFIX)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextUsageAnchor {
     /// Provider-reported prompt tokens for the anchored request.
@@ -104,12 +121,8 @@ impl ContextUsageAnchor {
         projected_tokens: u64,
         provider_input_tokens: u64,
     ) -> Option<Self> {
-        Self::from_counts(
-            messages.len(),
-            message_prefix_hash(messages, messages.len()),
-            projected_tokens,
-            provider_input_tokens,
-        )
+        let (count, hash) = anchor_message_prefix(messages);
+        Self::from_counts(count, hash, projected_tokens, provider_input_tokens)
     }
 
     /// Build an anchor from a prefix fingerprint captured when the request was
@@ -142,10 +155,14 @@ impl ContextUsageAnchor {
     /// measurement stays the floor — an anchor is a measurement, not an
     /// estimate to shrink below.
     pub fn estimate(&self, messages: &[Message], projected_tokens: u64) -> Option<u64> {
-        if messages.len() < self.message_count {
+        let conversation_count = messages
+            .iter()
+            .filter(|message| !is_rebuilt_facts_row(message))
+            .count();
+        if conversation_count < self.message_count {
             return None;
         }
-        if message_prefix_hash(messages, self.message_count) != self.prefix_hash {
+        if anchor_prefix_hash(messages, self.message_count) != self.prefix_hash {
             return None;
         }
         let growth = projected_tokens.saturating_sub(self.projected_tokens);
@@ -189,12 +206,52 @@ impl ContextUsageAnchor {
     }
 }
 
+/// The provider-visible conversation prefix identity for the usage anchor:
+/// the count and hash of messages with host-rebuilt execution-facts rows
+/// excluded. Those rows are deterministic projections whose content changes
+/// every turn without changing what the surrounding history measured.
+pub fn anchor_message_prefix(messages: &[Message]) -> (usize, u64) {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let mut count = 0;
+    for message in messages {
+        if is_rebuilt_facts_row(message) {
+            continue;
+        }
+        hash_message(&mut hash, message);
+        count += 1;
+    }
+    (count, hash)
+}
+
+fn anchor_prefix_hash(messages: &[Message], count: usize) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let mut hashed = 0;
+    for message in messages {
+        if hashed >= count {
+            break;
+        }
+        if is_rebuilt_facts_row(message) {
+            continue;
+        }
+        hash_message(&mut hash, message);
+        hashed += 1;
+    }
+    hash
+}
+
 /// Hash of the first `count` messages' provider-visible shape (role + content
 /// bytes). Host-only metadata (`origin`, `route`) is deliberately excluded:
 /// changing it does not change what the provider sees as the conversation
 /// prefix. FNV-1a is used for a cheap, deterministic, dependency-free identity.
 pub fn message_prefix_hash(messages: &[Message], count: usize) -> u64 {
-    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    for message in messages.iter().take(count) {
+        hash_message(&mut hash, message);
+    }
+    hash
+}
+
+fn hash_message(hash: &mut u64, message: &Message) {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     fn mix(hash: &mut u64, bytes: &[u8]) {
         for byte in bytes {
@@ -209,63 +266,59 @@ pub fn message_prefix_hash(messages: &[Message], count: usize) -> u64 {
         mix(hash, &(text.len() as u64).to_le_bytes());
         mix(hash, text.as_bytes());
     }
-    let mut hash = OFFSET;
-    for message in messages.iter().take(count) {
-        let role = match message.role {
-            Role::System => 1,
-            Role::User => 2,
-            Role::Assistant => 3,
-            Role::Tool => 4,
-        };
-        tag(&mut hash, role);
-        mix(&mut hash, &(message.content.len() as u64).to_le_bytes());
-        for part in &message.content {
-            match part {
-                ContentPart::Text { text } => {
-                    tag(&mut hash, 1);
-                    hash_text(&mut hash, text);
-                }
-                ContentPart::Reasoning { text } => {
-                    tag(&mut hash, 2);
-                    hash_text(&mut hash, text);
-                }
-                ContentPart::SignedReasoning { text, signature } => {
-                    tag(&mut hash, 3);
-                    hash_text(&mut hash, text);
-                    hash_text(&mut hash, signature);
-                }
-                ContentPart::RedactedReasoning { data } => {
-                    tag(&mut hash, 4);
-                    hash_text(&mut hash, data);
-                }
-                ContentPart::Image { source } => {
-                    tag(&mut hash, 5);
-                    match source {
-                        ImageSource::Url { url } => {
-                            tag(&mut hash, 1);
-                            hash_text(&mut hash, url);
-                        }
-                        ImageSource::Base64 { media_type, data } => {
-                            tag(&mut hash, 2);
-                            hash_text(&mut hash, media_type);
-                            hash_text(&mut hash, data);
-                        }
+    let role = match message.role {
+        Role::System => 1,
+        Role::User => 2,
+        Role::Assistant => 3,
+        Role::Tool => 4,
+    };
+    tag(hash, role);
+    mix(hash, &(message.content.len() as u64).to_le_bytes());
+    for part in &message.content {
+        match part {
+            ContentPart::Text { text } => {
+                tag(hash, 1);
+                hash_text(hash, text);
+            }
+            ContentPart::Reasoning { text } => {
+                tag(hash, 2);
+                hash_text(hash, text);
+            }
+            ContentPart::SignedReasoning { text, signature } => {
+                tag(hash, 3);
+                hash_text(hash, text);
+                hash_text(hash, signature);
+            }
+            ContentPart::RedactedReasoning { data } => {
+                tag(hash, 4);
+                hash_text(hash, data);
+            }
+            ContentPart::Image { source } => {
+                tag(hash, 5);
+                match source {
+                    ImageSource::Url { url } => {
+                        tag(hash, 1);
+                        hash_text(hash, url);
+                    }
+                    ImageSource::Base64 { media_type, data } => {
+                        tag(hash, 2);
+                        hash_text(hash, media_type);
+                        hash_text(hash, data);
                     }
                 }
-                ContentPart::ToolCall { call } => {
-                    tag(&mut hash, 6);
-                    hash_call(&mut hash, call);
-                }
-                ContentPart::ToolResult { result } => {
-                    tag(&mut hash, 7);
-                    hash_text(&mut hash, result.call_id.as_str());
-                    hash_text(&mut hash, &result.content);
-                    tag(&mut hash, u8::from(result.is_error));
-                }
+            }
+            ContentPart::ToolCall { call } => {
+                tag(hash, 6);
+                hash_call(hash, call);
+            }
+            ContentPart::ToolResult { result } => {
+                tag(hash, 7);
+                hash_text(hash, result.call_id.as_str());
+                hash_text(hash, &result.content);
+                tag(hash, u8::from(result.is_error));
             }
         }
     }
-    hash
 }
 
 fn hash_call(hash: &mut u64, call: &ToolCall) {
@@ -402,6 +455,48 @@ mod tests {
         assert!(estimate < 1_000_000, "{estimate}");
         // A derived summary briefing of 1.2M estimator tokens prices at ~605k.
         assert_eq!(anchor.scale_projection(1_200_000), 604_624);
+    }
+
+    #[test]
+    fn a_rebuilt_retained_facts_row_does_not_break_the_provider_anchor() {
+        // After a compaction fold the transcript carries the host-rebuilt
+        // `## Retained execution facts` row. Its progress counters change every
+        // turn; that deterministic control row must not invalidate the
+        // provider measurement anchored to the surrounding conversation prefix.
+        let system = Message::text(Role::System, "system prompt");
+        let first = user("the user's first request");
+        let summary = Message::text(Role::User, "[Earlier context was compacted]");
+        let facts_v1 = Message::text(
+            Role::System,
+            "## Retained execution facts (deterministic, not the model summary)\nExecution so far: model_steps=3",
+        );
+        let tail = user("retained tail");
+        let mut anchored_messages = vec![
+            system.clone(),
+            first.clone(),
+            summary.clone(),
+            facts_v1,
+            tail.clone(),
+        ];
+        let anchor = ContextUsageAnchor::record(&anchored_messages, 1_000, 820).unwrap();
+
+        let facts_v2 = Message::text(
+            Role::System,
+            "## Retained execution facts (deterministic, not the model summary)\nExecution so far: model_steps=4",
+        );
+        anchored_messages[3] = facts_v2;
+        anchored_messages.push(Message::text(Role::Assistant, "ok"));
+        anchored_messages.push(user("next question"));
+        assert_eq!(
+            anchor.estimate(&anchored_messages, 1_500),
+            Some(1_230),
+            "a rebuilt facts row must not drop the provider anchor"
+        );
+
+        // A real edit to the conversation prefix still invalidates it.
+        let mut edited = anchored_messages.clone();
+        edited[1] = user("different first request");
+        assert!(anchor.estimate(&edited, 1_500).is_none(), "edited prefix");
     }
 
     #[test]

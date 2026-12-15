@@ -435,9 +435,8 @@ impl Agent {
             };
             harness.on_event(AgentEvent::ContextUsage(Box::new(accounting)));
 
-            let anchor_message_count = request.messages.len();
-            let anchor_prefix_hash =
-                leveler_model::message_prefix_hash(&request.messages, anchor_message_count);
+            let (anchor_message_count, anchor_prefix_hash) =
+                leveler_model::anchor_message_prefix(&request.messages);
 
             let cancellation = ctx.cancellation().clone();
             let round = run_model_round_observed(
@@ -1592,6 +1591,87 @@ mod tests {
         assert_eq!(second.context_usage_tokens(), anchored);
         assert_eq!(second.output_budget_tokens, Some(u64::from(expected)));
         assert_eq!(requests[1].max_output_tokens, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn a_rebuilt_retained_facts_row_does_not_drop_the_cross_turn_anchor() {
+        let mut first_response = text("first answer");
+        first_response.usage = TokenUsage {
+            input_tokens: 20,
+            output_tokens: 5,
+            cached_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            reasoning_tokens: None,
+        };
+        let shared: leveler_model::SharedContextUsageAnchor = Arc::new(Mutex::new(None));
+        let (first_agent, first_model) = agent(Scripted::new(vec![first_response]));
+        let first_agent = first_agent
+            .with_context_window(4_000)
+            .with_max_output_tokens(Some(3_000))
+            .with_output_budget_policy(100, 50)
+            .with_context_usage_anchor(shared.clone());
+        let opening = vec![
+            Message::text(Role::System, "system prompt"),
+            Message::text(Role::User, "long user message"),
+            Message::text(Role::User, "[Earlier context was compacted]"),
+            Message::text(
+                Role::System,
+                "## Retained execution facts (deterministic, not the model summary)\nExecution so far: model_steps=1",
+            ),
+            Message::text(Role::User, "retained tail"),
+        ];
+        let mut harness = BasicHarness::new(Echo);
+        let stop = first_agent
+            .run(opening.clone(), &mut harness, CancellationToken::new())
+            .await
+            .unwrap();
+        let first_request_messages = first_model.requests.lock().unwrap()[0].messages.clone();
+        let p1 = first_model.requests.lock().unwrap()[0]
+            .projection
+            .as_ref()
+            .unwrap()
+            .estimated_tokens();
+        assert!(stop.messages.len() >= 2);
+
+        // Next turn: the same conversation prefix plus a rebuilt facts row (its
+        // progress counters advanced), the assistant reply, and a new user row.
+        let mut next_messages = first_request_messages;
+        next_messages[3] = Message::text(
+            Role::System,
+            "## Retained execution facts (deterministic, not the model summary)\nExecution so far: model_steps=2",
+        );
+        next_messages.push(Message::text(Role::Assistant, "first answer"));
+        next_messages.push(Message::text(Role::User, "next question"));
+
+        let (second_agent, second_model) = agent(Scripted::new(vec![text("second answer")]));
+        let accounting = Arc::new(Mutex::new(Vec::new()));
+        let second_agent = second_agent
+            .with_context_window(4_000)
+            .with_max_output_tokens(Some(3_000))
+            .with_output_budget_policy(100, 50)
+            .with_context_usage_anchor(shared);
+        let mut second_harness = CapturingHarness {
+            inner: BasicHarness::new(Echo),
+            accounting: accounting.clone(),
+        };
+        second_agent
+            .run(next_messages, &mut second_harness, CancellationToken::new())
+            .await
+            .unwrap();
+        let requests = second_model.requests.lock().unwrap();
+        let p2 = requests[0].projection.as_ref().unwrap().estimated_tokens();
+        assert!(p2 > p1, "fixture needs growth: {p1} -> {p2}");
+        let growth = p2 - p1;
+        let scaled_growth = (u128::from(growth) * 20).div_ceil(u128::from(p1)) as u64;
+        let anchored = 20u64 + scaled_growth;
+        let expected = (4_000u64.saturating_sub(anchored).saturating_sub(100)).min(3_000) as u32;
+        let snapshots = accounting.lock().unwrap();
+        assert_eq!(
+            snapshots[0].effective_input_tokens,
+            Some(anchored),
+            "the provider measurement must survive the rebuilt facts row"
+        );
+        assert_eq!(requests[0].max_output_tokens, Some(expected));
     }
 
     #[tokio::test]
