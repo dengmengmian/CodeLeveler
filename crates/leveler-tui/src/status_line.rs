@@ -269,7 +269,7 @@ enum FooterContextAxis {
 /// exists), and every caller names which denominator it is showing.
 fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64, FooterContextAxis)> {
     if let Some(acc) = state.context.loaded.as_ref() {
-        if acc.used_tokens == 0 {
+        if acc.context_usage_tokens() == 0 {
             return None;
         }
         // A snapshot without a declared model window has no gauge: the window
@@ -278,10 +278,20 @@ fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64, FooterContex
         let window = acc.context_window_tokens.filter(|n| *n > 0)?;
         if let Some(total) = acc.input_capacity_tokens.filter(|n| *n > 0) {
             let percent = acc.compaction_utilization_percent()?.min(100);
-            return Some((acc.used_tokens, total, percent, FooterContextAxis::Capacity));
+            return Some((
+                acc.context_usage_tokens(),
+                total,
+                percent,
+                FooterContextAxis::Capacity,
+            ));
         }
         let percent = acc.window_utilization_percent()?.min(100);
-        return Some((acc.used_tokens, window, percent, FooterContextAxis::Window));
+        return Some((
+            acc.context_usage_tokens(),
+            window,
+            percent,
+            FooterContextAxis::Window,
+        ));
     }
     // Without a snapshot the only honest numerator is the provider's own
     // reported prompt. Nothing here is estimated: the transcript is not a
@@ -1070,6 +1080,29 @@ mod tests {
         assert_eq!(
             footer_ctx_chip(&state).as_deref(),
             Some("31%/128k 模型窗口")
+        );
+    }
+
+    /// A provider-anchored effective usage drives the footer gauge, while the
+    /// estimator breakdown stays available for the context page.
+    #[test]
+    fn footer_ctx_chip_reads_the_provider_anchored_usage() {
+        let mut state = test_state();
+        let mut acc = accounting_with(1_000_000, 994_880, 786_432, 668_000, 384_000);
+        acc = acc.with_context_budget(
+            Some(994_880),
+            Some(340_000),
+            Some(384_000),
+            Some(384_000),
+            4_096,
+            Some(208_448),
+        );
+        assert_eq!(acc.used_tokens, 668_000);
+        assert_eq!(acc.context_usage_tokens(), 340_000);
+        state.context.loaded = Some(acc);
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("34%/994k 输入容量")
         );
     }
 

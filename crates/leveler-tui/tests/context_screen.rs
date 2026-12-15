@@ -57,6 +57,11 @@ fn snapshot() -> ContextAccounting {
         compact_at_tokens: Some(64_000),
         output_reservation_tokens: Some(32_000),
         headroom_tokens: Some(0),
+        output_limit_tokens: None,
+        output_budget_tokens: None,
+        safety_margin_tokens: None,
+        compaction_reserve_tokens: None,
+        effective_input_tokens: None,
         input_capacity_tokens: Some(96_000),
         fold_state: FoldRequirement::None,
         used_tokens: used,
@@ -233,6 +238,11 @@ fn the_header_figure_is_the_sum_of_the_rows_it_prints() {
         compact_at_tokens: Some(64_000),
         output_reservation_tokens: Some(32_000),
         headroom_tokens: Some(0),
+        output_limit_tokens: None,
+        output_budget_tokens: None,
+        safety_margin_tokens: None,
+        compaction_reserve_tokens: None,
+        effective_input_tokens: None,
         input_capacity_tokens: Some(96_000),
         fold_state: FoldRequirement::None,
         used_tokens: used,
@@ -446,4 +456,37 @@ fn no_resolved_capacity_shows_no_compaction_denominator() {
     // the only total, and no denominator is derived from it.
     assert!(joined.contains("Model window"), "{joined}");
     assert!(joined.contains("65.1k / 128k"), "{joined}");
+}
+
+/// Dynamic budget snapshots render the effective output budget, the safety
+/// margin and the compaction reserve, and the headline uses the
+/// provider-anchored context usage rather than the estimator breakdown.
+#[test]
+fn dynamic_budget_snapshot_renders_budget_fields_and_anchored_usage() {
+    let mut acc = snapshot();
+    acc.context_window_tokens = Some(1_000_000);
+    acc.compact_at_tokens = Some(786_432);
+    acc.input_capacity_tokens = Some(994_880);
+    acc.effective_input_tokens = Some(12_000);
+    acc.output_limit_tokens = Some(384_000);
+    acc.output_budget_tokens = Some(210_000);
+    acc.safety_margin_tokens = Some(4_096);
+    acc.compaction_reserve_tokens = Some(208_448);
+    let mut s = opened(acc);
+    let text = screen_text(&mut s, 120, 50);
+    for expected in [
+        "1.2%",
+        "Output budget",
+        "210k",
+        "Output limit",
+        "384k",
+        "Compaction reserve",
+        "208.4k",
+        "Safety headroom",
+        "4.1k",
+        "Provider-anchored usage",
+        "12k",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
 }

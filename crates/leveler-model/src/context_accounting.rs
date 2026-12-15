@@ -181,16 +181,31 @@ pub struct ContextAccounting {
     /// first and takes its share of what is left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_at_tokens: Option<u64>,
-    /// The completion this harness reserves per request.
+    /// Legacy fixed completion reservation (older snapshots only). Dynamic
+    /// budgets publish [`Self::output_budget_tokens`] instead; this field is
+    /// also populated with that effective budget for older clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_reservation_tokens: Option<u64>,
     /// Extra safety margin on top of the completion reservation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headroom_tokens: Option<u64>,
-    /// The EFFECTIVE INPUT CAPACITY: `window − reservation − headroom`, when a
-    /// window is declared and leaves input room. This — never the whole model
-    /// window — is the denominator of compaction utilization, and it is the same
-    /// number [`Self::fold_state`] compares against.
+    /// The configured/model completion capability for this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_limit_tokens: Option<u64>,
+    /// The completion allowance THIS request actually carries:
+    /// `min(output_limit, window - effective_input - safety_margin)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_budget_tokens: Option<u64>,
+    /// Safety margin held back from the window for estimator/wire error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_margin_tokens: Option<u64>,
+    /// Input room between the soft trigger and the hard input capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_reserve_tokens: Option<u64>,
+    /// The EFFECTIVE INPUT CAPACITY: `window − safety_margin − min_output`,
+    /// when a window is declared and leaves input room. This — never the whole
+    /// model window — is the denominator of compaction utilization, and it is
+    /// the same number [`Self::fold_state`] compares against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_capacity_tokens: Option<u64>,
     /// The exact decision for THIS request, from the one classifier the harness
@@ -199,6 +214,12 @@ pub struct ContextAccounting {
     /// Estimated input tokens of this request — the sum of the top-level
     /// categories, by construction.
     pub used_tokens: u64,
+    /// The runtime's effective context-usage figure when it differs from the
+    /// estimator breakdown: the last valid provider prompt measurement plus
+    /// estimated growth since. `None` means no valid measurement exists and
+    /// [`Self::used_tokens`] is the estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_input_tokens: Option<u64>,
     /// `context_window - used` when the window is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_tokens: Option<u64>,
@@ -416,6 +437,10 @@ impl ContextAccounting {
             // policy the request was folded with.
             output_reservation_tokens: None,
             headroom_tokens: None,
+            output_limit_tokens: None,
+            output_budget_tokens: None,
+            safety_margin_tokens: None,
+            compaction_reserve_tokens: None,
             input_capacity_tokens: None,
             fold_state: FoldRequirement::classify(
                 used_tokens,
@@ -423,6 +448,7 @@ impl ContextAccounting {
                 None,
             ),
             used_tokens,
+            effective_input_tokens: None,
             free_tokens,
             token_count_kind: TokenCountKind::Estimated,
             pressure: compute_pressure(
@@ -452,18 +478,65 @@ impl ContextAccounting {
         self.input_capacity_tokens = input_capacity.map(u64::from);
         self.output_reservation_tokens = output_reservation.map(u64::from);
         self.headroom_tokens = headroom.map(u64::from);
+        self.recompute_pressure();
+        self
+    }
+
+    /// Attach the dynamic context budget for THIS request.
+    ///
+    /// `input_capacity` is the hard projected input capacity (window − safety
+    /// margin − minimum output). `effective_input_tokens` is the provider-
+    /// anchored context usage estimate when one is valid; `None` falls back to
+    /// the estimator breakdown. `output_limit` is the configured/model output
+    /// capability and `output_budget` the allowance this request actually
+    /// carries. `safety_margin` and `compaction_reserve` describe the window
+    /// policy boundaries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_context_budget(
+        mut self,
+        input_capacity: Option<u32>,
+        effective_input_tokens: Option<u64>,
+        output_limit: Option<u32>,
+        output_budget: Option<u32>,
+        safety_margin: u32,
+        compaction_reserve: Option<u64>,
+    ) -> Self {
+        self.input_capacity_tokens = input_capacity.map(u64::from);
+        self.effective_input_tokens = effective_input_tokens;
+        self.output_limit_tokens = output_limit.map(u64::from);
+        self.output_budget_tokens = output_budget.map(u64::from);
+        // Older clients still read the reservation slot; the dynamic effective
+        // budget is the closest truthful value and never a fixed deduction.
+        self.output_reservation_tokens = output_budget.map(u64::from);
+        self.safety_margin_tokens = (safety_margin > 0).then_some(u64::from(safety_margin));
+        self.headroom_tokens = (safety_margin > 0).then_some(u64::from(safety_margin));
+        self.compaction_reserve_tokens = compaction_reserve;
+        if let Some(window) = self.context_window_tokens {
+            self.free_tokens = Some(window.saturating_sub(self.context_usage_tokens()));
+        }
+        self.recompute_pressure();
+        self
+    }
+
+    /// The context-usage figure decisions and displays read: the provider-
+    /// anchored estimate when one is valid, otherwise the estimator breakdown.
+    pub fn context_usage_tokens(&self) -> u64 {
+        self.effective_input_tokens.unwrap_or(self.used_tokens)
+    }
+
+    fn recompute_pressure(&mut self) {
+        let used = self.context_usage_tokens();
         self.fold_state = FoldRequirement::classify(
-            self.used_tokens,
+            used,
             self.compact_at_tokens.unwrap_or(u64::MAX),
             self.input_capacity_tokens,
         );
         self.pressure = compute_pressure(
-            self.used_tokens,
+            used,
             self.context_window_tokens,
             self.compact_at_tokens,
             self.input_capacity_tokens,
         );
-        self
     }
 }
 
@@ -472,14 +545,14 @@ impl ContextAccounting {
     /// EFFECTIVE INPUT CAPACITY. `None` when no capacity is known — a caller
     /// must not substitute the model window and call it utilization.
     pub fn compaction_utilization_percent(&self) -> Option<u64> {
-        Self::percent(self.used_tokens, self.input_capacity_tokens?)
+        Self::percent(self.context_usage_tokens(), self.input_capacity_tokens?)
     }
 
     /// Model-window utilization in whole percent: projected input over the
     /// model's declared window. A DIFFERENT axis from
     /// [`Self::compaction_utilization_percent`] and never a substitute for it.
     pub fn window_utilization_percent(&self) -> Option<u64> {
-        Self::percent(self.used_tokens, self.context_window_tokens?)
+        Self::percent(self.context_usage_tokens(), self.context_window_tokens?)
     }
 
     /// Whole percent of `part` in `whole`, saturating and never dividing by
@@ -1099,6 +1172,57 @@ mod tests {
         );
         // 1000 CJK chars (~1000 tokens) vs 3000 ascii (~750 tokens).
         assert!(cjk_acc.used_tokens > ascii_acc.used_tokens);
+    }
+
+    /// The dynamic budget view: provider-anchored usage drives the pressure
+    /// classification and the utilization axes, while the estimator category
+    /// sum stays intact for the breakdown.
+    #[test]
+    fn dynamic_budget_view_drives_usage_and_fold_state() {
+        let messages = vec![text(Role::User, &"x".repeat(40_000))];
+        let projected = crate::estimate_tokens(&messages);
+        assert_eq!(projected, 10_000);
+        let acc = ContextAccounting::compute(
+            model(),
+            &projection(&messages, &[]),
+            Some(100_000),
+            Some(20_000),
+            None,
+        )
+        .with_context_budget(
+            Some(90_000),
+            Some(5_000),
+            Some(384_000),
+            Some(300_000),
+            4_096,
+            Some(70_000),
+        );
+        assert_eq!(acc.used_tokens, projected);
+        assert_eq!(acc.effective_input_tokens, Some(5_000));
+        assert_eq!(acc.context_usage_tokens(), 5_000);
+        assert_eq!(acc.output_budget_tokens, Some(300_000));
+        assert_eq!(acc.output_limit_tokens, Some(384_000));
+        assert_eq!(acc.safety_margin_tokens, Some(4_096));
+        assert_eq!(acc.compaction_reserve_tokens, Some(70_000));
+        assert_eq!(acc.fold_state, FoldRequirement::None);
+        assert_eq!(acc.pressure, ContextPressure::Normal);
+        assert_eq!(acc.compaction_utilization_percent(), Some(5));
+        assert_eq!(acc.window_utilization_percent(), Some(5));
+        assert_eq!(acc.free_tokens, Some(95_000));
+
+        // The same provider-anchored usage above the soft threshold classifies
+        // the request as Soft even though the estimator breakdown is not.
+        let acc = ContextAccounting::compute(
+            model(),
+            &projection(&messages, &[]),
+            Some(100_000),
+            Some(20_000),
+            None,
+        )
+        .with_context_budget(Some(90_000), Some(25_000), Some(384_000), None, 4_096, None);
+        assert_eq!(acc.fold_state, FoldRequirement::Soft);
+        assert_eq!(acc.pressure, ContextPressure::Critical);
+        assert_eq!(acc.compaction_utilization_percent(), Some(27));
     }
 
     #[test]

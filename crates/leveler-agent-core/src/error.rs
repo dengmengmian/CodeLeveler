@@ -21,4 +21,8 @@ pub enum AgentCoreError {
     /// The limits handed to the loop cannot be enforced as given.
     #[error("invalid limits: {0}")]
     InvalidLimits(String),
+    /// The next request cannot fit a meaningful completion allowance in the
+    /// model's context window; it must not be sent with a degenerate budget.
+    #[error("context exhausted: {0}")]
+    ContextExhausted(String),
 }

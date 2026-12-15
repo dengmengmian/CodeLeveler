@@ -5937,6 +5937,7 @@ struct SummarizingCompactRuntime {
     responses: Mutex<VecDeque<ModelResponse>>,
     summary_calls: Arc<std::sync::atomic::AtomicUsize>,
     saw_summary: Arc<std::sync::atomic::AtomicBool>,
+    usage_input_tokens: u64,
 }
 
 #[async_trait]
@@ -5990,7 +5991,7 @@ impl ModelRuntime for SummarizingCompactRuntime {
         }
         events.push(Ok(ModelEvent::UsageUpdated {
             usage: TokenUsage {
-                input_tokens: 500_000,
+                input_tokens: self.usage_input_tokens,
                 output_tokens: 100,
                 cache_creation_input_tokens: 0,
                 cached_input_tokens: 0,
@@ -6049,6 +6050,7 @@ async fn auto_compaction_summarizes_the_elided_middle_with_the_model() {
         responses: Mutex::new(VecDeque::from(responses)),
         summary_calls: summary_calls.clone(),
         saw_summary: saw_summary.clone(),
+        usage_input_tokens: 500_000,
     });
 
     let executor = Executor::new(
@@ -6090,6 +6092,7 @@ async fn previous_output_usage_does_not_trigger_input_compaction() {
         responses: Mutex::new(read_rounds(16)),
         summary_calls: summary_calls.clone(),
         saw_summary: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        usage_input_tokens: 500_000,
     });
     let executor = Executor::new(
         runtime,
@@ -6115,6 +6118,80 @@ async fn previous_output_usage_does_not_trigger_input_compaction() {
     );
     // Cleanup, not an assertion: on Windows a still-open handle makes the
     // remove fail transiently, and that must not fail the test.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The provider's measured prompt anchors the compaction pressure: a
+/// projection that overestimates the wire count must not trigger a fold while
+/// the anchored estimate stays below the threshold.
+#[tokio::test]
+async fn a_valid_provider_measurement_anchors_compaction_pressure() {
+    let dir = std::env::temp_dir().join(format!(
+        "leveler-agent-anchored-pressure-{}",
+        std::process::id()
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let body = "pub fn value() -> u32 { 1 }\n".repeat(700);
+    for i in 0..5 {
+        std::fs::write(dir.join(format!("src/f{i}.rs")), body.clone()).unwrap();
+    }
+    let workspace = Workspace::new(&dir).unwrap();
+    let tool_context =
+        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
+    let summary_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut responses: Vec<ModelResponse> = (0..5)
+        .map(|i| {
+            assistant_tool_call(
+                &format!("c{i}"),
+                "read",
+                serde_json::json!({"path": format!("src/f{i}.rs")}),
+            )
+        })
+        .collect();
+    responses.push(assistant_text("done reading"));
+    let runtime = Arc::new(SummarizingCompactRuntime {
+        responses: Mutex::new(VecDeque::from(responses)),
+        summary_calls: summary_calls.clone(),
+        saw_summary: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        usage_input_tokens: 1,
+    });
+    let policy = leveler_agent::coding::policy::ResolvedContextPolicy {
+        context_window: 100_000,
+        quality_boundary: 0,
+        output_limit: 1_000,
+        safety_margin: 4_096,
+        min_output_tokens: 1_024,
+        pressure_threshold: 30_000,
+        soft_percent: 95,
+        retention: leveler_agent::coding::policy::ContextRetentionPolicy {
+            keep_recent_messages: 2,
+            keep_recent_tokens: 0,
+        },
+    };
+    let executor = Executor::new(
+        runtime,
+        Arc::new(default_registry()),
+        tool_context,
+        ModelRef::new("mock", "m"),
+        20,
+    )
+    .with_context_policy(policy);
+    let outcome = executor
+        .run(
+            "read these files",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    assert_eq!(
+        summary_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the provider-anchored estimate stayed below the threshold"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -12932,5 +13009,70 @@ async fn mixed_read_write_read_observes_the_edit_between_the_reads() {
         second.contains("after"),
         "the second read must observe the edit: {second}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Explicit Plan collaboration: a submitted plan awaiting user confirmation is
+/// the axis's normal waiting state, not an unresolved plan. The closeout must
+/// end the turn without injecting a continuation nudge or buying extra rounds.
+#[tokio::test]
+async fn plan_mode_plan_awaiting_confirmation_ends_without_a_closeout_nudge() {
+    let dir = plan_freshness_dir("plan-waiting-confirm", 4);
+    let workspace = Workspace::new(&dir).unwrap();
+    let tool_context =
+        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
+    let tool_context = tool_context.with_plan_mode(true);
+    let runtime = Arc::new(MockRuntime::new(vec![
+        plan_call(
+            "p1",
+            &[("implement", "in_progress"), ("publish", "pending")],
+        ),
+        assistant_text("Plan submitted. Waiting for your confirmation before executing."),
+    ]));
+    let executor = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        tool_context,
+        ModelRef::new("mock", "m"),
+        12,
+    );
+    let mut events = Vec::new();
+    let outcome = executor
+        .run(
+            "plan the implementation; do not execute before I confirm",
+            &mut |e| events.push(e),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    assert_eq!(
+        runtime.recorded_requests().len(),
+        2,
+        "a plan waiting for confirmation must not buy extra model rounds"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            AgentEvent::AdvisoryStarted {
+                kind: leveler_agent::AdvisoryKind::CloseoutNudge(
+                    leveler_agent::closeout::CloseoutReason::PlanUnresolved
+                )
+            }
+        )),
+        "no plan-unresolved nudge may be injected while waiting: {events:?}"
+    );
+    let final_plan = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentEvent::PlanUpdated { steps, .. } => Some(steps.clone()),
+            _ => None,
+        })
+        .expect("the submitted plan is preserved");
+    assert_eq!(final_plan.len(), 2);
+    assert!(final_plan.iter().any(|step| step.status != "completed"));
     std::fs::remove_dir_all(&dir).ok();
 }

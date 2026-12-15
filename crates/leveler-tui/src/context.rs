@@ -285,10 +285,11 @@ fn context_screen(
     // The ratio is the headline. The model sits under it. A second axis, the
     // reservation and the pressure share one quieter line, so the page is not
     // a stack of lookalike measurements.
-    let used = fmt_tokens(acc.used_tokens);
+    let context_used = acc.context_usage_tokens();
+    let used = fmt_tokens(context_used);
     let (figures, width_hint) = match total {
         Some(total_tokens) => {
-            let pct = acc.used_tokens as f64 * 100.0 / total_tokens as f64;
+            let pct = context_used as f64 * 100.0 / total_tokens as f64;
             (
                 format!("{used} / {} ({pct:.1}%)", fmt_tokens(total_tokens)),
                 format!("{used} / {} ({pct:.1}%)", fmt_tokens(total_tokens)),
@@ -328,7 +329,7 @@ fn context_screen(
     if let (Some(cap), Some(w)) = (capacity, window)
         && cap != w
     {
-        let pct = acc.used_tokens as f64 * 100.0 / w as f64;
+        let pct = context_used as f64 * 100.0 / w as f64;
         quiet.push(format!(
             "{} {} / {} · {pct:.1}%",
             t.context_window_axis,
@@ -336,15 +337,38 @@ fn context_screen(
             fmt_tokens(w)
         ));
     }
-    if let Some(reservation) = acc.output_reservation_tokens.filter(|value| *value > 0) {
+    if let Some(budget) = acc.output_budget_tokens.filter(|value| *value > 0) {
+        if let Some(limit) = acc
+            .output_limit_tokens
+            .filter(|value| *value > 0 && *value != budget)
+        {
+            quiet.push(format!(
+                "{} {} / {} {}",
+                t.context_output_budget,
+                fmt_tokens(budget),
+                t.context_output_limit,
+                fmt_tokens(limit)
+            ));
+        } else {
+            quiet.push(format!(
+                "{} {}",
+                t.context_output_budget,
+                fmt_tokens(budget)
+            ));
+        }
+    } else if let Some(reservation) = acc.output_reservation_tokens.filter(|value| *value > 0) {
         quiet.push(format!(
             "{} {}",
             t.context_output_reservation,
             fmt_tokens(reservation)
         ));
     }
-    if let Some(headroom) = acc.headroom_tokens.filter(|value| *value > 0) {
-        quiet.push(format!("{} {}", t.context_headroom, fmt_tokens(headroom)));
+    if let Some(safety) = acc
+        .safety_margin_tokens
+        .or(acc.headroom_tokens)
+        .filter(|value| *value > 0)
+    {
+        quiet.push(format!("{} {}", t.context_headroom, fmt_tokens(safety)));
     }
     quiet.push(pressure_span(acc.pressure, t, theme).content.to_string());
     push_fitted(&mut lines, &quiet, width, dim);
@@ -368,7 +392,7 @@ fn context_screen(
             if acc.free_tokens.is_some() {
                 slices.push(context_grid::GridSlice {
                     key: "free".to_string(),
-                    tokens: total.saturating_sub(acc.used_tokens),
+                    tokens: total.saturating_sub(context_used),
                     free: true,
                 });
             }
@@ -389,7 +413,7 @@ fn context_screen(
     lines.extend(composed.lines);
     if let Some(total_tokens) = total {
         lines.push(remainder_line(
-            total_tokens.saturating_sub(acc.used_tokens),
+            total_tokens.saturating_sub(context_used),
             total_tokens,
             width,
             theme,
@@ -410,6 +434,18 @@ fn context_screen(
     if let Some(hard) = capacity {
         lines.push(Line::from(Span::styled(
             format!("◆ {} {}", t.context_hard_capacity, fmt_tokens(hard)),
+            secondary,
+        )));
+    }
+    if let Some(reserve) = acc.compaction_reserve_tokens.filter(|value| *value > 0) {
+        lines.push(Line::from(Span::styled(
+            format!("◆ {} {}", t.context_compaction_reserve, fmt_tokens(reserve)),
+            secondary,
+        )));
+    }
+    if let Some(effective) = acc.effective_input_tokens {
+        lines.push(Line::from(Span::styled(
+            format!("{} {}", t.context_provider_anchored, fmt_tokens(effective)),
             secondary,
         )));
     }
@@ -785,6 +821,11 @@ mod tests {
             // a declared quality boundary of 64K binds first.
             output_reservation_tokens: Some(32_000),
             headroom_tokens: Some(0),
+            output_limit_tokens: None,
+            output_budget_tokens: None,
+            safety_margin_tokens: None,
+            compaction_reserve_tokens: None,
+            effective_input_tokens: None,
             input_capacity_tokens: Some(96_000),
             fold_state: FoldRequirement::None,
             used_tokens: used,
@@ -987,6 +1028,11 @@ mod tests {
             compact_at_tokens: None,
             output_reservation_tokens: None,
             headroom_tokens: None,
+            output_limit_tokens: None,
+            output_budget_tokens: None,
+            safety_margin_tokens: None,
+            compaction_reserve_tokens: None,
+            effective_input_tokens: None,
             input_capacity_tokens: None,
             fold_state: FoldRequirement::None,
             used_tokens: 0,

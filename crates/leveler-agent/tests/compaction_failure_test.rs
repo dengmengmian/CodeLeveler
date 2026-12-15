@@ -216,8 +216,9 @@ fn soft_policy() -> ResolvedContextPolicy {
     ResolvedContextPolicy {
         context_window: 1_000_000,
         quality_boundary: 500,
-        output_reservation: 1_000,
-        headroom: 0,
+        output_limit: 1_000,
+        safety_margin: 1_000,
+        min_output_tokens: 0,
         pressure_threshold: 500,
         // The percentage is bypassed: these fixtures drive exact thresholds.
         soft_percent: 100,
@@ -234,8 +235,9 @@ fn walled_policy() -> ResolvedContextPolicy {
     ResolvedContextPolicy {
         context_window: 101,
         quality_boundary: 0,
-        output_reservation: 100,
-        headroom: 0,
+        output_limit: 100,
+        safety_margin: 100,
+        min_output_tokens: 0,
         pressure_threshold: 1,
         soft_percent: 100,
         retention: ContextRetentionPolicy {
@@ -513,8 +515,9 @@ async fn a_hard_summary_failure_folds_mechanically_when_that_fits() {
     let policy = ResolvedContextPolicy {
         context_window: (baseline + 600) as u32,
         quality_boundary: 0,
-        output_reservation: 0,
-        headroom: 0,
+        output_limit: 0,
+        safety_margin: 0,
+        min_output_tokens: 0,
         pressure_threshold: 1,
         // The percentage is bypassed: these fixtures drive exact thresholds.
         soft_percent: 100,

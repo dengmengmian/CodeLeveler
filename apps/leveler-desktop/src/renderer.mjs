@@ -2372,9 +2372,15 @@ function renderComposerMeta() {
   placeModePicker();
 }
 
+/** The runtime's effective context usage: provider-anchored when present, otherwise the estimator. */
+function contextEffectiveUsed(accounting) {
+  const effective = accounting?.effective_input_tokens;
+  return Number.isFinite(effective) && effective >= 0 ? effective : accounting?.used_tokens;
+}
+
 /** The effective input capacity is the denominator for context occupancy. */
 function contextUtilizationPercent(accounting) {
-  const used = accounting?.used_tokens;
+  const used = contextEffectiveUsed(accounting);
   const capacity = accounting?.input_capacity_tokens;
   return Number.isFinite(used) && used >= 0 && Number.isFinite(capacity) && capacity > 0
     ? Math.min(100, Math.floor(used * 100 / capacity)) : null;
@@ -2382,15 +2388,16 @@ function contextUtilizationPercent(accounting) {
 
 function paintContextSummary(node, accounting) {
   const percent = contextUtilizationPercent(accounting);
+  const effectiveUsed = contextEffectiveUsed(accounting);
   const head = el('div', 'context-overview-head');
   head.append(el('strong', undefined, percent === null ? '上下文用量' : `上下文已用 ${percent}%`),
-    el('span', undefined, `${formatTokenCount(accounting.used_tokens)} / ${formatTokenCount(accounting.input_capacity_tokens)}`));
+    el('span', undefined, `${formatTokenCount(effectiveUsed)} / ${formatTokenCount(accounting.input_capacity_tokens)}`));
   const parts = contextComposition(accounting);
   const bar = el('div', 'context-overview-bar');
   bar.setAttribute('aria-hidden', 'true');
   if (percent !== null) {
-    const capacity = Math.max(accounting.input_capacity_tokens, accounting.used_tokens);
-    for (const part of parts.length ? parts : [{ name: 'total', tokens: accounting.used_tokens }]) {
+    const capacity = Math.max(accounting.input_capacity_tokens, effectiveUsed);
+    for (const part of parts.length ? parts : [{ name: 'total', tokens: effectiveUsed }]) {
       const segment = el('span', 'context-overview-segment');
       segment.dataset.category = part.name;
       segment.style.width = `${part.tokens / capacity * 100}%`;
@@ -4086,6 +4093,7 @@ function tokenStatsRows(rows, className = 'token-stats-values') {
 
 function tokenContextPanel(accounting) {
   if (!accounting) return [el('p', 'token-stats-empty', '暂无上下文统计。组装模型请求时会生成输入占用数据。')];
+  const effectiveUsed = contextEffectiveUsed(accounting);
   const percent = contextUtilizationPercent(accounting);
   const countKind = { exact: '精确分词', estimated: '估算', mixed: '总量由模型报告，分类为估算' }[accounting.token_count_kind];
   const fold = { none: '正常', soft: '达到软压缩阈值', hard_required: '达到硬容量' }[accounting.fold_state];
@@ -4096,28 +4104,37 @@ function tokenContextPanel(accounting) {
     label.append(el('strong', undefined, `${percent}%`));
     const meter = el('progress', 'token-context-meter');
     meter.max = accounting.input_capacity_tokens;
-    meter.value = accounting.used_tokens;
+    meter.value = effectiveUsed;
     meter.setAttribute('aria-label', '有效输入容量占用');
     summary.append(label, meter);
   } else {
     label.append(el('span', 'token-stats-note', '有效输入容量未提供'));
     summary.append(label);
   }
-  summary.append(tokenStatsRows([
-    ['已用输入', formatTokenCount(accounting.used_tokens)],
+  const estimatedUsed = accounting.used_tokens;
+  const primaryRows = [
+    ['已用输入', formatTokenCount(effectiveUsed)],
     ['有效输入容量（压缩口径）', formatTokenCount(accounting.input_capacity_tokens)],
-  ], 'token-stats-primary'));
-  return [
-    summary,
-    tokenStatsRows([
-      ['模型窗口（仅展示口径）', formatTokenCount(accounting.context_window_tokens)],
-      ['软压缩阈值', formatTokenCount(accounting.compact_at_tokens)],
-      ['输出预留', formatTokenCount(accounting.output_reservation_tokens)],
-      ['安全余量', formatTokenCount(accounting.headroom_tokens)],
-      ['压缩状态', fold ?? accounting.fold_state ?? '未提供'],
-      ['统计方式', countKind ?? accounting.token_count_kind ?? '未提供'],
-    ]),
   ];
+  if (Number.isFinite(estimatedUsed) && estimatedUsed !== effectiveUsed) {
+    primaryRows.push(['估算分类合计', formatTokenCount(estimatedUsed)]);
+  }
+  summary.append(tokenStatsRows(primaryRows, 'token-stats-primary'));
+  const outputBudget = Number.isFinite(accounting.output_budget_tokens)
+    ? accounting.output_budget_tokens : accounting.output_reservation_tokens;
+  const safety = Number.isFinite(accounting.safety_margin_tokens)
+    ? accounting.safety_margin_tokens : accounting.headroom_tokens;
+  const rows = [
+    ['模型窗口（仅展示口径）', formatTokenCount(accounting.context_window_tokens)],
+    ['软压缩阈值', formatTokenCount(accounting.compact_at_tokens)],
+    ['输出预算', formatTokenCount(outputBudget)],
+    ['输出上限', formatTokenCount(accounting.output_limit_tokens)],
+    ['安全余量', formatTokenCount(safety)],
+    ['压缩预留', formatTokenCount(accounting.compaction_reserve_tokens)],
+    ['压缩状态', fold ?? accounting.fold_state ?? '未提供'],
+    ['统计方式', countKind ?? accounting.token_count_kind ?? '未提供'],
+  ];
+  return [summary, tokenStatsRows(rows)];
 }
 
 function tokenUsagePanel(usage) {

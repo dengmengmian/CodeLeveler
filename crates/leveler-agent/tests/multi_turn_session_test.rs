@@ -2457,3 +2457,63 @@ async fn resume_requires_a_fresh_read_before_patching_a_previously_observed_file
         "pub fn new_fn() {}\n// external edit\n"
     );
 }
+
+/// A fresh Chat turn already sends the person's message as the user row. A
+/// host-pinned objective that copies that same text would both double the
+/// request payload and change the leading prefix on every turn (breaking
+/// provider prefix caching across turns). The active objective must not be
+/// duplicated for Chat, and the request prefix must stay append-only.
+#[tokio::test]
+async fn chat_does_not_duplicate_the_current_message_as_an_objective_pin() {
+    let h = harness(vec![text("first answer"), text("second answer")]).await;
+    let s = spec(&h, "chat session");
+    let session = h.engine.create_task(&s).await.unwrap();
+
+    h.engine
+        .chat(
+            &session,
+            &s,
+            vec![ContentPart::Text {
+                text: "FIRST_USER_MARKER: inspect the module".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .expect("first chat");
+    h.engine
+        .chat(
+            &session,
+            &s,
+            vec![ContentPart::Text {
+                text: "SECOND_USER_MARKER: summarize the findings".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .expect("second chat");
+
+    let requests = h.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "one request per chat turn");
+    let second = &requests[1];
+    let duplications = second
+        .messages
+        .iter()
+        .filter(|message| message.text_content().contains("SECOND_USER_MARKER"))
+        .count();
+    assert_eq!(
+        duplications, 1,
+        "the current user message must appear once in the request, not also as an objective pin"
+    );
+    assert!(
+        second.messages.iter().all(|message| !message
+            .text_content()
+            .contains(leveler_context::ACTIVE_OBJECTIVE_MARKER)),
+        "a Chat turn's objective is its own latest user message; no host pin copy is needed"
+    );
+    assert!(
+        second.messages.starts_with(&requests[0].messages),
+        "the second request must extend the first request's prefix unchanged for provider prefix caching"
+    );
+}

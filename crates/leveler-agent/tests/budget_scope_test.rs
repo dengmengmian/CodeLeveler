@@ -242,7 +242,7 @@ async fn add_long_history(fx: &Fixture) {
                 } else {
                     Role::Assistant
                 },
-                "history ".repeat(2000),
+                "history ".repeat(250),
             ))
             .unwrap()
         })

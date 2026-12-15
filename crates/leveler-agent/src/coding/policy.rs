@@ -179,16 +179,22 @@ pub struct ResolvedContextPolicy {
     /// The quality boundary (where recall is expected to degrade); `0` = not
     /// declared, in which case only capacity bounds the threshold.
     pub quality_boundary: u32,
-    /// The completion this harness reserves per request — the effective
-    /// request cap, not the model's maximum capability. A request that asks for
-    /// less must not be measured against a reservation it will never use.
-    pub output_reservation: u32,
-    /// Extra safety margin on top of the reservation; `0` = none declared.
-    pub headroom: u32,
-    /// The SOFT pressure threshold: `min(percentage × capacity, quality_boundary)`
-    /// where `capacity = window - output_reservation - headroom` and the
-    /// percentage is [`Self::soft_percent`]. Strictly below the effective input
-    /// capacity whenever that capacity exists. `0` = folding disabled (no
+    /// The largest completion budget a request on this seat may ask for: the
+    /// configured/model cap, bounded by the model's declared output capability.
+    /// It is NOT deducted from the input capacity; each request receives
+    /// `min(output_limit, window - estimated_input - safety_margin)` through
+    /// [`Self::effective_output_budget`].
+    pub output_limit: u32,
+    /// Safety margin held back from the window for estimator/wire error and
+    /// per-message framing. Includes any configured extra headroom.
+    pub safety_margin: u32,
+    /// Smallest completion budget that can still produce a meaningful answer.
+    /// A request that cannot fund it must fold, recover or fail explicitly.
+    pub min_output_tokens: u32,
+    /// The SOFT pressure threshold: `min(percentage × input_capacity, quality_boundary)`
+    /// where `input_capacity = window - safety_margin - min_output_tokens` and
+    /// the percentage is [`Self::soft_percent`]. Strictly below the effective
+    /// input capacity whenever that capacity exists. `0` = folding disabled (no
     /// window declared).
     pub pressure_threshold: u32,
     /// The share of the effective input capacity the soft threshold takes.
@@ -235,8 +241,9 @@ impl Default for ResolvedContextPolicy {
         Self {
             context_window: 0,
             quality_boundary: 0,
-            output_reservation: 0,
-            headroom: 0,
+            output_limit: 0,
+            safety_margin: leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,
+            min_output_tokens: leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS,
             pressure_threshold: 0,
             soft_percent: DEFAULT_CONTEXT_SOFT_PERCENT,
             retention: ContextRetentionPolicy::from_threshold(0),
@@ -247,22 +254,26 @@ impl Default for ResolvedContextPolicy {
 impl ResolvedContextPolicy {
     /// Derive the harness policy from a model's declared facts.
     ///
-    /// `output_reservation` is the EFFECTIVE per-request completion cap — what
-    /// this executor will actually ask for, not the model's theoretical
-    /// maximum — so a seat that caps its output lower gets a correspondingly
-    /// larger prompt budget.
+    /// `output_limit` is the completion capability this seat may request (the
+    /// caller passes the configured cap, bounded here by the model's declared
+    /// `max_output_tokens`). It is a per-request ceiling on output, not a
+    /// reservation subtracted from every input. `headroom` is extra safety
+    /// margin configured on top of the product safety margin.
     pub fn resolve(
         limits: &leveler_model::ModelLimits,
-        output_reservation: u32,
+        output_limit: u32,
         headroom: u32,
         soft_percent: u8,
     ) -> Self {
         let window = limits.context_window;
-        let reservation = if output_reservation > 0 {
-            output_reservation
-        } else {
-            limits.max_output_tokens
+        let output_limit = match (output_limit, limits.max_output_tokens) {
+            (0, model) => model,
+            (configured, 0) => configured,
+            (configured, model) => configured.min(model),
         };
+        let safety_margin =
+            leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS.saturating_add(headroom);
+        let min_output_tokens = leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS;
         // A percent is a policy knob, so a caller that hands over a nonsensical
         // one is clamped to the meaningful range rather than allowed to invent
         // a threshold past the hard capacity. Config loaders validate and name
@@ -276,23 +287,25 @@ impl ResolvedContextPolicy {
             return Self {
                 context_window: 0,
                 quality_boundary: limits.reliable_context,
-                output_reservation: reservation,
-                headroom,
+                output_limit,
+                safety_margin,
+                min_output_tokens,
                 pressure_threshold: 0,
                 soft_percent,
                 retention: ContextRetentionPolicy::from_threshold(0),
             };
         }
-        // The EFFECTIVE INPUT CAPACITY is everything the request may use: the
-        // declared window with this harness's completion reservation and safety
-        // headroom removed. Every percentage bound is taken from THIS number,
-        // never from the whole window, so a route that reserves a large
-        // completion cannot be handed a soft threshold inside its output.
-        let capacity = window.saturating_sub(reservation).saturating_sub(headroom);
+        // The EFFECTIVE INPUT CAPACITY is the window less the safety margin and
+        // the minimum completion allowance. The model's maximum output
+        // capability is NOT subtracted: each request gets only what its own
+        // projected input leaves, through `effective_output_budget`.
+        let capacity = window
+            .saturating_sub(safety_margin)
+            .saturating_sub(min_output_tokens);
         // The quality boundary: where recall is expected to degrade. With no
         // declaration the percentage below is the only bound — and when the
-        // reservation has consumed the whole window there is no capacity to
-        // name, so the window itself is the bound.
+        // safety margin and minimum output leave no capacity, the window itself
+        // is the bound.
         let quality = if limits.reliable_context == 0 {
             if capacity > 0 { capacity } else { window }
         } else {
@@ -307,23 +320,20 @@ impl ResolvedContextPolicy {
         let pressure_threshold = if capacity > 0 {
             percentage.min(quality).max(1)
         } else {
-            // A reservation plus headroom that exhausts the window leaves no
-            // input capacity. `hard_capacity()` reports `None` for that: a hard
-            // bound of zero would mark every request as over capacity and force
-            // a fold that can never fit, aborting the task. A percentage of
-            // zero capacity is not a threshold, so folding runs on the declared
-            // quality boundary alone — the behaviour that existed before a
-            // capacity was derived, and the honest reading of a route whose
-            // declared completion cap exceeds its window. Config validation
-            // refuses such a profile where it is written; this is the runtime
-            // reading of an already-persisted one.
+            // No input capacity can be derived from this window. A hard bound
+            // of zero would mark every request over capacity and force a fold
+            // that can never fit, so folding runs on the declared quality
+            // boundary alone. Config validation refuses such a profile where
+            // it is written; this is the runtime reading of an already-
+            // persisted one.
             quality.max(1)
         };
         Self {
             context_window: window,
             quality_boundary: limits.reliable_context,
-            output_reservation: reservation,
-            headroom,
+            output_limit,
+            safety_margin,
+            min_output_tokens,
             pressure_threshold,
             soft_percent,
             retention: ContextRetentionPolicy::from_threshold(pressure_threshold),
@@ -375,27 +385,52 @@ impl ResolvedContextPolicy {
         (budget, non_foldable)
     }
 
-    /// The largest projected input this harness will legally SEND: the declared
-    /// window with the completion reservation and safety headroom removed.
+    /// The largest projected input this harness will legally SEND: the window
+    /// less the safety margin and the minimum completion allowance.
     ///
     /// This is the SECOND bound, and it answers a different question than
     /// [`Self::pressure_threshold`]. The threshold is where recall is expected
     /// to degrade — folding there is a quality choice that may be abandoned.
-    /// The capacity is where a request can no longer be sent at all — folding
+    /// The capacity is where the request can no longer be sent at all — folding
     /// there is required to make the next request legal. When the model
     /// declares a quality boundary below its usable window the two differ, and
     /// the gap between them is exactly the room a failed fold may continue in.
     ///
-    /// `None` when no window is declared, or when the reservation and headroom
-    /// leave no input room: with no hard limit there is no request compaction
-    /// is obliged to make legal, so nothing here may claim one. A zero would be
-    /// such a claim and would abort every task, so it is never returned.
+    /// `None` when no window is declared, or when the safety margin and
+    /// minimum output leave no input room: with no hard limit there is no
+    /// request compaction is obliged to make legal, so nothing here may claim
+    /// one. A zero would be such a claim and would abort every task, so it is
+    /// never returned.
     pub fn hard_capacity(&self) -> Option<u64> {
         let capacity = self
             .context_window
-            .saturating_sub(self.output_reservation)
-            .saturating_sub(self.headroom);
+            .saturating_sub(self.safety_margin)
+            .saturating_sub(self.min_output_tokens);
         (self.context_window > 0 && capacity > 0).then_some(u64::from(capacity))
+    }
+
+    /// Input room left between the soft trigger and the hard capacity — the
+    /// emergency reserve a failed soft fold may continue in before the next
+    /// request is illegal. Independent of the model's output capability.
+    pub fn compaction_reserve(&self) -> u64 {
+        self.hard_capacity()
+            .map(|capacity| capacity.saturating_sub(u64::from(self.pressure_threshold)))
+            .unwrap_or(0)
+    }
+
+    /// The completion allowance THIS request may ask for, from its estimated
+    /// input. See [`leveler_model::effective_output_budget`].
+    pub fn effective_output_budget(
+        &self,
+        estimated_input_tokens: u64,
+    ) -> Result<u32, leveler_model::OutputBudgetShortfall> {
+        leveler_model::effective_output_budget(
+            self.context_window,
+            estimated_input_tokens,
+            self.output_limit,
+            self.safety_margin,
+            self.min_output_tokens,
+        )
     }
 }
 
@@ -476,10 +511,9 @@ pub fn resolve_execution_policy(
     // harness's reservation/headroom choices. `resolved_output_cap` is what
     // this seat will actually ask the provider for, so a seat that caps its
     // output lower gets the capacity back as prompt budget.
-    let resolved_output_cap = profile.limits.max_output_tokens;
     let context_policy = ResolvedContextPolicy::resolve(
         &profile.limits,
-        resolved_output_cap,
+        profile.limits.max_output_tokens,
         o.context_headroom_tokens.unwrap_or(0),
         o.context_soft_percent
             .unwrap_or(DEFAULT_CONTEXT_SOFT_PERCENT),
@@ -610,34 +644,30 @@ mod tests {
         }
     }
 
-    /// The fold threshold is derived from the model's declared facts, not
-    /// copied from `reliable_context`: a quality bound declared above
-    /// `context_window - max_output_tokens` must not authorize a request that
-    /// leaves no room for its own completion.
+    /// The soft threshold honours the declared quality boundary and does not
+    /// subtract the model's maximum output capability from the input capacity.
     #[test]
-    fn fold_budget_reserves_the_declared_completion() {
+    fn fold_budget_honours_the_quality_boundary_not_a_fixed_output_deduction() {
         let mut p = profile();
         p.limits.context_window = 1_048_576;
         p.limits.reliable_context = 786_432;
         p.limits.max_output_tokens = 393_216;
         let resolved = resolve_execution_policy(&p, ExecutionRole::Main, &goal_turn(), None);
         assert_eq!(
-            resolved.context_policy.pressure_threshold, 622_592,
-            "the share of the reserved capacity (95% of 655_360) caps the quality bound"
+            resolved.context_policy.pressure_threshold, 786_432,
+            "the declared quality boundary caps the 95% share; the 393K output capability is not deducted"
         );
-        // A quality bound below capacity is left alone.
+        // A quality bound below the share is left alone.
         p.limits.reliable_context = 400_000;
         let resolved = resolve_execution_policy(&p, ExecutionRole::Main, &goal_turn(), None);
         assert_eq!(resolved.context_policy.pressure_threshold, 400_000);
     }
 
-    /// The prompt budget reserves exactly the completion envelope the executor
-    /// will put on the request (`ResolvedExecutionPolicy::max_output_tokens`,
-    /// which the drive passes to `Agent::with_max_output_tokens`). Reserving a
-    /// different number — the model's theoretical maximum while requesting less
-    /// — would fold early for room the request never asks for.
+    /// The output limit is a per-request ceiling, not a fixed deduction from
+    /// the input capacity; the completion allowance shrinks only as this
+    /// request's projected input leaves less room.
     #[test]
-    fn the_reservation_is_the_request_envelope_the_executor_asks_for() {
+    fn the_output_limit_is_a_per_request_ceiling() {
         let mut p = profile();
         p.limits.context_window = 1_048_576;
         p.limits.reliable_context = 786_432;
@@ -645,57 +675,67 @@ mod tests {
         let resolved = resolve_execution_policy(&p, ExecutionRole::Main, &goal_turn(), None);
         assert_eq!(resolved.max_output_tokens, 393_216);
         assert_eq!(
-            resolved.context_policy.output_reservation, resolved.max_output_tokens,
-            "the reservation must be the cap this request actually carries"
+            resolved.context_policy.output_limit,
+            resolved.max_output_tokens
         );
         assert_eq!(
-            resolved.context_policy.pressure_threshold, 622_592,
-            "the share of the capacity (window − reservation) caps the quality bound"
+            resolved.context_policy.hard_capacity(),
+            Some(1_043_456),
+            "window (1 048 576) − safety (4 096) − minimum output (1 024)"
+        );
+        assert_eq!(
+            resolved.context_policy.effective_output_budget(100_000),
+            Ok(393_216),
+            "a roomy request carries the full configured capability"
+        );
+        assert_eq!(
+            resolved.context_policy.effective_output_budget(700_000),
+            Ok(344_480),
+            "a large input leaves only the remaining room after the safety margin"
         );
     }
 
-    /// The pressure threshold, the reservation and the retention budget are
-    /// separate policy fields, and each is derived from the model's facts plus
-    /// the harness's choices.
+    /// The pressure threshold, output limit, safety margin and retention
+    /// budget are separate policy fields, and each is derived from the model's
+    /// facts plus the harness's choices.
     #[test]
-    fn context_policy_separates_capacity_quality_reservation_and_retention() {
+    fn context_policy_separates_capacity_quality_output_and_retention() {
         use super::{ContextRetentionPolicy, ResolvedContextPolicy};
 
-        // Capacity binds: the quality bound sits above the usable window, so the
-        // PERCENTAGE of the effective input capacity is the threshold.
+        // The quality boundary sits below the percentage of the usable window,
+        // so it is the threshold. The output capability is not deducted.
         let policy = ResolvedContextPolicy::resolve(&limits(1_048_576, 786_432, 393_216), 0, 0, 85);
         assert_eq!(policy.quality_boundary, 786_432);
-        assert_eq!(policy.output_reservation, 393_216);
-        assert_eq!(policy.headroom, 0);
+        assert_eq!(policy.output_limit, 393_216);
+        assert_eq!(policy.safety_margin, 4_096);
+        assert_eq!(policy.min_output_tokens, 1_024);
         assert_eq!(policy.soft_percent, 85);
-        // capacity 655_360; 85% = 557_056, below the declared quality boundary.
-        assert_eq!(policy.pressure_threshold, 557_056);
-        assert_eq!(policy.hard_capacity(), Some(655_360));
-        assert_eq!(policy.retention.keep_recent_tokens, 278_528);
+        // capacity 1 043 456; 85% = 886 937; the quality boundary caps it.
+        assert_eq!(policy.pressure_threshold, 786_432);
+        assert_eq!(policy.hard_capacity(), Some(1_043_456));
+        assert_eq!(policy.compaction_reserve(), 1_043_456 - 786_432);
+        assert_eq!(policy.retention.keep_recent_tokens, 393_216);
         assert_eq!(
             policy.retention.keep_recent_messages,
             leveler_context::COMPACT_KEEP_RECENT
         );
 
-        // A request that asks for LESS completion reserves less, so the prompt
-        // budget grows: the reservation is the effective one, not the model's
-        // maximum capability.
+        // A smaller configured output limit changes the per-request ceiling,
+        // not the input capacity or the compaction threshold.
         let smaller =
             ResolvedContextPolicy::resolve(&limits(1_048_576, 786_432, 393_216), 32_768, 0, 85);
-        assert_eq!(smaller.output_reservation, 32_768);
-        assert_eq!(
-            smaller.pressure_threshold, 786_432,
-            "the declared quality boundary now binds"
-        );
+        assert_eq!(smaller.output_limit, 32_768);
+        assert_eq!(smaller.pressure_threshold, 786_432);
+        assert_eq!(smaller.effective_output_budget(100_000), Ok(32_768));
 
         // Quality binds when it sits below the percentage…
         let quality = ResolvedContextPolicy::resolve(&limits(128_000, 64_000, 8_192), 0, 0, 85);
         assert_eq!(quality.pressure_threshold, 64_000);
-        // …and headroom only ever lowers it.
+        // …and extra headroom only ever lowers it.
         let headroom =
             ResolvedContextPolicy::resolve(&limits(128_000, 64_000, 8_192), 0, 65_536, 85);
-        assert_eq!(headroom.headroom, 65_536);
-        assert_eq!(headroom.pressure_threshold, 46_131, "85% of 54_272");
+        assert_eq!(headroom.safety_margin, 4_096 + 65_536);
+        assert_eq!(headroom.pressure_threshold, 48_742, "85% of 57 344");
         // 100% is the pre-percentage behaviour, kept reachable through the knob.
         // (A declared quality boundary still binds below it.)
         let at_capacity = ResolvedContextPolicy::resolve(&limits(128_000, 0, 8_192), 0, 0, 100);
@@ -709,11 +749,11 @@ mod tests {
         assert_eq!(unknown.hard_capacity(), None);
         assert_eq!(
             ResolvedContextPolicy::resolve(&limits(128_000, 0, 8_192), 0, 0, 85).pressure_threshold,
-            101_836,
+            104_448,
             "no quality declaration → 85% of the capacity, not the whole bound"
         );
 
-        // A reservation plus headroom that exhausts the window is a
+        // A safety margin/headroom that exhausts the window is a
         // misdeclaration; the harness cannot claim a hard bound it can never
         // satisfy, so it folds on the quality boundary instead of forcing a
         // fold that cannot fit (which would abort the task).
@@ -723,16 +763,15 @@ mod tests {
         assert!(exhausted.folding_enabled());
 
         // A reduced-context route that keeps the model's full completion
-        // declaration reserves more output than it has window. The harness
-        // must not derive `hard_capacity() == Some(0)` from that: the zero
-        // marks every request over capacity and aborts the task with a fold
-        // that can never fit. It folds on the quality boundary instead.
+        // declaration no longer has that declaration deducted from its input
+        // capacity: the usable window is window − safety − minimum output, and
+        // the dynamic output budget limits each request separately.
         let over_window =
             ResolvedContextPolicy::resolve(&limits(131_072, 24_000, 393_216), 0, 0, 85);
-        assert_eq!(over_window.output_reservation, 393_216);
+        assert_eq!(over_window.output_limit, 393_216);
         assert_eq!(over_window.quality_boundary, 24_000);
         assert_eq!(over_window.pressure_threshold, 24_000);
-        assert_eq!(over_window.hard_capacity(), None);
+        assert_eq!(over_window.hard_capacity(), Some(125_952));
         assert!(over_window.folding_enabled());
 
         // The retention budget is its own field, not a fraction re-derived at
@@ -753,8 +792,8 @@ mod tests {
     fn capacity_of(policy: &ResolvedContextPolicy) -> u32 {
         policy
             .context_window
-            .saturating_sub(policy.output_reservation)
-            .saturating_sub(policy.headroom)
+            .saturating_sub(policy.safety_margin)
+            .saturating_sub(policy.min_output_tokens)
     }
 
     /// The percent is a share of the EFFECTIVE INPUT CAPACITY, so one algorithm
@@ -764,10 +803,10 @@ mod tests {
     fn percentage_soft_threshold_is_model_agnostic() {
         let cases = [
             // window, reliable, output, expected capacity, expected soft
-            (32_768u32, 0u32, 4_096u32, 28_672u32, 24_371u32),
-            (131_072, 65_536, 8_192, 122_880, 65_536),
-            (262_144, 196_608, 65_536, 196_608, 167_116),
-            (1_048_576, 786_432, 393_216, 655_360, 557_056),
+            (32_768u32, 0u32, 4_096u32, 27_648u32, 23_500u32),
+            (131_072, 65_536, 8_192, 125_952, 65_536),
+            (262_144, 196_608, 65_536, 257_024, 196_608),
+            (1_048_576, 786_432, 393_216, 1_043_456, 786_432),
         ];
         for (window, reliable, output, capacity, soft) in cases {
             let policy =
@@ -793,10 +832,10 @@ mod tests {
     fn the_product_default_is_a_share_on_every_shipped_window() {
         let cases = [
             // window, reliable, output, capacity, default soft at 95%
-            (32_768u32, 0u32, 4_096u32, 28_672u32, 27_238u32),
-            (131_072, 65_536, 8_192, 122_880, 65_536),
-            (262_144, 196_608, 65_536, 196_608, 186_777),
-            (1_048_576, 786_432, 393_216, 655_360, 622_592),
+            (32_768u32, 0u32, 4_096u32, 27_648u32, 26_265u32),
+            (131_072, 65_536, 8_192, 125_952, 65_536),
+            (262_144, 196_608, 65_536, 257_024, 196_608),
+            (1_048_576, 786_432, 393_216, 1_043_456, 786_432),
         ];
         for (window, reliable, output, capacity, soft) in cases {
             let policy = ResolvedContextPolicy::resolve(
@@ -856,11 +895,9 @@ mod tests {
     #[test]
     fn the_share_arithmetic_cannot_overflow() {
         let policy = ResolvedContextPolicy::resolve(&limits(u32::MAX, 0, 0), 0, 0, 85);
-        assert_eq!(policy.hard_capacity(), Some(u64::from(u32::MAX)));
-        assert_eq!(
-            policy.pressure_threshold,
-            (u64::from(u32::MAX) * 85 / 100) as u32
-        );
+        let capacity = u64::from(u32::MAX) - 4_096 - 1_024;
+        assert_eq!(policy.hard_capacity(), Some(capacity));
+        assert_eq!(policy.pressure_threshold, (capacity * 85 / 100) as u32);
     }
 
     /// The override travels: the resolved policy reports the percent it used,

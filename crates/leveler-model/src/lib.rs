@@ -16,6 +16,7 @@ pub mod attempt;
 pub use attempt::ModelAttempt;
 pub mod authority;
 pub mod context_accounting;
+pub mod context_budget;
 pub mod error;
 pub mod estimate;
 pub mod event;
@@ -41,6 +42,10 @@ pub use authority::{
 pub use context_accounting::{
     COMPACTION_BREADCRUMB_MARKER, CompactionRecord, ContextAccounting, ContextCategory,
     ContextPressure, FoldRequirement, TokenCountKind,
+};
+pub use context_budget::{
+    ContextUsageAnchor, DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS, MIN_EFFECTIVE_OUTPUT_TOKENS,
+    OutputBudgetShortfall, effective_output_budget, message_prefix_hash,
 };
 pub use error::{
     DeliveryState, ModelError, ModelErrorKind, Retryability, StreamProgress, TransportFault,

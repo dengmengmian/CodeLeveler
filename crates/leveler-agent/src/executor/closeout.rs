@@ -220,6 +220,11 @@ pub struct CloseoutInput {
     /// work to finish, so a quiet round after it is the same class of
     /// contradiction as an open plan.
     pub registration_refused: bool,
+    /// Explicit Plan collaboration and the model's own latest plan is open:
+    /// the turn has published the plan and is waiting for the user's
+    /// confirmation. Waiting for authorization is a normal product state, not
+    /// an unresolved task, so the closeout must not nudge the model past it.
+    pub plan_confirmation_pending: bool,
     /// The model's own latest plan has reached the [`leveler_lifecycle::PauseBoundary`]
     /// the user authorized through a validated intent declaration.
     ///
@@ -257,7 +262,7 @@ pub fn decide(input: &CloseoutInput) -> CloseoutAction {
         Some(CloseoutReason::EmptyAnswer)
     } else if input.goal_mode {
         Some(CloseoutReason::GoalUnresolved)
-    } else if input.open_plan_steps > 0 {
+    } else if input.open_plan_steps > 0 && !input.plan_confirmation_pending {
         Some(CloseoutReason::PlanUnresolved)
     } else if input.registration_refused {
         Some(CloseoutReason::TaskUnregistered)
@@ -352,10 +357,39 @@ mod tests {
             human_boundary_seen: false,
             continuations_exhausted: false,
             open_plan_steps: 0,
+            plan_confirmation_pending: false,
             registration_refused: false,
             user_pause_reached: false,
             goal_user_paused: false,
         }
+    }
+
+    /// Explicit Plan mode: a submitted plan waiting for the user's
+    /// confirmation ends the turn instead of buying another model round.
+    #[test]
+    fn a_plan_awaiting_confirmation_ends_the_plan_mode_turn() {
+        let mut i = input();
+        i.open_plan_steps = 2;
+        i.plan_confirmation_pending = true;
+        assert_eq!(
+            decide(&i),
+            CloseoutAction::Finish,
+            "waiting for the user's plan confirmation is a normal state, not unresolved work"
+        );
+
+        // The same open plan in Chat is unchanged: it still buys the bounded
+        // continuation that asks the model to reconcile its own declaration.
+        i.plan_confirmation_pending = false;
+        assert_eq!(decide(&i), CloseoutAction::ContinuePlan);
+
+        // An empty answer remains a protocol defect and keeps its one repair.
+        let mut empty = i;
+        empty.plan_confirmation_pending = true;
+        empty.has_final_text = false;
+        assert_eq!(
+            decide(&empty),
+            CloseoutAction::NudgeOnce(CloseoutReason::EmptyAnswer)
+        );
     }
 
     #[test]

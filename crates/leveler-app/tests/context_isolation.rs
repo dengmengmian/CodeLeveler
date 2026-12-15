@@ -1386,8 +1386,10 @@ async fn btw_accounts_for_side_history_and_only_folds_with_an_accepted_summary()
         // history, and the side turn itself stays verbatim in the folded
         // context rather than being paraphrased.
         assert!(
-            bodies[1].contains("main-0") && !bodies[1].contains("side-history-unique"),
-            "the briefing summarizes the older main history, not the newest turn"
+            bodies[1].contains("main-1")
+                && !bodies[1].contains("side-history-unique")
+                && !bodies[1].contains("main-0"),
+            "the briefing summarizes the elided older main history; the retained task anchor is not summarized again"
         );
         if accepted {
             assert!(bodies[2].contains("briefing"));

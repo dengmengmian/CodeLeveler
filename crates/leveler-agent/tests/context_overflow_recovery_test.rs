@@ -220,8 +220,9 @@ fn soft_policy() -> ResolvedContextPolicy {
     ResolvedContextPolicy {
         context_window: 1_000_000,
         quality_boundary: 500,
-        output_reservation: 1_000,
-        headroom: 0,
+        output_limit: 1_000,
+        safety_margin: 1_000,
+        min_output_tokens: 0,
         pressure_threshold: 500,
         soft_percent: 100,
         retention: ContextRetentionPolicy {
@@ -280,8 +281,9 @@ async fn an_oversized_result_is_bounded_by_remaining_capacity_and_stays_retrieva
     let policy = ResolvedContextPolicy {
         context_window: (capacity + 1_000) as u32,
         quality_boundary: 0,
-        output_reservation: 1_000,
-        headroom: 0,
+        output_limit: 1_000,
+        safety_margin: 1_000,
+        min_output_tokens: 0,
         pressure_threshold: capacity as u32,
         soft_percent: 100,
         retention: ContextRetentionPolicy {

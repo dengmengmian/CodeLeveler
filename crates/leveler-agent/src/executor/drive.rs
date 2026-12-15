@@ -460,6 +460,10 @@ pub(crate) struct Drive<'a> {
     /// harness folds; read by the kernel when it builds the accounting
     /// snapshot. One handle, two views of the same fact.
     compaction: Arc<std::sync::Mutex<Option<CompactionRecord>>>,
+    /// Provider-usage anchor shared with the kernel: the last valid prompt
+    /// measurement tied to the active message prefix. Pressure decisions and
+    /// per-request output budgets read the same estimate from this handle.
+    context_usage_anchor: Arc<std::sync::Mutex<Option<leveler_model::ContextUsageAnchor>>>,
     /// What the kernel projected the CURRENT round's request to cost, taken
     /// from the accounting snapshot it published for that exact request.
     /// Stamped onto the round's ledger row so the estimate sits beside the
@@ -1232,6 +1236,8 @@ impl Executor {
         // the kernel reads it when it builds the accounting snapshot.
         let compaction_record: Arc<std::sync::Mutex<Option<CompactionRecord>>> =
             Arc::new(std::sync::Mutex::new(None));
+        let context_usage_anchor: Arc<std::sync::Mutex<Option<leveler_model::ContextUsageAnchor>>> =
+            Arc::new(std::sync::Mutex::new(None));
         let preserve_running_epoch = !progress.is_terminal_for_inheritance()
             && (progress.cumulative_commands > 0
                 || progress.cumulative_model_steps > 0
@@ -1354,6 +1360,7 @@ impl Executor {
             last_projected_reasoning_tokens: None,
             soft_fold_retry_at: None,
             compaction: compaction_record.clone(),
+            context_usage_anchor: context_usage_anchor.clone(),
             progress,
             objective,
         };
@@ -1418,16 +1425,21 @@ impl Executor {
             .with_reasoning_replay(self.policy.reasoning_replay)
             .with_compact_at(self.policy.context_policy.pressure_threshold)
             // The accounting publishes the SAME resolved budget the fold
-            // decisions read: effective input capacity, the completion
-            // reservation and the safety headroom. One policy, one snapshot.
+            // decisions read: effective input capacity, safety margin, output
+            // limit and the dynamic per-request output budget.
             .with_input_budget(
                 self.policy
                     .context_policy
                     .hard_capacity()
                     .map(|capacity| capacity.min(u64::from(u32::MAX)) as u32),
-                self.policy.context_policy.output_reservation,
-                self.policy.context_policy.headroom,
+                self.policy.context_policy.output_limit,
+                0,
             )
+            .with_output_budget_policy(
+                self.policy.context_policy.safety_margin,
+                self.policy.context_policy.min_output_tokens,
+            )
+            .with_context_usage_anchor(context_usage_anchor.clone())
             .with_reasoning_retention(self.policy.reasoning_retention)
             .with_compaction_record(compaction_record.clone());
         let mut result = agent.run(messages, &mut harness, cancellation).await;
@@ -3985,6 +3997,23 @@ impl Drive<'_> {
         estimate.saturating_add(self.measured_estimate_gap())
     }
 
+    /// The context-usage estimate for `messages` measured at `projected_tokens`:
+    /// the last valid provider prompt measurement plus estimated growth when
+    /// the anchored prefix is still intact, otherwise the estimator projection
+    /// with the measured-gap correction.
+    fn projected_context_tokens(
+        &self,
+        messages: &[leveler_model::Message],
+        projected_tokens: u64,
+    ) -> u64 {
+        let anchored = self.context_usage_anchor.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .and_then(|anchor| anchor.estimate(messages, projected_tokens))
+        });
+        anchored.unwrap_or_else(|| self.projected_with_measured_gap(projected_tokens))
+    }
+
     /// Bytes one result in this batch may occupy so the NEXT request stays
     /// inside the model's hard capacity.
     ///
@@ -4012,17 +4041,16 @@ impl Drive<'_> {
         let Some(capacity) = policy.hard_capacity() else {
             return static_budget;
         };
-        let base = self.projected_with_measured_gap(
-            leveler_model::RequestProjection::project_with_control_context(
-                messages,
-                &self.tools,
-                self.executor.policy.reasoning_replay,
-                self.executor.policy.reasoning_retention,
-                &self.request_context(rt),
-                self.executor.route_identity().as_ref(),
-            )
-            .estimated_tokens(),
-        );
+        let projected = leveler_model::RequestProjection::project_with_control_context(
+            messages,
+            &self.tools,
+            self.executor.policy.reasoning_replay,
+            self.executor.policy.reasoning_retention,
+            &self.request_context(rt),
+            self.executor.route_identity().as_ref(),
+        )
+        .estimated_tokens();
+        let base = self.projected_context_tokens(messages, projected);
         let share = capacity.saturating_sub(base) / calls as u64;
         let bytes = share
             .saturating_sub(TOOL_RESULT_FRAMING_ALLOWANCE)
@@ -5398,6 +5426,13 @@ impl AgentHarness for Drive<'_> {
             let goal_user_paused = goal_user_paused || self.answer_only;
             let pause_finish =
                 self.executor.goal_mode() && (user_pause_reached || goal_user_paused);
+            // Explicit Plan collaboration: a model that published its plan and
+            // went quiet is waiting for the user's confirmation. That is the
+            // axis's normal waiting state, so it must not be treated as an
+            // unresolved plan and must not buy another model round.
+            let plan_confirmation_pending = self.executor.tool_context.policy.plan_mode
+                && self.plan_state.is_model_explicit()
+                && !open_plan_steps.is_empty();
             let action = decide(&CloseoutInput {
                 goal_mode: self.executor.goal_mode(),
                 has_final_text,
@@ -5409,6 +5444,7 @@ impl AgentHarness for Drive<'_> {
                     .progress
                     .should_hard_stop_no_progress(self.progress_caps),
                 open_plan_steps: open_plan_steps.len(),
+                plan_confirmation_pending,
                 registration_refused: self.registration_refused && !self.registration_nudged,
                 user_pause_reached,
                 goal_user_paused,
@@ -5424,6 +5460,7 @@ impl AgentHarness for Drive<'_> {
                 budget_remaining = self.closeout_budget.remaining(),
                 no_progress_streak = self.progress.no_progress_streak,
                 open_plan_steps = open_plan_steps.len(),
+                plan_confirmation_pending,
                 user_pause_reached,
                 goal_user_paused,
                 "closeout decided"
@@ -10070,17 +10107,16 @@ impl AgentHarness for Drive<'_> {
         // gateways don't report streaming usage, and without a fallback
         // compaction would silently never fire. The persisted transcript
         // (sink) is untouched — only what we resend shrinks.
-        let context_tokens = self.projected_with_measured_gap(
-            leveler_model::RequestProjection::project_with_control_context(
-                messages,
-                &self.tools,
-                self.executor.policy.reasoning_replay,
-                self.executor.policy.reasoning_retention,
-                &self.request_context(rt),
-                self.executor.route_identity().as_ref(),
-            )
-            .estimated_tokens(),
-        );
+        let projected_context = leveler_model::RequestProjection::project_with_control_context(
+            messages,
+            &self.tools,
+            self.executor.policy.reasoning_replay,
+            self.executor.policy.reasoning_retention,
+            &self.request_context(rt),
+            self.executor.route_identity().as_ref(),
+        )
+        .estimated_tokens();
+        let context_tokens = self.projected_context_tokens(messages, projected_context);
         // Fold when the last request's estimate crossed the budget. One
         // threshold, one action: the runtime does not read the model's
         // re-reads as evidence that it "deserves" a bigger window.
@@ -10307,25 +10343,26 @@ impl AgentHarness for Drive<'_> {
                     // fold's worth of new history to justify it.
                     let retry_at = match tail_budget {
                         Some(_) => {
-                            let reclaim = context_tokens.saturating_sub(
-                                self.projected_with_measured_gap(
-                                    leveler_model::RequestProjection::project_with_control_context(
-                                        &compact_messages(
-                                            messages,
-                                            keep_recent_messages,
-                                            keep_recent_tokens,
-                                            None,
-                                            Some(self.objective.text()),
-                                        ),
-                                        &self.tools,
-                                        self.executor.policy.reasoning_replay,
-                                        self.executor.policy.reasoning_retention,
-                                        &self.request_context(rt),
-                                        self.executor.route_identity().as_ref(),
-                                    )
-                                    .estimated_tokens(),
-                                ),
+                            let folded_preview = compact_messages(
+                                messages,
+                                keep_recent_messages,
+                                keep_recent_tokens,
+                                None,
+                                Some(self.objective.text()),
                             );
+                            let folded_projected =
+                                leveler_model::RequestProjection::project_with_control_context(
+                                    &folded_preview,
+                                    &self.tools,
+                                    self.executor.policy.reasoning_replay,
+                                    self.executor.policy.reasoning_retention,
+                                    &self.request_context(rt),
+                                    self.executor.route_identity().as_ref(),
+                                )
+                                .estimated_tokens();
+                            let folded_tokens =
+                                self.projected_context_tokens(&folded_preview, folded_projected);
+                            let reclaim = context_tokens.saturating_sub(folded_tokens);
                             context_tokens.saturating_add(reclaim.max(1))
                         }
                         // The fold cannot reach the quality boundary even after
@@ -10385,17 +10422,19 @@ impl AgentHarness for Drive<'_> {
             // second transcript. With no candidate this measures the unchanged
             // history, which is what the gate must judge when the checkpoint
             // port refused the fold.
-            let mut after_tokens = self.projected_with_measured_gap(
+            let candidate_slice = candidate.as_deref().unwrap_or(&messages[..]);
+            let candidate_projected =
                 leveler_model::RequestProjection::project_with_control_context(
-                    candidate.as_deref().unwrap_or(&messages[..]),
+                    candidate_slice,
                     &self.tools,
                     self.executor.policy.reasoning_replay,
                     self.executor.policy.reasoning_retention,
                     &self.request_context(rt),
                     self.executor.route_identity().as_ref(),
                 )
-                .estimated_tokens(),
-            );
+                .estimated_tokens();
+            let mut after_tokens =
+                self.projected_context_tokens(candidate_slice, candidate_projected);
             // Deterministic recovery. A short transcript can be over the hard
             // capacity while NOTHING is foldable: T8 had five messages, one of
             // them a single huge tool result, so `compaction_span` found no
@@ -10411,17 +10450,16 @@ impl AgentHarness for Drive<'_> {
                 && let Some(base) = candidate.take()
             {
                 let measured = |msgs: &[leveler_model::Message]| {
-                    self.projected_with_measured_gap(
-                        leveler_model::RequestProjection::project_with_control_context(
-                            msgs,
-                            &self.tools,
-                            self.executor.policy.reasoning_replay,
-                            self.executor.policy.reasoning_retention,
-                            &self.request_context(rt),
-                            self.executor.route_identity().as_ref(),
-                        )
-                        .estimated_tokens(),
+                    let projected = leveler_model::RequestProjection::project_with_control_context(
+                        msgs,
+                        &self.tools,
+                        self.executor.policy.reasoning_replay,
+                        self.executor.policy.reasoning_retention,
+                        &self.request_context(rt),
+                        self.executor.route_identity().as_ref(),
                     )
+                    .estimated_tokens();
+                    self.projected_context_tokens(msgs, projected)
                 };
                 let (shrunk, reduced) =
                     leveler_context::shrink_externalized_results(&base, capacity, measured);
@@ -10486,8 +10524,12 @@ impl AgentHarness for Drive<'_> {
                 }
                 *messages = folded;
                 self.context_diverged = true;
-                // The fold cycle restarts from the folded size.
+                // The fold cycle restarts from the folded size; the previous
+                // provider measurement described the pre-fold context.
                 self.soft_fold_retry_at = None;
+                if let Ok(mut slot) = self.context_usage_anchor.lock() {
+                    *slot = None;
+                }
                 if let Ok(mut slot) = self.compaction.lock() {
                     *slot = Some(CompactionRecord {
                         before_tokens: context_tokens,
@@ -12313,8 +12355,9 @@ mod fold_requirement_tests {
         P {
             context_window: 32_768,
             quality_boundary: 0,
-            output_reservation: 1_024,
-            headroom: 0,
+            output_limit: 1_024,
+            safety_margin: 1_024,
+            min_output_tokens: 0,
             pressure_threshold: 32_768 - 1_024,
             soft_percent: 100,
             retention: P::default().retention,
@@ -12327,8 +12370,9 @@ mod fold_requirement_tests {
         P {
             context_window: 131_072,
             quality_boundary: 65_536,
-            output_reservation: 8_192,
-            headroom: 0,
+            output_limit: 8_192,
+            safety_margin: 8_192,
+            min_output_tokens: 0,
             pressure_threshold: 65_536,
             soft_percent: 100,
             retention: P::default().retention,

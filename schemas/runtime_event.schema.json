@@ -3937,8 +3937,26 @@
           "format": "uint64",
           "minimum": 0.0
         },
+        "compaction_reserve_tokens": {
+          "description": "Input room between the soft trigger and the hard input capacity.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "context_window_tokens": {
           "description": "The model's declared context window (an exact declared fact), when known.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "effective_input_tokens": {
+          "description": "The runtime's effective context-usage figure when it differs from the estimator breakdown: the last valid provider prompt measurement plus estimated growth since. `None` means no valid measurement exists and [`Self::used_tokens`] is the estimate.",
           "type": [
             "integer",
             "null"
@@ -3973,7 +3991,7 @@
           "minimum": 0.0
         },
         "input_capacity_tokens": {
-          "description": "The EFFECTIVE INPUT CAPACITY: `window − reservation − headroom`, when a window is declared and leaves input room. This — never the whole model window — is the denominator of compaction utilization, and it is the same number [`Self::fold_state`] compares against.",
+          "description": "The EFFECTIVE INPUT CAPACITY: `window − safety_margin − min_output`, when a window is declared and leaves input room. This — never the whole model window — is the denominator of compaction utilization, and it is the same number [`Self::fold_state`] compares against.",
           "type": [
             "integer",
             "null"
@@ -3995,8 +4013,26 @@
         "model": {
           "$ref": "#/definitions/ModelRef"
         },
+        "output_budget_tokens": {
+          "description": "The completion allowance THIS request actually carries: `min(output_limit, window - effective_input - safety_margin)`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "output_limit_tokens": {
+          "description": "The configured/model completion capability for this request.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "output_reservation_tokens": {
-          "description": "The completion this harness reserves per request.",
+          "description": "Legacy fixed completion reservation (older snapshots only). Dynamic budgets publish [`Self::output_budget_tokens`] instead; this field is also populated with that effective budget for older clients.",
           "type": [
             "integer",
             "null"
@@ -4017,6 +4053,15 @@
               "type": "null"
             }
           ]
+        },
+        "safety_margin_tokens": {
+          "description": "Safety margin held back from the window for estimator/wire error.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "token_count_kind": {
           "$ref": "#/definitions/TokenCountKind"

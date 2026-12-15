@@ -8231,7 +8231,7 @@ impl InProcessRuntimeClient {
                                 .saturating_add(u64::from(
                                     summary_request.max_output_tokens.unwrap_or(0),
                                 ))
-                                .saturating_add(u64::from(policy.context_policy.headroom))
+                                .saturating_add(u64::from(policy.context_policy.safety_margin))
                                 > window
                         {
                             return Err("旁问摘要请求超过模型窗口；原历史已保留".into());
@@ -8290,7 +8290,18 @@ impl InProcessRuntimeClient {
                         } else {
                             ToolChoice::Auto
                         };
-                        request.max_output_tokens = Some(policy.max_output_tokens);
+                        let output_budget = policy
+                            .context_policy
+                            .effective_output_budget(estimated_input)
+                            .map(|budget| budget.min(policy.max_output_tokens))
+                            .map_err(|shortfall| {
+                                format!(
+                                    "旁问上下文已无有效输出空间（剩余 {}，最低 {}）；原历史已保留",
+                                    shortfall.remaining_after_safety,
+                                    shortfall.minimum_output_tokens
+                                )
+                            })?;
+                        request.max_output_tokens = Some(output_budget);
                         request.reasoning_effort = policy.reasoning_effort;
                         request.thinking_disabled = policy.thinking_disabled;
                         request.projection = Some(projection);

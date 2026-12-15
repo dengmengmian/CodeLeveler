@@ -48,10 +48,19 @@ pub struct Agent {
     /// The accounting publishes it so compaction utilization has a
     /// model-agnostic denominator; the kernel never derives it.
     input_capacity: Option<u32>,
-    /// The completion reservation the request carries.
+    /// The completion reservation an older budget view reports. Dynamic
+    /// requests carry `output_budget` instead; kept for the accounting fields.
     output_reservation: Option<u32>,
     /// Safety headroom beyond the reservation.
     headroom: Option<u32>,
+    /// Safety margin held back from the window when deriving the per-request
+    /// output budget (estimator/wire error and unmodeled framing).
+    safety_margin_tokens: u32,
+    /// Smallest completion allowance a request may carry.
+    min_output_tokens: u32,
+    /// Most recent still-valid provider prompt measurement, shared with the
+    /// harness that owns compaction so both judge the same context version.
+    context_usage_anchor: Arc<Mutex<Option<leveler_model::ContextUsageAnchor>>>,
     /// Shared record of the most recent compaction fold, written by the
     /// harness that owns folding and read here when the accounting snapshot
     /// is built. The kernel never folds — it only reports what the fold did.
@@ -75,6 +84,9 @@ impl Agent {
             input_capacity: None,
             output_reservation: None,
             headroom: None,
+            safety_margin_tokens: leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,
+            min_output_tokens: leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS,
+            context_usage_anchor: Arc::new(Mutex::new(None)),
             compaction: Arc::new(Mutex::new(None)),
         }
     }
@@ -153,6 +165,33 @@ impl Agent {
         self.output_reservation = (output_reservation > 0).then_some(output_reservation);
         self.headroom = (headroom > 0).then_some(headroom);
         self
+    }
+
+    /// Declare the output-budget policy constants: the safety margin held back
+    /// from the window and the minimum meaningful completion allowance.
+    pub fn with_output_budget_policy(
+        mut self,
+        safety_margin_tokens: u32,
+        min_output_tokens: u32,
+    ) -> Self {
+        self.safety_margin_tokens = safety_margin_tokens;
+        self.min_output_tokens = min_output_tokens;
+        self
+    }
+
+    /// Share the provider-usage anchor handle with the harness that owns
+    /// compaction, so pressure decisions and per-request budgets read one
+    /// anchored context estimate.
+    pub fn with_context_usage_anchor(
+        mut self,
+        anchor: Arc<Mutex<Option<leveler_model::ContextUsageAnchor>>>,
+    ) -> Self {
+        self.context_usage_anchor = anchor;
+        self
+    }
+
+    pub fn context_usage_anchor(&self) -> Arc<Mutex<Option<leveler_model::ContextUsageAnchor>>> {
+        self.context_usage_anchor.clone()
     }
 
     /// Share the compaction record handle with the harness that owns folding.
@@ -316,10 +355,59 @@ impl Agent {
                 route.as_ref(),
             ));
             request.tool_choice = ToolChoice::Auto;
-            request.max_output_tokens = self.max_output_tokens;
             request.reasoning_effort = self.reasoning_effort;
             request.thinking_disabled = self.thinking_disabled;
 
+            let estimated_request_tokens = request
+                .projection
+                .as_ref()
+                .map(|p| p.estimated_tokens())
+                .unwrap_or_else(|| estimate_tokens(&request.messages));
+            // The last provider measurement still describing this message
+            // prefix anchors the context estimate; estimated growth since that
+            // request is added at the estimator's margin. A compaction/edit/
+            // model switch/resume invalidates the anchor and falls back to the
+            // full projection.
+            let anchored_input_tokens = self.context_usage_anchor.lock().ok().and_then(|guard| {
+                guard
+                    .as_ref()
+                    .and_then(|anchor| anchor.estimate(&request.messages, estimated_request_tokens))
+            });
+            let effective_input_tokens = anchored_input_tokens.unwrap_or(estimated_request_tokens);
+            // Per-request completion allowance: min(configured/model limit,
+            // window - estimated input - safety margin). The configured maximum
+            // is a ceiling, never a fixed deduction from every request.
+            let mut output_budget = self.max_output_tokens;
+            if let Some(window) = self.context_window.filter(|window| *window > 0)
+                && let Some(configured) = self.max_output_tokens
+            {
+                match leveler_model::effective_output_budget(
+                    window,
+                    effective_input_tokens,
+                    configured,
+                    self.safety_margin_tokens,
+                    self.min_output_tokens,
+                ) {
+                    Ok(budget) => output_budget = Some(budget),
+                    Err(shortfall) => {
+                        return Err(AgentCoreError::ContextExhausted(format!(
+                            "estimated input {effective_input_tokens} leaves {} tokens after the {} \
+                             safety margin, below the {} minimum completion allowance",
+                            shortfall.remaining_after_safety,
+                            self.safety_margin_tokens,
+                            shortfall.minimum_output_tokens,
+                        ))
+                        .into());
+                    }
+                }
+            }
+            request.max_output_tokens = output_budget;
+            let compaction_reserve = match (self.input_capacity, self.compact_at) {
+                (Some(capacity), Some(compact_at)) => {
+                    Some(u64::from(capacity).saturating_sub(u64::from(compact_at)))
+                }
+                _ => None,
+            };
             // Publish the accounting of the EXACT request about to be sent —
             // its projection, not a second reading of the transcript. This is
             // the runtime's single source of truth for "what is my context
@@ -336,19 +424,20 @@ impl Agent {
                     self.compact_at,
                     self.compaction.lock().ok().and_then(|g| *g),
                 )
-                .with_input_budget(
+                .with_context_budget(
                     self.input_capacity,
-                    self.output_reservation,
-                    self.headroom,
+                    anchored_input_tokens,
+                    self.max_output_tokens,
+                    output_budget,
+                    self.safety_margin_tokens,
+                    compaction_reserve,
                 )
             };
             harness.on_event(AgentEvent::ContextUsage(Box::new(accounting)));
 
-            let estimated_request_tokens = request
-                .projection
-                .as_ref()
-                .map(|p| p.estimated_tokens())
-                .unwrap_or_else(|| estimate_tokens(&request.messages));
+            let anchor_message_count = request.messages.len();
+            let anchor_prefix_hash =
+                leveler_model::message_prefix_hash(&request.messages, anchor_message_count);
 
             let cancellation = ctx.cancellation().clone();
             let round = run_model_round_observed(
@@ -379,6 +468,26 @@ impl Agent {
                     Flow::Stop(stop) => return Ok(stop),
                 },
             };
+            // Anchor the provider's prompt measurement to the exact request
+            // projection it measured. A reported count past a declared window
+            // is not this request's prompt (cumulative/mislabelled usage) and
+            // is not carried forward.
+            // A provider count is a measurement of this request only when a
+            // window was declared and the count fits in it (the same contract
+            // the measured-gap correction uses).
+            if round.usage.input_tokens > 0
+                && self.context_window.is_some_and(|window| {
+                    window > 0 && round.usage.input_tokens <= u64::from(window)
+                })
+                && let Ok(mut slot) = self.context_usage_anchor.lock()
+            {
+                *slot = leveler_model::ContextUsageAnchor::from_counts(
+                    anchor_message_count,
+                    anchor_prefix_hash,
+                    estimated_request_tokens,
+                    round.usage.input_tokens,
+                );
+            }
             // Answer-local statistics remain distinct from the per-attempt
             // task spend already folded by the observer.
             round.cost_usd_micros = self
@@ -1348,5 +1457,160 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stop.reason, StopReason::Cancelled);
+    }
+    // ── Dynamic output budget and provider-usage anchoring ───────────────
+
+    struct CapturingHarness {
+        inner: BasicHarness<Echo>,
+        accounting: Arc<Mutex<Vec<ContextAccounting>>>,
+    }
+
+    #[async_trait]
+    impl AgentHarness for CapturingHarness {
+        type Stop = crate::stop::LoopStop;
+        type Error = AgentCoreError;
+        fn on_event(&mut self, event: AgentEvent) {
+            if let AgentEvent::ContextUsage(accounting) = event {
+                self.accounting.lock().unwrap().push(*accounting);
+            }
+        }
+        fn tool_definitions(&self) -> Vec<ToolDefinition> {
+            self.inner.tool_definitions()
+        }
+        async fn execute_calls(
+            &mut self,
+            ctx: &mut LoopContext,
+            assistant: Message,
+            calls: Vec<ToolCall>,
+            messages: &mut Vec<Message>,
+        ) -> Result<Flow<Self::Stop>, Self::Error> {
+            self.inner
+                .execute_calls(ctx, assistant, calls, messages)
+                .await
+        }
+        async fn on_stop(
+            &mut self,
+            ctx: &mut LoopContext,
+            stop: Self::Stop,
+        ) -> Result<Self::Stop, Self::Error> {
+            self.inner.on_stop(ctx, stop).await
+        }
+    }
+
+    fn tool_call_with_usage() -> ModelResponse {
+        let mut response = call("echo", serde_json::json!({"text": "a"}));
+        response.usage = TokenUsage {
+            input_tokens: 20,
+            output_tokens: 5,
+            cached_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            reasoning_tokens: None,
+        };
+        response
+    }
+
+    #[tokio::test]
+    async fn a_request_output_budget_is_the_remaining_room_bounded_by_the_limit() {
+        let (agent, model) = agent(Scripted::new(vec![text("done")]));
+        let agent = agent
+            .with_context_window(500)
+            .with_max_output_tokens(Some(1_000))
+            .with_output_budget_policy(100, 50);
+        let accounting = Arc::new(Mutex::new(Vec::new()));
+        let mut harness = CapturingHarness {
+            inner: BasicHarness::new(Echo),
+            accounting: accounting.clone(),
+        };
+        agent
+            .run(
+                vec![Message::text(Role::User, "go")],
+                &mut harness,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let projected = requests[0].projection.as_ref().unwrap().estimated_tokens();
+        let expected = (500u64.saturating_sub(projected).saturating_sub(100)).min(1_000) as u32;
+        assert!(
+            expected > 0 && expected < 1_000,
+            "fixture needs a clamped budget: {expected}"
+        );
+        assert_eq!(
+            requests[0].max_output_tokens,
+            Some(expected),
+            "the configured 1 000 output limit is a ceiling, not a fixed reservation"
+        );
+        let snapshots = accounting.lock().unwrap();
+        let snapshot = snapshots.last().unwrap();
+        assert_eq!(snapshot.output_budget_tokens, Some(u64::from(expected)));
+        assert_eq!(snapshot.output_limit_tokens, Some(1_000));
+        assert_eq!(snapshot.safety_margin_tokens, Some(100));
+        assert_eq!(snapshot.effective_input_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn a_provider_prompt_measurement_anchors_the_next_request_budget() {
+        let (agent, model) = agent(Scripted::new(vec![tool_call_with_usage(), text("done")]));
+        let agent = agent
+            .with_context_window(4_000)
+            .with_max_output_tokens(Some(3_000))
+            .with_output_budget_policy(100, 50);
+        let accounting = Arc::new(Mutex::new(Vec::new()));
+        let mut harness = CapturingHarness {
+            inner: BasicHarness::new(Echo),
+            accounting: accounting.clone(),
+        };
+        agent
+            .run(
+                vec![Message::text(Role::User, "go")],
+                &mut harness,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let p1 = requests[0].projection.as_ref().unwrap().estimated_tokens();
+        let p2 = requests[1].projection.as_ref().unwrap().estimated_tokens();
+        assert!(p2 > p1);
+        let anchored = 20u64.saturating_add(p2.saturating_sub(p1));
+        let expected = (4_000u64.saturating_sub(anchored).saturating_sub(100)).min(3_000) as u32;
+        let snapshots = accounting.lock().unwrap();
+        assert_eq!(snapshots[0].effective_input_tokens, None);
+        let second = &snapshots[1];
+        assert_eq!(second.effective_input_tokens, Some(anchored));
+        assert_eq!(second.context_usage_tokens(), anchored);
+        assert_eq!(second.output_budget_tokens, Some(u64::from(expected)));
+        assert_eq!(requests[1].max_output_tokens, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_meaningful_output_allowance_is_refused_not_sent() {
+        let (agent, model) = agent(Scripted::new(vec![text("never")]));
+        let agent = agent
+            .with_context_window(60)
+            .with_max_output_tokens(Some(500))
+            .with_output_budget_policy(40, 50);
+        let mut harness = BasicHarness::new(Echo);
+        let error = agent
+            .run(
+                vec![Message::text(Role::User, "go")],
+                &mut harness,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AgentCoreError::ContextExhausted(_)),
+            "{error}"
+        );
+        assert!(
+            model.requests.lock().unwrap().is_empty(),
+            "a request that cannot fund a meaningful answer must not be sent"
+        );
     }
 }

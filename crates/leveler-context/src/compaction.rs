@@ -204,6 +204,49 @@ pub const CARRIED_IMAGES_MARKER: &str =
 /// the messages exceed it, the oldest missing ones are dropped first.
 const MAX_CARRIED_USER_CHARS: usize = 4_000;
 
+/// Smallest remaining budget that justifies a carried excerpt instead of
+/// dropping the message. A few hundred characters can still name a constraint
+/// and the durable transcript reference.
+const MIN_CARRIED_EXCERPT_CHARS: usize = 256;
+
+/// Marker inside a bounded excerpt of an oversized elided user message.
+const CARRIED_EXCERPT_MARKER: &str =
+    " …[excerpt; full message remains in the durable transcript]… ";
+
+/// A bounded head+tail excerpt of `text` whose UTF-8 byte length is at most
+/// `max_bytes` (when `max_bytes` is large enough for the marker).
+fn carried_excerpt(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let marker = CARRIED_EXCERPT_MARKER;
+    let Some(budget) = max_bytes.checked_sub(marker.len()) else {
+        return text.chars().take(max_bytes).collect();
+    };
+    let head_budget = budget * 6 / 10;
+    let tail_budget = budget - head_budget;
+    let mut head_end = 0usize;
+    for (index, character) in text.char_indices() {
+        let next = index + character.len_utf8();
+        if next > head_budget {
+            break;
+        }
+        head_end = next;
+    }
+    let tail_target = text.len().saturating_sub(tail_budget);
+    let mut tail_start = text.len();
+    for (index, _) in text.char_indices() {
+        if index >= tail_target {
+            tail_start = index;
+            break;
+        }
+    }
+    if tail_start < head_end {
+        tail_start = head_end;
+    }
+    format!("{}{marker}{}", &text[..head_end], &text[tail_start..])
+}
+
 /// The first row that can serve as the task anchor. A real user message and a
 /// legacy persisted user row both qualify; host notices, fold breadcrumbs and
 /// background results satisfy `Role::User` on the wire but are not the task.
@@ -292,13 +335,18 @@ fn picture_ordinals_in_row(row: &str) -> Vec<usize> {
     numbers
 }
 
+/// Collapse whitespace runs to single spaces for deterministic carry identity.
+fn normalize_carried_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Build the row of user messages present in the input but absent from the
 /// folded output. Inserted after the briefing so a resumed request sees the
 /// person's own constraints next to the model-written summary.
 fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Message> {
     // A previous fold already elided the original user rows; its carry row is
     // the only remaining copy, so it is a source for the next fold too.
-    let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalize = normalize_carried_text;
     let mut sources: Vec<String> = Vec::new();
     for message in messages {
         if is_user_authored(message) {
@@ -452,14 +500,28 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
     if missing.is_empty() && images.is_empty() {
         return None;
     }
-    let mut chosen: Vec<&str> = Vec::new();
+    let mut chosen: Vec<String> = Vec::new();
     let mut used = 0usize;
     for text in missing.iter().rev() {
-        if used + text.len() > MAX_CARRIED_USER_CHARS {
+        let remaining = MAX_CARRIED_USER_CHARS
+            .saturating_sub(used)
+            .saturating_sub(3);
+        if remaining == 0 {
             continue;
         }
-        used += text.len() + 3;
-        chosen.push(text.as_str());
+        if text.len() <= remaining {
+            used += text.len() + 3;
+            chosen.push(text.clone());
+        } else if remaining >= MIN_CARRIED_EXCERPT_CHARS {
+            // An elided message larger than the whole carry budget used to be
+            // dropped silently, leaving only the model-written briefing as a
+            // record of it. A bounded head+tail excerpt keeps the parts where
+            // stated constraints usually live and says where the full message
+            // remains, without letting one huge message consume the budget.
+            let excerpt = carried_excerpt(text, remaining);
+            used += excerpt.len() + 3;
+            chosen.push(excerpt);
+        }
     }
     chosen.reverse();
     let mut body = String::from(CARRIED_USER_MESSAGES_MARKER);
@@ -574,6 +636,21 @@ pub fn compact_messages(
         }
         return messages.to_vec();
     };
+    // A retained real user message already carrying the exact objective does
+    // not need a second copy as a host pin. The pin is for an objective whose
+    // original message left the active window.
+    let objective_retained = active_objective
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .is_some_and(|objective| {
+            let normalized = normalize_carried_text(objective);
+            messages[..head_end]
+                .iter()
+                .chain(messages[tail_start..].iter())
+                .filter(|message| is_user_authored(message))
+                .any(|message| normalize_carried_text(message.text_content().trim()) == normalized)
+        });
+    let pin = if objective_retained { None } else { pin };
     let middle = &messages[head_end..tail_start];
 
     // Scoped project rules arrive as mid-transcript system messages. They are
@@ -650,7 +727,7 @@ pub fn compact_messages(
     // A pin the head already carries (a resumed window can start with one) is
     // the same host statement this fold is about to make: replace it instead
     // of emitting two. Without an active objective nothing is rewritten.
-    let replaces_pin = pin.is_some();
+    let replaces_pin = active_objective.is_some_and(|text| !text.trim().is_empty());
     let is_pin = |message: &Message| {
         message.role == Role::User && message.text_content().contains(ACTIVE_OBJECTIVE_MARKER)
     };
@@ -823,6 +900,21 @@ pub fn accepted_summary(response: &leveler_model::ModelResponse) -> Option<Strin
     (!text.is_empty()).then_some(text)
 }
 
+/// The briefing conversation for a fold: the messages the fold will elide,
+/// plus the summarization instruction. The retained head (system rows and the
+/// verbatim task anchor) is not summarized again; nor is the retained tail.
+fn briefing_messages(
+    messages: &[Message],
+    keep_recent: usize,
+    keep_recent_tokens: u64,
+) -> Option<Vec<Message>> {
+    let (head_end, tail_start) = compaction_span(messages, keep_recent, keep_recent_tokens)?;
+    let to_summarize = &messages[head_end..tail_start];
+    let mut summary_messages = briefing_input(to_summarize);
+    summary_messages.push(Message::text(Role::User, summary_prompt_for(to_summarize)));
+    Some(summary_messages)
+}
+
 pub async fn summary_request(
     runtime: &dyn leveler_model::ModelRuntime,
     model: &leveler_model::ModelRef,
@@ -832,20 +924,38 @@ pub async fn summary_request(
     keep_recent_tokens: u64,
     resolved_max_output_tokens: u32,
 ) -> Option<leveler_model::ModelRequest> {
-    let (_, tail_start) = compaction_span(messages, keep_recent, keep_recent_tokens)?;
-    let to_summarize = &messages[..tail_start];
-    let mut summary_messages = briefing_input(to_summarize);
-    summary_messages.push(Message::text(Role::User, summary_prompt_for(to_summarize)));
+    let summary_messages = briefing_messages(messages, keep_recent, keep_recent_tokens)?;
 
     let profile = runtime.profile(model).await.ok()?;
     let reasoning_effort =
         leveler_model::resolve_reasoning_effort(reasoning_effort, &profile.reasoning).effective;
     let mut request = leveler_model::ModelRequest::new(model.clone(), summary_messages);
     request.tool_choice = leveler_model::ToolChoice::None;
-    // Summaries use the seat's resolved completion allowance, bounded by
-    // the provider declaration. Reasoning and the final briefing share this
+    request.reasoning_effort = reasoning_effort;
+    // The summary request sees the same history the seat does, so it must use
+    // the same route: another model's reasoning is not this model's context.
+    let projection = leveler_model::RequestProjection::project_for_route(
+        &request.messages,
+        &request.tools,
+        leveler_model::ReasoningReplayContract::for_route(&profile),
+        leveler_model::ReasoningRetention::All,
+        runtime.route_identity(model).as_ref(),
+    );
+    // Summaries use the seat's resolved completion allowance, bounded by the
+    // provider declaration AND by the room this summary input leaves in the
+    // shared context window. Reasoning and the final briefing share that
     // allowance; a fixed 1024 cap can leave no room for either to complete.
-    let output_cap = resolved_max_output_tokens.min(profile.limits.max_output_tokens);
+    let configured_cap = resolved_max_output_tokens.min(profile.limits.max_output_tokens);
+    let output_cap = match leveler_model::effective_output_budget(
+        profile.limits.context_window,
+        projection.estimated_tokens(),
+        configured_cap,
+        leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,
+        leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS,
+    ) {
+        Ok(cap) => cap,
+        Err(_) => return None,
+    };
     if output_cap == 0
         || matches!(profile.reasoning.style,
             leveler_model::ReasoningStyle::BudgetedThinking { budget_tokens }
@@ -855,16 +965,7 @@ pub async fn summary_request(
         return None;
     }
     request.max_output_tokens = Some(output_cap);
-    request.reasoning_effort = reasoning_effort;
-    // The summary request sees the same history the seat does, so it must use
-    // the same route: another model's reasoning is not this model's context.
-    request.projection = Some(leveler_model::RequestProjection::project_for_route(
-        &request.messages,
-        &request.tools,
-        leveler_model::ReasoningReplayContract::for_route(&profile),
-        leveler_model::ReasoningRetention::All,
-        runtime.route_identity(model).as_ref(),
-    ));
+    request.projection = Some(projection);
 
     Some(request)
 }
@@ -2304,5 +2405,144 @@ mod retention_tail_budget_tests {
             tail <= threshold / 2,
             "but not more than the old half-threshold: {tail}"
         );
+    }
+}
+
+#[cfg(test)]
+mod long_message_projection_tests {
+    use super::*;
+    use leveler_model::{ContentPart, Message, Role, TranscriptOrigin};
+
+    fn user_input(text: &str) -> Message {
+        Message {
+            origin: Some(TranscriptOrigin::UserInput),
+            role: Role::User,
+            content: vec![ContentPart::Text {
+                text: text.to_string(),
+            }],
+            route: None,
+        }
+    }
+
+    fn assistant(text: &str) -> Message {
+        Message::text(Role::Assistant, text)
+    }
+
+    /// An elided user message larger than the carry budget must not vanish
+    /// silently. A bounded excerpt keeps its beginning and end (where stated
+    /// constraints usually live) and says the full message stayed in the
+    /// durable transcript.
+    #[test]
+    fn an_oversized_elided_user_message_is_carried_as_a_bounded_excerpt() {
+        let huge = format!(
+            "CONSTRAINT_HEAD_MARKER {} CONSTRAINT_TAIL_MARKER",
+            "x".repeat(20_000)
+        );
+        let mut msgs = vec![user_input("task"), user_input(&huge)];
+        for i in 0..12 {
+            msgs.push(assistant(&format!("step {i}")));
+        }
+        let folded = compact_messages(&msgs, 3, 0, Some("brief"), None);
+        let carry = folded
+            .iter()
+            .find(|m| m.text_content().starts_with(CARRIED_USER_MESSAGES_MARKER))
+            .expect("carry row");
+        let text = carry.text_content();
+        assert!(
+            text.contains("CONSTRAINT_HEAD_MARKER"),
+            "the elided long message vanished entirely: {text}"
+        );
+        assert!(
+            text.contains("CONSTRAINT_TAIL_MARKER"),
+            "the end of the elided long message vanished: {text}"
+        );
+        assert!(
+            text.contains("durable transcript"),
+            "the excerpt must say where the full message remains: {text}"
+        );
+        let bullet_bytes: usize = text
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .map(|line| line.len() + 1)
+            .sum();
+        assert!(
+            bullet_bytes <= MAX_CARRIED_USER_CHARS,
+            "the carry row exceeded its bound: {bullet_bytes}"
+        );
+    }
+
+    /// When the active objective text is already retained verbatim as a real
+    /// user message (the usual Chat case), the fold must not add a second
+    /// copy as a host pin. An objective whose original message was elided is
+    /// still pinned.
+    #[test]
+    fn a_fold_does_not_duplicate_a_retained_objective_as_a_host_pin() {
+        let mut msgs = vec![user_input("task")];
+        for i in 0..8 {
+            msgs.push(assistant(&format!("step {i}")));
+        }
+        msgs.push(user_input("current ask"));
+        let folded = compact_messages(&msgs, 4, 0, Some("brief"), Some("current ask"));
+        assert!(
+            !folded
+                .iter()
+                .any(|m| m.text_content().contains(ACTIVE_OBJECTIVE_MARKER)),
+            "the retained user message already carries the objective"
+        );
+        assert_eq!(
+            folded
+                .iter()
+                .filter(|m| m.text_content() == "current ask")
+                .count(),
+            1
+        );
+
+        // The same objective was elided in the old history: the pin must stay.
+        let mut old = vec![user_input("task")];
+        for i in 0..6 {
+            old.push(assistant(&format!("step {i}")));
+        }
+        old.push(user_input("older objective"));
+        for i in 6..9 {
+            old.push(assistant(&format!("step {i}")));
+        }
+        old.push(user_input("current ask"));
+        let folded_old = compact_messages(&old, 4, 0, Some("brief"), Some("older objective"));
+        assert!(
+            folded_old
+                .iter()
+                .any(|m| m.text_content().contains(ACTIVE_OBJECTIVE_MARKER)),
+            "an elided objective needs the host pin"
+        );
+    }
+
+    /// The task anchor is kept verbatim, so the briefing does not need to
+    /// summarize it again; only the foldable middle is handed to the summarizer.
+    #[test]
+    fn the_briefing_input_covers_only_the_elided_middle() {
+        let mut msgs = vec![
+            Message::text(Role::System, "system prefix"),
+            user_input("TASK_ANCHOR_MUST_STAY_VERBATIM"),
+            assistant("ELIDED_MIDDLE_MARKER: inspected src/lib.rs"),
+        ];
+        for i in 0..6 {
+            msgs.push(assistant(&format!("tail {i}")));
+        }
+        msgs.push(assistant("TAIL_MARKER: latest work"));
+        let (head_end, tail_start) = compaction_span(&msgs, 4, 0).expect("foldable middle");
+        let briefing = briefing_messages(&msgs, 4, 0).expect("briefing messages");
+        let serialized = briefing
+            .iter()
+            .map(Message::text_content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !serialized.contains("TASK_ANCHOR_MUST_STAY_VERBATIM"),
+            "the retained task anchor was summarized a second time: {serialized}"
+        );
+        assert!(serialized.contains("ELIDED_MIDDLE_MARKER"));
+        assert!(!serialized.contains("TAIL_MARKER"));
+        assert_eq!(head_end, 2);
+        assert_eq!(tail_start, msgs.len() - 4);
     }
 }

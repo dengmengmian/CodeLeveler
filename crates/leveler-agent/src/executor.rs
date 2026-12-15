@@ -1021,6 +1021,7 @@ impl From<leveler_agent_core::AgentCoreError> for AgentError {
             Kernel::Model(error) => AgentError::Model(error),
             Kernel::Cancelled => AgentError::Cancelled,
             Kernel::InvalidLimits(reason) => AgentError::InvalidBudget(reason),
+            Kernel::ContextExhausted(reason) => AgentError::ContextManagementFailure(reason),
             Kernel::ToolRuntime(error) => AgentError::Persistence(error.to_string()),
         }
     }

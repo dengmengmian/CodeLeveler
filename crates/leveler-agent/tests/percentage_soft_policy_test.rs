@@ -364,7 +364,7 @@ fn the_declared_quality_boundary_can_only_lower_the_share() {
     .context_policy;
     assert_eq!(
         late.pressure_threshold,
-        u32::from(DEFAULT_CONTEXT_SOFT_PERCENT) * (131_072u32 - 8_192) / 100,
+        u32::from(DEFAULT_CONTEXT_SOFT_PERCENT) * (131_072u32 - 4_096 - 1_024) / 100,
         "a declaration above the share cannot raise it"
     );
 }

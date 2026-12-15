@@ -1535,6 +1535,7 @@ impl CodingRuntime {
         session_id: &SessionId,
         raw: leveler_engine::RawTranscript,
         objective: Option<&str>,
+        pin_objective: Option<&str>,
         continuing: bool,
         checkpoint_scope: Option<&crate::coding::checkpoint::GoalCheckpointScope>,
         workspace: Option<&dyn crate::coding::checkpoint::WorkspaceFacts>,
@@ -1558,8 +1559,13 @@ impl CodingRuntime {
                 )
                 .await?
         {
-            let prior =
-                leveler_context::compact_messages(&prior, usize::MAX, u64::MAX, None, objective);
+            let prior = leveler_context::compact_messages(
+                &prior,
+                usize::MAX,
+                u64::MAX,
+                None,
+                pin_objective,
+            );
             return self
                 .with_compaction_facts(prior, session_id, Some(&scope.goal_id), log, objective)
                 .await;
@@ -1605,7 +1611,7 @@ impl CodingRuntime {
             .assemble_measured(
                 log,
                 Some(summarizer),
-                objective,
+                pin_objective,
                 if policy.context_policy.folding_enabled() {
                     u64::from(policy.context_policy.pressure_threshold)
                 } else {
@@ -1626,7 +1632,7 @@ impl CodingRuntime {
             usize::MAX,
             u64::MAX,
             None,
-            objective,
+            pin_objective,
         );
         if compacted
             || checkpoint_scope.is_some()
@@ -2643,6 +2649,11 @@ impl CodingRuntime {
                                 session_id,
                                 raw,
                                 objective_hint.as_deref(),
+                                // A fresh Chat turn's objective is the user
+                                // message this drive is about to append. A
+                                // host pin would duplicate it and change the
+                                // leading prefix on every turn.
+                                None,
                                 false,
                                 None,
                                 spec.coding
@@ -3727,6 +3738,7 @@ impl CodingRuntime {
                 session_id,
                 raw,
                 Some(lineage.objective.text()),
+                Some(lineage.objective.text()),
                 true,
                 checkpoint_scope.as_ref(),
                 spec.coding.repository.as_deref().map(GitWorkspace::new).as_ref().map(|workspace| workspace as &dyn crate::coding::checkpoint::WorkspaceFacts),
@@ -4746,6 +4758,7 @@ impl CodingRuntime {
             log,
             session_id,
             raw,
+            Some(goal),
             Some(goal),
             true,
             None,
