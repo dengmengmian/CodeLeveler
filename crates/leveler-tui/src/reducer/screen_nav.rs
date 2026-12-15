@@ -606,10 +606,12 @@ pub(super) fn handle_screen_key(state: &mut AppState, key: KeyEvent) -> Vec<Effe
             }
         },
         Screen::Plan => match key.code {
-            // Enter is the user's explicit plan confirmation: execute the
-            // declared plan in Chat. It never creates a Goal; that is a
-            // separate `/goal` or mode-picker choice.
-            KeyCode::Enter if !state.is_busy() => {
+            // Enter is explicit implementation authorization ONLY in the
+            // explicit Plan mode. Opening or confirming a plan in Chat/Goal is
+            // inert: those modes plan autonomously and never require this
+            // confirmation. It never creates a Goal; `/goal` or the mode
+            // picker is the separate explicit Goal choice.
+            KeyCode::Enter if !state.is_busy() && state.collaboration == "plan" => {
                 if let Some(content) = plan_confirmation_text(state) {
                     return vec![Effect::Send(ClientCommand::ConfirmPlan {
                         session_id: state.session_id.clone(),

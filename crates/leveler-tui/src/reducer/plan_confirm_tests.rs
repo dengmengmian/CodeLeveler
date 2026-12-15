@@ -28,6 +28,7 @@ fn state_with_plan() -> AppState {
         },
     );
     state.size = (80, 40);
+    state.collaboration = "plan".into();
     state.plan = Some(UiPlan {
         steps: vec![
             UiPlanStep {
@@ -84,4 +85,52 @@ fn enter_on_the_plan_page_without_a_plan_does_nothing() {
         effects.is_empty(),
         "there is no proposal to confirm: {effects:?}"
     );
+}
+
+#[test]
+fn enter_on_the_plan_page_is_inert_in_chat_and_goal() {
+    for axis in ["chat", "goal"] {
+        let mut state = state_with_plan();
+        state.collaboration = axis.into();
+        state.active_screen = Screen::Plan;
+        let effects = reduce(
+            &mut state,
+            Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
+        );
+        assert!(
+            effects.is_empty(),
+            "{axis}: opening or Enter on the plan detail page must not confirm implementation: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn enter_on_the_plan_page_is_inert_while_a_turn_is_running() {
+    let mut state = state_with_plan();
+    state.status = leveler_client_protocol::RuntimeStatus::Busy;
+    state.active_screen = Screen::Plan;
+    let effects = reduce(
+        &mut state,
+        Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
+    );
+    assert!(effects.is_empty(), "a busy plan cannot be confirmed: {effects:?}");
+}
+
+#[test]
+fn an_archived_plan_in_plan_mode_still_confirms_the_latest_declared_steps() {
+    let mut state = state_with_plan();
+    let archived = state.plan.take().unwrap();
+    state.transcript.push_plan(archived);
+    state.active_screen = Screen::Plan;
+    let effects = reduce(
+        &mut state,
+        Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
+    );
+    match effects.as_slice() {
+        [Effect::Send(ClientCommand::ConfirmPlan { content, .. })] => {
+            assert!(content.contains("1. add power"), "{content}");
+            assert!(content.contains("2. run the tests"), "{content}");
+        }
+        other => panic!("the latest declared plan is the proposal: {other:?}"),
+    }
 }

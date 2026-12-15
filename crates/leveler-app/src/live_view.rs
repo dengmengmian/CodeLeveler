@@ -152,6 +152,11 @@ fn fold(view: &mut LiveSessionView, event: &RuntimeEvent) {
         RuntimeEvent::ContextUsage { accounting } => {
             view.context_usage = Some(accounting.clone());
         }
+        RuntimeEvent::ContextCompacted { .. } => {
+            // The transcript the published accounting measured was replaced.
+            // Drop it just as `/compact` does; the next request republishes.
+            view.context_usage = None;
+        }
         RuntimeEvent::DiffUpdated { diff, .. } => view.diff = Some(diff.clone()),
         RuntimeEvent::SessionCompleted { report } => {
             view.completion_report = Some(report.clone());
@@ -555,5 +560,41 @@ mod task_cancel_cleanup_tests {
 
         // Clearing a session with no live view is a no-op, not a panic.
         views.clear_context(&SessionId::new("never-seen"));
+    }
+
+    /// An automatic compaction replaces the context the published accounting
+    /// measured. The live view must drop it just as `/compact` does, so a
+    /// query_context arriving before the next model request cannot serve the
+    /// pre-fold size as if it described the post-fold context.
+    #[test]
+    fn context_compacted_drops_the_published_accounting() {
+        let session_id = SessionId::new("s1");
+        let views = LiveViews::default();
+        let projection = leveler_model::RequestProjection::project(
+            &[],
+            &[],
+            leveler_model::ReasoningReplayContract::NONE,
+            leveler_model::ReasoningRetention::default(),
+        );
+        let accounting = leveler_model::ContextAccounting::compute(
+            leveler_model::ModelRef::new("mock", "m"),
+            &projection,
+            None,
+            None,
+            None,
+        );
+        views.apply(
+            &session_id,
+            &RuntimeEvent::ContextUsage { accounting },
+        );
+        assert!(views.view(&session_id).context_usage.is_some());
+        views.apply(
+            &session_id,
+            &RuntimeEvent::ContextCompacted { from: 40, to: 1 },
+        );
+        assert!(
+            views.view(&session_id).context_usage.is_none(),
+            "the folded transcript is not the request the old snapshot measured"
+        );
     }
 }

@@ -511,3 +511,12 @@ test('user shell events become transcript rows, never messages or tools', () => 
   const next = applyEvent(state, { type:'user_shell_terminal_output', execution_id:'ush-1', data_base64:'aGk=' });
   assert.equal(next, state);
 });
+
+test('a metadata model change drops the previous model context accounting', () => {
+ const base = projectSnapshot({ ...snapshot, model: { provider: 'p', model: 'a' } });
+ base.contextUsage = { used_tokens: 1000, context_window_tokens: 128000, input_capacity_tokens: 96000 };
+ const same = applySessionMetadata(base, { ...snapshot, model: { provider: 'p', model: 'a' } });
+ assert.deepEqual(same.contextUsage, base.contextUsage);
+ const switched = applySessionMetadata(base, { ...snapshot, model: { provider: 'p', model: 'b' } });
+ assert.equal(switched.contextUsage, null);
+});

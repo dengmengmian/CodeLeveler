@@ -170,6 +170,10 @@ pub struct ToolPolicy {
     /// Collaboration-plan / `leveler plan` read-only overlay: only Safe tools.
     /// Orthogonal to the three-tier [`PermissionProfile`].
     pub read_only: bool,
+    /// Explicit Plan collaboration: a structural read-only phase that waits
+    /// for the user's implementation authorization. Unlike the permission
+    /// overlay above, Full and an auto-approver cannot lift this boundary.
+    pub plan_mode: bool,
     /// Host-injected role ceiling. A read-only role (Explorer, Reviewer,
     /// Investigator, a read-only declarative agent) may never write the
     /// workspace, whatever the live profile, an approval or a turn grant says.
@@ -542,6 +546,7 @@ impl ToolContext {
             policy: ToolPolicy {
                 permission_profile: SharedPermissionProfile::new(mode),
                 read_only: false,
+                plan_mode: false,
                 role_read_only: false,
                 review_object_workspace: false,
                 deny_network: false,
@@ -1000,6 +1005,15 @@ impl ToolContext {
     /// Force Safe-only tools and remove filesystem write authority.
     pub fn with_read_only(mut self, on: bool) -> Self {
         self.policy.read_only = on;
+        self
+    }
+
+    /// Mark this context as an explicit Plan collaboration turn. This is a
+    /// structural phase boundary, not a permission overlay: non-Safe tools are
+    /// denied even under Full or an auto-approver until the user authorizes
+    /// implementation and the session transitions to Chat.
+    pub fn with_plan_mode(mut self, on: bool) -> Self {
+        self.policy.plan_mode = on;
         self
     }
 

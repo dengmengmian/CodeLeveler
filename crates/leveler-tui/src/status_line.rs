@@ -255,43 +255,64 @@ pub(crate) fn fmt_tokens_compact(n: u64) -> String {
     }
 }
 
-/// Project runtime input onto the full model window. The input budget belongs
-/// to the inspector and compaction policy, not this gauge. Provider usage is
-/// only the no-snapshot fallback; no fields are mixed across measurements.
-fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64)> {
-    // Two axes, never one number.
-    //
-    // With a snapshot this is the MODEL-WINDOW axis: the runtime's projection for
-    // the next request against the window the model declares. The inspector is
-    // the other axis (the same projection against the effective input capacity
-    // the fold thresholds live on), and each surface names its denominator so a
-    // reader can tell the two apart instead of reading one ratio built from two
-    // totals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FooterContextAxis {
+    /// Effective input capacity: the same denominator the fold thresholds use.
+    Capacity,
+    /// Declared model window, or provider usage when no snapshot exists.
+    Window,
+}
+
+/// Project runtime input onto the compaction axis: projected input over the
+/// effective input capacity the fold thresholds live on. The declared model
+/// window is the fallback only when no capacity was resolved (or no snapshot
+/// exists), and every caller names which denominator it is showing.
+fn footer_context_usage(state: &AppState) -> Option<(u64, u64, u64, FooterContextAxis)> {
     if let Some(acc) = state.context.loaded.as_ref() {
         if acc.used_tokens == 0 {
             return None;
         }
-        let total = acc.context_window_tokens.filter(|n| *n > 0)?;
-        return Some((acc.used_tokens, total, acc.window_utilization_percent()?));
+        // A snapshot without a declared model window has no gauge: the window
+        // is the fact the capacity was derived from, and inventing either is
+        // how a stale denominator survives.
+        let window = acc.context_window_tokens.filter(|n| *n > 0)?;
+        if let Some(total) = acc.input_capacity_tokens.filter(|n| *n > 0) {
+            let percent = acc.compaction_utilization_percent()?.min(100);
+            return Some((acc.used_tokens, total, percent, FooterContextAxis::Capacity));
+        }
+        let percent = acc.window_utilization_percent()?.min(100);
+        return Some((acc.used_tokens, window, percent, FooterContextAxis::Window));
     }
-    // Without one it is the MODEL-WINDOW axis, and the only honest numerator is
-    // the provider's own reported prompt. Nothing here is estimated: the
-    // transcript is not a projection of the next request (no control context,
-    // no tool schema, tool results reduced to previews), so a number derived
-    // from it would look authoritative while understating real pressure. No
-    // provider number either, and the chip stays hidden.
+    // Without a snapshot the only honest numerator is the provider's own
+    // reported prompt. Nothing here is estimated: the transcript is not a
+    // projection of the next request, so a number derived from it would look
+    // authoritative while understating real pressure.
     let total = u64::from(state.context_window());
     let used = u64::from(state.token_input);
     if used == 0 || total == 0 {
         return None;
     }
-    Some((used, total, used.saturating_mul(100) / total))
+    Some((
+        used,
+        total,
+        (used.saturating_mul(100) / total).min(100),
+        FooterContextAxis::Window,
+    ))
 }
 
-/// Compact context chip. Hidden until usage and a denominator are known.
+/// Compact context chip on the compaction axis. Hidden until usage and a
+/// denominator are known; the denominator is named so the model window and the
+/// effective input capacity cannot be mistaken for each other.
 pub(crate) fn footer_ctx_chip(state: &AppState) -> Option<String> {
-    let (_, total, percent) = footer_context_usage(state)?;
-    Some(format!("{}%/{}", percent, fmt_tokens_compact(total)))
+    let (_, total, percent, axis) = footer_context_usage(state)?;
+    let label = match axis {
+        FooterContextAxis::Capacity => state.t().footer_context_capacity,
+        FooterContextAxis::Window => state.t().footer_context_window,
+    };
+    Some(format!(
+        "{percent}%/{} {label}",
+        fmt_tokens_compact(total)
+    ))
 }
 
 /// Prefix-cache hit rate when the provider reported cached tokens.
@@ -319,7 +340,7 @@ pub(crate) fn footer_usage_line(state: &AppState, max_width: usize) -> Option<Li
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-    if let Some((used, total, pct)) = footer_context_usage(state) {
+    if let Some((used, total, pct, _)) = footer_context_usage(state) {
         const CELLS: usize = 8;
         if UnicodeWidthStr::width(text.as_str()) + CELLS < max_width {
             let filled = if used >= total {
@@ -327,10 +348,18 @@ pub(crate) fn footer_usage_line(state: &AppState, max_width: usize) -> Option<Li
             } else {
                 used.saturating_mul(CELLS as u64).div_ceil(total) as usize
             };
-            let color = match pct {
-                90.. => state.theme.status.error,
-                70..=89 => state.theme.status.warning,
-                _ => state.theme.status.info,
+            // The runtime's own pressure classification drives the color on
+            // the compaction axis; the window-only fallback keeps percentage
+            // bands because no fold threshold exists there.
+            let color = match state.context.loaded.as_ref().map(|acc| acc.pressure) {
+                Some(leveler_model::ContextPressure::Critical) => state.theme.status.error,
+                Some(leveler_model::ContextPressure::Warning) => state.theme.status.warning,
+                Some(leveler_model::ContextPressure::Normal) => state.theme.status.info,
+                None => match pct {
+                    90.. => state.theme.status.error,
+                    70..=89 => state.theme.status.warning,
+                    _ => state.theme.status.info,
+                },
             };
             spans.push(Span::styled("█".repeat(filled), Style::default().fg(color)));
             spans.push(Span::styled(
@@ -340,6 +369,11 @@ pub(crate) fn footer_usage_line(state: &AppState, max_width: usize) -> Option<Li
             spans.push(Span::raw(" "));
         } else if UnicodeWidthStr::width(text.as_str()) > max_width {
             text = ctx.unwrap_or_default();
+            if UnicodeWidthStr::width(text.as_str()) > max_width {
+                // Keep the real percentage and its denominator; the axis name
+                // is the first thing to yield on a narrow row.
+                text = format!("{pct}%/{}", fmt_tokens_compact(total));
+            }
             if UnicodeWidthStr::width(text.as_str()) > max_width {
                 text = format!("{pct}%");
             }
@@ -918,10 +952,14 @@ mod tests {
             footer_ctx_chip(&state).is_none(),
             "nothing to report means nothing is shown"
         );
-        // A provider reading on its own is the model-window axis, not a guess.
+        // A provider reading on its own is the model-window axis, not a guess,
+        // and the chip names its denominator.
         state.token_input = 41_181;
         state.context_window_tokens = 1_048_576;
-        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("3%/1M"));
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("3%/1M 模型窗口")
+        );
     }
 
     /// One estimator for the product: this module reports the same number for
@@ -964,13 +1002,16 @@ mod tests {
         let mut state = test_state();
         state.token_input = 41_181;
         state.context_window_tokens = 1_048_576;
-        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("3%/1M"));
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("3%/1M 模型窗口")
+        );
         assert_eq!(footer_cache_chip(&state), None);
         assert_eq!(
-            footer_usage_line(&state, 20)
+            footer_usage_line(&state, 30)
                 .map(|line| line.to_string())
                 .as_deref(),
-            Some("█░░░░░░░ 3%/1M")
+            Some("█░░░░░░░ 3%/1M 模型窗口")
         );
         state.token_input = 1000;
         state.token_cached = 420;
@@ -978,93 +1019,90 @@ mod tests {
         // Both chips read the provider's own numbers: the window axis is the
         // reported prompt, and the percentage follows it.
         assert_eq!(
-            footer_usage_line(&state, 20)
+            footer_usage_line(&state, 60)
                 .map(|line| line.to_string())
                 .as_deref(),
-            Some("0%/1M · 缓存 42%")
+            Some("█░░░░░░░ 0%/1M 模型窗口 · 缓存 42%")
         );
     }
 
-    /// The footer always describes the full model-window axis; the inspector
-    /// retains the runtime input budget and compaction thresholds.
+    fn accounting_with(
+        window: u32,
+        capacity: u32,
+        compact_at: u32,
+        used: u64,
+        reservation: u32,
+    ) -> leveler_model::ContextAccounting {
+        let projection = leveler_model::RequestProjection::project(
+            &[leveler_model::Message::text(
+                leveler_model::Role::User,
+                "hello",
+            )],
+            &[],
+            leveler_model::ReasoningReplayContract::NONE,
+            leveler_model::ReasoningRetention::All,
+        );
+        let mut accounting = leveler_model::ContextAccounting::compute(
+            leveler_model::ModelRef::new("m", "m"),
+            &projection,
+            Some(window),
+            Some(compact_at),
+            None,
+        );
+        accounting.used_tokens = used;
+        accounting
+            .with_input_budget(Some(capacity), Some(reservation), Some(0))
+    }
+
+    /// The footer measures the SAME axis as compaction: projected input over
+    /// the effective input capacity. A 1M model reserving 655k for completion
+    /// can be at 25% of its input capacity while it is only 9% of the model
+    /// window; showing the window percentage would read as "nowhere near a
+    /// fold" exactly when the soft threshold is close.
     #[test]
-    fn footer_ctx_chip_uses_the_full_model_window() {
+    fn footer_ctx_chip_uses_the_effective_input_capacity() {
         let mut state = test_state();
-        let projection = leveler_model::RequestProjection::project(
-            &[leveler_model::Message::text(
-                leveler_model::Role::User,
-                "x".repeat(40_000),
-            )],
-            &[],
-            leveler_model::ReasoningReplayContract::NONE,
-            leveler_model::ReasoningRetention::All,
+        state.context.loaded = Some(accounting_with(
+            1_048_576,
+            393_216,
+            334_233,
+            100_000,
+            655_360,
+        ));
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("25%/393k 输入容量")
         );
-        let accounting = leveler_model::ContextAccounting::compute(
-            leveler_model::ModelRef::new("m", "m"),
-            &projection,
-            Some(128_000),
-            Some(64_000),
-            None,
-        )
-        .with_input_budget(Some(96_000), Some(32_000), Some(0));
-        state.context.loaded = Some(accounting);
-        // 10 000 projected tokens of the full 128 000-token model window.
-        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("7%/128k"));
-        // With no resolved capacity the percentage uses the model window.
-        let projection = leveler_model::RequestProjection::project(
-            &[leveler_model::Message::text(
-                leveler_model::Role::User,
-                "x".repeat(40_000),
-            )],
-            &[],
-            leveler_model::ReasoningReplayContract::NONE,
-            leveler_model::ReasoningRetention::All,
+
+        // With no resolved capacity the chip names the model window instead
+        // of pretending a compaction axis exists.
+        state.context.loaded = Some(accounting_with(128_000, 0, 64_000, 40_000, 0));
+        // A zero capacity is not a capacity: drop it as the runtime does.
+        if let Some(acc) = state.context.loaded.as_mut() {
+            acc.input_capacity_tokens = None;
+        }
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("31%/128k 模型窗口")
         );
-        let window_only = leveler_model::ContextAccounting::compute(
-            leveler_model::ModelRef::new("m", "m"),
-            &projection,
-            Some(128_000),
-            None,
-            None,
-        );
-        state.context.loaded = Some(window_only);
-        // The snapshot's projected input is the figure that shows; the state's
-        // own usage fields are only the no-snapshot fallback.
-        state.token_input = 41_181;
-        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("7%/128k"));
     }
 
-    /// The bar and percentage use the SAME projected input. The
-    /// provider's reported prompt tokens are a different measurement (actual
-    /// vs projected) and must never be spliced into the model-window axis; the
-    /// two numbers would then disagree inside one label.
+    /// The provider's reported prompt tokens are a different measurement
+    /// (actual vs projected) and must never be spliced into the gauge.
     #[test]
     fn the_context_chip_never_splices_provider_tokens_into_the_projection() {
         let mut state = test_state();
-        let projection = leveler_model::RequestProjection::project(
-            &[leveler_model::Message::text(
-                leveler_model::Role::User,
-                "x".repeat(40_000),
-            )],
-            &[],
-            leveler_model::ReasoningReplayContract::NONE,
-            leveler_model::ReasoningRetention::All,
-        );
-        let accounting = leveler_model::ContextAccounting::compute(
-            leveler_model::ModelRef::new("m", "m"),
-            &projection,
-            Some(128_000),
-            Some(64_000),
-            None,
-        )
-        .with_input_budget(Some(96_000), Some(32_000), Some(0));
-        state.context.loaded = Some(accounting);
-        // The provider reported MORE prompt tokens than the runtime projected.
-        // The model-window axis is the projection's: 10k / 128k = 7%.
+        state.context.loaded = Some(accounting_with(
+            128_000,
+            96_000,
+            81_600,
+            10_000,
+            32_000,
+        ));
         state.token_input = 20_000;
         assert_eq!(
             footer_ctx_chip(&state).as_deref(),
-            Some("7%/128k"),
+            Some("10%/96k 输入容量"),
             "provider input must not change the projected percentage"
         );
 
@@ -1078,57 +1116,68 @@ mod tests {
             leveler_model::ReasoningReplayContract::NONE,
             leveler_model::ReasoningRetention::All,
         );
-        state.context.loaded = Some(leveler_model::ContextAccounting::compute(
+        let mut window_only = leveler_model::ContextAccounting::compute(
             leveler_model::ModelRef::new("m", "m"),
             &projection,
             Some(128_000),
             None,
             None,
-        ));
-        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("7%/128k"));
+        );
+        window_only.used_tokens = 10_000;
+        state.context.loaded = Some(window_only);
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("7%/128k 模型窗口")
+        );
     }
 
+    /// Bar fill and color read the same compaction axis: capacity for the
+    /// share, and the runtime's own pressure classification for the color.
     #[test]
-    fn footer_window_bar_and_color_ignore_output_reservation() {
+    fn footer_bar_and_color_follow_the_compaction_axis() {
         let mut state = test_state();
         state.theme = crate::theme::Theme::dark();
-        let projection = leveler_model::RequestProjection::project(
-            &[leveler_model::Message::text(
-                leveler_model::Role::User,
-                "hello",
-            )],
-            &[],
-            leveler_model::ReasoningReplayContract::NONE,
-            leveler_model::ReasoningRetention::All,
-        );
-        let mut accounting = leveler_model::ContextAccounting::compute(
-            leveler_model::ModelRef::new("deepseek", "deepseek-flash"),
-            &projection,
-            Some(1_048_576),
-            None,
-            None,
-        )
-        .with_input_budget(Some(655_360), Some(393_216), Some(0));
-        accounting.used_tokens = 13_136;
-        state.context.loaded = Some(accounting.clone());
         state.token_input = 1000;
         state.token_cached = 970;
-        assert_eq!(footer_ctx_chip(&state).as_deref(), Some("1%/1M"));
+        state.context.loaded = Some(accounting_with(
+            1_048_576,
+            655_360,
+            622_592,
+            100_000,
+            393_216,
+        ));
+        assert_eq!(
+            footer_ctx_chip(&state).as_deref(),
+            Some("15%/655k 输入容量")
+        );
         assert_eq!(
             footer_usage_line(&state, 80).unwrap().to_string(),
-            "█░░░░░░░ 1%/1M · 缓存 97%"
+            "██░░░░░░ 15%/655k 输入容量 · 缓存 97%"
         );
-        for (used, expected_pct, filled, color) in [
-            (600_000, 57, 5, state.theme.status.info),
-            (800_000, 76, 7, state.theme.status.warning),
-            (950_000, 90, 8, state.theme.status.error),
+        for (used, fold_soft, expected_pct, filled, color) in [
+            (500_000, false, 76, 7, state.theme.status.warning),
+            (630_000, true, 96, 8, state.theme.status.error),
         ] {
-            accounting.used_tokens = used;
-            state.context.loaded = Some(accounting.clone());
+            let accounting = accounting_with(
+                1_048_576,
+                655_360,
+                622_592,
+                used,
+                393_216,
+            );
+            assert_eq!(
+                accounting.fold_state,
+                if fold_soft {
+                    leveler_model::FoldRequirement::Soft
+                } else {
+                    leveler_model::FoldRequirement::None
+                }
+            );
+            state.context.loaded = Some(accounting);
             let line = footer_usage_line(&state, 80).unwrap();
             assert_eq!(
                 footer_ctx_chip(&state).unwrap(),
-                format!("{expected_pct}%/1M")
+                format!("{expected_pct}%/655k 输入容量")
             );
             assert_eq!(line.spans[0].content.as_ref(), "█".repeat(filled));
             assert_eq!(line.spans[0].style.fg, Some(color));
@@ -1183,10 +1232,10 @@ mod tests {
         state.token_cached = 251_460;
         state.clock_label = "22:22".into();
         assert_eq!(
-            footer_usage_line(&state, 20)
+            footer_usage_line(&state, 80)
                 .map(|line| line.to_string())
                 .as_deref(),
-            Some("24%/1M · 缓存 99%")
+            Some("██░░░░░░ 24%/1M 模型窗口 · 缓存 99%")
         );
     }
 

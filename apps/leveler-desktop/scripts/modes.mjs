@@ -57,6 +57,17 @@ const provider = createServer(async (request, response) => {
     const messages = body.messages ?? [];
     const userText = messages.filter(message => message.role === 'user')
       .map(message => typeof message.content === 'string' ? message.content : '').join('\n');
+    // A confirmed plan is a fresh Chat turn without a MODE_ marker; handle it
+    // before the marker scan so history cannot misclassify it as the earlier
+    // Plan turn.
+    const lastUser = [...messages].reverse().find(message => message.role === 'user'
+      && typeof message.content === 'string');
+    if (lastUser?.content?.includes('Execute the confirmed plan')) {
+      requests.push({ at: Date.now(), turnText: 'EXECUTE_CONFIRMED_PLAN', userText: lastUser.content, toolNames, messages, toolResults: 0 });
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(sseText('CONFIRMED_PLAN_EXECUTED'));
+      return;
+    }
     // The turn is identified by its OWN marker message: earlier turns' markers
     // and tool results stay in the model context forever, and the runtime may
     // inject internal notices as user-role rows between rounds.
@@ -75,8 +86,12 @@ const provider = createServer(async (request, response) => {
       return;
     }
     if (turnText.includes('MODE_PLAN')) {
+      const refreshed = turnText.includes('refresh');
       if (!toolResults.length) {
-        response.end(sseTools([{ id: 'plan-1', name: 'update_plan', arguments: { explanation: 'acceptance plan', plan: [
+        response.end(sseTools([{ id: refreshed ? 'plan-2' : 'plan-1', name: 'update_plan', arguments: { explanation: refreshed ? 'refreshed acceptance plan' : 'acceptance plan', plan: refreshed ? [
+          { step: '重新确认范围', status: 'in_progress' },
+          { step: '执行验证', status: 'pending' },
+        ] : [
           { step: '读取工作区', status: 'completed' },
           { step: '分析入口', status: 'in_progress' },
           { step: '给出方案', status: 'pending' },
@@ -261,17 +276,57 @@ try {
   evidence.plan_runtime_plan = planSnapshot.plan;
   await page.locator('.right-pane').getByRole('button', {name:'收起右侧边栏'}).click();
 
-  // C. Plan is genuinely read-only: a write is held for approval, and a
-  //    denial leaves the workspace untouched.
+  // B2. The Desktop Plan approval card is explicit: rejecting implementation
+  //     keeps the Plan axis, starts no turn, and writes nothing.
+  await page.waitForSelector('.plan-approval-card', { timeout: 30000 });
+  const planCardBeforeReject = await page.locator('.plan-approval-card').innerText();
+  assert.match(planCardBeforeReject, /确认实施计划/);
+  const receiptsBeforeReject = await receipts();
+  await page.locator('.plan-approval-card').getByRole('button', { name: '拒绝实施' }).click();
+  await page.waitForFunction(() => !document.querySelector('.plan-approval-card'));
+  assert.equal((await snapshot()).collaboration, 'plan');
+  assert.equal(await receipts(), receiptsBeforeReject, 'rejecting starts no implementation turn');
+  evidence.plan_reject_kept_plan = true;
+
+  // C. Plan is genuinely read-only: a write is refused without an approval
+  //    card (even with auto-approve, an approval cannot stand in for the
+  //    user's Plan -> Chat authorization).
   const receiptsBeforeWrite = await receipts();
   await send('MODE_PLAN_WRITE 尝试写入');
-  await page.waitForSelector('.approval-card', { timeout: 120000 });
-  const approvalText = await page.locator('.approval-card').innerText();
-  assert.match(approvalText, /write|写入|plan-wrote/, approvalText);
-  await page.locator('.approval-card').getByRole('button', { name: '拒绝' }).click();
   await waitTurn(receiptsBeforeWrite);
+  assert.equal(await page.locator('.approval-card').count(), 0, 'Plan writes are not approval cards');
+  assert.equal(await page.locator('.plan-approval-card').count(), 0, 'the rejected proposal stays dismissed until a new plan');
   await assert.rejects(() => stat(path.join(workspace, 'plan-wrote.txt')), 'plan must not write');
-  evidence.plan_write_held_for_approval = true;
+  const planWriteRequests = requests.filter(request => request.turnText.includes('MODE_PLAN_WRITE'));
+  const planWriteRequest = planWriteRequests.at(-1);
+  assert.ok(planWriteRequest, 'the Plan write attempt reached the provider');
+  assert.ok(planWriteRequest.toolResults >= 1, 'the write attempt produced a tool result to inspect');
+  const toolTexts = (planWriteRequest.messages ?? []).filter(message => message.role === 'tool')
+    .map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? ''));
+  const refusal = toolTexts.find(text => text.includes('Plan mode is read-only'));
+  assert.ok(refusal, `the model receives the structural Plan refusal: ${JSON.stringify(toolTexts).slice(-1200)}`);
+  assert.equal((await snapshot()).collaboration, 'plan');
+  evidence.plan_write_refused_without_approval = true;
+
+  // C2. A fresh plan declaration re-opens the decision; approving the Desktop
+  //     Plan card is the structured Plan -> Chat transition and starts the
+  //     implementation turn in Chat (never a Goal).
+  const receiptsBeforePlanRefresh = await receipts();
+  await send('MODE_PLAN 多步规划 refresh');
+  await waitTurn(receiptsBeforePlanRefresh);
+  await page.waitForSelector('.plan-approval-card', { timeout: 30000 });
+  const receiptsBeforeConfirm = await receipts();
+  await page.locator('.plan-approval-card').getByRole('button', { name: '批准实施' }).click();
+  await waitTurn(receiptsBeforeConfirm);
+  const confirmedSnapshot = await waitSnapshot(value => value.collaboration === 'chat', 'approving the plan must enter Chat');
+  assert.equal(confirmedSnapshot.collaboration, 'chat');
+  await page.waitForFunction(() => !document.querySelector('.plan-approval-card'));
+  const confirmRequest = requests.find(request => request.turnText === 'EXECUTE_CONFIRMED_PLAN');
+  assert.ok(confirmRequest, 'the implementation turn carries the confirmed plan');
+  assert.ok(confirmRequest.userText.includes('0. 重新确认范围'), confirmRequest.userText);
+  assert.ok(confirmRequest.userText.includes('1. 执行验证'), confirmRequest.userText);
+  assert.equal(confirmRequest.toolNames.includes('update_goal'), false, 'plan confirmation never enters Goal');
+  evidence.plan_approval_entered_chat = true;
 
   // D. Switch an existing session to chat; only the Runtime's snapshot counts.
   await switchMode('对话');

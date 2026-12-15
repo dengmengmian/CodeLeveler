@@ -68,6 +68,7 @@ fn snapshot() -> ContextAccounting {
         last_compaction: Some(CompactionRecord {
             before_tokens: 142_600,
             after_tokens: 53_400,
+            trigger: None,
         }),
     }
 }

@@ -38,3 +38,16 @@ test('terminal labels require an explicit event linked to the current goal', () 
   assert.equal(goalTerminalFromEvent({ type: 'turn_answered', reason: '已完成，需要审批' }), null);
   assert.equal(goalTerminalFromEvent({ type: 'turn_yielded', reason: '已完成' }), null);
 });
+
+test('a recoverable incomplete session keeps the goal owed, never running', () => {
+  const incomplete = {
+    status: 'idle',
+    session: {
+      collaboration: 'goal',
+      execution_task: { ...owed, running: false },
+      task_terminal: { outcome: 'failed', stop: 'incomplete', reason: 'goal gate refused 3 times' },
+    },
+  };
+  assert.equal(goalStatus(incomplete).phase, 'queued');
+  assert.notEqual(goalStatus(incomplete).phase, 'running');
+});

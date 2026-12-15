@@ -663,6 +663,21 @@ impl Executor {
             ));
         }
 
+        // Explicit Plan collaboration is a structural read-only phase: an
+        // implementation needs the user's authorization and a structured
+        // transition out of Plan. This is a mode boundary, not a permission
+        // question, so neither Full nor an auto-approver may lift it.
+        if ctx.policy.plan_mode && risk != RiskLevel::Safe {
+            return PolicyResolution::Deny(PolicyDenial {
+                reason: format!(
+                    "Plan mode is read-only: `{}` needs the user's implementation \
+                     authorization. Finish the plan and let the user confirm it (or \
+                     switch the session to Chat) before changing the workspace.",
+                    call.name
+                ),
+            });
+        }
+
         // Highest-priority product contract: Full bypasses CodeLeveler
         // permission rules, hooks, Git gates and sandbox boundaries entirely.
         // The one retained restriction is a run-level explicit network denial
@@ -838,10 +853,11 @@ impl Executor {
             .then(|| "修改其他执行者当前拥有的路径，需要批准本次操作".into())
         });
 
-        // The read-only overlay (`leveler plan` / plan collaboration) admits
-        // Safe tools only, whatever the profile would otherwise allow. It is
-        // orthogonal to the three-tier profile, so it is its own gate.
+        // The non-Plan read-only overlay (`leveler plan`, side questions)
+        // admits Safe tools only, whatever the profile would otherwise allow;
+        // Full keeps its documented power to lift this permission overlay.
         if ctx.policy.read_only
+            && !ctx.policy.plan_mode
             && risk != RiskLevel::Safe
             && matches!(
                 ctx.policy.policy_kind(),
@@ -852,10 +868,10 @@ impl Executor {
             approval_reason.get_or_insert_with(|| {
                 "read-only turn requires approval for this exact action".into()
             });
-        } else if ctx.policy.read_only && risk != RiskLevel::Safe {
+        } else if ctx.policy.read_only && !ctx.policy.plan_mode && risk != RiskLevel::Safe {
             return deny(format!(
                 "tool `{}` is not permitted in a read-only (plan) turn (risk {risk:?}): \
-                 only observation tools run here",
+                 only observation tools here",
                 call.name
             ));
         }
@@ -2246,6 +2262,63 @@ mod authorize_tests {
             resolve(&executor, &action).await,
             PolicyResolution::Deny(_)
         ));
+    }
+
+    /// Explicit Plan collaboration is a structural phase fence: authoring is
+    /// refused without an approval prompt even under FullAccess, and a Safe
+    /// read remains allowed.
+    #[tokio::test]
+    async fn plan_mode_denies_authoring_without_asking_even_in_full_access() {
+        for mode in [PermissionProfile::Assisted, PermissionProfile::FullAccess] {
+            let dir = tempfile::tempdir().unwrap();
+            let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+            let mut executor = executor_at(dir.path(), mode, approver.clone());
+            executor.tool_context = executor
+                .tool_context
+                .clone()
+                .with_read_only(true)
+                .with_plan_mode(true);
+            for action in [
+                call(
+                    "write",
+                    serde_json::json!({"path":"plan-wrote.txt","content":"x"}),
+                ),
+                call(
+                    "apply_patch",
+                    serde_json::json!({"patch":"*** Begin Patch\n*** Add File: plan-wrote.txt\n+x\n*** End Patch"}),
+                ),
+                call("command", serde_json::json!({"command":"touch plan-wrote.txt"})),
+            ] {
+                match resolve(&executor, &action).await {
+                    PolicyResolution::Deny(denial) => {
+                        assert!(
+                            denial.reason.contains("Plan mode is read-only"),
+                            "{mode:?} {}: {}",
+                            action.name,
+                            denial.reason
+                        );
+                    }
+                    other => panic!("{mode:?} {} must be denied, got {other:?}", action.name),
+                }
+                let admitted = executor
+                    .admit(
+                        action.clone(),
+                        executor.tool_context.clone(),
+                        false,
+                        &mut HashSet::new(),
+                        &CancellationToken::new(),
+                    )
+                    .await;
+                assert!(admitted.is_err(), "{mode:?} {} must not be admitted", action.name);
+            }
+            assert_eq!(approver.asks(), 0, "Plan refusals never ask for approval");
+            assert!(!dir.path().join("plan-wrote.txt").exists());
+            let read = call("read", serde_json::json!({"path":"missing.txt"}));
+            assert!(
+                matches!(resolve(&executor, &read).await, PolicyResolution::Allow(_)),
+                "{mode:?}: a Safe read stays allowed in Plan"
+            );
+        }
     }
 
     #[tokio::test]

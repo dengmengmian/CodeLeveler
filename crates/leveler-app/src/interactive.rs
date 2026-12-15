@@ -7195,22 +7195,30 @@ impl InProcessRuntimeClient {
 
     /// Route an ordinary user message through the vision gate, then
     /// a chat/content or goal turn chosen by the session's collaboration axis.
-    /// Confirm a plan and execute it in the ordinary Chat loop.
+    /// Confirm a declared Plan proposal and execute it in the ordinary Chat
+    /// loop.
     ///
-    /// The axis write lands before the turn is staged: a Plan session is
-    /// read-only, so submitting the confirmed plan without switching first
-    /// would run another planning turn. A Goal is a separate user decision and
-    /// is never created here.
+    /// The authorization is a structured state transition, not a natural
+    /// language heuristic: only a Plan session with a current declared plan and
+    /// no running turn can confirm it. A Chat/Goal session is refused and
+    /// never downgraded; a Goal is a separate user decision and is never
+    /// created here. The runtime reads the plan from its own durable log and
+    /// refuses a client-supplied body that no longer matches it.
     async fn handle_confirm_plan(
         &self,
         session_id: SessionId,
         content: String,
         origin: Option<&CommandId>,
     ) -> Result<(), ClientError> {
-        let plan = content.trim();
-        if plan.is_empty() {
+        let submitted = content.trim();
+        if submitted.is_empty() {
             return Err(ClientError::Runtime(
                 "a confirmed plan needs the plan body it confirms".into(),
+            ));
+        }
+        if self.active.is_running(&session_id) {
+            return Err(ClientError::Runtime(
+                "cannot confirm a plan while a turn is running".into(),
             ));
         }
         let db = self
@@ -7218,11 +7226,50 @@ impl InProcessRuntimeClient {
             .open_database()
             .await
             .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        let record = SessionRepository::new(&db)
+            .get(&session_id)
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?
+            .ok_or_else(|| ClientError::Runtime("session not found".into()))?;
+        if record.collaboration != "plan" {
+            return Err(ClientError::Runtime(format!(
+                "plan confirmation requires Plan mode (session is in `{}` mode); \
+                 switch to Chat to implement or choose Goal explicitly",
+                record.collaboration
+            )));
+        }
+        let stores = leveler_storage::EngineStores::from_database(&db);
+        let live_plan = self.live_views.view(&session_id).plan;
+        let plan = projected_plan(&stores, &session_id, live_plan)
+            .await?
+            .filter(|plan| !plan.steps.is_empty())
+            .ok_or_else(|| {
+                ClientError::Runtime(
+                    "there is no declared plan to confirm; ask the model to declare \
+                     the plan with update_plan first"
+                        .into(),
+                )
+            })?;
+        let confirmed = format_plan_confirmation(&plan);
+        if submitted != confirmed {
+            return Err(ClientError::Runtime(
+                "the plan changed or does not match the current declared plan; \
+                 review it again before confirming"
+                    .into(),
+            ));
+        }
         SessionRepository::new(&db)
             .set_turn_collaboration(&session_id, "chat", leveler_core::now())
             .await
             .map_err(|error| ClientError::Runtime(error.to_string()))?;
-        let instruction = format!("Execute the confirmed plan:\n\n{plan}");
+        // Publish the axis transition immediately; clients must learn Plan ->
+        // Chat from the runtime snapshot, not from their own optimistic state.
+        if let Ok(session) = self.snapshot(&session_id).await {
+            let _ = self
+                .events_for(&session_id)
+                .send(RuntimeEvent::SessionUpdated { session });
+        }
+        let instruction = format!("Execute the confirmed plan:\n\n{confirmed}");
         self.handle_submit_message(
             session_id,
             instruction,
@@ -13037,6 +13084,17 @@ fn parse_history_messages_strict(payloads: &[String]) -> Result<Vec<Message>, St
 /// terminal is history and stays viewable, but is never reported as active
 /// work. A later `PlanUpdated` row wins by sequence, so a new epoch is active
 /// and an old plan cannot overwrite it.
+/// The one wire-to-text rendering of a declared plan used by plan
+/// confirmation. Clients and the runtime format the proposal with this shape;
+/// the runtime compares the submitted body with the plan in its own log.
+pub(crate) fn format_plan_confirmation(plan: &leveler_client_protocol::UiPlan) -> String {
+    let mut body = String::new();
+    for step in &plan.steps {
+        body.push_str(&format!("{}. {}\n", step.index, step.description));
+    }
+    body.trim_end().to_string()
+}
+
 async fn projected_plan(
     stores: &leveler_storage::EngineStores,
     session_id: &SessionId,

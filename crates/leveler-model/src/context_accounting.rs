@@ -147,6 +147,10 @@ fn is_zero(n: &u64) -> bool {
 pub struct CompactionRecord {
     pub before_tokens: u64,
     pub after_tokens: u64,
+    /// Which runtime bound required the fold. Absent on records written before
+    /// this field existed; UIs omit the trigger rather than re-deriving it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<FoldRequirement>,
 }
 
 impl CompactionRecord {

@@ -960,6 +960,11 @@ pub struct UiText {
     pub goal_continuation_stopped: &'static str,
     /// Footer prefix-cache hit rate of the latest prompt. Not the turn receipt.
     pub footer_cache: &'static str,
+    /// Denominator label of the footer context gauge when it measures the
+    /// effective input capacity (the compaction axis).
+    pub footer_context_capacity: &'static str,
+    /// Denominator label when only the declared model window is known.
+    pub footer_context_window: &'static str,
     /// This turn's model steps, on the turn receipt only.
     pub turn_rounds: &'static str,
     /// This turn's summed provider tokens, on the turn receipt only.
@@ -1382,6 +1387,9 @@ pub struct UiText {
     pub context_pressure_critical: &'static str,
     pub context_last_compact: &'static str,
     pub context_no_compaction: &'static str,
+    /// Trigger labels for the most recent automatic compaction.
+    pub context_compact_trigger_soft: &'static str,
+    pub context_compact_trigger_hard: &'static str,
     /// The model-window axis, shown separately from the compaction axis.
     pub context_input_capacity: &'static str,
     pub context_window_axis: &'static str,
@@ -2940,6 +2948,8 @@ static ZH: UiText = UiText {
     goal_recovery_activity: "正在恢复任务 · 第 {}/{} 次",
     goal_continuation_stopped: "自动续跑已停止 · 连续 {} 个窗口没有执行工作；目标仍未完成",
     footer_cache: "缓存 {}%",
+    footer_context_capacity: "输入容量",
+    footer_context_window: "模型窗口",
     turn_rounds: "{} 轮",
     turn_tokens: "{} tokens",
     turn_cache: "本轮缓存 {}%",
@@ -3326,6 +3336,8 @@ static ZH: UiText = UiText {
     context_pressure_critical: "即将压缩",
     context_last_compact: "最近压缩",
     context_no_compaction: "无",
+    context_compact_trigger_soft: "软阈值触发",
+    context_compact_trigger_hard: "硬容量触发",
     context_input_capacity: "输入容量",
     context_window_axis: "模型窗口",
     context_output_reservation: "输出预留",
@@ -4936,6 +4948,8 @@ static EN: UiText = UiText {
     goal_recovery_activity: "Recovering the task · attempt {}/{}",
     goal_continuation_stopped: "Automatic continuation stopped: {} consecutive windows did no work; the goal is still owed",
     footer_cache: "cache {}%",
+    footer_context_capacity: "input",
+    footer_context_window: "window",
     turn_rounds: "{} rounds",
     turn_tokens: "{} tokens",
     turn_cache: "this turn cache {}%",
@@ -5322,6 +5336,8 @@ static EN: UiText = UiText {
     context_pressure_critical: "critical",
     context_last_compact: "Last compact",
     context_no_compaction: "none",
+    context_compact_trigger_soft: "soft threshold",
+    context_compact_trigger_hard: "hard capacity",
     context_input_capacity: "Input capacity",
     context_window_axis: "Model window",
     context_output_reservation: "Output reservation",

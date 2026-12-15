@@ -381,3 +381,15 @@ test('desktop user shell commands are exact, bounded and session-bound',()=>{
    {type:'run_interactive_shell',session_id:'s2',command:'vim',cols:100,rows:30},
  ])assert.throws(()=>security.validateEnvelope(envelope(bad)),undefined,JSON.stringify(bad));
 });
+
+test('confirm_plan is a bounded session-scoped user command', () => {
+  const valid = { type: 'confirm_plan', session_id: 's1', content: '0. read\n1. test' };
+  assert.doesNotThrow(() => security.validateEnvelope(envelope(valid)));
+  for (const bad of [
+    { ...valid, content: '' },
+    { ...valid, content: '   ' },
+    { ...valid, content: 'x'.repeat(100001) },
+    { ...valid, session_id: 'other' },
+    { ...valid, extra: true },
+  ]) assert.throws(() => security.validateEnvelope(envelope(bad)));
+});

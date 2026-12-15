@@ -502,7 +502,9 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // session must not resurrect the owed-goal badge the Runtime just cleared.
   if(!Object.hasOwn(metadata,'execution_task'))metadata.execution_task=undefined;
   if(!Object.hasOwn(metadata,'task_terminal'))metadata.task_terminal=undefined;
-  const next={...state,session:{...state.session,...metadata},status:snapshot.task_status??snapshot.status??state.status};
+  const nextModel=metadata.model;
+  const modelChanged=nextModel!=null&&((state.session?.model?.provider??null)!==(nextModel.provider??null)||(state.session?.model?.model??null)!==(nextModel.model??null));
+  const next={...state,session:{...state.session,...metadata},status:snapshot.task_status??snapshot.status??state.status,...(modelChanged?{contextUsage:null}:{})};
   // A fetched confirmation snapshot carries no event sequence and may be taken
   // before the turn produces its plan, so absence cannot clear a live plan or
   // diff. An explicit active plan can fill in a missing or historical one.

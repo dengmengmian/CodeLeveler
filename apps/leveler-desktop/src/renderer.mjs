@@ -14,7 +14,7 @@ import {
   contractToolStatus, displayPreview,
   confirmedDiffOf, diffCounts, messageTime, conversationItems, executionStatusLabel, confirmedChangeFiles, elapsedLabel,
   mergeExecutionViews, collaborationLabel, validCollaboration, collaborationCommand, collaborationConfirmed,
-  conversationPlan,
+  conversationPlan, planConfirmationText, planApprovalKey,
 } from './presentation.mjs';
 import {goalContinuationStopLabel, goalStatus, goalTerminalFromEvent, recapDetail} from './presentation.mjs';
 import {
@@ -134,6 +134,9 @@ function workspaceKey(path) {
   return path.replace(/^\/(tmp|var|etc)\//, '/private/$1/');
 }
 const clarificationReplies = new Map();
+/** Locally dismissed Plan proposals (session + plan identity); a new plan
+ * declaration or a new app launch asks the user again. */
+const dismissedPlanApprovals = new Set();
 let entryPage = null;
 let settingsSection = 'general';
 let presetPane = 'agent';
@@ -2402,7 +2405,11 @@ function paintContextSummary(node, accounting) {
   if (accounting.fold_state === 'soft') notes.push('达到软压缩阈值');
   if (accounting.fold_state === 'hard_required') notes.push('已达硬容量，需压缩');
   const fold = accounting.last_compaction;
-  if (fold) notes.push(`最近压缩 ${formatTokenCount(fold.before_tokens)} → ${formatTokenCount(fold.after_tokens)} Token`);
+  if (fold) {
+    const trigger = fold.trigger === 'soft' ? ' · 软阈值触发'
+      : fold.trigger === 'hard_required' ? ' · 硬容量触发' : '';
+    notes.push(`最近压缩 ${formatTokenCount(fold.before_tokens)} → ${formatTokenCount(fold.after_tokens)} Token${trigger}`);
+  }
   node.replaceChildren(head, ...(percent === null ? [] : [bar]), rows,
     ...notes.map(note => el('p', 'context-overview-note', note)));
 }
@@ -5731,6 +5738,35 @@ function renderInteractions() {
     card.append(actions);
     cards.push(card);
   }
+  const planAxis = (current?.session.collaboration ?? 'chat') === 'plan';
+  const planKey = planAxis && current?.plan?.steps?.length
+    ? `${current.session.id}:${planApprovalKey(current.plan)}` : '';
+  if (planKey && !['running', 'waiting_user'].includes(current.status)
+    && !dismissedPlanApprovals.has(planKey)) {
+    const card = el('div', 'interaction-card plan-approval-card');
+    card.dataset.planApproval = planKey;
+    card.append(el('h3', undefined, '确认实施计划'));
+    card.append(el('p', undefined, `当前计划包含 ${current.plan.steps.length} 个步骤。批准后 Runtime 会将会话切换到对话模式并开始实施；拒绝后仍停留在计划模式。`));
+    const actions = el('div', 'interaction-actions');
+    const approve = el('button', 'button primary', '批准实施');
+    const reject = el('button', 'button secondary', '拒绝实施');
+    approve.disabled = loading;
+    reject.disabled = loading;
+    approve.addEventListener('click', () => action(async () => {
+      for (const item of actions.querySelectorAll('button')) item.disabled = true;
+      await deliver({ type: 'confirm_plan', session_id: current.session.id, content: planConfirmationText(current.plan) });
+      await refreshMetadata();
+      await refreshSnapshot();
+    }));
+    reject.addEventListener('click', () => {
+      dismissedPlanApprovals.add(planKey);
+      toast('已拒绝实施，会话保持在计划模式', { tone: 'info', holdMs: 2600 });
+      renderInteractions();
+    });
+    actions.append(approve, reject);
+    card.append(actions);
+    cards.push(card);
+  }
   for (const request of current?.approvals ?? []) {
     const card = el('div', 'interaction-card approval-card');
     card.append(el('h3', undefined, '等待审批'));
@@ -7330,6 +7366,7 @@ async function refreshTasks() {
 async function refreshMetadata() {
   if (!current) return;
   const id = current.session.id;
+  const modelBefore = current?.session?.model ?? null;
   const snapshot = await api.snapshot(id);
   if (current?.session.id !== id || staleSequence(snapshot.last_sequence)) return;
   // A command-time confirmation cannot clear a plan or diff the event stream
@@ -7341,6 +7378,9 @@ async function refreshMetadata() {
   renderComposerMeta();
   renderContextMeter();
   renderSidebar();
+  const modelChanged = (modelBefore?.provider ?? null) !== (current?.session?.model?.provider ?? null)
+    || (modelBefore?.model ?? null) !== (current?.session?.model?.model ?? null);
+  if (modelChanged) refreshContextUsage();
 }
 
 async function refreshSnapshot() {
@@ -15030,6 +15070,7 @@ api.onEvent(frame => {
     applyConnection({ event: 'connection', state: 'connected', resumed: true });
     if (embeddedHistory(session) === null) reloadHistory();
     refreshRunTelemetry();
+    setTimeout(refreshContextUsage, 0);
     // A reconnect is where a settlement this client missed becomes visible.
     requestReviews();
     refreshTasks();
@@ -15070,11 +15111,16 @@ api.onEvent(frame => {
     const prior = current;
     const diffQuery = current?.diffQuery;
     const diffError = current?.diffError;
-    const priorContext = current?.contextUsage ?? null;
+    const previousModel = prior?.session?.model ?? null;
     const settledBackgroundTasks = current?.settledBackgroundTasks ?? [];
     const priorBackgroundTasks = current?.backgroundTasks ?? [];
     history = embeddedHistory(frame.data) ?? history;
     const replayed = projectSnapshot(frame.data, history);
+    const nextModel = replayed.session?.model ?? null;
+    const modelChanged = Boolean(prior)
+      && ((previousModel?.provider ?? null) !== (nextModel?.provider ?? null)
+        || (previousModel?.model ?? null) !== (nextModel?.model ?? null));
+    const priorContext = modelChanged ? null : (current?.contextUsage ?? null);
     current = attachExtras(mergeRestoredConversation(replayed, prior), frame.data);
     current.session = replayed.session;
     current.status = replayed.status;
@@ -15096,6 +15142,7 @@ api.onEvent(frame => {
     if (!frame.data.diff) current.diffError = diffError;
     reconcileUserShellTabs();
     render();
+    if (modelChanged) setTimeout(refreshContextUsage, 0);
     return;
   }
   if (frame.event !== 'runtime') return;
@@ -15134,6 +15181,11 @@ api.onEvent(frame => {
   // newer snapshot or event is applied, an earlier declaration cannot reopen
   // an older plan. Untagged Desktop streams retain their transport order.
   if (event.type === 'plan_updated' && typeof event.seq === 'number' && event.seq <= lastEventSeq) return;
+  if (event.type === 'plan_updated' && current?.session?.id) {
+    for (const key of [...dismissedPlanApprovals]) {
+      if (key.startsWith(`${current.session.id}:`)) dismissedPlanApprovals.delete(key);
+    }
+  }
   recordLiveTrajectory(event);
   if (typeof event.seq === 'number') lastEventSeq = Math.max(lastEventSeq, event.seq);
   if (event.type === 'session_history_loaded') {
@@ -15154,7 +15206,12 @@ api.onEvent(frame => {
   if (event.type === 'session_opened') {
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
-    const priorContext = current?.contextUsage ?? null;
+    const previousModel = current?.session?.model ?? null;
+    const nextModel = event.session?.model ?? null;
+    const modelChanged = Boolean(current)
+      && ((previousModel?.provider ?? null) !== (nextModel?.provider ?? null)
+        || (previousModel?.model ?? null) !== (nextModel?.model ?? null));
+    const priorContext = modelChanged ? null : (current?.contextUsage ?? null);
     // The stale replay buffer predates whatever forced the reconnect; the
     // snapshot is the newer truth. Reload the durable log right after.
     history = embeddedHistory(event.session) ?? [];
@@ -15170,6 +15227,7 @@ api.onEvent(frame => {
     render();
     if (embeddedHistory(event.session) === null) reloadHistory();
     refreshRunTelemetry();
+    setTimeout(refreshContextUsage, 0);
     // A session's durable review index is read when the session is opened:
     // the replay carries the reviews its notices name, and this list also
     // reaches a row written before that mechanism. Terminal-time history
@@ -15182,7 +15240,10 @@ api.onEvent(frame => {
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
     const planBefore = current.plan;
+    const modelBefore = current?.session?.model ?? null;
     current = attachExtras(applySessionMetadata(current, event.session), event.session);
+    const modelChanged = (modelBefore?.provider ?? null) !== (current?.session?.model?.provider ?? null)
+      || (modelBefore?.model ?? null) !== (current?.session?.model?.model ?? null);
     reconcileUserShellTabs();
     renderHeader();
     renderComposerMeta();
@@ -15192,6 +15253,7 @@ api.onEvent(frame => {
     // The status the runtime settles after a turn arrives here, not on the
     // terminal event. Refresh the running row and plan with the new status.
     if (current.plan !== planBefore && visiblePlanDetail()) renderRightbar();
+    if (modelChanged) refreshContextUsage();
     scheduleConversation();
     return;
   }
@@ -15275,6 +15337,11 @@ api.onEvent(frame => {
   const statusBefore = current.status;
   const activityBefore = current.activity;
   current = applyEvent(current, event);
+  if (event.type === 'context_compacted') {
+    current = { ...current, contextUsage: null };
+    renderContextMeter();
+    refreshContextUsage();
+  }
   if (typeof event.type === 'string' && event.type.startsWith('user_shell_')) {
     if (event.type === 'user_shell_exited') terminals.executionExited(event);
     reconcileUserShellTabs();

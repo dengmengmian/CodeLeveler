@@ -13,11 +13,73 @@ pub fn refuse_shell_script(cmd: &str) -> Option<String> {
     refuse_shell_script_with_job_control(cmd, true)
 }
 
-/// The guard for a call that is ALREADY starting as a supervised background
-/// task. Job-control backgrounding inside the script is not the foreground
-/// hang this guard exists for; credential and comment checks still apply.
-pub fn refuse_shell_script_background(cmd: &str) -> Option<String> {
-    refuse_shell_script_with_job_control(cmd, false)
+/// The ONLY shell-guard condition an explicit user approval may authorize: a
+/// command touching a credential-bearing file. Shape guards (job control,
+/// swallowed trailing comments) are hard execution refusals and must never
+/// become an approval card.
+pub fn shell_approval_reason(cmd: &str) -> Option<String> {
+    sensitive_shell_token(cmd.trim()).map(credential_refusal_message)
+}
+
+/// Non-approvable shape guards: job-control backgrounding in a foreground
+/// shell and comments that swallow a trailing command. These hold even when
+/// the call carried an exact-call approval; only the Full profile skips them.
+pub fn shell_shape_refusal(cmd: &str, background: bool) -> Option<String> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    #[cfg(not(windows))]
+    {
+        if !background && has_unix_job_control_background(cmd) {
+            return Some(job_control_refusal());
+        }
+    }
+    #[cfg(windows)]
+    {
+        if !background && has_windows_background_start(cmd) {
+            return Some(windows_detach_refusal());
+        }
+    }
+    if let Some(detail) = comment_swallows_trailing_command(cmd) {
+        return Some(comment_refusal(&detail));
+    }
+    None
+}
+
+fn credential_refusal_message(token: String) -> String {
+    crate::recoverable::permission_refused(&format!(
+        "refused a command touching a credential-bearing file (`{token}`). \
+             .env*, key/cert files, .ssh/.aws paths and credentials.json \
+             require your explicit approval for this exact command; an \
+             approved call runs."
+    ))
+}
+
+fn comment_refusal(detail: &str) -> String {
+    crate::recoverable::permission_refused(&format!(
+        "refused a `#` comment that would swallow trailing command-like \
+             text ({detail}). Everything after `#` on that line never runs."
+    ))
+}
+
+#[cfg(not(windows))]
+fn job_control_refusal() -> String {
+    crate::recoverable::permission_refused(
+        "refused job-control backgrounding in a foreground shell tool \
+         (`cmd &`, `nohup`, `disown`). That pattern traps or orphans \
+         long-lived processes and is how turns hang on \
+         `python app.py & sleep …`.",
+    )
+}
+
+#[cfg(windows)]
+fn windows_detach_refusal() -> String {
+    crate::recoverable::permission_refused(
+        "refused Windows process detaching in a foreground shell tool \
+         (`start …`, `Start-Process`). Detached processes cannot be \
+         reaped by this tool and orphan on timeout.",
+    )
 }
 
 fn refuse_shell_script_with_job_control(cmd: &str, job_control: bool) -> Option<String> {
@@ -28,37 +90,20 @@ fn refuse_shell_script_with_job_control(cmd: &str, job_control: bool) -> Option<
     #[cfg(not(windows))]
     {
         if job_control && has_unix_job_control_background(cmd) {
-            return Some(crate::recoverable::permission_refused(
-                "refused job-control backgrounding in a foreground shell tool \
-                 (`cmd &`, `nohup`, `disown`). That pattern traps or orphans \
-                 long-lived processes and is how turns hang on \
-                 `python app.py & sleep …`.",
-            ));
+            return Some(job_control_refusal());
         }
     }
     #[cfg(windows)]
     {
         if job_control && has_windows_background_start(cmd) {
-            return Some(crate::recoverable::permission_refused(
-                "refused Windows process detaching in a foreground shell tool \
-                 (`start …`, `Start-Process`). Detached processes cannot be \
-                 reaped by this tool and orphan on timeout.",
-            ));
+            return Some(windows_detach_refusal());
         }
     }
     if let Some(token) = sensitive_shell_token(cmd) {
-        return Some(crate::recoverable::permission_refused(&format!(
-            "refused a command touching a credential-bearing file (`{token}`). \
-                 .env*, key/cert files, .ssh/.aws paths and credentials.json \
-                 require your explicit approval for this exact command; an \
-                 approved call runs."
-        )));
+        return Some(credential_refusal_message(token));
     }
     if let Some(detail) = comment_swallows_trailing_command(cmd) {
-        return Some(crate::recoverable::permission_refused(&format!(
-            "refused a `#` comment that would swallow trailing command-like \
-                 text ({detail}). Everything after `#` on that line never runs."
-        )));
+        return Some(comment_refusal(&detail));
     }
     None
 }

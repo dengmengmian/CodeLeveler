@@ -708,8 +708,15 @@ fn compaction_line(acc: &ContextAccounting, t: &UiText) -> String {
             let before = fmt_tokens(record.before_tokens);
             let after = fmt_tokens(record.after_tokens);
             let pct = record.reclaimed_ratio() * 100.0;
+            let trigger = match record.trigger {
+                Some(FoldRequirement::Soft) => format!(" · {}", t.context_compact_trigger_soft),
+                Some(FoldRequirement::HardRequired) => {
+                    format!(" · {}", t.context_compact_trigger_hard)
+                }
+                _ => String::new(),
+            };
             format!(
-                "{} {} → {} (-{pct:.1}%)",
+                "{} {} → {} (-{pct:.1}%){trigger}",
                 t.context_last_compact, before, after
             )
         }
@@ -789,6 +796,7 @@ mod tests {
             last_compaction: Some(CompactionRecord {
                 before_tokens: 142_600,
                 after_tokens: 53_400,
+                trigger: Some(FoldRequirement::Soft),
             }),
         }
     }
@@ -1040,12 +1048,19 @@ mod tests {
     }
 
     #[test]
-    fn compaction_line_reports_reclaimed_share() {
-        let acc = snapshot();
+    fn compaction_line_reports_reclaimed_share_and_trigger() {
+        let mut acc = snapshot();
         let line = compaction_line(&acc, crate::Locale::En.text());
         assert!(line.contains("142.6k"), "{line}");
         assert!(line.contains("53.4k"), "{line}");
         assert!(line.contains("62.5%") || line.contains("62.6%"), "{line}");
+        assert!(line.contains("soft threshold"), "{line}");
+        acc.last_compaction.as_mut().unwrap().trigger = Some(FoldRequirement::HardRequired);
+        let hard = compaction_line(&acc, crate::Locale::En.text());
+        assert!(hard.contains("hard capacity"), "{hard}");
+        acc.last_compaction.as_mut().unwrap().trigger = None;
+        let legacy = compaction_line(&acc, crate::Locale::En.text());
+        assert!(!legacy.contains("threshold") && !legacy.contains("capacity"), "{legacy}");
     }
 
     #[test]

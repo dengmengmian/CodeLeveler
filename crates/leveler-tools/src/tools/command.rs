@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 use leveler_execution::{BackgroundTaskLifetime, RiskLevel};
 
 use super::command_execution::CommandExecution;
-use super::shell_guard::{refuse_shell_script, refuse_shell_script_background};
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
 /// Cleanup boundary for a background command. This is the model-facing enum;
@@ -225,12 +224,11 @@ impl Tool for CommandTool {
             return None;
         }
         let input: Input = serde_json::from_value(Self::execution_arguments(input)).ok()?;
-        let guard = if input.background.unwrap_or(false) {
-            refuse_shell_script_background
-        } else {
-            refuse_shell_script
-        };
-        guard(input.command.trim())
+        // Only the credential guard is approvable. Job-control and
+        // comment-swallow shape guards are hard refusals: turning them into an
+        // approval card let an approved/auto-approved call skip the execution
+        // guard and run with unrestricted authority (P3-D10).
+        super::shell_guard::shell_approval_reason(input.command.trim())
             .or_else(|| crate::workspace::cwd_approval_reason(context, input.cwd.as_deref()))
     }
 
@@ -294,17 +292,17 @@ impl Tool for CommandTool {
                  Run the command in the foreground (`background` omitted).",
             ));
         }
-        // Full skips the hang-prone-shape guard, but a read-only role must
-        // still refuse an explicit background shell: `background: true` is
-        // unavailable to it, and `cmd &`/`nohup` is the same detached lifetime
-        // through another spelling.
-        if !context.policy.unrestricted_execution() || context.policy.role_read_only {
-            let guard = if background {
-                refuse_shell_script_background
-            } else {
-                refuse_shell_script
-            };
-            if let Some(reason) = guard(command) {
+        // Only the Full profile skips the hang-prone-shape guard. An exact-call
+        // approval or a role ceiling must not bypass job-control / comment
+        // shape refusals; credential refusals remain approvable, so they are
+        // skipped only after an approval (unrestricted_execution).
+        if !context.policy.full_execution() {
+            if let Some(reason) = super::shell_guard::shell_shape_refusal(command, background) {
+                return Ok(ToolOutput::error(reason));
+            }
+            if !context.policy.unrestricted_execution()
+                && let Some(reason) = super::shell_guard::shell_approval_reason(command)
+            {
                 return Ok(ToolOutput::error(reason));
             }
         }
@@ -611,6 +609,48 @@ mod tests {
         let message = format!("{error}");
         assert!(message.contains("workdir"), "{message}");
         assert!(!marker.exists(), "nothing may execute: {message}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_foreground_backgrounding_script_is_a_hard_refusal_not_approval() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-command-job-control-{}",
+            super::super::test_ordinal()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("must-not-exist");
+        let ws = leveler_execution::Workspace::new(&dir).unwrap();
+        let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let arguments = serde_json::json!({
+            "command": format!("(sleep 30 &) ; touch '{}'", marker.display()),
+        });
+        assert!(
+            tool().approval_reason(&arguments, &ctx).is_none(),
+            "job-control shape refusal must not become an approval card"
+        );
+        let out = tool()
+            .execute(arguments.clone(), ctx.clone(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.contains("job-control"), "{out:?}");
+        assert!(!marker.exists(), "the guarded command never ran");
+
+        // An exact-call approval is not Full: it must not skip the shape guard.
+        let approved = ctx.with_resolved_policy(leveler_execution::ResolvedExecutionPolicy::new(
+            leveler_execution::WriteScope::Unrestricted,
+            leveler_execution::NetworkScope::Internet,
+            leveler_execution::AuthorizationEvidence::ApprovedOnce,
+        ));
+        let out = tool()
+            .execute(arguments, approved, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(out.is_error, "{out:?}");
+        assert!(out.content.contains("job-control"), "{out:?}");
+        assert!(!marker.exists(), "approval must not bypass the shape guard");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

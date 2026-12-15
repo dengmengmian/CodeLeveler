@@ -812,7 +812,24 @@ async fn headless_chat_allows_the_workspace_write_plan_refuses() {
 async fn confirming_a_plan_executes_in_chat_and_never_creates_a_goal() {
     use leveler_local_transport::{CollaborationMode, LocalRuntimeService};
 
-    let (_tmp, server, app, client) = harness(vec![text("implemented")]).await;
+    let plan_response = sse(vec![
+        serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "id": "c-plan",
+            "type": "function",
+            "function": {
+                "name": "update_plan",
+                "arguments": serde_json::json!({"plan": [
+                    {"step": "add power", "status": "pending"},
+                    {"step": "run the tests", "status": "pending"}
+                ]}).to_string()
+            }
+        }]}}]})
+        .to_string(),
+        serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}).to_string(),
+    ]);
+    let (_tmp, server, app, client) =
+        harness(vec![plan_response, text("plan ready"), text("implemented")]).await;
     let session = client
         .create_session(request("plan the work", CollaborationMode::Plan))
         .await
@@ -821,13 +838,33 @@ async fn confirming_a_plan_executes_in_chat_and_never_creates_a_goal() {
         .id;
     assert_eq!(collaboration_of(&app, &session).await, "plan");
 
+    let mut events = client.subscribe_session(&session);
     client
-        .send(ClientCommand::ConfirmPlan {
+        .send(ClientCommand::SubmitMessage {
             session_id: session.clone(),
-            content: "1. add power\n2. run the tests".to_string(),
+            content: "plan the work".to_string(),
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
+    wait_terminal(&mut events).await;
+    let snapshot = client.snapshot(&session).await.unwrap();
+    let plan = snapshot.plan.expect("the model declared a plan");
+    let content = plan
+        .steps
+        .iter()
+        .map(|step| format!("{}. {}", step.index, step.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    client
+        .send(ClientCommand::ConfirmPlan {
+            session_id: session.clone(),
+            content,
+        })
+        .await
+        .unwrap();
+    wait_terminal(&mut events).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {

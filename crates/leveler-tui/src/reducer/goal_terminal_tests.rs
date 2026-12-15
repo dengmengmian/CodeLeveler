@@ -103,6 +103,29 @@ fn a_yielded_window_leaves_the_goal_running() {
     );
 }
 
+/// An incomplete turn leaves the Goal owed and resumable, but not running.
+/// The header must pause the clock and never present a terminal session as a
+/// live Goal execution.
+#[test]
+fn an_incomplete_turn_pauses_the_goal_instead_of_showing_running() {
+    let mut state = state();
+    reduce(
+        &mut state,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "the goal gate refused 3 times in a row; report blocked or fix evidence"
+                .into(),
+        }),
+    );
+    let goal = state.active_goal.as_ref().expect("the goal stays owed");
+    assert_eq!(goal.phase(), GoalPhase::Paused);
+    assert_ne!(goal.phase(), GoalPhase::Running);
+    assert!(
+        state.execution_task_active,
+        "the owed task remains discoverable for continuation"
+    );
+    assert_eq!(state.status, leveler_client_protocol::RuntimeStatus::Idle);
+}
+
 /// A refused `commit_task` turn ends with an answer and a warning, not with a
 /// registered task. It must not settle a goal the user paused: the paused
 /// stage is still owed, and the warning belongs to this answer, not to the

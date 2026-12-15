@@ -140,8 +140,9 @@ fn opening_a_session_asks_the_runtime_for_the_context() {
     );
 }
 
-/// The runtime's answer reaches the gauge: projected input over the full
-/// model window, independently of the effective input capacity.
+/// The runtime's answer reaches the gauge on the compaction axis: projected
+/// input over the effective input capacity the fold thresholds use, with the
+/// denominator named.
 #[test]
 fn the_runtime_answer_becomes_the_footer_gauge() {
     let mut s = state();
@@ -156,8 +157,8 @@ fn the_runtime_answer_becomes_the_footer_gauge() {
         s.context.loaded.as_ref().map(|a| a.used_tokens),
         Some(10_000)
     );
-    let chip = crate::status_line::footer_ctx_chip(&s).expect("a known model window is a gauge");
-    assert!(chip.contains("7%/128k"), "model-window axis: {chip}");
+    let chip = crate::status_line::footer_ctx_chip(&s).expect("a known capacity is a gauge");
+    assert_eq!(chip, "10%/96k input", "compaction axis: {chip}");
 }
 
 /// A model switch changes the resolved policy, so the previous accounting's

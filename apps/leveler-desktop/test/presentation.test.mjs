@@ -728,3 +728,17 @@ test('conversation markdown keeps a compaction summary and refuses an empty tran
   ]), null);
   assert.equal(conversationMarkdown(null, []), null);
 });
+
+import { planConfirmationText, planApprovalKey } from '../src/presentation.mjs';
+test('the plan confirmation body matches the declared steps and changes identity with the plan', () => {
+  const plan = { steps: [
+    { index: 0, description: 'read the repo', status: 'pending' },
+    { index: 1, description: 'run tests', status: 'pending' },
+  ] };
+  assert.equal(planConfirmationText(plan), '0. read the repo\n1. run tests');
+  assert.equal(planConfirmationText({ steps: [] }), '');
+  assert.notEqual(
+    planApprovalKey(plan),
+    planApprovalKey({ steps: [{ index: 0, description: 'different', status: 'pending' }] }),
+  );
+});

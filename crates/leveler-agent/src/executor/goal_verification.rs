@@ -417,18 +417,22 @@ pub(crate) fn version_refusal(run: &VerificationRun, mutation_ops: u64) -> Optio
              version {finished} (current: {mutation_ops}): the workspace changed while it was \
              running, so this execution cannot establish verification for the current workspace \
              version. If this is a current-state check, run it again against the current \
-             workspace; if it is a one-time or irreversible action, do not repeat it — declare \
-             it as an `effect` requirement so the recorded execution is the evidence, or report \
-             blocked if its outcome cannot be established.",
+             workspace; if it is a one-time or irreversible action, do not repeat it — amend \
+             the existing requirement to kind `effect` in place with the same requirement id \
+             and target (or declare it as an `effect` requirement if none exists yet), so the \
+             recorded execution is the evidence, or report blocked if its outcome cannot be \
+             established.",
             run.label
         )),
         VersionApplicability::UnknownStart => Some(format!(
             "`{}`{execution} has no recorded execution start version, so the runtime cannot \
              establish which workspace version it verified (current: {mutation_ops}). If this \
              is a current-state check, run it again against the current workspace; if it is a \
-             one-time or irreversible action, do not repeat it — declare it as an `effect` \
-             requirement so the recorded execution is the evidence, or report blocked if its \
-             outcome cannot be established.",
+             one-time or irreversible action, do not repeat it — amend the existing \
+             requirement to kind `effect` in place with the same requirement id and target \
+             (or declare it as an `effect` requirement if none exists yet), so the recorded \
+             execution is the evidence, or report blocked if its outcome cannot be \
+             established.",
             run.label
         )),
         VersionApplicability::Stale => {
@@ -437,9 +441,11 @@ pub(crate) fn version_refusal(run: &VerificationRun, mutation_ops: u64) -> Optio
                 "`{}`{execution} verification expired: it passed at workspace version {}, and \
                  the workspace is now at version {} ({} later change{}). If this is a \
                  current-state check, re-run it against the current workspace. If the user \
-                 asked for a one-time or irreversible action, do not repeat it: declare it as \
-                 an `effect` requirement so the recorded execution is the evidence, or report \
-                 blocked if its outcome cannot be established.",
+                 asked for a one-time or irreversible action, do not repeat it: amend the \
+                 existing requirement to kind `effect` in place with the same requirement id \
+                 and target (or declare it as an `effect` requirement if none exists yet), so \
+                 the recorded execution is the evidence, or report blocked if its outcome \
+                 cannot be established.",
                 run.label,
                 run.mutation_ops,
                 mutation_ops,
@@ -2784,6 +2790,10 @@ mod tests {
         // A stale citation must not order a one-shot action to run again.
         assert!(message.contains("do not repeat it"), "{message}");
         assert!(message.contains("effect"), "{message}");
+        assert!(
+            message.contains("same requirement id and target"),
+            "the stale-citation refusal names the actionable in-place correction: {message}"
+        );
         assert!(message.contains("report blocked"), "{message}");
         assert!(!message.contains(".rs"), "no invented path: {message}");
     }

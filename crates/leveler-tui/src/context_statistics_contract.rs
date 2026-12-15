@@ -7,10 +7,12 @@
 //! effective input capacity), the soft threshold, the hard capacity and the
 //! fold state.
 //!
-//! The footer presents the model-window axis while the inspector retains the
-//! compaction axis. This test pins the terminal's rendering of that corpus. It never derives a
-//! threshold: `compact_at_tokens` and `input_capacity_tokens` come from the
-//! fixture exactly as the runtime published them.
+//! Both the footer and the inspector present the compaction axis (projected
+//! input over effective input capacity) and name their denominator. The model
+//! window is only the fallback axis when no capacity was resolved. This test
+//! pins the terminal's rendering of that corpus. It never derives a threshold:
+//! `compact_at_tokens` and `input_capacity_tokens` come from the fixture
+//! exactly as the runtime published them.
 
 use std::path::Path;
 

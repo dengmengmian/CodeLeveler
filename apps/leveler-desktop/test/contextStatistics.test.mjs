@@ -118,3 +118,23 @@ test('the shared corpus pins the semantics the desktop consumes', () => {
     }
   }
 });
+
+test('the desktop drops stale context accounting on compaction and model switch', () => {
+  assert.match(
+    renderer,
+    /event\.type === 'context_compacted'[\s\S]{0,500}contextUsage: null/,
+    'a compaction invalidates the pre-fold accounting',
+  );
+  assert.match(
+    renderer,
+    /modelChanged[\s\S]{0,400}priorContext/,
+    'a model switch must not keep the previous model denominator',
+  );
+});
+
+test('the desktop context page names the compaction trigger', () => {
+  const block = functionBlock('paintContextSummary');
+  assert.match(block, /fold\.trigger/);
+  assert.match(block, /软阈值触发/);
+  assert.match(block, /硬容量触发/);
+});

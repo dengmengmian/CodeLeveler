@@ -10492,6 +10492,7 @@ impl AgentHarness for Drive<'_> {
                     *slot = Some(CompactionRecord {
                         before_tokens: context_tokens,
                         after_tokens,
+                        trigger: Some(requirement),
                     });
                 }
                 tracing::info!(

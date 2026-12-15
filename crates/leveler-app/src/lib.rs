@@ -2161,6 +2161,7 @@ impl Application {
         mode: PermissionProfile,
         sandbox: bool,
         read_only: bool,
+        plan_mode: bool,
         session_scope: Option<&str>,
     ) -> Result<(CapabilityPacks, ToolContext, leveler_tools::ToolRegistry), AppError> {
         let workspace = self
@@ -2212,7 +2213,8 @@ impl Application {
             &snapshot.loaded.providers,
             snapshot.loaded.web_search.as_ref(),
         ))
-        .with_read_only(read_only);
+        .with_read_only(read_only)
+        .with_plan_mode(plan_mode);
         // The permission profile this turn authorizes under is the SESSION's
         // live cell, not the value captured here: a user who switches profile
         // while this turn runs must be obeyed by it and by every agent it has
@@ -2318,7 +2320,7 @@ impl Application {
     ) -> Result<(leveler_tools::ToolRegistry, ToolContext), AppError> {
         let snapshot = self.config.snapshot();
         let (_available, tool_context, registry) = self
-            .compose_tool_surface(&snapshot, model, mode, sandbox, true, session_scope)
+            .compose_tool_surface(&snapshot, model, mode, sandbox, true, false, session_scope)
             .await?;
         // A bounded side question has no goal or capability loading protocol.
         // It may inspect base primitives without implicitly exposing packs.
@@ -2475,7 +2477,15 @@ impl Application {
         // the middle of the turn cannot mix two configurations.
         let snapshot = self.config.snapshot();
         let (available_packs, tool_context, mut registry) = self
-            .compose_tool_surface(&snapshot, model, mode, sandbox, read_only, session_scope)
+            .compose_tool_surface(
+                &snapshot,
+                model,
+                mode,
+                sandbox,
+                read_only,
+                read_only,
+                session_scope,
+            )
             .await?;
         let unrestricted = tool_context.policy.unrestricted_execution();
         // Whether a person can answer a question in THIS turn. The interactive

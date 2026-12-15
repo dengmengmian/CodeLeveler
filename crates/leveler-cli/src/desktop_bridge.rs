@@ -227,6 +227,8 @@ fn validate_command(session: &SessionId, command: &ClientCommand) -> anyhow::Res
             && attachments.iter().all(valid_desktop_image) => {}
         // The side question runs beside the main turn. Its text is user text;
         // the runtime owns the read-only surface and the answer lifecycle.
+        ClientCommand::ConfirmPlan { content, .. }
+            if !content.trim().is_empty() && content.chars().count() <= 100_000 => {}
         ClientCommand::Btw { question, .. }
             if !question.trim().is_empty() && question.chars().count() <= 100_000 => {}
         ClientCommand::CancelBtw { .. } => {}
