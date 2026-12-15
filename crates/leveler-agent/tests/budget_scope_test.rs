@@ -685,26 +685,81 @@ async fn summary_output_uses_resolved_capacity_and_leaves_room_after_fixed_think
             )
         })
         .collect();
-    let request = leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 6000)
-        .await
-        .unwrap();
+    let request =
+        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 6000, None)
+            .await
+            .unwrap();
     assert_eq!(
         request.max_output_tokens,
         Some(6000),
         "resolved output capacity must fund both fixed thinking and the briefing"
     );
-    let request = leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 20000)
-        .await
-        .unwrap();
+    let request =
+        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 20000, None)
+            .await
+            .unwrap();
     assert_eq!(
         request.max_output_tokens,
         Some(8192),
         "summary must respect the provider limit"
     );
     assert!(
-        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 4096)
+        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 4096, None)
             .await
             .is_none(),
         "no valid briefing budget remains after fixed thinking; retain history instead of sending an invalid request"
     );
+}
+
+#[tokio::test]
+async fn summary_briefing_uses_the_measured_provider_density_for_its_output_budget() {
+    let fx = fixture().await;
+    let model = ModelRef::new("mock", "m");
+    let mut profile = fx.runtime.profile(&model).await.unwrap();
+    profile.limits.context_window = 100_000;
+    profile.limits.reliable_context = 80_000;
+    profile.limits.max_output_tokens = 8_192;
+    profile.capabilities.reasoning = false;
+    let runtime = ProfileOnly(profile);
+    let messages: Vec<_> = (0..8)
+        .map(|n| {
+            Message::text(
+                if n % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                format!("context {n} {}", "x".repeat(80_000)),
+            )
+        })
+        .collect();
+    // The estimator puts the briefing over the raw 100k window (the 2x prose
+    // overestimate that stalled real long-session compaction).
+    assert!(
+        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 8_192, None)
+            .await
+            .is_none(),
+        "without a measured density the raw projection refuses"
+    );
+    // A provider measurement whose density is ~0.1 (provider tokens per
+    // estimator token) prices the same briefing at ~6k, leaving full room.
+    let anchor = leveler_model::ContextUsageAnchor::record(
+        &[Message::text(Role::User, "anchor")],
+        500_000,
+        50_000,
+    )
+    .unwrap();
+    let request = leveler_context::summary_request(
+        &runtime,
+        &model,
+        None,
+        &messages,
+        2,
+        0,
+        8_192,
+        Some(&anchor),
+    )
+    .await
+    .expect("the anchor-scaled briefing fits and must be sent");
+    assert_eq!(request.max_output_tokens, Some(8_192));
 }

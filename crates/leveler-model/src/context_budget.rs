@@ -131,11 +131,16 @@ impl ContextUsageAnchor {
     /// Context size for the current request, or `None` when the anchor no
     /// longer describes this context (the prefix was folded/edited/removed).
     ///
-    /// `projected_tokens` is the estimator's projection of the current request;
-    /// growth since the anchored request is priced at the estimator's margin.
-    /// When the projection shrank below the anchored projection for a prefix
-    /// that still matches, the provider measurement stays the floor — an
-    /// anchor is a measurement, not an estimate to shrink below.
+    /// `projected_tokens` is the estimator's projection of the current request.
+    /// Growth since the anchored request is converted from estimator units to
+    /// the provider's measured density (provider tokens per estimator token)
+    /// before adding it to the measurement. Without this scale a char-based
+    /// estimator that overestimates prose ~2x would still double every new
+    /// increment and could refuse a request that actually fits, or fold before
+    /// the declared quality boundary. When the projection shrank below the
+    /// anchored projection for a prefix that still matches, the provider
+    /// measurement stays the floor — an anchor is a measurement, not an
+    /// estimate to shrink below.
     pub fn estimate(&self, messages: &[Message], projected_tokens: u64) -> Option<u64> {
         if messages.len() < self.message_count {
             return None;
@@ -144,7 +149,35 @@ impl ContextUsageAnchor {
             return None;
         }
         let growth = projected_tokens.saturating_sub(self.projected_tokens);
-        Some(self.provider_input_tokens.saturating_add(growth))
+        Some(
+            self.provider_input_tokens
+                .saturating_add(self.scale_growth(growth)),
+        )
+    }
+
+    /// Convert an estimator-space token count into provider-space tokens using
+    /// this anchor's measured provider/estimator density (rounded up so the
+    /// budget stays conservative). Used for derived requests (compaction
+    /// summaries) whose messages are a subset of the anchored history and
+    /// therefore cannot share its exact prefix hash.
+    pub fn scale_projection(&self, projected_tokens: u64) -> u64 {
+        if self.projected_tokens == 0 {
+            return projected_tokens;
+        }
+        let scaled = u128::from(projected_tokens) * u128::from(self.provider_input_tokens);
+        let divisor = u128::from(self.projected_tokens);
+        let rounded_up = scaled.div_ceil(divisor);
+        rounded_up.min(u128::from(u64::MAX)) as u64
+    }
+
+    fn scale_growth(&self, growth: u64) -> u64 {
+        if self.projected_tokens == 0 {
+            return growth;
+        }
+        let scaled = u128::from(growth) * u128::from(self.provider_input_tokens);
+        let divisor = u128::from(self.projected_tokens);
+        let rounded_up = scaled.div_ceil(divisor);
+        rounded_up.min(u128::from(u64::MAX)) as u64
     }
 
     pub fn provider_input_tokens(&self) -> u64 {
@@ -341,16 +374,34 @@ mod tests {
     }
 
     #[test]
-    fn usage_anchor_extends_by_estimated_growth_only() {
+    fn usage_anchor_scales_estimated_growth_by_measured_density() {
         let messages = vec![user("first request")];
         let anchor = ContextUsageAnchor::record(&messages, 1_000, 820).unwrap();
-        // Provider measured 820 tokens where the estimator projected 1 000.
-        // Adding a new estimated 500-token message yields 820 + 500 = 1 320.
+        // Provider measured 820 tokens where the estimator projected 1 000:
+        // a 0.82 provider/estimator density. A new estimated 500-token message
+        // adds ceil(500 * 820 / 1000) = 410 provider tokens, so 820 + 410.
         let mut next = messages.clone();
         next.push(user(&"x".repeat(2_000)));
-        assert_eq!(anchor.estimate(&next, 1_500), Some(1_320));
+        assert_eq!(anchor.estimate(&next, 1_500), Some(1_230));
         // The same request with no growth is the provider measurement itself.
         assert_eq!(anchor.estimate(&messages, 1_000), Some(820));
+        // Derived requests reuse the measured density with the same ceiling.
+        assert_eq!(anchor.scale_projection(500), 410);
+        assert_eq!(anchor.scale_projection(1_000), 820);
+    }
+
+    #[test]
+    fn a_two_to_one_estimator_overestimate_does_not_double_incremental_growth() {
+        // Real shape: provider input 850k while the estimator projected 1.68M.
+        // A new 120k estimator-space message is really ~61k provider tokens,
+        // not 120k; the estimate must stay inside a 1M window.
+        let messages = vec![user("anchored history")];
+        let anchor = ContextUsageAnchor::record(&messages, 1_687_000, 850_000).unwrap();
+        let estimate = anchor.estimate(&messages, 1_807_000).unwrap();
+        assert_eq!(estimate, 850_000 + 60_463);
+        assert!(estimate < 1_000_000, "{estimate}");
+        // A derived summary briefing of 1.2M estimator tokens prices at ~605k.
+        assert_eq!(anchor.scale_projection(1_200_000), 604_624);
     }
 
     #[test]

@@ -915,6 +915,7 @@ fn briefing_messages(
     Some(summary_messages)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn summary_request(
     runtime: &dyn leveler_model::ModelRuntime,
     model: &leveler_model::ModelRef,
@@ -923,6 +924,7 @@ pub async fn summary_request(
     keep_recent: usize,
     keep_recent_tokens: u64,
     resolved_max_output_tokens: u32,
+    usage_anchor: Option<&leveler_model::ContextUsageAnchor>,
 ) -> Option<leveler_model::ModelRequest> {
     let summary_messages = briefing_messages(messages, keep_recent, keep_recent_tokens)?;
 
@@ -943,12 +945,17 @@ pub async fn summary_request(
     );
     // Summaries use the seat's resolved completion allowance, bounded by the
     // provider declaration AND by the room this summary input leaves in the
-    // shared context window. Reasoning and the final briefing share that
-    // allowance; a fixed 1024 cap can leave no room for either to complete.
+    // shared context window. The briefing is a fresh subset of the anchored
+    // history, so the anchor's measured provider/estimator density converts
+    // its estimator projection into provider-space tokens before budgeting;
+    // without an anchor (one-shot/side paths) the raw projection is used.
     let configured_cap = resolved_max_output_tokens.min(profile.limits.max_output_tokens);
+    let estimated_input = usage_anchor
+        .map(|anchor| anchor.scale_projection(projection.estimated_tokens()))
+        .unwrap_or(projection.estimated_tokens());
     let output_cap = match leveler_model::effective_output_budget(
         profile.limits.context_window,
-        projection.estimated_tokens(),
+        estimated_input,
         configured_cap,
         leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,
         leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS,

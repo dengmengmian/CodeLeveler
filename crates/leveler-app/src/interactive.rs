@@ -8217,6 +8217,7 @@ impl InProcessRuntimeClient {
                             retention.keep_recent_messages,
                             retention.keep_recent_tokens,
                             policy.max_output_tokens,
+                            None,
                         )
                         .await
                         .ok_or("旁问上下文超过预算，无法生成有效摘要；原历史已保留")?;

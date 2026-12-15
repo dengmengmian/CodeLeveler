@@ -10229,6 +10229,11 @@ impl AgentHarness for Drive<'_> {
             // a provider by a context re-projection.
             let summary_input =
                 registered_scrubbed_messages(self.executor.tool_context.session_scope(), messages);
+            let usage_anchor = self
+                .context_usage_anchor
+                .lock()
+                .ok()
+                .and_then(|guard| *guard);
             let request = leveler_context::summary_request(
                 runtime.as_ref(),
                 &self.executor.model,
@@ -10237,6 +10242,7 @@ impl AgentHarness for Drive<'_> {
                 keep_recent_messages,
                 keep_recent_tokens,
                 self.executor.max_output_tokens,
+                usage_anchor.as_ref(),
             )
             .await;
             // A briefing is advisory. Whether its absence is fatal depends on

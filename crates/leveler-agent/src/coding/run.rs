@@ -618,6 +618,7 @@ pub struct ModelSummarizer<'a> {
     limits: StepLimits,
     budget_scope: String,
     overrides: Option<&'a crate::coding::ExecutionOverrides>,
+    context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
 }
 
 #[async_trait::async_trait]
@@ -642,6 +643,10 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
             },
             self.overrides,
         );
+        let usage_anchor = self
+            .context_usage_anchor
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|guard| *guard));
         let Some(request) = leveler_context::summary_request(
             self.runtime,
             self.model,
@@ -652,6 +657,7 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
             keep_recent,
             keep_recent_tokens,
             policy.max_output_tokens,
+            usage_anchor.as_ref(),
         )
         .await
         else {
@@ -5013,6 +5019,7 @@ impl CodingRuntime {
             limits,
             budget_scope: budget_scope.to_string(),
             overrides: self.factory.overrides.as_ref(),
+            context_usage_anchor: self.factory.context_usage_anchor.clone(),
         }
     }
 }

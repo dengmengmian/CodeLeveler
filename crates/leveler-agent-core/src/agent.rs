@@ -1577,7 +1577,13 @@ mod tests {
         let p1 = requests[0].projection.as_ref().unwrap().estimated_tokens();
         let p2 = requests[1].projection.as_ref().unwrap().estimated_tokens();
         assert!(p2 > p1);
-        let anchored = 20u64.saturating_add(p2.saturating_sub(p1));
+        let growth = p2.saturating_sub(p1);
+        let scaled_growth = if p1 == 0 {
+            growth
+        } else {
+            (u128::from(growth) * 20).div_ceil(u128::from(p1)) as u64
+        };
+        let anchored = 20u64.saturating_add(scaled_growth);
         let expected = (4_000u64.saturating_sub(anchored).saturating_sub(100)).min(3_000) as u32;
         let snapshots = accounting.lock().unwrap();
         assert_eq!(snapshots[0].effective_input_tokens, None);
