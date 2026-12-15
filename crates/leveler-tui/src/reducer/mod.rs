@@ -3309,10 +3309,7 @@ fn forget_pending_input_row(state: &mut AppState) {
 /// focus follows the same rule the renderer shows, so a focus stop can never
 /// point at a row that is not on screen.
 fn plan_indicator_visible(state: &AppState) -> bool {
-    state
-        .plan
-        .as_ref()
-        .is_some_and(|plan| crate::workbench::plan_indicator_should_show(plan, state.is_busy()))
+    crate::workbench::open_plan(state).is_some()
 }
 
 /// Move the workbench focus to the activity strip, or back to the composer

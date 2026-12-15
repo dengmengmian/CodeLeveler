@@ -1004,12 +1004,39 @@ fn render_plan_row(
     }
 }
 
-fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {
+/// The plan the conversation still shows as open: the running turn's plan
+/// while it is displayed, otherwise the newest archived plan with open or
+/// failed work. A settled archived plan is history and publishes no entry.
+pub(crate) fn open_plan(state: &AppState) -> Option<&UiPlan> {
     let live = state.is_busy();
-    let plan = state
+    if let Some(plan) = state
         .plan
         .as_ref()
-        .filter(|p| plan_indicator_should_show(p, live))?;
+        .filter(|plan| plan_indicator_should_show(plan, live))
+    {
+        return Some(plan);
+    }
+    if live {
+        return None;
+    }
+    state
+        .transcript
+        .items()
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            crate::transcript::TranscriptItem::Plan(plan)
+                if plan_indicator_should_show(plan, false) =>
+            {
+                Some(plan)
+            }
+            _ => None,
+        })
+}
+
+fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {
+    let live = state.is_busy();
+    let plan = open_plan(state)?;
     let ind = plan_strip(state, plan, live);
     let marker = crate::status_line::status_marker(ind.glyph);
     let core_w = marker.width() + ind.core.width();
@@ -5787,5 +5814,47 @@ mod tests {
             state.shell_live_stop_rect.is_some(),
             "the stop control has a click target"
         );
+    }
+
+    #[test]
+    fn an_archived_open_plan_remains_reachable_for_confirmation() {
+        use crate::action::{Action, Effect};
+        use crate::reducer::reduce;
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut state = test_state();
+        state.status = leveler_client_protocol::RuntimeStatus::Idle;
+        state.collaboration = "plan".into();
+        state.transcript.push_plan(sample_plan());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| crate::render::render(frame, &mut state))
+            .unwrap();
+        let (row, x0, _) = state
+            .plan_hit
+            .expect("an archived open plan must keep the Plan page entry");
+        let effects = reduce(
+            &mut state,
+            Action::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x0 + 1,
+                row,
+                modifiers: KeyModifiers::empty(),
+            }),
+        );
+        assert!(effects.is_empty());
+        assert_eq!(state.active_screen, Screen::Plan);
+        let effects = reduce(
+            &mut state,
+            Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
+        );
+        match effects.as_slice() {
+            [Effect::Send(leveler_client_protocol::ClientCommand::ConfirmPlan { .. })] => {}
+            other => panic!("Enter on the Plan page must confirm the archived plan: {other:?}"),
+        }
     }
 }

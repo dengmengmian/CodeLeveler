@@ -969,11 +969,7 @@ pub(super) fn open_review_report(state: &mut AppState, review_id: &str) -> Vec<E
 }
 
 pub(super) fn open_plan_screen(state: &mut AppState) {
-    if state
-        .plan
-        .as_ref()
-        .is_some_and(|plan| crate::workbench::plan_indicator_should_show(plan, state.is_busy()))
-    {
+    if crate::workbench::open_plan(state).is_some() {
         state.active_screen = Screen::Plan;
         state.screen_scroll = 0;
     }
