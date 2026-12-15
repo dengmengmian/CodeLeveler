@@ -1236,8 +1236,13 @@ impl Executor {
         // the kernel reads it when it builds the accounting snapshot.
         let compaction_record: Arc<std::sync::Mutex<Option<CompactionRecord>>> =
             Arc::new(std::sync::Mutex::new(None));
+        // Sessions pass one anchor through the executor so a single-round turn
+        // still remembers the provider measurement for the next turn; library
+        // callers without a shared handle keep a per-drive anchor.
         let context_usage_anchor: Arc<std::sync::Mutex<Option<leveler_model::ContextUsageAnchor>>> =
-            Arc::new(std::sync::Mutex::new(None));
+            self.context_usage_anchor
+                .clone()
+                .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
         let preserve_running_epoch = !progress.is_terminal_for_inheritance()
             && (progress.cumulative_commands > 0
                 || progress.cumulative_model_steps > 0

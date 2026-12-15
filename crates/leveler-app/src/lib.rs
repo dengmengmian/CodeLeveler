@@ -1053,6 +1053,15 @@ pub struct Application {
     capability_activations: std::sync::Mutex<
         std::collections::HashMap<String, leveler_agent::capability::SharedCapabilityActivation>,
     >,
+    /// The provider usage anchor of each session, keyed by session scope and
+    /// tagged with the model that produced it. Every turn builds its own
+    /// engine, so the measurement that lets the next turn's compaction
+    /// pressure and output budget read provider usage must live here. A model
+    /// switch replaces the entry; a process restart starts empty; a fold or a
+    /// changed transcript prefix invalidates the anchor itself.
+    context_usage_anchors: std::sync::Mutex<
+        std::collections::HashMap<String, (String, leveler_model::SharedContextUsageAnchor)>,
+    >,
     /// Process-local custody for credentials the user captured. Shared by the
     /// command admission path and every tool context of this runtime, so one
     /// authority answers "is this reference usable in this session".
@@ -1113,6 +1122,32 @@ impl Application {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.entry(scope.to_string()).or_default().clone()
+    }
+
+    /// The session-scoped provider usage anchor for one model. A model switch
+    /// or an unscoped (one-shot) call gets a fresh handle.
+    fn context_usage_anchor_for(
+        &self,
+        scope: Option<&str>,
+        model: &leveler_model::ModelRef,
+    ) -> leveler_model::SharedContextUsageAnchor {
+        let Some(scope) = scope else {
+            return std::sync::Arc::new(std::sync::Mutex::new(None));
+        };
+        let model_key = model.to_string();
+        let mut map = self
+            .context_usage_anchors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((key, slot)) = map.get(scope)
+            && *key == model_key
+        {
+            return slot.clone();
+        }
+        let slot: leveler_model::SharedContextUsageAnchor =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        map.insert(scope.to_string(), (model_key, slot.clone()));
+        slot
     }
 
     fn permission_profile_for(
@@ -1429,6 +1464,7 @@ impl Application {
                 plaintext_disclosure::PlaintextDisclosures::new(),
             ),
             default_model_notice: std::sync::Mutex::new(None),
+            context_usage_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
             startup_recovery: std::sync::Arc::new(startup_recovery::StartupRecovery::new()),
             permission_profiles: std::sync::Mutex::new(std::collections::HashMap::new()),
             definition_trust_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2668,6 +2704,7 @@ impl Application {
                     snapshot.loaded.agents_independent_review,
                     self.project_config().agents.independent_review,
                 ),
+                context_usage_anchor: Some(self.context_usage_anchor_for(session_scope, model)),
             },
             approver,
             clarifier,

@@ -833,6 +833,31 @@ impl leveler_agent_core::ModelRoundObserver for PreTurnSummaryObserver<'_, '_> {
 }
 
 impl CodingRuntime {
+    /// Replace the estimator projection with the session's provider-anchored
+    /// context size when the anchor still describes this message prefix.
+    fn anchored_projection(&self, messages: &[Message], projected: u64) -> u64 {
+        self.factory
+            .context_usage_anchor
+            .as_ref()
+            .and_then(|slot| {
+                slot.lock().ok().and_then(|guard| {
+                    guard
+                        .as_ref()
+                        .and_then(|anchor| anchor.estimate(messages, projected))
+                })
+            })
+            .unwrap_or(projected)
+    }
+
+    /// Drop the anchor after a fold replaced the prefix it measured.
+    fn clear_context_usage_anchor(&self) {
+        if let Some(slot) = self.factory.context_usage_anchor.as_ref()
+            && let Ok(mut guard) = slot.lock()
+        {
+            *guard = None;
+        }
+    }
+
     async fn resume_lineage(
         &self,
         session_id: &SessionId,
@@ -1590,7 +1615,7 @@ impl CodingRuntime {
         let procedure_request = request.to_string();
         let control = executor.measurement_control_context(request, &procedure_request, continuing);
         let measure = |messages: &[Message]| {
-            leveler_model::RequestProjection::project_with_control_context(
+            let projected = leveler_model::RequestProjection::project_with_control_context(
                 messages,
                 &tools,
                 policy.reasoning_replay,
@@ -1598,7 +1623,8 @@ impl CodingRuntime {
                 &control,
                 executor.route_identity().as_ref(),
             )
-            .estimated_tokens()
+            .estimated_tokens();
+            self.anchored_projection(messages, projected)
         };
         // The retained tail is sized from the same projected accounting the
         // threshold uses, so a pre-request fold also lands at low water instead
@@ -1625,6 +1651,7 @@ impl CodingRuntime {
             .await?;
         if context.compacted {
             log.append(None, context.snapshot_event(), observer).await?;
+            self.clear_context_usage_anchor();
         }
         let compacted = context.compacted;
         let prior = leveler_context::compact_messages(
@@ -1684,7 +1711,7 @@ impl CodingRuntime {
         let request = objective.unwrap_or_default();
         let control = executor.measurement_control_context(request, request, continuing);
         let measure = |messages: &[Message]| {
-            leveler_model::RequestProjection::project_with_control_context(
+            let projected = leveler_model::RequestProjection::project_with_control_context(
                 messages,
                 &tools,
                 policy.reasoning_replay,
@@ -1692,7 +1719,8 @@ impl CodingRuntime {
                 &control,
                 executor.route_identity().as_ref(),
             )
-            .estimated_tokens()
+            .estimated_tokens();
+            self.anchored_projection(messages, projected)
         };
         let Some(task) = self
             .engine

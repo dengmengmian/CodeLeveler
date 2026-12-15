@@ -45,7 +45,7 @@ pub use context_accounting::{
 };
 pub use context_budget::{
     ContextUsageAnchor, DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS, MIN_EFFECTIVE_OUTPUT_TOKENS,
-    OutputBudgetShortfall, effective_output_budget, message_prefix_hash,
+    OutputBudgetShortfall, SharedContextUsageAnchor, effective_output_budget, message_prefix_hash,
 };
 pub use error::{
     DeliveryState, ModelError, ModelErrorKind, Retryability, StreamProgress, TransportFault,

@@ -331,6 +331,7 @@ fn coding_runtime(
             },
         },
         factory: ExecutorFactory {
+            context_usage_anchor: None,
             tool_discovery: None,
             resource_grants: Arc::new(leveler_storage::MemoryResourceGrantStore::default()),
             runtime,

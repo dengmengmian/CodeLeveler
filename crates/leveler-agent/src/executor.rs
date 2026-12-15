@@ -1786,6 +1786,9 @@ pub struct Executor {
     seeded_goal_lineage_inputs: Vec<String>,
     /// Seeded progress (engine continue / resume).
     seeded_progress: ProgressLedger,
+    /// Optional session-scoped provider usage anchor. The app keeps one per
+    /// session across turns; library/eval callers get a fresh per-turn handle.
+    context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
     /// Settlements from a previous window the host proved durable but the
     /// parent may not have acted on (MA-RT-3 C10). Re-delivered once at the
     /// top of a depth-0 run; the pruned outstanding record is the
@@ -1941,6 +1944,7 @@ impl Executor {
             seeded_clarification_answers: Vec::new(),
             seeded_goal_lineage_inputs: Vec::new(),
             seeded_progress: ProgressLedger::default(),
+            context_usage_anchor: None,
             restart_settled_children: Vec::new(),
             resumed_children: Vec::new(),
             seeded_objective: None,
@@ -1976,6 +1980,17 @@ impl Executor {
     /// Install permission rules evaluated before profile approval policy.
     pub fn with_permission_rules(mut self, rules: leveler_execution::PermissionRuleSet) -> Self {
         self.permission_rules = std::sync::RwLock::new(rules);
+        self
+    }
+
+    /// Share the session-scoped provider usage anchor across turns so the
+    /// turn-start pressure decision and the per-request output budget read the
+    /// same provider measurement as the drive does.
+    pub fn with_context_usage_anchor(
+        mut self,
+        anchor: leveler_model::SharedContextUsageAnchor,
+    ) -> Self {
+        self.context_usage_anchor = Some(anchor);
         self
     }
 
@@ -2687,6 +2702,7 @@ impl Executor {
             runtime: self.runtime.clone(),
             capabilities: self.capabilities.clone(),
             registry,
+            context_usage_anchor: None,
             // A child executor never grows the external catalog: its scope is
             // the subset its parent handed it.
             discovered: std::sync::RwLock::new(Arc::new(ToolRegistry::default())),

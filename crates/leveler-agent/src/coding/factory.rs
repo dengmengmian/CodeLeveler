@@ -102,6 +102,9 @@ pub struct ExecutorFactory {
     /// Whether the harness launches an independent reviewer at closure.
     /// Default `Off`; only explicit configuration turns it on.
     pub independent_review: crate::coding::policy::IndependentReviewPolicy,
+    /// Session-scoped provider usage anchor shared across turns (`None` for
+    /// library/eval callers).
+    pub context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
 }
 
 impl ExecutorFactory {
@@ -181,6 +184,9 @@ impl ExecutorFactory {
         .with_host_input(self.allow_host_input)
         // Every profile carries only the limits explicitly selected by its caller.
         .with_step_limits(profile_step_limits(&profile));
+        if let Some(anchor) = &self.context_usage_anchor {
+            executor = executor.with_context_usage_anchor(anchor.clone());
+        }
 
         executor = if profile_enables_goal_mode(&profile) {
             executor.with_goal_mode(true)

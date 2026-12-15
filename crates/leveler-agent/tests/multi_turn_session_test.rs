@@ -42,6 +42,7 @@ fn marker_command(marker: &str) -> serde_json::Value {
 struct MockRuntime {
     responses: Arc<Mutex<VecDeque<ModelResponse>>>,
     requests: Arc<Mutex<Vec<ModelRequest>>>,
+    usage_input_tokens: u64,
 }
 
 impl MockRuntime {
@@ -49,7 +50,14 @@ impl MockRuntime {
         Self {
             responses: Arc::new(Mutex::new(VecDeque::from(responses))),
             requests: Arc::new(Mutex::new(Vec::new())),
+            usage_input_tokens: 0,
         }
+    }
+
+    fn reporting_input_tokens(responses: Vec<ModelResponse>, input_tokens: u64) -> Self {
+        let mut runtime = Self::new(responses);
+        runtime.usage_input_tokens = input_tokens;
+        runtime
     }
 }
 
@@ -86,6 +94,15 @@ impl ModelRuntime for MockRuntime {
                 }
                 _ => {}
             }
+        }
+        if self.usage_input_tokens > 0 {
+            events.push(Ok(ModelEvent::UsageUpdated {
+                usage: TokenUsage {
+                    input_tokens: self.usage_input_tokens,
+                    output_tokens: 1,
+                    ..TokenUsage::default()
+                },
+            }));
         }
         events.push(Ok(ModelEvent::MessageCompleted {
             finish_reason: response.finish_reason,
@@ -151,13 +168,20 @@ struct Harness {
 }
 
 async fn harness(responses: Vec<ModelResponse>) -> Harness {
+    let runtime = Arc::new(MockRuntime::new(responses));
+    harness_with_runtime(runtime, None).await
+}
+
+async fn harness_with_runtime(
+    runtime: Arc<MockRuntime>,
+    anchor: Option<leveler_model::SharedContextUsageAnchor>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/lib.rs"), "pub fn old() {}\n").unwrap();
     let workspace = Workspace::new(dir.path()).unwrap();
     let tool_context =
         ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
-    let runtime = Arc::new(MockRuntime::new(responses));
     let requests = runtime.requests.clone();
     let responses = runtime.responses.clone();
     let db = Database::connect_in_memory().await.unwrap();
@@ -171,6 +195,7 @@ async fn harness(responses: Vec<ModelResponse>) -> Harness {
             },
         },
         factory: ExecutorFactory {
+            context_usage_anchor: anchor,
             tool_discovery: None,
             resource_grants: std::sync::Arc::new(
                 leveler_storage::MemoryResourceGrantStore::default(),
@@ -2515,5 +2540,60 @@ async fn chat_does_not_duplicate_the_current_message_as_an_objective_pin() {
     assert!(
         second.messages.starts_with(&requests[0].messages),
         "the second request must extend the first request's prefix unchanged for provider prefix caching"
+    );
+}
+
+/// A single-round turn must still leave its provider prompt measurement for
+/// the NEXT turn: the pre-turn compaction decision reads the session anchor,
+/// so a provider measured input stays far below the raw estimator projection.
+#[tokio::test]
+async fn provider_usage_anchor_persists_across_single_round_turns() {
+    let long_prompt = "reconciliation ledger evidence ".repeat(12_000);
+    let runtime = Arc::new(MockRuntime::reporting_input_tokens(
+        vec![text("first answer"), text("second answer")],
+        1,
+    ));
+    let anchor: leveler_model::SharedContextUsageAnchor = Arc::new(Mutex::new(None));
+    let h = harness_with_runtime(runtime.clone(), Some(anchor.clone())).await;
+    let s = spec(&h, "chat session");
+    let session = h.engine.create_task(&s).await.unwrap();
+    let mut events = Vec::new();
+    h.engine
+        .chat(
+            &session,
+            &s,
+            vec![ContentPart::Text { text: long_prompt }],
+            &mut |event| events.push(event),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        anchor.lock().unwrap().is_some(),
+        "the first turn's provider measurement must anchor the session"
+    );
+    h.engine
+        .chat(
+            &session,
+            &s,
+            vec![ContentPart::Text {
+                text: "continue".into(),
+            }],
+            &mut |event| events.push(event),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = runtime.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the second turn must not spend a compaction summary request"
+    );
+    assert!(
+        requests[1].messages.iter().all(|m| !m
+            .text_content()
+            .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)),
+        "provider-anchored pressure stays below the threshold; the transcript was not folded"
     );
 }

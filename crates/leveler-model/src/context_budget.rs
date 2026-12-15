@@ -13,6 +13,7 @@
 //!   prefix change (compaction, edit, model switch, resume) invalidates it.
 
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 
 use crate::message::{ContentPart, ImageSource, Message, Role, ToolCall};
 
@@ -78,6 +79,10 @@ pub fn effective_output_budget(
 /// difference between the current projection and that measured projection is
 /// the estimated growth since; any non-append change to the prefix invalidates
 /// the anchor.
+/// The process-local, session-scoped handle that carries one provider usage
+/// anchor across turns. A fresh handle starts unanchored.
+pub type SharedContextUsageAnchor = Arc<Mutex<Option<ContextUsageAnchor>>>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextUsageAnchor {
     /// Provider-reported prompt tokens for the anchored request.
