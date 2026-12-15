@@ -409,6 +409,7 @@ async fn symlink_retarget_to_an_observed_file_still_refuses_edit() {
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "beta\n");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn symlink_retarget_within_first_turn_refuses_write() {
     let mut responses = Vec::new();
