@@ -159,6 +159,11 @@ pub struct SessionContext {
     /// The context was folded/merged; the caller should persist
     /// [`SessionContext::snapshot_event`] so the next load starts shorter.
     pub compacted: bool,
+    /// A NEW fold changed the active transcript in this assembly. Reusing or
+    /// extending an existing snapshot keeps the conversation prefix intact, so
+    /// this stays false; only a changed transcript invalidates a provider
+    /// measurement anchored to the previous request prefix.
+    pub folded: bool,
     /// Transcript watermark at assembly time (`raw.len()`).
     through_ordinal: u64,
 }
@@ -304,6 +309,7 @@ impl RawTranscript {
         Ok(SessionContext {
             prior,
             compacted: false,
+            folded: false,
             through_ordinal,
         })
     }
@@ -326,14 +332,14 @@ impl RawTranscript {
         let through_ordinal = self.stored_len();
         let raw_offset = self.offset;
         let snapshot = log.latest_context_snapshot(None).await?;
-        let (prior, compacted) = match merge_prior_messages_measured(
+        let (prior, compacted, folded) = match merge_prior_messages_measured(
             self.messages,
             raw_offset,
             snapshot,
             quality_threshold,
             measure,
         ) {
-            (base, PriorMerge::Fits { merged }) => (base, merged),
+            (base, PriorMerge::Fits { merged }) => (base, merged, false),
             (base, PriorMerge::Over { base_tokens }) => {
                 // ONE classification, shared with the coding drive: the measured
                 // request's pressure decides what a failed briefing costs.
@@ -388,14 +394,14 @@ impl RawTranscript {
                             )));
                         }
                         let changed = folded != base;
-                        (folded, changed)
+                        (folded, changed, changed)
                     }
                     // Soft or None: sending the uncompacted history is still
                     // legal. A briefing nobody could produce must not cost the
                     // turn, so keep the original active history.
                     _ => {
                         if summarizer.is_some() && summary.is_none() {
-                            (base, false)
+                            (base, false, false)
                         } else {
                             let folded = leveler_context::compact_messages(
                                 &base,
@@ -405,7 +411,7 @@ impl RawTranscript {
                                 active_objective,
                             );
                             let changed = folded != base;
-                            (folded, changed)
+                            (folded, changed, changed)
                         }
                     }
                 }
@@ -414,6 +420,7 @@ impl RawTranscript {
         Ok(SessionContext {
             prior,
             compacted,
+            folded,
             through_ordinal,
         })
     }
@@ -719,6 +726,7 @@ mod fold_semantics_tests {
         let (result, _) = assemble(&log, Some(&summarizer), 5, Some(1_000)).await;
         let context = result.expect("assembly");
         assert!(context.compacted, "a produced briefing folds");
+        assert!(context.folded, "a produced briefing is a new fold");
         assert!(
             context
                 .prior
@@ -893,6 +901,53 @@ mod fold_semantics_tests {
                 .prior
                 .iter()
                 .any(|message| message.text_content().contains("read src/lib.rs"))
+        );
+    }
+
+    /// Extending an existing snapshot with its post-watermark tail is a
+    /// snapshot merge, not a new fold: the conversation prefix is preserved,
+    /// so a provider measurement anchored to it must remain usable.
+    #[tokio::test]
+    async fn extending_an_existing_snapshot_is_not_a_new_fold() {
+        let store = leveler_storage::MemoryEventStore::default();
+        let log = EventLog::new(&store, SessionId::generate());
+        let raw_messages: Vec<Message> = (0..40)
+            .map(|index| Message::text(Role::User, format!("row {index}")))
+            .collect();
+        let snapshot_messages = vec![
+            Message::text(Role::User, "folded head"),
+            Message::text(Role::Assistant, "folded tail"),
+        ];
+        log.append(
+            None,
+            EngineEvent::ContextSnapshot {
+                messages: snapshot_messages,
+                through_ordinal: Some(39),
+            },
+            &mut |_| {},
+        )
+        .await
+        .expect("snapshot event");
+        let raw = RawTranscript {
+            messages: raw_messages,
+            offset: 0,
+        };
+        let context = raw
+            .assemble_measured(&log, None, None, 5, None, 4, 0, &count)
+            .await
+            .expect("assembly");
+        assert!(
+            context.compacted,
+            "the snapshot merge must persist its watermark"
+        );
+        assert!(
+            !context.folded,
+            "merging an existing snapshot is not a new fold"
+        );
+        assert_eq!(
+            context.prior.len(),
+            3,
+            "snapshot head+tail plus one raw tail row"
         );
     }
 

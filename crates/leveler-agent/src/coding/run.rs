@@ -1657,6 +1657,10 @@ impl CodingRuntime {
             .await?;
         if context.compacted {
             log.append(None, context.snapshot_event(), observer).await?;
+        }
+        if context.folded {
+            // A new fold replaced the conversation prefix; an extended snapshot
+            // keeps that prefix intact, so the provider anchor survives.
             self.clear_context_usage_anchor();
         }
         let compacted = context.compacted;
