@@ -11,7 +11,7 @@ import * as shared from '../../../packages/conversation-presentation/conversatio
 /** @type {Record<string,string>} */
 const toolNames={
  read_file:'查看文件',read:'查看文件',grep:'搜索文件内容',search:'搜索文件内容',glob:'查找文件',find_files:'查找文件',list_files:'查看目录',list_directory:'查看目录',
- bash:'运行命令',command:'运行命令',run_command:'运行命令',shell:'运行命令',shell_command:'运行命令',write_file:'写入文件',edit_file:'修改文件',delete_file:'删除文件',move_file:'移动文件',apply_patch:'修改文件',
+ bash:'运行命令',command:'运行命令',run_command:'运行命令',shell:'运行命令',shell_command:'运行命令',write:'写入文件',edit:'修改文件',write_file:'写入文件',edit_file:'修改文件',delete_file:'删除文件',move_file:'移动文件',apply_patch:'修改文件',
  web_search:'网页搜索',web_fetch:'网页获取',browser_navigate:'浏览网页',browser_click:'操作网页',browser_act:'操作网页',browser_inspect:'检查网页',browser_tab:'管理浏览器标签',
  load_skill:'使用技能',update_plan:'更新计划',request_user_input:'询问用户',spawn_agent:'创建子智能体',
  get_task:'查看任务',kill_task:'停止任务',wait_task:'等待任务',read_project_rules:'读取项目规则',
@@ -92,6 +92,17 @@ export function validCollaboration(mode){return Object.hasOwn(COLLABORATION_LABE
  *  deprecated `work_profile` field is required by the wire type and carries no
  *  product meaning. @param {string} sessionId @param {string} mode */
 export function collaborationCommand(sessionId,mode){if(!sessionId||!validCollaboration(mode))throw new Error('无效的执行模式');return {type:'set_product_axes',session_id:sessionId,work_profile:'single',collaboration:mode};}
+/** The exact declared plan body the runtime compares a confirmation against.
+ * @param {{steps?:{index?:number,description?:string}[]}|null|undefined} plan @returns {string} */
+export function planConfirmationText(plan){
+  if(!plan?.steps?.length)return '';
+  return plan.steps.map((step,index)=>`${step.index ?? index}. ${step.description ?? ''}`).join('\n').trimEnd();
+}
+/** Stable identity for one declared proposal; a new declaration re-opens the decision.
+ * @param {{steps?:{index?:number,description?:string,status?:string}[]}|null|undefined} plan @returns {string} */
+export function planApprovalKey(plan){
+  return (plan?.steps ?? []).map((step,index)=>`${step.index ?? index}:${step.description ?? ''}:${step.status ?? ''}`).join('|');
+}
 /** Whether the Runtime's own snapshot confirmed the requested axis. The
  *  renderer must never treat the local choice as success.
  *  @param {{session?:{id?:string,collaboration?:string|undefined}}|null} state

@@ -76,9 +76,15 @@ export function isExplorationTool(name) {
 }
 
 /** Whether this call is the runtime's edit family (its diff is canonical).
+ *
+ * `edit` and `write` are the current model-facing names. The older
+ * `write_file` / `edit_file` / `delete_file` / `move_file` / `apply_patch`
+ * spellings stay recognised so recorded sessions keep their confirmed diffs.
  * @param {string} name @returns {boolean} */
 export function isEditTool(name) {
-  return name === 'write_file' || name === 'edit_file' || name === 'delete_file' || name === 'move_file';
+  return name === 'edit' || name === 'write'
+    || name === 'write_file' || name === 'edit_file' || name === 'delete_file' || name === 'move_file'
+    || name === 'apply_patch';
 }
 
 /** @param {string} name @returns {boolean} */
@@ -431,9 +437,13 @@ export function failureLine(preview) {
 }
 
 /** Whether a tool names a command/shell call, whose preview mixes runtime rows.
+ *
+ * `command` is the current name; the older spellings stay recognised so a
+ * recorded session's delivery view keeps its real executions.
  * @param {string} name @returns {boolean} */
 export function isCommandTool(name) {
-  return name === 'command';
+  return name === 'command' || name === 'run_command' || name === 'shell_command'
+    || name === 'bash' || name === 'shell';
 }
 
 /** The preview a row renders: a command's output without the runtime's rows.

@@ -639,3 +639,15 @@ test('another client message observed live survives an older replay', () => {
   const merged = mergeRestoredConversation(replay, live);
   assert.deepEqual(merged.messages.map(message => message.id), ['other-1']);
 });
+
+test('the current edit and write tool names own their confirmed diff group', () => {
+  for (const name of ['edit', 'write']) {
+    let s = send(state(), 'user_message_added', { message: { id: `u-${name}`, role: 'user', text: '改' } });
+    s = tool(s, `e-${name}`, name, { patch: '--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n' });
+    s = send(s, 'turn_completed');
+    const [execution] = executionItems(conversationItems(s));
+    assert.equal(execution.variant, 'edit', `${name} must own the confirmed diff group`);
+    assert.deepEqual(execution.files.map(file => file.path), ['src/a.ts']);
+    assert.deepEqual(execution.editTools, [`e-${name}`]);
+  }
+});
