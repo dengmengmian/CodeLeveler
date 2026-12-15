@@ -90,6 +90,35 @@ fn is_compaction_control_row(message: &Message) -> bool {
         || text.starts_with(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)
 }
 
+fn is_retained_facts_row(message: &Message) -> bool {
+    message.role == Role::System && message.text_content().starts_with(RETAINED_FACTS_MARKER)
+}
+
+/// Keep the refreshed deterministic facts row after the current user prompt.
+///
+/// `assemble_measured` appends the facts row to the prior transcript, and the
+/// executor then adds this turn's user message after it. The facts row is
+/// rebuilt on every request (progress counters and plan state move), so
+/// leaving it ahead of the new user message makes the provider's prompt-cache
+/// prefix diverge at its old position on the next turn and drops the cache for
+/// the whole conversation tail. Moving it behind the new user message leaves
+/// the conversation prefix byte-identical across turns; the provider cache
+/// covers the whole previous prompt except the small facts and control rows.
+fn move_retained_facts_to_end(messages: &mut Vec<Message>) {
+    let mut facts = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        if is_retained_facts_row(&messages[index]) {
+            facts.push(messages.remove(index));
+        } else {
+            index += 1;
+        }
+    }
+    if let Some(fresh) = facts.pop() {
+        messages.push(fresh);
+    }
+}
+
 /// One still-running background delegation (V2). The join handle is owned by
 /// the drive loop — there is no second scheduler; settlement is read at round
 /// boundaries and at the explicit drain points.
@@ -1117,6 +1146,7 @@ impl Executor {
         }
         messages
             .retain(|message| message.role != Role::System || is_compaction_control_row(message));
+        move_retained_facts_to_end(&mut messages);
 
         let mut progress = self
             .seeded_progress
@@ -13570,6 +13600,44 @@ mod compaction_control_tests {
             "## User messages carried through compaction (verbatim)\n- not a control row\n",
         );
         assert!(!is_compaction_control_row(&user_carry));
+    }
+
+    #[test]
+    fn the_refreshed_facts_row_follows_the_current_user_prompt() {
+        let old_facts = Message::text(
+            Role::System,
+            format!("{RETAINED_FACTS_MARKER} (deterministic)\nold"),
+        );
+        let fresh = Message::text(
+            Role::System,
+            format!("{RETAINED_FACTS_MARKER} (deterministic)\nfresh"),
+        );
+        // assemble_measured returns prior ending with the fresh facts row
+        // (replacing the old one), and the executor appends the new user
+        // prompt after it before drive starts.
+        let mut messages = vec![
+            Message::text(Role::System, "base prefix"),
+            Message::text(Role::User, "older user"),
+            old_facts,
+            Message::text(Role::Assistant, "older reply"),
+            fresh,
+            Message::text(Role::User, "current user prompt"),
+        ];
+        // Drive strips non-control system rows first.
+        messages
+            .retain(|message| message.role != Role::System || is_compaction_control_row(message));
+        move_retained_facts_to_end(&mut messages);
+        assert_eq!(
+            messages.last().unwrap().text_content(),
+            "## Retained execution facts (deterministic)\nfresh"
+        );
+        assert_eq!(messages[2].text_content(), "current user prompt");
+        assert!(
+            messages[..3]
+                .iter()
+                .all(|message| !is_retained_facts_row(message)),
+            "only the fresh facts row remains, after the conversation prefix"
+        );
     }
 
     #[test]
