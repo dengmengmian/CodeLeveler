@@ -350,6 +350,14 @@ try {
   const goalBar = page.locator('#goal-status[data-phase="running"]');
   await goalBar.waitFor({timeout: 30000});
   await page.locator('#conversation-plan').waitFor();
+  // The previous Chat turn can leave this card visible with its own 0/2
+  // progress. Wait for the Goal's update_plan to be projected before reading
+  // the live progress, rather than assuming the card element is the new plan.
+  await page.waitForFunction(
+    () => /1\/2/.test(document.querySelector('#conversation-plan')?.innerText ?? ''),
+    null,
+    { timeout: 30000 },
+  );
   const goalText = await goalBar.innerText();
   assert.match(goalText, /完成目标/);
   assert.match(goalText, /执行中/);
