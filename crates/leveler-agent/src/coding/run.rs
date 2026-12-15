@@ -1532,7 +1532,7 @@ impl CodingRuntime {
     /// replaces rather than accumulates.
     async fn with_compaction_facts(
         &self,
-        mut messages: Vec<leveler_model::Message>,
+        messages: Vec<leveler_model::Message>,
         session_id: &SessionId,
         goal_id: Option<&leveler_core::GoalId>,
         log: &EventLog<'_>,
