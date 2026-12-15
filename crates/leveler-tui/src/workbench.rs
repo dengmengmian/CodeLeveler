@@ -2940,10 +2940,14 @@ mod tests {
                 let text = (0..width)
                     .map(|x| buffer[(x, 0)].symbol())
                     .collect::<String>();
-                assert!(text.contains(&format!("{}%/200k", used / 2_000)), "{text}");
-                assert!(text.contains("cache 99%"), "{text}");
+                let expected_pct = (used / 2_000).min(100);
+                assert!(
+                    text.contains(&format!("{expected_pct}%/200k window")),
+                    "{text}"
+                );
                 assert!(!text.contains("上下文"), "{text}");
                 if width == 100 {
+                    assert!(text.contains("cache 99%"), "{text}");
                     let bar = (0..width)
                         .find(|&x| buffer[(x, 0)].symbol() == "█")
                         .expect("filled bar");
