@@ -291,6 +291,24 @@ fn is_retained_facts_row(message: &leveler_model::Message) -> bool {
         && message.text_content().starts_with(COMPACTION_FACTS_MARKER)
 }
 
+/// Replace any previous facts row and append the fresh deterministic facts
+/// row at the END of the transcript.
+///
+/// The row is rebuilt on every request (progress counters and plan state move),
+/// so keeping it inside the conversation prefix would make the provider's
+/// prompt-cache prefix diverge at that row after every compaction and drop the
+/// cache for the whole retained tail. Appending it after the conversation
+/// leaves the conversation prefix identical across turns; the cache covers the
+/// whole prior prompt except this small deterministic tail row.
+fn place_retained_facts(
+    mut messages: Vec<leveler_model::Message>,
+    facts: leveler_model::Message,
+) -> Vec<leveler_model::Message> {
+    messages.retain(|message| !is_retained_facts_row(message));
+    messages.push(facts);
+    messages
+}
+
 /// Hard bound on the block. The block is a projection, not history; when the
 /// active facts exceed it, the least critical tail is truncated explicitly.
 const MAX_COMPACTION_FACTS_CHARS: usize = 3_500;
@@ -1539,24 +1557,7 @@ impl CodingRuntime {
                 let _ = writeln!(file, "{}", facts.text_content());
             }
         }
-        messages.retain(|message| !is_retained_facts_row(message));
-        let at = messages
-            .iter()
-            .position(|message| {
-                let text = message.text_content();
-                text.contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
-                    || text.starts_with("[GOAL CHECKPOINT]")
-            })
-            .map(|index| index + 1)
-            .or_else(|| {
-                messages
-                    .iter()
-                    .position(|message| message.role == leveler_model::Role::System)
-                    .map(|index| index + 1)
-            })
-            .unwrap_or(0);
-        messages.insert(at, facts);
-        Ok(messages)
+        Ok(place_retained_facts(messages, facts))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6215,6 +6216,37 @@ mod effective_acceptance_facts_tests {
         COMPACTION_FACTS_MARKER, CompactionFactsInput, is_retained_facts_row,
         render_compaction_facts,
     };
+
+    #[test]
+    fn the_fresh_facts_row_is_appended_after_the_conversation_prefix() {
+        use super::place_retained_facts;
+        let old_facts = leveler_model::Message::text(
+            leveler_model::Role::System,
+            format!("{COMPACTION_FACTS_MARKER} (deterministic, not the model summary)\nold"),
+        );
+        let conversation = vec![
+            leveler_model::Message::text(leveler_model::Role::User, "task"),
+            old_facts,
+            leveler_model::Message::text(leveler_model::Role::Assistant, "reply"),
+            leveler_model::Message::text(leveler_model::Role::User, "next user message"),
+        ];
+        let fresh = leveler_model::Message::text(
+            leveler_model::Role::System,
+            format!("{COMPACTION_FACTS_MARKER} (deterministic, not the model summary)\nfresh"),
+        );
+        let placed = place_retained_facts(conversation, fresh);
+        assert_eq!(placed.len(), 4, "old row replaced by one fresh row");
+        assert!(placed.last().unwrap().text_content().contains("fresh"));
+        assert!(
+            placed[..3]
+                .iter()
+                .all(|message| !is_retained_facts_row(message)),
+            "the conversation prefix stays facts-free and stable"
+        );
+        assert_eq!(placed[0].text_content(), "task");
+        assert_eq!(placed[1].text_content(), "reply");
+        assert_eq!(placed[2].text_content(), "next user message");
+    }
 
     #[test]
     fn a_user_message_that_quotes_the_facts_marker_is_not_dropped() {
