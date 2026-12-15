@@ -3896,6 +3896,17 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "trigger": {
+          "description": "Which runtime bound required the fold. Absent on records written before this field existed; UIs omit the trigger rather than re-deriving it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FoldRequirement"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
