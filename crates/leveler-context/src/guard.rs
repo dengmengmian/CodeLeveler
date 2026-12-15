@@ -53,6 +53,10 @@ pub struct FileStateTracker {
     /// object must be one entry, or a stale-write check can be bypassed by
     /// changing how the path is written.
     seen: Mutex<HashMap<PathBuf, u64>>,
+    /// Request path (lexically normalized) -> canonical object it resolved to
+    /// when observed. A path whose target changes (symlink/parent swap) must
+    /// not silently reach a different object that happens to be observed too.
+    identities: Mutex<HashMap<PathBuf, PathBuf>>,
     /// A resumed process has no in-memory observations. When set, an existing
     /// file with no observation is NOT "untracked and therefore writable": it
     /// is an unknown version, and the writer must read it again first. New
@@ -109,10 +113,35 @@ impl FileStateTracker {
             .insert(path.to_path_buf(), fingerprint);
     }
 
-    /// Drop any fingerprint for `path`. Call when the file is deleted, so a file
-    /// later recreated at the same path is not judged against the dead one.
+    /// Bind the path the model requested to the canonical object its read
+    /// resolved to. A later write through the same request path must resolve
+    /// to the same object; a symlink or parent swap is a changed file.
+    pub fn record_identity(&self, observed_as: &Path, resolved: &Path) {
+        self.identities
+            .lock()
+            .unwrap()
+            .insert(observed_as.to_path_buf(), resolved.to_path_buf());
+    }
+
+    /// Whether `observed_as` was previously observed resolving to a different
+    /// canonical object than `resolved` now.
+    pub fn retargeted(&self, observed_as: &Path, resolved: &Path) -> bool {
+        self.identities
+            .lock()
+            .unwrap()
+            .get(observed_as)
+            .is_some_and(|previous| previous != resolved)
+    }
+
+    /// Drop any fingerprint and path identity for `path`. Call when the file is
+    /// deleted, so a file later recreated at the same path is not judged against
+    /// the dead one.
     pub fn forget(&self, path: &Path) {
         self.seen.lock().unwrap().remove(path);
+        self.identities
+            .lock()
+            .unwrap()
+            .retain(|observed_as, target| observed_as != path && target != path);
     }
 
     /// Classify `path` against what this window observed. The distinction
@@ -191,6 +220,32 @@ mod tests {
             t.staleness(Path::new("a.rs"), b"new bytes"),
             Staleness::Changed
         );
+    }
+
+    #[test]
+    fn a_retargeted_request_path_is_reported_as_retargeted() {
+        let t = FileStateTracker::default();
+        let request = Path::new("/ws/link.rs");
+        let target_a = Path::new("/ws/a.rs");
+        let target_b = Path::new("/ws/b.rs");
+        t.record_identity(request, target_a);
+        t.record(target_a, b"same");
+        t.record(target_b, b"same");
+        assert!(!t.retargeted(request, target_a));
+        assert!(t.retargeted(request, target_b));
+        assert_eq!(t.staleness(target_b, b"same"), Staleness::Unchanged);
+    }
+
+    #[test]
+    fn forgetting_the_target_clears_its_identity() {
+        let t = FileStateTracker::default();
+        let request = Path::new("/ws/link.rs");
+        let target = Path::new("/ws/a.rs");
+        t.record(request, b"content");
+        t.record_identity(request, target);
+        t.forget(request);
+        assert_eq!(t.staleness(request, b"content"), Staleness::Unchanged);
+        assert!(!t.retargeted(request, target));
     }
 
     #[test]

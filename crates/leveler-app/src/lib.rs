@@ -1068,8 +1068,10 @@ pub struct Application {
     /// A process restart starts empty, which is what makes the resume guard
     /// require a fresh read for an unobserved existing file.
     file_states: std::sync::Mutex<
-        std::collections::HashMap<String, std::sync::Arc<leveler_context::FileStateTracker>>,
+        std::collections::HashMap<String, (u64, std::sync::Arc<leveler_context::FileStateTracker>)>,
     >,
+    /// Monotonic access stamp for the bounded file-state cache.
+    file_state_clock: std::sync::atomic::AtomicU64,
     /// Process-local custody for credentials the user captured. Shared by the
     /// command admission path and every tool context of this runtime, so one
     /// authority answers "is this reference usable in this session".
@@ -1164,16 +1166,34 @@ impl Application {
         &self,
         scope: Option<&str>,
     ) -> std::sync::Arc<leveler_context::FileStateTracker> {
+        const MAX_TRACKED_SESSIONS: usize = 256;
         let Some(scope) = scope else {
             return std::sync::Arc::new(leveler_context::FileStateTracker::default());
         };
+        let tick = self
+            .file_state_clock
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut map = self
             .file_states
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.entry(scope.to_string())
-            .or_insert_with(|| std::sync::Arc::new(leveler_context::FileStateTracker::default()))
-            .clone()
+        if let Some((last_used, tracker)) = map.get_mut(scope) {
+            *last_used = tick;
+            return tracker.clone();
+        }
+        if map.len() >= MAX_TRACKED_SESSIONS
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(key, _)| key.clone())
+        {
+            // Eviction is fail-closed: a later turn of that session sees a
+            // fresh tracker and must re-read before overwriting.
+            map.remove(&oldest);
+        }
+        let tracker = std::sync::Arc::new(leveler_context::FileStateTracker::default());
+        map.insert(scope.to_string(), (tick, tracker.clone()));
+        tracker
     }
 
     fn permission_profile_for(
@@ -1352,6 +1372,15 @@ impl Application {
             .remove(scope);
     }
 
+    /// Drop the file observations of a deleted session so a long-lived
+    /// runtime does not retain a tracker for every session it ever served.
+    pub(crate) fn forget_file_state_session(&self, scope: &str) {
+        self.file_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(scope);
+    }
+
     /// The session trust state every view of this session must share.
     ///
     /// A session this process never registered has unknown provenance; it is
@@ -1492,6 +1521,7 @@ impl Application {
             default_model_notice: std::sync::Mutex::new(None),
             context_usage_anchors: std::sync::Mutex::new(std::collections::HashMap::new()),
             file_states: std::sync::Mutex::new(std::collections::HashMap::new()),
+            file_state_clock: std::sync::atomic::AtomicU64::new(0),
             startup_recovery: std::sync::Arc::new(startup_recovery::StartupRecovery::new()),
             permission_profiles: std::sync::Mutex::new(std::collections::HashMap::new()),
             definition_trust_sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -3421,5 +3451,58 @@ mod manual_review_policy_tests {
                 IndependentReviewPolicy::Off
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod file_state_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_a_session_forgets_its_file_state_but_not_other_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_parts(
+            tmp.path().join("repo"),
+            tmp.path().join("configs"),
+            tmp.path().join("state"),
+        );
+        let app = Application::assemble(layout).unwrap();
+        let first = app.file_state_for(Some("session-a"));
+        let again = app.file_state_for(Some("session-a"));
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+        let other = app.file_state_for(Some("session-b"));
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
+
+        app.forget_file_state_session("session-a");
+        let recreated = app.file_state_for(Some("session-a"));
+        assert!(
+            !std::sync::Arc::ptr_eq(&first, &recreated),
+            "a deleted session's observations must not leak into a recreated tracker"
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &other,
+            &app.file_state_for(Some("session-b"))
+        ));
+    }
+
+    #[test]
+    fn the_file_state_cache_is_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_parts(
+            tmp.path().join("repo"),
+            tmp.path().join("configs"),
+            tmp.path().join("state"),
+        );
+        let app = Application::assemble(layout).unwrap();
+        let first = app.file_state_for(Some("session-0"));
+        for index in 0..300 {
+            let _ = app.file_state_for(Some(&format!("session-{index}")));
+        }
+        let after = app.file_state_for(Some("session-0"));
+        assert!(
+            !std::sync::Arc::ptr_eq(&first, &after),
+            "old sessions must be evicted once the cache reaches its bound"
+        );
+        assert!(app.file_states.lock().unwrap().len() <= 256);
     }
 }

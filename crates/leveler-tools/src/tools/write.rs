@@ -146,6 +146,14 @@ impl Tool for WriteTool {
             Err(e) => return Ok(ToolOutput::error(e.to_string())),
         };
 
+        let lexical = context.execution_workspace()?.lexical_identity(&input.path);
+        if context.execution.file_state.retargeted(&lexical, &resolved) {
+            return Ok(ToolOutput::error(format!(
+                "{} now resolves to a different file than the one you read — nothing was \
+                 written. Re-read {}, then decide again whether to replace it.",
+                input.path, input.path
+            )));
+        }
         let existing = match tokio::fs::read_to_string(&resolved).await {
             Ok(existing) => Some(existing),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -224,6 +232,10 @@ impl Tool for WriteTool {
             .execution
             .file_state
             .record(&resolved, input.content.as_bytes());
+        context
+            .execution
+            .file_state
+            .record_identity(&lexical, &resolved);
 
         let hunks = super::applied_diff::whole_file_hunks(
             existing.as_deref().unwrap_or(""),

@@ -763,6 +763,13 @@ impl Workspace {
         Ok(())
     }
 
+    /// Normalized request path anchored on the workspace root, without
+    /// resolving symlinks. Pairs a model-visible path with the canonical object
+    /// identity an observation recorded through it.
+    pub fn lexical_identity(&self, input: impl AsRef<Path>) -> PathBuf {
+        self.normalize(input.as_ref())
+    }
+
     fn normalize(&self, input: &Path) -> PathBuf {
         let joined = if input.is_absolute() {
             input.to_path_buf()

@@ -155,6 +155,14 @@ impl Tool for EditTool {
             Err(error) => return Ok(ToolOutput::error(error.to_string())),
         };
 
+        let lexical = context.execution_workspace()?.lexical_identity(&input.path);
+        if context.execution.file_state.retargeted(&lexical, &resolved) {
+            return Ok(ToolOutput::error(format!(
+                "{} now resolves to a different file than the one you read — nothing was \
+                 written. Re-read {}, then build the edit against what is there now.",
+                input.path, input.path
+            )));
+        }
         let existing = match tokio::fs::read_to_string(&resolved).await {
             Ok(existing) => existing,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -226,6 +234,10 @@ impl Tool for EditTool {
             .execution
             .file_state
             .record(&resolved, edit.updated.as_bytes());
+        context
+            .execution
+            .file_state
+            .record_identity(&lexical, &resolved);
 
         let hunks = super::applied_diff::whole_file_hunks(&existing, &edit.updated);
         let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });

@@ -250,7 +250,14 @@ impl Tool for ReadTool {
         };
 
         // The observation this read took is what a later `edit`/`write` checks
-        // its precondition against.
+        // its precondition against. Bind both the canonical object and the
+        // request path, so a symlink retarget cannot redirect a later write to
+        // another object that also happens to be observed.
+        let lexical = context.execution_workspace()?.lexical_identity(&input.path);
+        context
+            .execution
+            .file_state
+            .record_identity(&lexical, &path);
         context
             .execution
             .file_state
