@@ -964,9 +964,10 @@ fn check_mechanical<'a>(
                     "`{}` [command] `{target}` last passed at workspace version {}; the \
                      workspace is now at version {} (step {}). If this is a current-state \
                      check, run it against the current workspace. If the user asked for a \
-                     one-time or irreversible action, do not rerun it: declare it as an \
-                     `effect` requirement so the recorded execution is the evidence, or report \
-                     blocked if its outcome cannot be established.",
+                     one-time or irreversible action, do not rerun it: amend its kind to \
+                     `effect` in place with the same requirement id and target, so the recorded \
+                     execution is the evidence, or report blocked if its outcome cannot be \
+                     established.",
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
                 )),
                 RunCheck::Ambiguous { .. } => Mechanical::Failed(

@@ -930,7 +930,7 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
             },
             "target": {
                 "type": "string",
-                "description": "The target named by `kind`, as in `requirements[].target`. For `amend`, set it only when changing `kind` to a strictly stronger mechanical kind; an existing target is fixed in place."
+                "description": "The target named by `kind`, as in `requirements[].target`. For `amend`, omit it to keep the existing target; when the operation changes `kind`, repeat the existing target unchanged if the new kind requires one. A different target still needs `replace`."
             },
             "cwd": {
                 "type": "string",

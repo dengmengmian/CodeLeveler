@@ -1573,6 +1573,97 @@ async fn a_misdeclared_content_requirement_is_repaired_as_a_verified_named_check
     );
 }
 
+/// R8 / P2C-D05 end to end: a command that already ran is declared as a
+/// `command`, a later write makes it stale, and the model corrects it to
+/// `effect` under the same identity and target. The recorded execution is the
+/// one-time action's evidence, so completion settles without rerunning it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_evidenced_command_can_be_corrected_to_an_effect_before_completion() {
+    let message = "Run the health check once, then save the report.";
+    let f = fixture(
+        vec![
+            // The action runs once.
+            sse(vec![
+                tool_call_frame("c-run", "command", serde_json::json!({"command": "true"})),
+                finish_frame("tool_calls"),
+            ]),
+            // A later write makes a command check stale for the current
+            // workspace version.
+            sse(vec![
+                tool_call_frame(
+                    "c-write",
+                    "write",
+                    serde_json::json!({"path": "report.txt", "content": "READY\n"}),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // The declaration is recorded after the execution it names.
+            sse(vec![
+                tool_call_frame(
+                    "c-scope",
+                    "declare_scope",
+                    serde_json::json!({
+                        "requirements": [{
+                            "kind": "command",
+                            "text": "Run the health check once",
+                            "target": "true",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            // The correction keeps the identity and the exact recorded action.
+            sse(vec![
+                tool_call_frame(
+                    "c-amend",
+                    "declare_scope",
+                    serde_json::json!({
+                        "operations": [{
+                            "op": "amend",
+                            "requirement_id": "R1",
+                            "kind": "effect",
+                            "target": "true",
+                            "source_quote": message
+                        }]
+                    }),
+                ),
+                finish_frame("tool_calls"),
+            ]),
+            completed_turn("c-done", "health check recorded once"),
+            plain_answer("done"),
+        ],
+        leveler_agent::CollaborationMode::Goal,
+    )
+    .await;
+
+    client(&f)
+        .send(ClientCommand::SubmitMessage {
+            session_id: f.session.clone(),
+            content: message.to_string(),
+            attachments: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_goals(&f, |goals| {
+        goals.iter().any(|goal| goal.state == GoalState::Settled)
+    })
+    .await;
+    let results = tool_result_texts(&f).await;
+    assert!(
+        results.iter().any(|text| text.contains("Goal completed")),
+        "the corrected one-time action must settle the goal: {results:?}"
+    );
+    assert!(
+        !results
+            .iter()
+            .any(|text| text.contains("KindChangeRequiresReplace")
+                || text.contains("cannot change its kind")),
+        "a command that ran once must be correctable to an effect in place: {results:?}"
+    );
+}
+
 /// The lightweight Goal path: ordinary work plus a cited execution, with no
 /// requirement declaration at all. The ledger is for user-stated acceptance
 /// conditions and effects, not for every deliverable; a Goal that never

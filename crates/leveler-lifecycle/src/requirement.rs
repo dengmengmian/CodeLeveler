@@ -551,8 +551,10 @@ pub enum ScopeError {
     #[error(
         "requirement `{id}` cannot change its kind from `{from}` to `{to}` through `amend`: the \
          kind selects the mechanical completion check, and two mechanical kinds can verify \
-         different facts. `replace` the requirement with a new identity anchored to the user's \
-         newest words, or amend only `text`/`check`."
+         different facts. A `command` that ran as a one-time action may be corrected to \
+         `effect` while keeping the same target and no `cwd`; otherwise `replace` the \
+         requirement with a new identity anchored to the user's newest words, or amend only \
+         `text`/`check`."
     )]
     KindChangeRequiresReplace {
         id: String,
@@ -928,6 +930,22 @@ fn apply_operation(
             // been observed, the same switch is metadata repair: the model
             // chose the wrong check for the same user words, and `replace`
             // would demand a new user quote the user never gave.
+            // R8 / P2C-D05: a command the user asked for once may be
+            // discovered to be a one-time action only after it ran and later
+            // writes made the command stale. Re-running it would repeat the
+            // action, and `replace` would demand user words the user never
+            // gave. Correcting `command` to `effect` in place is therefore
+            // metadata repair under the same identity, but only when the
+            // exact recorded action is unchanged (same target, no working
+            // directory). The effect still needs exactly one successful
+            // recorded execution, so the correction cannot manufacture
+            // evidence. The inverse and every other mechanical switch verify
+            // a different fact and remain a contract rewrite.
+            let one_time_correction = matches!(kind, Some(RequirementKind::Effect))
+                && items[index].kind == RequirementKind::Command
+                && items[index].cwd.is_none()
+                && normalized(target).is_some_and(|target| Some(target) == items[index].target)
+                && (cwd.is_none() || normalized_cwd(cwd.as_deref())?.is_none());
             if let Some(next) = kind
                 && *next != items[index].kind
                 && has_evidence
@@ -935,6 +953,7 @@ fn apply_operation(
                     items[index].kind.evidence_policy(),
                     Some(EvidencePolicy::Mechanical)
                 )
+                && !one_time_correction
             {
                 return Err(ScopeError::KindChangeRequiresReplace {
                     id: requirement_id.clone(),
@@ -1914,6 +1933,136 @@ mod tests {
             Some(&["R2".to_string()]),
         )
         .expect_err("an evidenced kind is not retargetable");
+        assert!(
+            matches!(error, ScopeError::KindChangeRequiresReplace { .. }),
+            "{error:?}"
+        );
+    }
+
+    /// R8 / P2C-D05: a command the user asked for once may be discovered to
+    /// be a one-time action only after it ran and later writes made the
+    /// command stale. Correcting its kind to `effect` keeps the requirement
+    /// identity and the same recorded execution; re-running it would repeat
+    /// the action. Refusing the correction deadlocks a goal whose only user
+    /// words are the ones that declared it.
+    #[test]
+    fn an_evidenced_command_can_be_corrected_to_an_effect_in_place() {
+        let mut command = item("R1", RequirementKind::Command, "wait two minutes");
+        command.target = Some("sleep 120".to_string());
+        command.source_quote = "run sleep 120 and wait for it to finish".to_string();
+        let corrected = apply_scope_declaration_with_evidence(
+            &[command],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Effect),
+                text: Some("wait two minutes once".to_string()),
+                target: Some("sleep 120".to_string()),
+                cwd: None,
+                source_quote: "run sleep 120 and wait for it to finish".to_string(),
+                check: None,
+                verification: None,
+                reason: Some(
+                    "the recorded run is the one-time action; rerunning it would repeat it"
+                        .to_string(),
+                ),
+            }]),
+            Some(&["R1".to_string()]),
+        )
+        .expect("a misclassified one-time action is correctable under the same identity");
+        assert_eq!(corrected.items[0].id, "R1", "identity must be preserved");
+        assert_eq!(corrected.items[0].kind, RequirementKind::Effect);
+        assert_eq!(corrected.items[0].target.as_deref(), Some("sleep 120"));
+        assert_eq!(
+            corrected.events[0].kind,
+            Some(RequirementKind::Effect),
+            "the recorded event carries the corrected kind"
+        );
+    }
+
+    /// The correction is only the evidence kind. Re-pointing the command at
+    /// the same time would keep the identity while changing what was actually
+    /// executed, so the original refusal still applies.
+    #[test]
+    fn an_evidenced_command_cannot_retarget_while_becoming_an_effect() {
+        let mut command = item("R1", RequirementKind::Command, "wait two minutes");
+        command.target = Some("sleep 120".to_string());
+        command.source_quote = "run sleep 120 and wait for it to finish".to_string();
+        let error = apply_scope_declaration_with_evidence(
+            &[command],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Effect),
+                text: None,
+                target: Some("sleep 1".to_string()),
+                cwd: None,
+                source_quote: "run sleep 120 and wait for it to finish".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&["R1".to_string()]),
+        )
+        .expect_err("the correction may not change the action it proves");
+        assert!(
+            matches!(error, ScopeError::KindChangeRequiresReplace { .. }),
+            "{error:?}"
+        );
+    }
+
+    /// The inverse direction would turn an already-executed one-time action
+    /// back into a repeatable check, so a later run could repeat it. Effects
+    /// stay one-way once evidence exists.
+    #[test]
+    fn an_evidenced_effect_cannot_become_a_command_in_place() {
+        let mut effect = item("R1", RequirementKind::Effect, "append one done line");
+        effect.target = Some("sh record-once.sh".to_string());
+        effect.source_quote = "run record-once.sh exactly once".to_string();
+        let error = apply_scope_declaration_with_evidence(
+            &[effect],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Command),
+                text: None,
+                target: Some("sh record-once.sh".to_string()),
+                cwd: None,
+                source_quote: "run record-once.sh exactly once".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&["R1".to_string()]),
+        )
+        .expect_err("an executed effect must not become repeatable");
+        assert!(
+            matches!(error, ScopeError::KindChangeRequiresReplace { .. }),
+            "{error:?}"
+        );
+    }
+
+    /// A test suite is a current-state check, not a one-time action. The
+    /// command-to-effect correction must not become a general escape from
+    /// workspace-version staleness.
+    #[test]
+    fn an_evidenced_tests_requirement_cannot_become_an_effect() {
+        let mut tests = item("R1", RequirementKind::Tests, "the Rust tests pass");
+        tests.target = Some("cargo test".to_string());
+        tests.source_quote = "run the Rust tests".to_string();
+        let error = apply_scope_declaration_with_evidence(
+            &[tests],
+            &declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".to_string(),
+                kind: Some(RequirementKind::Effect),
+                text: None,
+                target: Some("cargo test".to_string()),
+                cwd: None,
+                source_quote: "run the Rust tests".to_string(),
+                check: None,
+                verification: None,
+                reason: None,
+            }]),
+            Some(&["R1".to_string()]),
+        )
+        .expect_err("a test suite cannot be downgraded to a one-time execution");
         assert!(
             matches!(error, ScopeError::KindChangeRequiresReplace { .. }),
             "{error:?}"
