@@ -70,7 +70,7 @@ const provider = createServer(async (request, response) => {
       if (toolResults.length) {
         response.end(sseText('PLAN_WRITE_REFUSED'));
       } else {
-        response.end(sseTools([{ id: 'write-1', name: 'write_file', arguments: { path: 'plan-wrote.txt', content: 'must not exist' } }]));
+        response.end(sseTools([{ id: 'write-1', name: 'write', arguments: { path: 'plan-wrote.txt', content: 'must not exist' } }]));
       }
       return;
     }
@@ -117,7 +117,7 @@ const provider = createServer(async (request, response) => {
     }
     if (turnText.includes('MODE_STEER')) {
       if (!toolResults.length) {
-        response.end(sseTools([{ id: 'slow-1', name: 'run_command', arguments: { program: 'sh', args: ['-c', 'sleep 3'], reason: 'hold the turn open for a steer' } }]));
+        response.end(sseTools([{ id: 'slow-1', name: 'command', arguments: { command: 'sleep 3', reason: 'hold the turn open for a steer' } }]));
       } else {
         response.end(sseText('STEER_DONE'));
       }
@@ -267,7 +267,7 @@ try {
   await send('MODE_PLAN_WRITE 尝试写入');
   await page.waitForSelector('.approval-card', { timeout: 120000 });
   const approvalText = await page.locator('.approval-card').innerText();
-  assert.match(approvalText, /write_file|写入|plan-wrote/, approvalText);
+  assert.match(approvalText, /write|写入|plan-wrote/, approvalText);
   await page.locator('.approval-card').getByRole('button', { name: '拒绝' }).click();
   await waitTurn(receiptsBeforeWrite);
   await assert.rejects(() => stat(path.join(workspace, 'plan-wrote.txt')), 'plan must not write');
