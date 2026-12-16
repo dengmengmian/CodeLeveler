@@ -898,77 +898,76 @@ fn metadata_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-/// Test-only rendezvous at the exact window an external process would use to
-/// swap the directory entry between the identity check and the commit. Only
-/// the object-binding race tests arm it, and `take()` makes it single-shot.
+// Test-only rendezvous at the exact window an external process would use to
+// swap the directory entry between the identity check and the commit. Only
+// the object-binding race tests arm it, and `take()` makes it single-shot.
+// Test-only hooks are thread-local: the full suite runs many unrelated
+// editor/write tests in parallel, and a process-wide rendezvous would let one
+// test consume another test's injected fault.
 #[cfg(all(test, unix))]
-static COMMIT_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
+thread_local! {
+    static COMMIT_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static EXCHANGE_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static ROLLBACK_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static POST_VERIFY_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static UNSUPPORTED_EXCHANGE_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_REVERSE_EXCHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_STAGING_SYNC_ENOSPC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_JOURNAL_WRITE_ENOSPC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[cfg(all(test, unix))]
-static EXCHANGE_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(all(test, unix))]
-static ROLLBACK_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(all(test, unix))]
-static POST_VERIFY_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(all(test, unix))]
-static UNSUPPORTED_EXCHANGE_ONCE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(all(test, unix))]
-static FAIL_REVERSE_EXCHANGE: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
-
-#[cfg(all(test, unix))]
-static FAIL_STAGING_SYNC_ENOSPC: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(all(test, unix))]
-static FAIL_JOURNAL_WRITE_ENOSPC: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+macro_rules! arm_hook {
+    ($slot:ident, $body:expr) => {
+        $slot.with(|slot| *slot.borrow_mut() = Some(Box::new($body)));
+    };
+}
 
 #[cfg(unix)]
 fn run_commit_barrier() {
     #[cfg(test)]
-    if let Ok(mut slot) = COMMIT_BARRIER.lock()
-        && let Some(run) = slot.take()
     {
-        run();
+        let run = COMMIT_BARRIER.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 
 #[cfg(unix)]
 fn run_exchange_barrier() {
     #[cfg(test)]
-    if let Ok(mut slot) = EXCHANGE_BARRIER.lock()
-        && let Some(run) = slot.take()
     {
-        run();
+        let run = EXCHANGE_BARRIER.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 
 #[cfg(unix)]
 fn run_rollback_barrier() {
     #[cfg(test)]
-    if let Ok(mut slot) = ROLLBACK_BARRIER.lock()
-        && let Some(run) = slot.take()
     {
-        run();
+        let run = ROLLBACK_BARRIER.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 
 #[cfg(unix)]
 fn run_post_verify_barrier() {
     #[cfg(test)]
-    if let Ok(mut slot) = POST_VERIFY_BARRIER.lock()
-        && let Some(run) = slot.take()
     {
-        run();
+        let run = POST_VERIFY_BARRIER.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
     }
 }
 
@@ -981,7 +980,7 @@ fn atomic_exchange(
     to: &std::ffi::OsStr,
 ) -> Result<(), rustix::io::Errno> {
     #[cfg(test)]
-    if UNSUPPORTED_EXCHANGE_ONCE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    if UNSUPPORTED_EXCHANGE_ONCE.with(|cell| cell.replace(false)) {
         return Err(rustix::io::Errno::NOTSUP);
     }
     rustix::fs::renameat_with(
@@ -1002,10 +1001,8 @@ fn reverse_exchange(
     to: &std::ffi::OsStr,
 ) -> Result<(), rustix::io::Errno> {
     #[cfg(all(test, unix))]
-    if let Ok(mut slot) = FAIL_REVERSE_EXCHANGE.lock()
-        && let Some(raw) = slot.take()
-    {
-        return Err(rustix::io::Errno::from_raw_os_error(raw));
+    if FAIL_REVERSE_EXCHANGE.with(|cell| cell.replace(false)) {
+        return Err(rustix::io::Errno::NOSPC);
     }
     rustix::fs::renameat_with(
         directory,
@@ -1189,7 +1186,7 @@ fn write_transaction(
 ) -> std::io::Result<()> {
     use std::io::Write as _;
     #[cfg(all(test, unix))]
-    if FAIL_JOURNAL_WRITE_ENOSPC.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    if FAIL_JOURNAL_WRITE_ENOSPC.with(|cell| cell.replace(false)) {
         return Err(std::io::Error::from(rustix::io::Errno::NOSPC));
     }
     if let Some(parent) = journal_path.parent() {
@@ -1352,8 +1349,7 @@ fn descriptor_relative_replace(
         temp.set_permissions(target_permissions.clone())?;
     }
     #[cfg(all(test, unix))]
-    let injected_staging_error =
-        FAIL_STAGING_SYNC_ENOSPC.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let injected_staging_error = FAIL_STAGING_SYNC_ENOSPC.with(|cell| cell.replace(false));
     #[cfg(not(all(test, unix)))]
     let injected_staging_error = false;
     if let Err(error) = temp.write_all(replacement.as_bytes()).and_then(|_| {
@@ -2075,10 +2071,10 @@ mod tests {
         let raced = target.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::write(&raced, "external\n").unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2120,10 +2116,10 @@ mod tests {
         let raced = target.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::write(&raced, "external\n").unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2166,10 +2162,10 @@ mod tests {
         let raced = target.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::set_permissions(&raced, std::fs::Permissions::from_mode(0o444)).unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2284,12 +2280,12 @@ mod tests {
         let pinned_parent = parent.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::rename(&pinned_parent, &renamed_to).unwrap();
             std::fs::create_dir(&pinned_parent).unwrap();
             std::fs::write(pinned_parent.join("config.json"), "substitute\n").unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2349,10 +2345,10 @@ mod tests {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
         let observed = seen.clone();
         let staged = parent.join(".env.stage");
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             let mode = std::fs::metadata(&staged).unwrap().permissions().mode();
             *observed.lock().unwrap_or_else(|e| e.into_inner()) = Some(mode);
-        }));
+        });
 
         let replaced = descriptor_relative_replace(
             &root_fd,
@@ -2399,10 +2395,10 @@ mod tests {
     ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::rename(&substitute, &target).unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        }));
+        });
         ran
     }
 
@@ -2452,18 +2448,14 @@ mod tests {
 
     #[cfg(unix)]
     fn reset_editor_hooks() {
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *ROLLBACK_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *POST_VERIFY_BARRIER
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        UNSUPPORTED_EXCHANGE_ONCE.store(false, std::sync::atomic::Ordering::SeqCst);
-        *FAIL_REVERSE_EXCHANGE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        FAIL_STAGING_SYNC_ENOSPC.store(false, std::sync::atomic::Ordering::SeqCst);
-        FAIL_JOURNAL_WRITE_ENOSPC.store(false, std::sync::atomic::Ordering::SeqCst);
+        COMMIT_BARRIER.with(|slot| *slot.borrow_mut() = None);
+        EXCHANGE_BARRIER.with(|slot| *slot.borrow_mut() = None);
+        ROLLBACK_BARRIER.with(|slot| *slot.borrow_mut() = None);
+        POST_VERIFY_BARRIER.with(|slot| *slot.borrow_mut() = None);
+        UNSUPPORTED_EXCHANGE_ONCE.with(|cell| cell.set(false));
+        FAIL_REVERSE_EXCHANGE.with(|cell| cell.set(false));
+        FAIL_STAGING_SYNC_ENOSPC.with(|cell| cell.set(false));
+        FAIL_JOURNAL_WRITE_ENOSPC.with(|cell| cell.set(false));
     }
 
     #[cfg(unix)]
@@ -2486,7 +2478,7 @@ mod tests {
         std::fs::write(&target, "approved\n").unwrap();
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
-        UNSUPPORTED_EXCHANGE_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
+        UNSUPPORTED_EXCHANGE_ONCE.with(|cell| cell.set(true));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2525,13 +2517,13 @@ mod tests {
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
         let before = target.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::write(&before, "external\n").unwrap();
-        }));
+        });
         let after = target.clone();
-        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(EXCHANGE_BARRIER, move || {
             std::fs::write(&after, "user-new\n").unwrap();
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2576,16 +2568,16 @@ mod tests {
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
         let before = target.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::write(&before, "external\n").unwrap();
-        }));
+        });
         let after = target.clone();
         let swap_dir = parent.clone();
-        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(EXCHANGE_BARRIER, move || {
             let third = swap_dir.join(".third-party-source");
             std::fs::write(&third, "third-party\n").unwrap();
             std::fs::rename(&third, &after).unwrap();
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2626,12 +2618,10 @@ mod tests {
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
         let before = target.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::write(&before, "external\n").unwrap();
-        }));
-        *FAIL_REVERSE_EXCHANGE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(rustix::io::Errno::NOSPC.raw_os_error());
+        });
+        FAIL_REVERSE_EXCHANGE.with(|cell| cell.set(true));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2702,9 +2692,9 @@ mod tests {
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
         let staged = parent.join(".file.txt.tmp");
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::write(&staged, "tampered\n").unwrap();
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2748,9 +2738,9 @@ mod tests {
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
         let after = target.clone();
-        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(EXCHANGE_BARRIER, move || {
             std::fs::write(&after, "user-new\n").unwrap();
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2789,7 +2779,7 @@ mod tests {
         std::fs::write(&target, "approved\n").unwrap();
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
-        FAIL_JOURNAL_WRITE_ENOSPC.store(true, std::sync::atomic::Ordering::SeqCst);
+        FAIL_JOURNAL_WRITE_ENOSPC.with(|cell| cell.set(true));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2825,7 +2815,7 @@ mod tests {
         std::fs::write(&target, "approved\n").unwrap();
         let (_txn_dir, txn_path) = fresh_journal();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
-        FAIL_STAGING_SYNC_ENOSPC.store(true, std::sync::atomic::Ordering::SeqCst);
+        FAIL_STAGING_SYNC_ENOSPC.with(|cell| cell.set(true));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2864,9 +2854,9 @@ mod tests {
         let replacement_path = parent.join(".checkout-version");
         std::fs::write(&replacement_path, "branch-version\n").unwrap();
         let checkout_target = target.clone();
-        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        arm_hook!(COMMIT_BARRIER, move || {
             std::fs::rename(&replacement_path, &checkout_target).unwrap();
-        }));
+        });
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
@@ -2965,29 +2955,25 @@ mod tests {
         match scenario.as_str() {
             "kill_after_exchange_stale" => {
                 let before = target.clone();
-                *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(Box::new(move || {
-                        std::fs::write(&before, "external\n").unwrap();
-                    }));
+                arm_hook!(COMMIT_BARRIER, move || {
+                    std::fs::write(&before, "external\n").unwrap();
+                });
                 let ready = marker.clone();
-                *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(Box::new(move || {
-                        std::fs::write(&ready, b"ready").unwrap();
-                        loop {
-                            std::thread::sleep(std::time::Duration::from_secs(60));
-                        }
-                    }));
-            }
-            "kill_after_verify" => {
-                let ready = marker.clone();
-                *POST_VERIFY_BARRIER
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+                arm_hook!(EXCHANGE_BARRIER, move || {
                     std::fs::write(&ready, b"ready").unwrap();
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(60));
                     }
-                }));
+                });
+            }
+            "kill_after_verify" => {
+                let ready = marker.clone();
+                arm_hook!(POST_VERIFY_BARRIER, move || {
+                    std::fs::write(&ready, b"ready").unwrap();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                });
             }
             other => panic!("unknown crash scenario {other}"),
         }
