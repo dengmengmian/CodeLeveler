@@ -1928,17 +1928,37 @@ impl Application {
         self.bind_runtime_boot()?;
         // A crash between the atomic exchange and its cleanup leaves a
         // durable replace record. Resolve those before any tool call can
-        // observe or edit the affected file.
+        // observe or edit the affected file. An unresolved record keeps its
+        // journal and must reach clients as a recovery failure: it is a
+        // runtime fact, not a log line.
+        self.startup_recovery
+            .begin(crate::startup_recovery::FILE_TRANSACTIONS);
         let files = leveler_tools::recover_pending_file_transactions(&self.environment);
         if files.recovered > 0 {
             tracing::info!(
                 recovered = files.recovered,
+                committed = files.committed,
+                rolled_back = files.rolled_back,
                 "pending file transactions reconciled at startup"
             );
         }
-        for failure in files.failures {
+        if files.unresolved > 0 {
+            tracing::warn!(
+                unresolved = files.unresolved,
+                "pending file transactions need an explicit decision"
+            );
+        }
+        for failure in &files.failures {
             tracing::warn!(%failure, "pending file transaction needs attention");
         }
+        self.startup_recovery.finish(
+            crate::startup_recovery::FILE_TRANSACTIONS,
+            if files.failures.is_empty() {
+                Ok(())
+            } else {
+                Err(files.failures.join("; "))
+            },
+        );
         let result = self.reconcile_hosted_backgrounds().await;
         // A daemon/Desktop runtime reconciles here from `engine_for_session`
         // rather than through `spawn_startup_recovery`. Record what this pass

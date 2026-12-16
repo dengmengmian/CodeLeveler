@@ -4674,8 +4674,11 @@ mod ownership_authority_tests {
         );
     }
 
+    /// Another executor's exclusive claim is a runtime safety fact, not a
+    /// permission question. An approval cannot make two writers own one path,
+    /// so the call is refused and nothing is written.
     #[tokio::test]
-    async fn auto_drive_other_owner_mutation_asks_once_then_executes_approved_call() {
+    async fn auto_drive_other_owner_mutation_is_refused_without_a_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let exec = write_drive(dir.path(), leveler_execution::PermissionProfile::Assisted)
@@ -4691,10 +4694,14 @@ mod ownership_authority_tests {
         )
         .await
         .unwrap();
-        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("owned.txt")).unwrap(),
-            "written\n"
+            asks.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "an ownership conflict must not become an approval question"
+        );
+        assert!(
+            !dir.path().join("owned.txt").exists(),
+            "a conflicting write must not happen even if someone would approve it"
         );
     }
 
@@ -4953,6 +4960,9 @@ mod ownership_authority_tests {
                 PolicyResolution::Allow(resolved) => (false, resolved.write),
                 PolicyResolution::Ask(pending) => (true, pending.write.clone()),
                 PolicyResolution::Deny(denial) => panic!("unexpected denial: {}", denial.reason),
+                PolicyResolution::SafetyDeny(denial) => {
+                    panic!("unexpected safety denial: {}", denial.model_message())
+                }
                 PolicyResolution::BoundaryFailure(reason) => {
                     panic!("unexpected boundary failure: {reason}")
                 }

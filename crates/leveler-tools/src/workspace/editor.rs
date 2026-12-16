@@ -914,6 +914,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static POST_VERIFY_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static DECISION_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     static UNSUPPORTED_EXCHANGE_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_REVERSE_EXCHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_STAGING_SYNC_ENOSPC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -971,6 +973,20 @@ fn run_post_verify_barrier() {
     }
 }
 
+/// Runs after the verified decision is durable and before the displaced
+/// object is removed. A crash here must be recoverable without re-deriving the
+/// decision from the displaced object.
+#[cfg(unix)]
+fn run_decision_barrier() {
+    #[cfg(test)]
+    {
+        let run = DECISION_BARRIER.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
+    }
+}
+
 /// Atomic directory-entry exchange. Test-only fault injection simulates a
 /// filesystem that rejects `RENAME_EXCHANGE`; production always calls it.
 #[cfg(unix)]
@@ -1016,7 +1032,14 @@ fn reverse_exchange(
 /// Outcome of startup recovery over pending replace transactions.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PendingFileRecovery {
+    /// Records whose outcome was established (any of committed, rolled back,
+    /// or unchanged).
     pub recovered: usize,
+    pub committed: usize,
+    pub rolled_back: usize,
+    /// Records with insufficient evidence. Their journal is deliberately kept:
+    /// a user must decide what the current file content means.
+    pub unresolved: usize,
     pub failures: Vec<String>,
 }
 
@@ -1038,12 +1061,24 @@ pub fn recover_pending_file_transactions(
             continue;
         }
         let lock_path = path.with_extension("lock");
-        let result = (|| -> std::io::Result<()> {
+        let result = (|| -> std::io::Result<TransactionRecovery> {
             let _lock = TargetLock::acquire(lock_path)?;
             recover_transaction_file(&path)
         })();
         match result {
-            Ok(()) => outcome.recovered += 1,
+            Ok(TransactionRecovery::Committed) => {
+                outcome.recovered += 1;
+                outcome.committed += 1;
+            }
+            Ok(TransactionRecovery::RolledBack) => {
+                outcome.recovered += 1;
+                outcome.rolled_back += 1;
+            }
+            Ok(TransactionRecovery::NoChange) => outcome.recovered += 1,
+            Ok(TransactionRecovery::Unresolved { reason }) => {
+                outcome.unresolved += 1;
+                outcome.failures.push(reason);
+            }
             Err(error) => outcome
                 .failures
                 .push(format!("{}: {error}", path.display())),
@@ -1157,7 +1192,7 @@ fn directory_identity(directory: &impl std::os::fd::AsFd) -> std::io::Result<Dir
 }
 
 #[cfg(unix)]
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ReplaceTransaction {
     version: u32,
     root: String,
@@ -1166,6 +1201,38 @@ struct ReplaceTransaction {
     parent: DirectoryIdentity,
     approved: ObjectStamp,
     staged: ObjectStamp,
+    /// Durable stage of the transaction. Version 1 records predate the field
+    /// and are always `Prepared`; a verified decision is written only after the
+    /// displaced object and the published object have both been checked.
+    #[serde(default)]
+    phase: TransactionPhase,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TransactionPhase {
+    /// The exchange may or may not have happened; recovery must establish the
+    /// result from the objects that still exist.
+    #[default]
+    Prepared,
+    /// The exchange was verified in the live path and the decision was made
+    /// durable. Cleanup may be completed without re-deriving the decision.
+    Verified,
+}
+
+/// How one pending replace record was resolved.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TransactionRecovery {
+    /// The staged replacement is published and its commit was verified.
+    Committed,
+    /// The exchange was undone; the displaced object is back at the target.
+    RolledBack,
+    /// The exchange never happened; the target was unchanged.
+    NoChange,
+    /// The evidence is insufficient to decide. The record is kept.
+    Unresolved { reason: String },
 }
 
 #[cfg(unix)]
@@ -1311,7 +1378,14 @@ fn descriptor_relative_replace(
     // that exact path before touching it; a surviving conflict aborts this
     // operation instead of overwriting evidence.
     if journal_path.exists() {
-        recover_transaction_with_parent(&directory, &file_name, journal_path)?;
+        match recover_transaction_with_parent(&directory, &file_name, journal_path)? {
+            TransactionRecovery::Unresolved { reason } => {
+                return Err(std::io::Error::other(reason));
+            }
+            TransactionRecovery::Committed
+            | TransactionRecovery::RolledBack
+            | TransactionRecovery::NoChange => {}
+        }
     }
     let target_fd = openat(
         &directory,
@@ -1364,13 +1438,14 @@ fn descriptor_relative_replace(
     }
     let receipt_metadata = temp.metadata()?;
     let transaction = ReplaceTransaction {
-        version: 1,
+        version: 2,
         root: root_path.to_string_lossy().into_owned(),
         relative: relative.to_string_lossy().into_owned(),
         temp_name: temp_name.to_string(),
         parent: directory_identity(&directory)?,
         approved: ObjectStamp::from_bytes(&target_metadata, expected.as_bytes()),
         staged: ObjectStamp::from_bytes(&receipt_metadata, replacement.as_bytes()),
+        phase: TransactionPhase::Prepared,
     };
     // The record must be durable before the entry is swapped: after a SIGKILL
     // between exchange and verification, this is the only authority that can
@@ -1434,6 +1509,21 @@ fn descriptor_relative_replace(
                 ));
             }
             run_post_verify_barrier();
+            // Persist the verified decision before cleanup. If the process
+            // dies after this point, recovery does not need to re-derive the
+            // decision from a displaced object that may already be gone.
+            let mut verified = transaction.clone();
+            verified.version = 2;
+            verified.phase = TransactionPhase::Verified;
+            if let Err(error) = write_transaction(journal_path, &verified) {
+                return Err(std::io::Error::other(format!(
+                    "the replacement was published and verified but its commit decision could \
+                     not be persisted: {error}; the pending record is kept at {} so recovery can \
+                     re-verify it from the displaced object",
+                    journal_path.display()
+                )));
+            }
+            run_decision_barrier();
             unlinkat(&directory, temp_name, AtFlags::empty())?;
             remove_transaction(journal_path)?;
             Ok(Some((target_permissions, receipt_metadata)))
@@ -1473,7 +1563,7 @@ fn recover_transaction_with_parent(
     directory: &impl std::os::fd::AsFd,
     file_name: &std::ffi::OsStr,
     journal_path: &std::path::Path,
-) -> std::io::Result<()> {
+) -> std::io::Result<TransactionRecovery> {
     use rustix::fs::{AtFlags, unlinkat};
     let body = std::fs::read(journal_path)?;
     let transaction: ReplaceTransaction = serde_json::from_slice(&body).map_err(|error| {
@@ -1482,7 +1572,7 @@ fn recover_transaction_with_parent(
             journal_path.display()
         ))
     })?;
-    if transaction.version != 1 {
+    if transaction.version != 1 && transaction.version != 2 {
         return Err(std::io::Error::other(format!(
             "unsupported replace transaction version {} at {}",
             transaction.version,
@@ -1511,7 +1601,9 @@ fn recover_transaction_with_parent(
     }
     if directory_identity(directory)? != transaction.parent {
         return Err(std::io::Error::other(format!(
-            "replace transaction {} was recorded for a different parent directory              (the workspace parent was renamed or replaced); the record is kept at {}              and neither directory was modified",
+            "replace transaction {} was recorded for a different parent directory \
+             (the workspace parent was renamed or replaced); the record is kept at {} \
+             and neither directory was modified",
             journal_path.display(),
             journal_path.display()
         )));
@@ -1523,16 +1615,47 @@ fn recover_transaction_with_parent(
 
     if target_is(&transaction.staged) {
         if temp_is(&transaction.approved) {
-            // Verified commit; only cleanup was interrupted.
+            // The exchange displaced the approved object and the published
+            // object is still exactly what this transaction staged. That is
+            // the same verification the live path performs, re-established
+            // from the durable objects.
             unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
             remove_transaction(journal_path)?;
-            return Ok(());
+            return Ok(TransactionRecovery::Committed);
         }
         if temp.is_none() {
-            // The displaced object was already removed; the staged content is
-            // durable at the target. Complete the cleanup.
+            if transaction.phase == TransactionPhase::Verified {
+                // The decision was durable before the crash. Losing the
+                // displaced object is cleanup evidence loss, not a reason to
+                // turn a verified commit back into an unknown result.
+                remove_transaction(journal_path)?;
+                return Ok(TransactionRecovery::Committed);
+            }
+            // R-06: the target matching the staged bytes does not prove the
+            // exchange displaced the object this transaction read. Without
+            // that object the commit decision cannot be re-established, so
+            // keep the record and state the uncertainty. The target is not
+            // touched: it may already be the intended replacement.
+            return Ok(TransactionRecovery::Unresolved {
+                reason: format!(
+                    "replace transaction {} has an unknown result: {} equals the staged \
+                     replacement, but the object displaced by the atomic exchange is missing, \
+                     so the previous content cannot be verified. No commit is claimed and the \
+                     record is kept. Inspect {}; if the current content is what you want, \
+                     remove {} to accept it and unblock the file; otherwise restore your own \
+                     copy first",
+                    journal_path.display(),
+                    file_name.to_string_lossy(),
+                    file_name.to_string_lossy(),
+                    journal_path.display()
+                ),
+            });
+        }
+        if transaction.phase == TransactionPhase::Verified {
+            // The verified decision is durable. A third party now owns the
+            // staging name; preserve it and settle the transaction.
             remove_transaction(journal_path)?;
-            return Ok(());
+            return Ok(TransactionRecovery::Committed);
         }
         // Exchange happened but the displaced object is not the approved
         // version: the commit was going to be refused. Roll it back exactly
@@ -1548,7 +1671,7 @@ fn recover_transaction_with_parent(
         if restored.as_ref() == Some(&transaction.staged) {
             unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
             remove_transaction(journal_path)?;
-            return Ok(());
+            return Ok(TransactionRecovery::RolledBack);
         }
         remove_transaction(journal_path)?;
         return Err(conflict_error(
@@ -1564,12 +1687,12 @@ fn recover_transaction_with_parent(
             // target never changed.
             unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
             remove_transaction(journal_path)?;
-            return Ok(());
+            return Ok(TransactionRecovery::NoChange);
         }
         remove_transaction(journal_path)?;
         if temp.is_none() {
             // The staged file is gone and the target is unchanged.
-            return Ok(());
+            return Ok(TransactionRecovery::NoChange);
         }
         return Err(conflict_error(
             &transaction,
@@ -1583,7 +1706,17 @@ fn recover_transaction_with_parent(
         // our staged object was never published.
         unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
         remove_transaction(journal_path)?;
-        return Ok(());
+        return Ok(TransactionRecovery::NoChange);
+    }
+
+    if temp_is(&transaction.staged) {
+        // A rollback already performed its reverse exchange before the crash:
+        // our staged object is back at the staging name and the displaced
+        // object (if any) owns the target. Removing our own object loses
+        // nothing and the target is preserved untouched.
+        unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
+        remove_transaction(journal_path)?;
+        return Ok(TransactionRecovery::RolledBack);
     }
 
     // Any other combination means a later writer owns the target, or the
@@ -1598,9 +1731,11 @@ fn recover_transaction_with_parent(
 }
 
 #[cfg(unix)]
-pub(crate) fn recover_transaction_file(journal_path: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn recover_transaction_file(
+    journal_path: &std::path::Path,
+) -> std::io::Result<TransactionRecovery> {
     if !journal_path.exists() {
-        return Ok(());
+        return Ok(TransactionRecovery::NoChange);
     }
     let body = std::fs::read(journal_path)?;
     let transaction: ReplaceTransaction = serde_json::from_slice(&body).map_err(|error| {
@@ -1609,7 +1744,7 @@ pub(crate) fn recover_transaction_file(journal_path: &std::path::Path) -> std::i
             journal_path.display()
         ))
     })?;
-    if transaction.version != 1 {
+    if transaction.version != 1 && transaction.version != 2 {
         return Err(std::io::Error::other(format!(
             "unsupported replace transaction version {} at {}",
             transaction.version,
@@ -2975,6 +3110,15 @@ mod tests {
                     }
                 });
             }
+            "kill_after_decision" => {
+                let ready = marker.clone();
+                arm_hook!(DECISION_BARRIER, move || {
+                    std::fs::write(&ready, b"ready").unwrap();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                });
+            }
             other => panic!("unknown crash scenario {other}"),
         }
         let _ = descriptor_relative_replace(
@@ -3036,6 +3180,321 @@ mod tests {
         // Idempotent: a second recovery run is a no-op.
         recover_transaction_file(&txn_path).expect("second recovery is a no-op");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        drop(marker_dir);
+    }
+
+    /// R-06: a matching target is not proof that the exchange displaced the
+    /// approved object. When the displaced object is gone, the commit decision
+    /// cannot be re-established from object evidence, so recovery must keep
+    /// the record and report an unknown result instead of claiming success.
+    #[cfg(unix)]
+    #[test]
+    fn missing_displaced_object_is_unknown_and_keeps_the_record() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        // The external deletion of the displaced object leaves no evidence
+        // that the object removed by the exchange was the approved version.
+        std::fs::remove_file(parent.join(".file.txt.tmp")).unwrap();
+
+        let outcome = recover_transaction_file(&txn_path)
+            .expect("reading the record is not itself a failure");
+        let TransactionRecovery::Unresolved { reason } = outcome else {
+            panic!("a missing displaced object must not be settled as committed: {outcome:?}");
+        };
+        assert!(
+            reason.contains("unknown") || reason.contains("cannot be verified"),
+            "the result must say the outcome is unknown: {reason}"
+        );
+        assert!(
+            txn_path.exists(),
+            "the unresolved record must be kept for an explicit decision"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "replacement\n",
+            "recovery must not modify the target it cannot verify"
+        );
+
+        // The unresolved record blocks the next automatic replacement instead
+        // of silently treating it as a clean predecessor.
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let blocked = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp2",
+            "replacement\n",
+            "next\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(
+            blocked.is_err(),
+            "the unresolved record must block automatic replacement: {blocked:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+
+        // Explicit user decision: accept the current content by retiring the
+        // record. Writes then resume normally.
+        std::fs::remove_file(&txn_path).unwrap();
+        let resumed = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp3",
+            "replacement\n",
+            "next\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(resumed.unwrap().is_some());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "next\n");
+        assert!(!txn_path.exists());
+        drop(marker_dir);
+    }
+
+    /// A durable verified decision is authoritative on its own. Even if the
+    /// displaced object is afterwards removed, recovery must complete the
+    /// commit rather than downgrade it to unknown.
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_verified_decision_survives_losing_the_displaced_object() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_decision",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        let body: ReplaceTransaction =
+            serde_json::from_slice(&std::fs::read(&txn_path).unwrap()).unwrap();
+        assert_eq!(body.phase, TransactionPhase::Verified);
+        std::fs::remove_file(parent.join(".file.txt.tmp")).unwrap();
+
+        let outcome = recover_transaction_file(&txn_path).expect("recover a verified decision");
+        assert_eq!(outcome, TransactionRecovery::Committed);
+        assert!(!txn_path.exists(), "a settled record is removed");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        drop(marker_dir);
+    }
+
+    /// A rollback interrupted after its reverse exchange must be recognized as
+    /// rolled back, not as an unrelated conflict, and must not leave the
+    /// staged object behind.
+    #[cfg(unix)]
+    #[test]
+    fn recovery_recognizes_an_interrupted_rollback_and_removes_only_staged_content() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        // Complete the reverse exchange the crashed rollback would have run.
+        let directory = std::fs::File::open(&parent).unwrap();
+        reverse_exchange(
+            &directory,
+            ".file.txt.tmp",
+            std::ffi::OsStr::new("file.txt"),
+        )
+        .expect("reverse exchange");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "replacement\n"
+        );
+
+        let outcome = recover_transaction_file(&txn_path).expect("recover interrupted rollback");
+        assert_eq!(outcome, TransactionRecovery::RolledBack);
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        drop(marker_dir);
+    }
+
+    /// A recovery ENOSPC keeps the record and the rollback remains retryable.
+    #[cfg(unix)]
+    #[test]
+    fn recovery_reverse_exchange_failure_keeps_the_record_for_retry() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        FAIL_REVERSE_EXCHANGE.with(|cell| cell.set(true));
+        let error = recover_transaction_file(&txn_path)
+            .expect_err("an ENOSPC during recovery must be reported");
+        assert!(error.to_string().contains("could not be rolled back"));
+        assert!(txn_path.exists(), "the record must stay for a retry");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "external\n"
+        );
+
+        let retried = recover_transaction_file(&txn_path).expect("retry the rollback");
+        assert_eq!(retried, TransactionRecovery::RolledBack);
+        assert!(!txn_path.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+        drop(marker_dir);
+    }
+
+    /// If persisting the verified decision fails (ENOSPC), the live call must
+    /// not claim a durable commit, but the objects still prove the decision:
+    /// recovery completes it from the displaced object.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_decision_write_stays_recoverable_and_never_fakes_success() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        arm_hook!(POST_VERIFY_BARRIER, move || {
+            FAIL_JOURNAL_WRITE_ENOSPC.with(|cell| cell.set(true));
+        });
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        let error = result.expect_err("an unpersisted decision must not be reported as success");
+        assert!(error.to_string().contains("could not be persisted"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "approved\n"
+        );
+        assert!(txn_path.exists());
+
+        let outcome = recover_transaction_file(&txn_path).expect("recover the verified object");
+        assert_eq!(outcome, TransactionRecovery::Committed);
+        assert!(!txn_path.exists());
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+    }
+
+    /// A permission change to the displaced object after a crash is external
+    /// content too: the rollback restores it and preserves its mode.
+    #[cfg(unix)]
+    #[test]
+    fn recovery_preserves_a_changed_displaced_object() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        let displaced = parent.join(".file.txt.tmp");
+        std::fs::set_permissions(&displaced, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let outcome = recover_transaction_file(&txn_path).expect("recover the rollback");
+        assert_eq!(outcome, TransactionRecovery::RolledBack);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "the external mode survives the rollback"
+        );
+        assert!(!displaced.exists());
+        assert!(!txn_path.exists());
         drop(marker_dir);
     }
 

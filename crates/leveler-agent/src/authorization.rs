@@ -67,6 +67,13 @@ fn write_targets(call: &ToolCall) -> Vec<String> {
             .and_then(|v| v.as_str())
             .map(|p| vec![p.to_string()])
             .unwrap_or_default(),
+        // The broker mutates exactly this dotenv file (default `.env`).
+        "secret_apply" => call
+            .arguments
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(|p| vec![p.to_string()])
+            .unwrap_or_else(|| vec![".env".to_string()]),
         _ => Vec::new(),
     }
 }

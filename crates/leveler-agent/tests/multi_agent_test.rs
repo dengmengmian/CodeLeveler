@@ -4912,8 +4912,9 @@ async fn a_running_workers_scope_fences_the_parent_and_new_workers() {
     };
     let parent_edit = refusal("e1");
     assert!(
-        parent_edit.contains("denied by user"),
-        "parent edit inside an active child scope must require consent and be rejected: {parent_edit}"
+        parent_edit.contains("runtime_safety.foreign_write_claim"),
+        "parent edit inside an active child scope is a runtime safety refusal, \
+         not an approval question: {parent_edit}"
     );
     let overlap_spawn = refusal("s2");
     assert!(
@@ -6414,8 +6415,8 @@ async fn a_late_bound_child_claim_fences_the_parent() {
     );
     let refusal = refusal.unwrap();
     assert!(
-        refusal.contains("denied by user"),
-        "the parent's edit must require consent and be rejected: {refusal}"
+        refusal.contains("runtime_safety.foreign_write_claim"),
+        "the parent's edit is a runtime safety refusal, not an approval question: {refusal}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("b.txt")).unwrap(),

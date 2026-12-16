@@ -21,6 +21,8 @@ use tokio::sync::watch;
 
 /// Recover hosted process settlements and bind this boot to the task registry.
 pub(crate) const EXECUTION_SERVICES: &str = "execution_services";
+/// Resolve durable file-replace transactions left by an unclean exit.
+pub(crate) const FILE_TRANSACTIONS: &str = "file_transactions";
 /// Start goal windows whose durable clarification answer has no continuation.
 pub(crate) const OWED_CONTINUATIONS: &str = "owed_continuations";
 

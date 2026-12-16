@@ -62,6 +62,17 @@ pub struct SettlementJournal {
     root: PathBuf,
 }
 
+/// One journal file that cannot be read as a valid semantic admission.
+///
+/// Such a record still protects its namespace: the runtime cannot prove the
+/// task is gone, so writes fail closed until a user explicitly quarantines the
+/// record. The raw file is preserved, never deleted by this API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorruptAdmission {
+    pub path: PathBuf,
+    pub error: String,
+}
+
 /// Ownership facts the Execution Host retained for a task whose semantic
 /// admission is absent from the journal.
 ///
@@ -215,6 +226,40 @@ impl SettlementJournal {
         }
         records.sort_by(|a, b| a.task_id.cmp(&b.task_id));
         Ok(records)
+    }
+
+    /// Journal files that cannot be read as a valid admission. Absence of a
+    /// record is not listed; only files that exist and fail validation.
+    pub fn corrupt_records(&self) -> Vec<CorruptAdmission> {
+        let mut records = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return records;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let error = match std::fs::read(&path) {
+                Ok(bytes) => match serde_json::from_slice::<SemanticTask>(&bytes) {
+                    Ok(record)
+                        if record.version == JOURNAL_VERSION
+                            && self.path(&record.task_id) == path =>
+                    {
+                        continue;
+                    }
+                    Ok(record) if record.version != JOURNAL_VERSION => {
+                        format!("unsupported semantic admission version {}", record.version)
+                    }
+                    Ok(_) => "semantic admission file name does not match its task identity".into(),
+                    Err(error) => format!("invalid semantic admission: {error}"),
+                },
+                Err(error) => format!("read semantic admission: {error}"),
+            };
+            records.push(CorruptAdmission { path, error });
+        }
+        records.sort_by(|a, b| a.path.cmp(&b.path));
+        records
     }
 
     /// Precondition: the host durably proved the entire process group exited.

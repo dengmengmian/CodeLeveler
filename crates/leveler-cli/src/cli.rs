@@ -811,6 +811,12 @@ pub enum BackgroundJournalCommand {
     },
     /// Release one reservation the host provably never admitted.
     Abandon { task_id: String },
+    /// Move one unreadable reservation record out of the journal.
+    ///
+    /// The file is preserved under `settlement-quarantine/`, not deleted. Use
+    /// this only after confirming the process that the record described is
+    /// gone; until then every write remains fail-closed.
+    Quarantine { path: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]

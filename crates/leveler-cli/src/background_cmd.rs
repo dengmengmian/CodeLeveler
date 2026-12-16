@@ -349,10 +349,16 @@ async fn journal_command(
     // Read after the probe: recovery may have archived an intent or converged a
     // task, and this report must describe the records a decision would use.
     let records = HostRecords::read(&config.state_dir).map_err(anyhow::Error::msg)?;
-    let pending = journal.pending().map_err(anyhow::Error::msg)?;
+    let corrupt = journal.corrupt_records();
 
     match command {
         BackgroundJournalCommand::List { json } => {
+            let pending = journal.pending();
+            let pending_error = pending.as_ref().err().cloned();
+            let pending = pending.unwrap_or_default();
+            if pending_error.is_some() && corrupt.is_empty() {
+                return Err(anyhow::anyhow!(pending_error.unwrap_or_default()));
+            }
             let entries = pending
                 .iter()
                 .map(|record| {
@@ -361,7 +367,7 @@ async fn journal_command(
                 })
                 .collect::<Vec<_>>();
             if *json {
-                let rows = entries
+                let mut rows = entries
                     .iter()
                     .map(|(record, blocker)| {
                         serde_json::json!({
@@ -375,12 +381,27 @@ async fn journal_command(
                         })
                     })
                     .collect::<Vec<_>>();
+                // Corrupt records are part of the same inventory: they are
+                // exactly why a write may be failing closed.
+                for record in &corrupt {
+                    rows.push(serde_json::json!({
+                        "task_id": null,
+                        "path": record.path,
+                        "corrupt": true,
+                        "error": record.error,
+                        "releasable": false,
+                        "blocker": "unreadable reservation; quarantine it only after confirming its process is gone",
+                    }));
+                }
                 println!("{}", serde_json::to_string_pretty(&rows)?);
                 return Ok(std::process::ExitCode::SUCCESS);
             }
-            if entries.is_empty() {
+            if entries.is_empty() && corrupt.is_empty() {
                 println!("no pending write reservations");
                 return Ok(std::process::ExitCode::SUCCESS);
+            }
+            if let Some(error) = &pending_error {
+                eprintln!("the semantic journal is unreadable: {error}");
             }
             for (record, blocker) in entries {
                 match blocker {
@@ -393,6 +414,15 @@ async fn journal_command(
                         record.task_id, record.owner, record.writer
                     ),
                 }
+            }
+            for record in &corrupt {
+                println!(
+                    "{}  corrupt releasable=no ({}); after confirming its process is gone, run \
+                     `leveler background journal quarantine {}`",
+                    record.path.display(),
+                    record.error,
+                    record.path.display()
+                );
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
@@ -411,6 +441,51 @@ async fn journal_command(
                 .abandon_prepared(task_id)
                 .map_err(anyhow::Error::msg)?;
             println!("released write reservation {task_id}");
+            Ok(std::process::ExitCode::SUCCESS)
+        }
+        BackgroundJournalCommand::Quarantine { path } => {
+            let semantic = config.semantic_dir();
+            let canonical_semantic = semantic.canonicalize().unwrap_or_else(|_| semantic.clone());
+            let target = path
+                .canonicalize()
+                .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+            if target.parent() != Some(canonical_semantic.as_path())
+                || target.extension().and_then(|extension| extension.to_str()) != Some("json")
+            {
+                anyhow::bail!(
+                    "refusing to quarantine {}: it is not a semantic journal record in {}",
+                    path.display(),
+                    canonical_semantic.display()
+                );
+            }
+            let corrupt_record = corrupt.iter().find(|record| {
+                record
+                    .path
+                    .canonicalize()
+                    .is_ok_and(|record_path| record_path == target)
+            });
+            if corrupt_record.is_none() {
+                anyhow::bail!(
+                    "{} is not a corrupt reservation record; a readable record is released with \
+                     `leveler background journal abandon <task-id>`",
+                    path.display()
+                );
+            }
+            let quarantine = semantic.with_file_name("settlement-quarantine");
+            std::fs::create_dir_all(&quarantine)?;
+            let file_name = target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("reservation.json");
+            let destination =
+                quarantine.join(format!("{}-{file_name}", leveler_core::new_uuid_string()));
+            std::fs::rename(&target, &destination)?;
+            println!(
+                "quarantined corrupt reservation record\n  from: {}\n  to:   {}",
+                target.display(),
+                destination.display()
+            );
+            println!("the raw record was preserved; nothing was deleted");
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
@@ -683,5 +758,73 @@ mod tests {
         let error = refused.expect_err("an uncertain reservation must not be released");
         assert!(error.to_string().contains("refusing to release"), "{error}");
         assert_eq!(journal.pending().unwrap().len(), 1);
+    }
+
+    /// A corrupt record keeps the journal unreadable, so writes fail closed.
+    /// `list` must still surface it, and `quarantine` must move it aside
+    /// without deleting the evidence.
+    #[tokio::test]
+    async fn journal_lists_and_quarantines_a_corrupt_record() {
+        let tmp = tempfile::Builder::new()
+            .prefix("bg-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let (layout, config) = journal_layout(tmp.path());
+        let journal =
+            leveler_execution::host_settlement::SettlementJournal::open(&config.semantic_dir())
+                .unwrap();
+        journal
+            .prepare("host-readable", "owner", "parent", None)
+            .await
+            .unwrap();
+        let corrupt_path = config.semantic_dir().join("deadbeef.json");
+        std::fs::write(&corrupt_path, b"{not json").unwrap();
+        assert!(
+            journal.pending().is_err(),
+            "the pre-state is an unreadable journal"
+        );
+
+        let listed = run(
+            layout.clone(),
+            BackgroundCommand::Journal {
+                command: BackgroundJournalCommand::List { json: true },
+            },
+        )
+        .await;
+        assert_eq!(listed.unwrap(), std::process::ExitCode::SUCCESS);
+
+        let corrupt = journal.corrupt_records();
+        assert_eq!(corrupt.len(), 1, "only the unreadable record is listed");
+        assert_eq!(corrupt[0].path, corrupt_path);
+
+        let quarantined = run(
+            layout,
+            BackgroundCommand::Journal {
+                command: BackgroundJournalCommand::Quarantine {
+                    path: corrupt_path.clone(),
+                },
+            },
+        )
+        .await;
+        assert_eq!(quarantined.unwrap(), std::process::ExitCode::SUCCESS);
+        assert!(
+            !corrupt_path.exists(),
+            "the corrupt record left the journal"
+        );
+        let quarantine_dir = config
+            .semantic_dir()
+            .with_file_name("settlement-quarantine");
+        let preserved = std::fs::read_dir(&quarantine_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        assert_eq!(preserved.len(), 1);
+        assert_eq!(std::fs::read(&preserved[0]).unwrap(), b"{not json");
+        assert_eq!(
+            journal.pending().unwrap().len(),
+            1,
+            "the readable reservation is unaffected and the journal is readable again"
+        );
     }
 }

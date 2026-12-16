@@ -8117,12 +8117,12 @@ impl AgentHarness for Drive<'_> {
                 results[index] = Some(deny_call(&mut *self.observer, call, msg, model_steps));
                 continue;
             }
-            // Keep the claim/mutation race synchronized when no foreign claim
-            // exists. Conflicts are approval reasons at the sole ToolHost
-            // admission boundary, never a second refusal in the drive loop.
+            // Keep the claim/mutation race synchronized for every permission
+            // profile. A conflict is a runtime safety refusal at the sole
+            // ToolHost admission boundary, never an approval reason: an
+            // approval cannot make two writers own one path.
             let owner_key = self.executor.agent_id.as_deref().unwrap_or("parent");
-            let _mutation_guard = if !self.executor.tool_context.policy.unrestricted_execution()
-                && self.executor.depth == 0
+            let _mutation_guard = if self.executor.depth == 0
                 && self.executor.registry.mutates_files(&call.name)
             {
                 self.executor
@@ -8775,8 +8775,13 @@ impl AgentHarness for Drive<'_> {
                     mark_web("admission_end", "fatal");
                     return Err(error);
                 }
-                Err(AdmitError::Refused { call, reason }) => {
+                Err(AdmitError::Refused { call, reason, kind }) => {
                     refused = true;
+                    tracing::debug!(
+                        tool = %call.name,
+                        ?kind,
+                        "tool call refused at admission"
+                    );
                     mark_web("admission_end", "refused");
                     denied_calls_this_round += 1;
                     (

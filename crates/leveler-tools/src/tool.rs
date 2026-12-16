@@ -388,11 +388,15 @@ impl ToolPolicy {
         if self.role_read_only {
             return WriteScope::None;
         }
-        if self.unrestricted_execution() {
-            return WriteScope::Unrestricted;
-        }
+        // A frozen policy is the authority for this call. In particular an
+        // approval does not rewrite a runtime safety exclusion: the admitted
+        // scope already carries it, and re-deriving "unrestricted" from the
+        // authorization evidence would discard it.
         if let Some(resolved) = &self.resolved {
             return resolved.write.clone();
+        }
+        if self.unrestricted_execution() {
+            return WriteScope::Unrestricted;
         }
         // Resource ownership narrows even an elevated permission profile.
         // The host freezes this boundary before execution; post-hoc diffs are

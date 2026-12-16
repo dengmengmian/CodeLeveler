@@ -18,10 +18,10 @@
 //!
 //! `CreateAppContainerProfile`/`DeleteAppContainerProfile` are public; the
 //! token constructor lives in `userenv.dll` and is not declared by the SDK
-//! headers, so it is linked explicitly below. The capability probe runs the
-//! same create/delete path once; if it fails, the execution layer reports no
-//! AppContainer backend and refuses a read-confined command rather than
-//! falling back to Low integrity with open reads.
+//! headers. It is resolved from the loaded DLL at run time instead of through
+//! a link-time import: the MinGW import library omits the symbol, and a
+//! missing export must disable the backend (fail closed), not break the
+//! launcher's build. The capability probe resolves it once as well.
 
 use std::ffi::OsStr;
 use std::io;
@@ -35,18 +35,68 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{PSID, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 
 /// `SE_GROUP_ENABLED`.
 const SE_GROUP_ENABLED: u32 = 0x0000_0004;
 /// The AppContainer capability that permits outbound internet access.
 const INTERNET_CLIENT_SID: &str = "S-1-15-3-1";
 
-#[link(name = "userenv")]
-unsafe extern "system" {
-    /// `CreateAppContainerToken` — not declared by the public SDK headers; it
-    /// is exported by `userenv.dll` and is how a package SID becomes a primary
-    /// token. A null `token` means "this process's token".
-    fn CreateAppContainerToken(token: HANDLE, sid: PSID, out: *mut HANDLE) -> i32;
+/// `CreateAppContainerToken`: a package SID becomes a primary token. A null
+/// source token means "this process's token".
+type CreateAppContainerTokenFn =
+    unsafe extern "system" fn(token: HANDLE, sid: PSID, out: *mut HANDLE) -> i32;
+
+/// Resolve the undocumented export from `userenv.dll`.
+///
+/// The lookup, not the declaration, is the capability gate: hosts (or import
+/// libraries) without the export report no AppContainer backend, and the
+/// execution layer refuses a read-confined command instead of falling back to
+/// Low integrity with open reads.
+fn create_app_container_token_fn() -> io::Result<CreateAppContainerTokenFn> {
+    static RESOLVED: OnceLock<Option<CreateAppContainerTokenFn>> = OnceLock::new();
+    let resolved = *RESOLVED.get_or_init(|| {
+        let name = wide(OsStr::new("userenv.dll"));
+        // SAFETY: `name` is NUL-terminated. The public APIs above already load
+        // userenv.dll; if it is not loaded yet, load it only from System32 so a
+        // same-named DLL next to the launcher cannot be substituted. The handle
+        // is process-lifetime and intentionally not freed.
+        let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+        let module = if module.is_null() {
+            unsafe {
+                LoadLibraryExW(
+                    name.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            }
+        } else {
+            module
+        };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: `module` is a loaded module and the name is a NUL-terminated
+        // ASCII export name. `GetProcAddress` never dereferences invalid
+        // pointers beyond the NUL terminator.
+        let proc = unsafe { GetProcAddress(module, c"CreateAppContainerToken".as_ptr().cast()) };
+        let proc = proc?;
+        // SAFETY: the export has the documented `userenv.dll` C ABI. The
+        // signature is declared above and only this exact export is coerced.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateAppContainerTokenFn>(
+                proc,
+            )
+        })
+    });
+    resolved.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "userenv.dll does not export CreateAppContainerToken; the AppContainer backend is unavailable",
+        )
+    })
 }
 
 fn wide(value: &OsStr) -> Vec<u16> {
@@ -155,10 +205,11 @@ impl AppContainerProfile {
 
     /// A primary token whose lowbox SID is this profile's AppContainer SID.
     pub fn token(&self) -> io::Result<HANDLE> {
+        let create_token = create_app_container_token_fn()?;
         let mut token: HANDLE = std::ptr::null_mut();
         // SAFETY: the SID is live for this profile's lifetime; `token` is an
         // out-param. A null source token selects this process's token.
-        let result = unsafe { CreateAppContainerToken(std::ptr::null_mut(), self.sid, &mut token) };
+        let result = unsafe { create_token(std::ptr::null_mut(), self.sid, &mut token) };
         if result < 0 || token.is_null() {
             return Err(hresult(if result < 0 { result } else { -2147467259 }));
         }
@@ -228,12 +279,15 @@ fn icacls(path: &Path, args: &[&str]) -> io::Result<()> {
     )))
 }
 
-/// Whether this host can create an AppContainer profile. Probed once: the
-/// probe creates and deletes a real profile, so a host that claims support
-/// has already exercised the same code path the launcher uses.
+/// Whether this host can create an AppContainer profile and mint its token.
+/// Probed once: the probe creates and deletes a real profile and resolves the
+/// token export, so a host that claims support has already exercised both
+/// halves of the launcher's path.
 pub fn appcontainer_supported() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| AppContainerProfile::create(false).is_ok())
+    *SUPPORTED.get_or_init(|| {
+        AppContainerProfile::create(false).is_ok() && create_app_container_token_fn().is_ok()
+    })
 }
 
 #[cfg(test)]

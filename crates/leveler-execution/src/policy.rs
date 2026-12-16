@@ -117,10 +117,22 @@ impl ResolvedExecutionPolicy {
             // contract. A frozen `None` is a structural ceiling (a read-only
             // role), not an unresolved default: no authorization evidence may
             // turn "nothing may be written" into an unrestricted filesystem.
-            // The destination scope is separate and is never rewritten here:
-            // an explicit network denial stays denied, and a profile-default
-            // network grant was already put on the approval.
-            policy.write = WriteScope::Unrestricted;
+            //
+            // A runtime safety exclusion is a different boundary: an approval
+            // is permission, not evidence that an overlapping background
+            // writer is gone. Keep the frozen scope so the tool/sandbox
+            // continues to exclude the reserved paths.
+            let safety_excluded = matches!(
+                &policy.write,
+                WriteScope::ScopedWorkspace { excluded, .. } if !excluded.is_empty()
+            );
+            if !safety_excluded {
+                // The destination scope is separate and is never rewritten
+                // here: an explicit network denial stays denied, and a
+                // profile-default network grant was already put on the
+                // approval.
+                policy.write = WriteScope::Unrestricted;
+            }
         }
         policy
     }
@@ -173,13 +185,67 @@ pub struct PolicyDenial {
     pub reason: String,
 }
 
-/// The only three outcomes of resolving a call's policy.
+/// Stable identity of a runtime safety invariant.
+///
+/// These are not permission questions. A permission profile, an approval, an
+/// auto-approver or a standing rule may decide who is allowed to act; none of
+/// them may claim a background writer is gone, a reservation is clear, or an
+/// unknown file transaction is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeSafetyCode {
+    /// The semantic journal cannot be read, so no write ownership can be
+    /// established. Fails closed for mutating calls.
+    WriteOwnershipUnavailable,
+    /// A live or unresolved reservation overlaps what this call would change.
+    WriteReservationConflict,
+    /// A delegated agent or another executor currently owns the target.
+    ForeignWriteClaim,
+}
+
+impl RuntimeSafetyCode {
+    /// Stable wire/log identity. Never parsed to decide behavior internally.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WriteOwnershipUnavailable => "runtime_safety.write_ownership_unavailable",
+            Self::WriteReservationConflict => "runtime_safety.write_reservation_conflict",
+            Self::ForeignWriteClaim => "runtime_safety.foreign_write_claim",
+        }
+    }
+}
+
+/// A runtime safety refusal with a typed reason and user-facing detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeSafetyDenial {
+    pub code: RuntimeSafetyCode,
+    pub reason: String,
+}
+
+impl RuntimeSafetyDenial {
+    pub fn new(code: RuntimeSafetyCode, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+        }
+    }
+
+    /// The model-facing text carries the stable code so an operator can tell a
+    /// safety refusal from a permission refusal without matching prose.
+    pub fn model_message(&self) -> String {
+        format!("[{}] {}", self.code.as_str(), self.reason)
+    }
+}
+
+/// The only four outcomes of resolving a call's policy.
 #[derive(Debug)]
 pub enum PolicyResolution {
     Allow(ResolvedExecutionPolicy),
     /// Boxed: the pending request carries the full approval prompt.
     Ask(Box<PendingApproval>),
     Deny(PolicyDenial),
+    /// A runtime safety invariant refuses the call. Checked before every
+    /// permission decision (including Full and an exact-call approval), so no
+    /// authorization path can turn this into an Ask or an Allow.
+    SafetyDeny(RuntimeSafetyDenial),
     /// The host cannot enforce a boundary this call requires (a run-level
     /// network denial on a backend without one, an unsupported destination
     /// scope). This is neither a user refusal nor a policy deny: the call is

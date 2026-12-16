@@ -3099,14 +3099,16 @@ impl BackgroundTaskRegistry {
 
     /// Live workloads retain their namespace until settlement. The ownership
     /// authority checks this before granting overlapping paths to a new writer.
-    pub async fn write_conflicts(&self, owner: &str, paths: &[String]) -> Vec<String> {
+    ///
+    /// The workspace is shared by every session in this runtime, so a live
+    /// task from another session is as real a writer as one from this session.
+    pub async fn write_conflicts(&self, _owner: &str, paths: &[String]) -> Vec<String> {
         let st = self.inner.lock().await;
         let mut conflicts = st
             .tasks
             .values()
             .filter(|task| {
-                task.owner_scope.as_deref() == Some(owner)
-                    && task.status.is_active()
+                task.status.is_active()
                     && paths
                         .iter()
                         .any(|path| scope_overlaps(&task.write_scope, &task.cwd, path))
@@ -3120,15 +3122,9 @@ impl BackgroundTaskRegistry {
                     tasks
                         .into_iter()
                         .filter(|t| {
-                            // A recovered reservation has no baseline: its
-                            // change set is unknown, so it protects the
-                            // workspace regardless of which session asks to
-                            // write. A normal reservation stays scoped to the
-                            // session that admitted it.
-                            (t.owner == owner || t.recovered)
-                                && paths
-                                    .iter()
-                                    .any(|p| scope_overlaps(&t.write_scope, &config.repo_root, p))
+                            paths
+                                .iter()
+                                .any(|p| scope_overlaps(&t.write_scope, &config.repo_root, p))
                         })
                         .map(|t| t.task_id),
                 ),
@@ -3141,69 +3137,75 @@ impl BackgroundTaskRegistry {
         conflicts
     }
 
+    /// Every live or unresolved write reservation this call must respect.
+    ///
+    /// `owner`/`writer` identify the caller. A task is that writer's own
+    /// namespace only when BOTH identities match; a sibling writer in the same
+    /// session and any writer in another session are foreign. A recovered
+    /// reservation has no known change set and is foreign to everyone.
+    ///
+    /// `Err` means ownership is unknowable (the semantic journal is corrupt or
+    /// unreadable). Callers must fail closed for mutating work; there is no
+    /// safe empty answer.
+    pub async fn write_reservations(
+        &self,
+        owner: &str,
+        writer: &str,
+    ) -> Result<Vec<WriteReservation>, String> {
+        let state = self.inner.lock().await;
+        let mut reservations: Vec<WriteReservation> = state
+            .tasks
+            .values()
+            .filter(|task| {
+                task.status.is_active()
+                    && !(task.owner_scope.as_deref() == Some(owner) && task.writer_scope == writer)
+            })
+            .map(|task| WriteReservation {
+                task_id: task.id.clone(),
+                owner: task.owner_scope.clone().unwrap_or_default(),
+                writer: task.writer_scope.clone(),
+                recovered: false,
+                write_scope: task.write_scope.clone(),
+                workspace_root: task.cwd.clone(),
+            })
+            .collect();
+        drop(state);
+        if let Some(config) = &self.execution_host {
+            let pending = self.journal().and_then(|j| j.pending())?;
+            for task in pending {
+                if reservations
+                    .iter()
+                    .any(|reservation| reservation.task_id == task.task_id)
+                {
+                    continue;
+                }
+                if task.recovered || task.owner != owner || task.writer != writer {
+                    reservations.push(WriteReservation {
+                        task_id: task.task_id,
+                        owner: task.owner,
+                        writer: task.writer,
+                        recovered: task.recovered,
+                        write_scope: task.write_scope,
+                        workspace_root: config.repo_root.clone(),
+                    });
+                }
+            }
+        }
+        reservations.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        Ok(reservations)
+    }
+
     /// The actual namespaces still leased by other writers, including writers
     /// from an earlier turn whose cleanup did not complete. The current host's
     /// ownership map may be new; active process capabilities remain authoritative.
     pub async fn foreign_write_paths(&self, owner: &str, writer: &str) -> Vec<String> {
-        let state = self.inner.lock().await;
-        let mut paths = Vec::new();
-        for task in state.tasks.values().filter(|task| {
-            task.owner_scope.as_deref() == Some(owner)
-                && task.writer_scope != writer
-                && task.status.is_active()
-        }) {
-            match &task.write_scope {
-                crate::WriteScope::None => {}
-                crate::WriteScope::ScopedWorkspace { root, allowed, .. } => {
-                    for path in allowed {
-                        let relative = path.strip_prefix(root).unwrap_or(std::path::Path::new("."));
-                        paths.push(if relative.as_os_str().is_empty() {
-                            ".".into()
-                        } else {
-                            relative.to_string_lossy().into_owned()
-                        });
-                    }
-                }
-                _ => paths.push(".".into()),
+        match self.write_reservations(owner, writer).await {
+            Ok(reservations) => reservations_to_paths(&reservations),
+            Err(error) => {
+                tracing::error!("could not establish hosted write ownership: {error}");
+                vec![".".into()]
             }
         }
-        drop(state);
-        if self.execution_host.is_some() {
-            match self.journal().and_then(|j| j.pending()) {
-                Ok(tasks) => {
-                    for task in tasks
-                        .into_iter()
-                        // A recovered reservation's change set is unknown; its
-                        // scope is foreign to every writer, including one from
-                        // another session.
-                        .filter(|t| (t.owner == owner && t.writer != writer) || t.recovered)
-                    {
-                        match task.write_scope {
-                            crate::WriteScope::None => {}
-                            crate::WriteScope::ScopedWorkspace { root, allowed, .. } => {
-                                for path in allowed {
-                                    paths.push(
-                                        path.strip_prefix(&root)
-                                            .ok()
-                                            .filter(|p| !p.as_os_str().is_empty())
-                                            .map(|p| p.to_string_lossy().into_owned())
-                                            .unwrap_or_else(|| ".".into()),
-                                    );
-                                }
-                            }
-                            _ => paths.push(".".into()),
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::error!("could not establish hosted write ownership: {error}");
-                    paths.push(".".into());
-                }
-            }
-        }
-        paths.sort();
-        paths.dedup();
-        paths
     }
 
     /// Subscribe to authoritative process lifecycle transitions.
@@ -3945,6 +3947,51 @@ impl BackgroundTaskRegistry {
         let st = self.inner.lock().await;
         st.tasks.get(id).map(|t| t.child.is_none())
     }
+}
+
+/// One live or unresolved writer whose namespace the runtime must protect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteReservation {
+    pub task_id: String,
+    pub owner: String,
+    pub writer: String,
+    /// True when recovery restored the reservation without a baseline: its
+    /// change set is unknown.
+    pub recovered: bool,
+    pub write_scope: crate::WriteScope,
+    /// Root the scope and relative targets belong to.
+    pub workspace_root: std::path::PathBuf,
+}
+
+impl WriteReservation {
+    /// Whether a target (workspace-relative or absolute) can fall inside this
+    /// reservation's write scope.
+    pub fn overlaps(&self, target: &str) -> bool {
+        scope_overlaps(&self.write_scope, &self.workspace_root, target)
+    }
+}
+
+fn reservations_to_paths(reservations: &[WriteReservation]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for reservation in reservations {
+        match &reservation.write_scope {
+            crate::WriteScope::None => {}
+            crate::WriteScope::ScopedWorkspace { root, allowed, .. } => {
+                for path in allowed {
+                    let relative = path.strip_prefix(root).unwrap_or(std::path::Path::new("."));
+                    paths.push(if relative.as_os_str().is_empty() {
+                        ".".into()
+                    } else {
+                        relative.to_string_lossy().into_owned()
+                    });
+                }
+            }
+            _ => paths.push(".".into()),
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn scope_overlaps(scope: &crate::WriteScope, cwd: &std::path::Path, path: &str) -> bool {
@@ -5451,10 +5498,10 @@ mod tests {
             reg.foreign_write_paths("session", "parent").await,
             vec!["."]
         );
-        assert!(
-            reg.foreign_write_paths("other-session", "parent")
-                .await
-                .is_empty()
+        assert_eq!(
+            reg.foreign_write_paths("other-session", "parent").await,
+            vec!["."],
+            "a live writer in another session is foreign to this session too"
         );
         reg.settle_writer("session", "child").await.unwrap();
         assert!(reg.get(&child).await.unwrap().status.is_terminal());

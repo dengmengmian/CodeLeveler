@@ -66,7 +66,7 @@ pub use background::{
     AdoptError, AdoptedTaskSpec, BackgroundCleanupTicket, BackgroundSettlement,
     BackgroundTaskEvent, BackgroundTaskLifetime, BackgroundTaskObservation, BackgroundTaskOrigin,
     BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus, MutationBaseline,
-    TaskReadiness,
+    TaskReadiness, WriteReservation,
 };
 pub use checkpoint::Checkpoint;
 pub use clarify::{
@@ -102,7 +102,8 @@ pub use permission_rules::{
     clear_project_rules, clear_rules_file, load_merged_rules, load_rules_file, project_rules_path,
 };
 pub use policy::{
-    AuthorizationEvidence, PendingApproval, PolicyDenial, PolicyResolution, ResolvedExecutionPolicy,
+    AuthorizationEvidence, PendingApproval, PolicyDenial, PolicyResolution,
+    ResolvedExecutionPolicy, RuntimeSafetyCode, RuntimeSafetyDenial,
 };
 pub use risk::{
     PermissionContract, PermissionProfile, PermissionState, PolicyKind, ReadScope, RiskLevel,

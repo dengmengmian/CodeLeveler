@@ -181,13 +181,46 @@ pub(crate) enum PendingStandingGrant {
 }
 
 /// Why admission did not produce an [`AdmittedCall`].
+#[derive(Debug)]
 pub(crate) enum AdmitError {
     /// The host refused the call (hook/rule/policy/approval). The loop feeds
     /// the reason back to the model as the call's errored result.
-    Refused { call: ToolCall, reason: String },
+    Refused {
+        call: ToolCall,
+        reason: String,
+        kind: RefusalKind,
+    },
     /// The host itself failed (the durability barrier could not commit). The
     /// run aborts before the tool executes — never a fake success.
     Fatal(AgentError),
+}
+
+/// Typed reason a call was refused. Callers must not infer this from prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusalKind {
+    /// A permission decision (hook, rule, role, profile, human). The authority
+    /// that owns the decision may allow the call by another route.
+    Permission,
+    /// A runtime safety invariant. No profile, approval or auto-approver may
+    /// turn this into an Ask or an Allow.
+    RuntimeSafety(leveler_execution::RuntimeSafetyCode),
+    /// The host cannot enforce a requested boundary at all.
+    Boundary,
+}
+
+#[derive(Debug)]
+pub(crate) struct AdmissionRefusal {
+    pub kind: RefusalKind,
+    pub reason: String,
+}
+
+impl AdmissionRefusal {
+    fn permission(reason: impl Into<String>) -> Self {
+        Self {
+            kind: RefusalKind::Permission,
+            reason: reason.into(),
+        }
+    }
 }
 
 impl Executor {
@@ -242,6 +275,7 @@ impl Executor {
             return Err(AdmitError::Refused {
                 reason: "tool requires a primary workspace; no workspace is attached".into(),
                 call,
+                kind: RefusalKind::Permission,
             });
         }
         // A delegated child never owns the user's global scheduler. Schedules
@@ -259,6 +293,7 @@ impl Executor {
                     call.name
                 ),
                 call,
+                kind: RefusalKind::Permission,
             });
         }
         // A read-only role is structural: FullAccess removes ASK/DENY for the
@@ -280,6 +315,7 @@ impl Executor {
                     call.name
                 ),
                 call,
+                kind: RefusalKind::Permission,
             });
         }
         let review_seat = self.depth > 0
@@ -303,6 +339,7 @@ impl Executor {
             return Err(AdmitError::Refused {
                 reason: format!("tool {} capability is not exposed", call.name),
                 call,
+                kind: RefusalKind::Permission,
             });
         }
         if self.registry.runs_command(&call.name) || self.registry.mutates_files(&call.name) {
@@ -311,22 +348,29 @@ impl Executor {
                 _ = cancellation.cancelled() => return Err(AdmitError::Fatal(AgentError::Cancelled)),
             };
             ctx = ctx.with_command_lease(lease);
+            // Ownership may have changed while this command waited for the
+            // gate. A read-only role's allowlist still narrows Full; the
+            // foreign namespaces are collected in every mode because they are
+            // runtime facts, not permission defaults.
             if !ctx.policy.unrestricted_execution() {
-                // Ownership may have changed while this command waited for the gate.
                 ctx.policy.command_write_allowlist =
                     self.effective_write_allowlist().map(std::sync::Arc::new);
-                let owner = self.agent_id.as_deref().unwrap_or("parent");
-                let mut foreign = self.ownership.paths_owned_by_others(owner);
-                if let Some(tasks) = &self.background_tasks {
-                    let background_foreign = tasks
-                        .foreign_write_paths(ctx.session_scope(), ctx.writer_scope())
-                        .await;
-                    foreign.extend(background_foreign);
-                }
-                foreign.sort();
-                foreign.dedup();
-                ctx = ctx.with_foreign_owned_paths(foreign);
             }
+            let owner_key = match (&self.agent_id, self.depth) {
+                (Some(id), _) => id.clone(),
+                (None, 0) => "parent".to_string(),
+                (None, depth) => format!("child-depth-{depth}"),
+            };
+            let mut foreign = self.ownership.paths_owned_by_others(&owner_key);
+            if let Some(tasks) = &self.background_tasks {
+                let background_foreign = tasks
+                    .foreign_write_paths(ctx.session_scope(), ctx.writer_scope())
+                    .await;
+                foreign.extend(background_foreign);
+            }
+            foreign.sort();
+            foreign.dedup();
+            ctx = ctx.with_foreign_owned_paths(foreign);
         }
         // A delegated agent's call has no canonical event of its own — the
         // parent loop announced nothing for it — so record one, attributed,
@@ -376,7 +420,13 @@ impl Executor {
         );
         let mut resolved = match resolution {
             Ok(resolved) => resolved,
-            Err(reason) => return Err(AdmitError::Refused { call, reason }),
+            Err(refusal) => {
+                return Err(AdmitError::Refused {
+                    call,
+                    reason: refusal.reason,
+                    kind: refusal.kind,
+                });
+            }
         };
         // Side-effect barrier, second wait: authorization may have produced
         // ApprovalRequested/Resolved — the decision must be durable before
@@ -397,7 +447,11 @@ impl Executor {
         if let Some(expected) = resolved.resource_grant() {
             match WebPhase::result("resource_revalidation", self.resolve_resource_request(&call, &ctx)).await {
                 Ok(Some(current)) if &current == expected => {},
-                _ => return Err(AdmitError::Refused { call, reason: "resource identity changed while authorization was pending; request fresh approval".into() }),
+                _ => return Err(AdmitError::Refused {
+                    call,
+                    reason: "resource identity changed while authorization was pending; request fresh approval".into(),
+                    kind: RefusalKind::Permission,
+                }),
             }
         }
         // The approval outcome is durable now, so a standing "always" grant can
@@ -457,6 +511,7 @@ impl Executor {
                     call,
                     reason: "host opener cannot preserve the command's structural write scope"
                         .to_string(),
+                    kind: RefusalKind::Permission,
                 });
             }
             resolved.write = WriteScope::Unrestricted;
@@ -479,7 +534,7 @@ impl Executor {
         session_approved: &mut HashSet<String>,
         pending_always: &mut Option<PendingStandingGrant>,
         cancellation: &CancellationToken,
-    ) -> Result<ResolvedExecutionPolicy, String> {
+    ) -> Result<ResolvedExecutionPolicy, AdmissionRefusal> {
         // A permission-profile change supersedes a question that is already
         // waiting; the answer is not "yes" or "no", it is "ask the policy
         // again". Bounded so a pathological flapping profile cannot spin here:
@@ -488,9 +543,20 @@ impl Executor {
         for _ in 0..MAX_SUPERSEDE_RETRIES {
             let pending = match self.resolve_policy(call, ctx, cancellation).await {
                 PolicyResolution::Allow(resolved) => return Ok(resolved),
-                PolicyResolution::Deny(PolicyDenial { reason }) => return Err(reason),
+                PolicyResolution::Deny(PolicyDenial { reason }) => {
+                    return Err(AdmissionRefusal::permission(reason));
+                }
+                PolicyResolution::SafetyDeny(denial) => {
+                    return Err(AdmissionRefusal {
+                        kind: RefusalKind::RuntimeSafety(denial.code),
+                        reason: denial.model_message(),
+                    });
+                }
                 PolicyResolution::BoundaryFailure(reason) => {
-                    return Err(format!("[execution boundary] {reason}"));
+                    return Err(AdmissionRefusal {
+                        kind: RefusalKind::Boundary,
+                        reason: format!("[execution boundary] {reason}"),
+                    });
                 }
                 PolicyResolution::Ask(pending) => pending,
             };
@@ -537,20 +603,166 @@ impl Executor {
                         &call.arguments,
                         false,
                     );
-                    return Err("denied by user".to_string());
+                    return Err(AdmissionRefusal::permission("denied by user"));
                 }
-                AskOutcome::DeniedUnattended(reason) => return Err(reason),
-                AskOutcome::Cancelled => return Err("cancelled".to_string()),
+                AskOutcome::DeniedUnattended(reason) => {
+                    return Err(AdmissionRefusal::permission(reason));
+                }
+                AskOutcome::Cancelled => {
+                    return Err(AdmissionRefusal::permission("cancelled"));
+                }
                 // The profile changed while the question waited. Loop and let
                 // `resolve_policy` answer under the profile now in force; a
                 // switch to Full resolves to Allow here.
                 AskOutcome::Superseded => continue,
             }
         }
-        Err(format!(
+        Err(AdmissionRefusal::permission(format!(
             "permission profile changed {MAX_SUPERSEDE_RETRIES} times while `{}` waited for a \
              decision; re-run the call once the profile is settled",
             call.name
+        )))
+    }
+
+    /// Runtime safety gates that precede every permission decision.
+    ///
+    /// These facts belong to the runtime, not to the model, a profile, an
+    /// approval or an auto-approver: a live/unknown background writer, an
+    /// unreadable semantic journal, or another executor's active claim over a
+    /// target. A `Some` result is a refusal, never an Ask, and no later
+    /// authorization path can turn it into an Allow.
+    async fn runtime_write_safety(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Option<leveler_execution::RuntimeSafetyDenial> {
+        use leveler_execution::{
+            RuntimeSafetyCode, RuntimeSafetyDenial, WriteReservation, WriteScope,
+        };
+
+        let mcp_write_capable = self
+            .tool(&call.name)
+            .and_then(|tool| tool.mcp_annotations())
+            .is_some_and(|annotations| annotations.read_only_hint != Some(true));
+        let runs_command = self.registry.runs_command(&call.name);
+        let mutates_files = self.registry.mutates_files(&call.name);
+        if !(runs_command || mutates_files || mcp_write_capable) {
+            return None;
+        }
+        let targets = crate::authorization::mutation_targets(call);
+        // A named target list is checked precisely. Everything else can write
+        // somewhere this call cannot name (a shell command, an external MCP
+        // server, or a mutating tool with no extractable target).
+        let precise_targets = mutates_files && !targets.is_empty();
+        let unnameable_mutation = !precise_targets && !runs_command && !mcp_write_capable;
+        let unbounded_scope = mcp_write_capable
+            || unnameable_mutation
+            || matches!(ctx.write_scope(), WriteScope::Unrestricted);
+
+        // 1. Delegated agents' exclusive claims.
+        let owner_key = match (&self.agent_id, self.depth) {
+            (Some(id), _) => id.clone(),
+            (None, 0) => "parent".to_string(),
+            (None, depth) => format!("child-depth-{depth}"),
+        };
+        if precise_targets {
+            let conflicts = self.ownership.conflicts_for(&targets, &owner_key);
+            if !conflicts.is_empty() {
+                let owners = conflicts
+                    .iter()
+                    .map(|conflict| format!("{} ({})", conflict.path, conflict.owner))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Some(RuntimeSafetyDenial::new(
+                    RuntimeSafetyCode::ForeignWriteClaim,
+                    format!(
+                        "the target is currently owned by another executor: {owners}. Wait for \
+                         that work to settle or re-scope this call; an approval cannot make two \
+                         writers own one path."
+                    ),
+                ));
+            }
+        } else if unbounded_scope {
+            let foreign = self.ownership.paths_owned_by_others(&owner_key);
+            if !foreign.is_empty() {
+                return Some(RuntimeSafetyDenial::new(
+                    RuntimeSafetyCode::ForeignWriteClaim,
+                    format!(
+                        "another executor currently owns {}; this call's write scope is \
+                         unbounded, so it cannot be fenced away from that work. Wait for it to \
+                         settle, or use a bounded edit or command.",
+                        foreign.join(", ")
+                    ),
+                ));
+            }
+        }
+
+        // 2. Background write reservations, including recovered admissions
+        // whose change set is unknown.
+        let registry = self.background_tasks.as_ref()?;
+        let reservations = match registry
+            .write_reservations(ctx.session_scope(), ctx.writer_scope())
+            .await
+        {
+            Ok(reservations) => reservations,
+            Err(error) => {
+                return Some(RuntimeSafetyDenial::new(
+                    RuntimeSafetyCode::WriteOwnershipUnavailable,
+                    format!(
+                        "the runtime cannot establish background write ownership: {error}. \
+                         Writes stay restricted until the semantic journal is repaired; no \
+                         approval can stand in for the missing evidence. Inspect pending \
+                         reservations with `leveler background journal list`; an unreadable \
+                         record is preserved and can be quarantined with `leveler background \
+                         journal quarantine <path>` after confirming its process is gone."
+                    ),
+                ));
+            }
+        };
+        let writable = reservations
+            .iter()
+            .filter(|reservation| !matches!(reservation.write_scope, WriteScope::None))
+            .collect::<Vec<&WriteReservation>>();
+        if writable.is_empty() {
+            return None;
+        }
+        let hits: Vec<&WriteReservation> = if precise_targets {
+            writable
+                .into_iter()
+                .filter(|reservation| targets.iter().any(|target| reservation.overlaps(target)))
+                .collect()
+        } else if unbounded_scope {
+            writable
+        } else {
+            // The frozen write scope already excludes these namespaces.
+            Vec::new()
+        };
+        if hits.is_empty() {
+            return None;
+        }
+        let detail = hits
+            .iter()
+            .map(|reservation| {
+                if reservation.recovered {
+                    format!(
+                        "{} (session {}, recovered admission with an unknown change set)",
+                        reservation.task_id, reservation.owner
+                    )
+                } else {
+                    format!("{} (session {})", reservation.task_id, reservation.owner)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(RuntimeSafetyDenial::new(
+            RuntimeSafetyCode::WriteReservationConflict,
+            format!(
+                "background write reservation(s) {detail} still overlap this call and may still \
+                 be running or unsettled. Wait for the task to be proven finished (wait_task), \
+                 stop it (kill_task), or explicitly release a reservation whose process is gone \
+                 (`leveler background journal list`). An approval, auto-approval or Full mode \
+                 cannot replace that evidence."
+            ),
         ))
     }
 
@@ -676,6 +888,14 @@ impl Executor {
                     call.name
                 ),
             });
+        }
+
+        // Runtime safety outranks every permission decision below, including
+        // the Full shortcut and any exact-call approval. It is checked before
+        // the Full branch so no profile can turn "the writer is unknown" into
+        // "the user has power, therefore the write is safe".
+        if let Some(denial) = self.runtime_write_safety(call, ctx).await {
+            return PolicyResolution::SafetyDeny(denial);
         }
 
         // Highest-priority product contract: Full bypasses CodeLeveler
@@ -842,16 +1062,10 @@ impl Executor {
             }
             approval_reason.get_or_insert(reason);
         }
-        approval_reason = approval_reason.or_else(|| {
-            let foreign = &ctx.policy.command_foreign_paths;
-            (self.registry.mutates_files(&call.name)
-                && (foreign.iter().any(|path| path == "." || path.is_empty())
-                    || crate::sub_agent::scopes_overlap(
-                        &crate::authorization::mutation_targets(call),
-                        foreign,
-                    )))
-            .then(|| "修改其他执行者当前拥有的路径，需要批准本次操作".into())
-        });
+        // Ownership and reservation conflicts are runtime safety facts, denied
+        // before this permission resolution began. They are deliberately not
+        // approval reasons: an approval is permission, not evidence that the
+        // other writer is gone.
 
         // The non-Plan read-only overlay (`leveler plan`, side questions)
         // admits Safe tools only, whatever the profile would otherwise allow;
@@ -1567,7 +1781,8 @@ impl Executor {
                 &CancellationToken::new(),
             )
             .await
-            .map(|_| ());
+            .map(|_| ())
+            .map_err(|refusal| refusal.reason);
         // The inline tests assert on the durable rule file, so apply what a
         // real run would apply after its barrier.
         if let Some(grant) = pending {
@@ -1705,7 +1920,7 @@ impl Executor {
             .await
             .map_err(|error| match error {
                 AdmitError::Fatal(error) => error,
-                AdmitError::Refused { call, reason } => {
+                AdmitError::Refused { call, reason, .. } => {
                     AgentError::Model(leveler_model::ModelError::new(
                         leveler_model::ModelErrorKind::InvalidRequest,
                         format!("tool `{}` refused: {reason}", call.name),
@@ -2233,7 +2448,6 @@ mod authorize_tests {
                 &CancellationToken::new(),
             )
             .await
-            .ok()
             .expect("human can approve Auto readonly action");
         let (_, error, _) = executor
             .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
@@ -5032,7 +5246,6 @@ mod authorize_tests {
                 &CancellationToken::new(),
             )
             .await
-            .ok()
             .expect("grep is admitted under assisted");
         let confined = WriteScope::Workspace { root: root.clone() };
         assert_eq!(admitted.resolved().write, confined);
@@ -5069,7 +5282,6 @@ mod authorize_tests {
                 &CancellationToken::new(),
             )
             .await
-            .ok()
             .expect("first admitted after approval");
         assert_eq!(
             first.resolved().write,
@@ -5090,7 +5302,6 @@ mod authorize_tests {
                 &CancellationToken::new(),
             )
             .await
-            .ok()
             .expect("second admitted on the session grant");
         assert_eq!(approver.asks(), 1, "the second call must not re-prompt");
         assert_eq!(
@@ -5705,6 +5916,510 @@ mod authorize_tests {
                     );
                     assert!(scope.approved_uses.is_empty());
                 }
+            }
+        }
+    }
+
+    // ---- R-07: runtime write safety is not a permission question ----------
+
+    fn safety_executor(
+        dir: &std::path::Path,
+        state: &std::path::Path,
+        mode: PermissionProfile,
+        contract: leveler_execution::PermissionContract,
+        approver: Arc<FixedApprover>,
+        extra_tool: Option<Arc<dyn leveler_tools::tool::Tool>>,
+    ) -> (
+        Executor,
+        Arc<leveler_execution::BackgroundTaskRegistry>,
+        leveler_execution::host_settlement::SettlementJournal,
+    ) {
+        let config = leveler_execution::execution_host::ExecutionHostConfig {
+            state_dir: state.join("host"),
+            repo_root: dir.to_path_buf(),
+            executable: std::path::PathBuf::from("unused-test-executable"),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(&config.state_dir).unwrap();
+            std::fs::set_permissions(&config.state_dir, std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        std::fs::create_dir_all(config.semantic_dir()).unwrap();
+        let journal =
+            leveler_execution::host_settlement::SettlementJournal::open(&config.semantic_dir())
+                .unwrap();
+        let background = Arc::new(
+            leveler_execution::BackgroundTaskRegistry::with_environment(Arc::new(
+                leveler_core::environment().clone(),
+            ))
+            .with_execution_host(config),
+        );
+        let mut context = ToolContext::new(Workspace::new(dir).unwrap(), mode);
+        if contract == leveler_execution::PermissionContract::V2 {
+            context = context.with_permission_profile(
+                leveler_execution::SharedPermissionProfile::new_with_contract(contract, mode),
+            );
+        }
+        let mut tools = default_registry();
+        if let Some(tool) = extra_tool {
+            tools.register(tool);
+        }
+        let executor = Executor::new(
+            Arc::new(StubRuntime),
+            Arc::new(tools),
+            context,
+            ModelRef::new("mock", "m"),
+            10,
+        )
+        .with_approver(approver)
+        .with_background_tasks(background.clone());
+        (executor, background, journal)
+    }
+
+    async fn admit_call(exec: &Executor, call: ToolCall) -> Result<(), AdmitError> {
+        exec.admit(
+            call,
+            exec.tool_context.clone(),
+            false,
+            &mut HashSet::new(),
+            &CancellationToken::new(),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    fn assert_runtime_safety(
+        result: Result<(), AdmitError>,
+        expected: leveler_execution::RuntimeSafetyCode,
+    ) {
+        match result {
+            Err(AdmitError::Refused {
+                kind: RefusalKind::RuntimeSafety(code),
+                reason,
+                ..
+            }) => {
+                assert_eq!(code, expected, "{reason}");
+                assert!(
+                    reason.contains(expected.as_str()),
+                    "the model-facing reason must carry the stable code: {reason}"
+                );
+            }
+            Err(AdmitError::Refused { reason, kind, .. }) => {
+                panic!("expected a runtime safety denial, got {kind:?}: {reason}");
+            }
+            Err(AdmitError::Fatal(error)) => panic!("unexpected fatal error: {error}"),
+            Ok(()) => panic!("the call was admitted despite {expected:?}"),
+        }
+    }
+
+    fn write_call(path: &str) -> ToolCall {
+        call(
+            "write",
+            serde_json::json!({"path": path, "content": "written\n"}),
+        )
+    }
+
+    /// A reservation from another session, or from a sibling writer in this
+    /// session, is a runtime safety fact. Every permission mode — including
+    /// Full and an approving/auto-approving approver — must refuse it before
+    /// any approval is generated.
+    #[tokio::test]
+    async fn write_reservations_cannot_be_approved_away_in_any_permission_mode() {
+        for (mode, contract) in [
+            (
+                PermissionProfile::RequestApproval,
+                leveler_execution::PermissionContract::V1,
+            ),
+            (
+                PermissionProfile::Assisted,
+                leveler_execution::PermissionContract::V1,
+            ),
+            (
+                PermissionProfile::Assisted,
+                leveler_execution::PermissionContract::V2,
+            ),
+            (
+                PermissionProfile::FullAccess,
+                leveler_execution::PermissionContract::V1,
+            ),
+        ] {
+            for (owner, writer) in [("other-session", "parent"), ("default", "child")] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = tempfile::tempdir().unwrap();
+                let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+                let (exec, _background, journal) = safety_executor(
+                    dir.path(),
+                    state.path(),
+                    mode,
+                    contract,
+                    approver.clone(),
+                    None,
+                );
+                journal
+                    .prepare_with_scope(
+                        "host-reserved",
+                        owner,
+                        writer,
+                        None,
+                        leveler_execution::WriteScope::Workspace {
+                            root: dir.path().to_path_buf(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+
+                assert_runtime_safety(
+                    admit_call(&exec, write_call("notes.txt")).await,
+                    leveler_execution::RuntimeSafetyCode::WriteReservationConflict,
+                );
+                assert_eq!(
+                    approver.asks(),
+                    0,
+                    "{mode:?}/{owner}/{writer}: safety must not become a question"
+                );
+            }
+        }
+    }
+
+    /// An unreadable semantic journal means no write ownership exists. That is
+    /// not "no conflict": mutating calls fail closed in every mode and on every
+    /// mutating surface, including Full and an external MCP server.
+    #[tokio::test]
+    async fn corrupt_write_ownership_fails_closed_for_every_mutating_surface() {
+        struct WriteCapableMcp;
+        #[async_trait::async_trait]
+        impl leveler_tools::tool::Tool for WriteCapableMcp {
+            fn name(&self) -> &str {
+                "mcp__test__mutate"
+            }
+            fn description(&self) -> &str {
+                "mutating MCP tool (test)"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object"})
+            }
+            fn risk(&self) -> leveler_execution::RiskLevel {
+                leveler_execution::RiskLevel::Network
+            }
+            fn mcp_annotations(&self) -> Option<leveler_execution::McpAnnotations> {
+                Some(leveler_execution::McpAnnotations::default())
+            }
+            async fn execute(
+                &self,
+                _input: serde_json::Value,
+                _context: ToolContext,
+                _cancellation: CancellationToken,
+            ) -> Result<leveler_tools::tool::ToolOutput, leveler_tools::tool::ToolError>
+            {
+                Ok(leveler_tools::tool::ToolOutput::ok("ok"))
+            }
+        }
+
+        for (mode, contract) in [
+            (
+                PermissionProfile::RequestApproval,
+                leveler_execution::PermissionContract::V1,
+            ),
+            (
+                PermissionProfile::Assisted,
+                leveler_execution::PermissionContract::V2,
+            ),
+            (
+                PermissionProfile::FullAccess,
+                leveler_execution::PermissionContract::V1,
+            ),
+        ] {
+            for surface in ["write", "command", "mcp"] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = tempfile::tempdir().unwrap();
+                let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+                let tool: Option<Arc<dyn leveler_tools::tool::Tool>> = (surface == "mcp")
+                    .then(|| Arc::new(WriteCapableMcp) as Arc<dyn leveler_tools::tool::Tool>);
+                let (exec, _background, _journal) = safety_executor(
+                    dir.path(),
+                    state.path(),
+                    mode,
+                    contract,
+                    approver.clone(),
+                    tool,
+                );
+                corrupt_journal(state.path());
+
+                let call = match surface {
+                    "write" => write_call("notes.txt"),
+                    "command" => call("command", serde_json::json!({"command": "true"})),
+                    _ => call("mcp__test__mutate", serde_json::json!({})),
+                };
+                assert_runtime_safety(
+                    admit_call(&exec, call).await,
+                    leveler_execution::RuntimeSafetyCode::WriteOwnershipUnavailable,
+                );
+                assert_eq!(approver.asks(), 0, "{surface}: no approval may be offered");
+            }
+        }
+    }
+
+    fn corrupt_journal(state: &std::path::Path) {
+        let dir = state.join("execution-settlement");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("corrupt.json"), b"{not json").unwrap();
+    }
+
+    /// A reservation whose scope cannot overlap the target does not block the
+    /// write; a settled reservation is no longer ownership at all.
+    #[tokio::test]
+    async fn unrelated_and_settled_reservations_do_not_block_normal_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let (exec, _background, journal) = safety_executor(
+            dir.path(),
+            state.path(),
+            PermissionProfile::Assisted,
+            leveler_execution::PermissionContract::V1,
+            approver.clone(),
+            None,
+        );
+        journal
+            .prepare_with_scope(
+                "host-elsewhere",
+                "other-session",
+                "parent",
+                None,
+                leveler_execution::WriteScope::ScopedWorkspace {
+                    root: dir.path().to_path_buf(),
+                    allowed: vec![dir.path().join("src")],
+                    excluded: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        admit_call(&exec, write_call("notes.txt"))
+            .await
+            .expect("a non-overlapping reservation must not block the write");
+        assert_eq!(approver.asks(), 0);
+
+        journal
+            .prepare_with_scope(
+                "host-settled",
+                "other-session",
+                "parent",
+                None,
+                leveler_execution::WriteScope::Workspace {
+                    root: dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        journal.reconcile("host-settled").await.unwrap();
+        admit_call(&exec, write_call("notes.txt"))
+            .await
+            .expect("a settled reservation releases its namespace");
+    }
+
+    /// A recovered reservation has no baseline, so its change set is unknown.
+    /// It protects the workspace even from the session/writer it names; no
+    /// approval can decide that an unseen change set does not overlap.
+    #[tokio::test]
+    async fn a_recovered_unknown_reservation_blocks_even_its_own_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let (exec, _background, journal) = safety_executor(
+            dir.path(),
+            state.path(),
+            PermissionProfile::Assisted,
+            leveler_execution::PermissionContract::V1,
+            approver.clone(),
+            None,
+        );
+        journal
+            .admit_recovered(
+                "host-unknown",
+                &leveler_execution::host_settlement::RecoveredAdmission {
+                    owner: "default".into(),
+                    writer: "parent".into(),
+                    origin: leveler_execution::BackgroundTaskOrigin::default(),
+                    write_scope: leveler_execution::WriteScope::Workspace {
+                        root: dir.path().to_path_buf(),
+                    },
+                },
+            )
+            .unwrap();
+        assert_runtime_safety(
+            admit_call(&exec, write_call("notes.txt")).await,
+            leveler_execution::RuntimeSafetyCode::WriteReservationConflict,
+        );
+        assert_eq!(approver.asks(), 0);
+    }
+
+    /// Full's command authority is unbounded, so the runtime cannot fence it
+    /// away from a reserved namespace. It must refuse rather than run a
+    /// process that could overwrite an unsettled writer.
+    #[tokio::test]
+    async fn full_commands_are_refused_while_a_reservation_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let (exec, _background, journal) = safety_executor(
+            dir.path(),
+            state.path(),
+            PermissionProfile::FullAccess,
+            leveler_execution::PermissionContract::V1,
+            approver.clone(),
+            None,
+        );
+        journal
+            .prepare_with_scope(
+                "host-live",
+                "other-session",
+                "parent",
+                None,
+                leveler_execution::WriteScope::Workspace {
+                    root: dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_runtime_safety(
+            admit_call(
+                &exec,
+                call("command", serde_json::json!({"command": "true"})),
+            )
+            .await,
+            leveler_execution::RuntimeSafetyCode::WriteReservationConflict,
+        );
+        assert_eq!(approver.asks(), 0);
+    }
+
+    /// Auto can keep running a command because its frozen scope excludes the
+    /// reserved namespace. An exact-call approval must not turn that bounded
+    /// scope back into an unrestricted one.
+    #[tokio::test]
+    async fn approving_a_command_keeps_the_runtime_safety_exclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/lib.rs"), "real\n").unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let (exec, _background, journal) = safety_executor(
+            dir.path(),
+            state.path(),
+            PermissionProfile::Assisted,
+            leveler_execution::PermissionContract::V2,
+            approver.clone(),
+            None,
+        );
+        journal
+            .prepare_with_scope(
+                "host-live",
+                "other-session",
+                "parent",
+                None,
+                leveler_execution::WriteScope::Workspace {
+                    root: dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        let call = call("command", serde_json::json!({"command": "rm -rf src"}));
+        let admitted = exec
+            .admit(
+                call,
+                exec.tool_context.clone(),
+                false,
+                &mut HashSet::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("the command is approved and runs inside its bounded scope");
+        assert_eq!(
+            approver.asks(),
+            1,
+            "the ordinary destructive prompt remains"
+        );
+        let leveler_execution::WriteScope::ScopedWorkspace { excluded, .. } =
+            admitted.resolved.write.clone()
+        else {
+            panic!(
+                "an approval must keep the safety exclusion, got {:?}",
+                admitted.resolved.write
+            );
+        };
+        assert!(
+            excluded
+                .iter()
+                .any(|path| path.to_string_lossy().ends_with("/.")),
+            "the whole reserved workspace stays excluded: {excluded:?}"
+        );
+    }
+
+    /// Read-only MCP tools have no write to protect; a mutating one does.
+    #[tokio::test]
+    async fn read_only_mcp_is_not_blocked_by_the_same_unknown_ownership() {
+        for (name, read_only, expected_safety) in [
+            ("mcp__test__read", Some(true), false),
+            ("mcp__test__mutate", None, true),
+        ] {
+            struct Mcp {
+                name: &'static str,
+                read_only: Option<bool>,
+            }
+            #[async_trait::async_trait]
+            impl leveler_tools::tool::Tool for Mcp {
+                fn name(&self) -> &str {
+                    self.name
+                }
+                fn description(&self) -> &str {
+                    "MCP tool (test)"
+                }
+                fn input_schema(&self) -> serde_json::Value {
+                    serde_json::json!({"type": "object"})
+                }
+                fn risk(&self) -> leveler_execution::RiskLevel {
+                    leveler_execution::RiskLevel::Network
+                }
+                fn mcp_annotations(&self) -> Option<leveler_execution::McpAnnotations> {
+                    Some(leveler_execution::McpAnnotations {
+                        read_only_hint: self.read_only,
+                        ..leveler_execution::McpAnnotations::default()
+                    })
+                }
+                async fn execute(
+                    &self,
+                    _input: serde_json::Value,
+                    _context: ToolContext,
+                    _cancellation: CancellationToken,
+                ) -> Result<leveler_tools::tool::ToolOutput, leveler_tools::tool::ToolError>
+                {
+                    Ok(leveler_tools::tool::ToolOutput::ok("ok"))
+                }
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+            let tool: Option<Arc<dyn leveler_tools::tool::Tool>> =
+                Some(Arc::new(Mcp { name, read_only }));
+            let (exec, _background, _journal) = safety_executor(
+                dir.path(),
+                state.path(),
+                PermissionProfile::FullAccess,
+                leveler_execution::PermissionContract::V1,
+                approver,
+                tool,
+            );
+            corrupt_journal(state.path());
+            let result = admit_call(&exec, call(name, serde_json::json!({}))).await;
+            if expected_safety {
+                assert_runtime_safety(
+                    result,
+                    leveler_execution::RuntimeSafetyCode::WriteOwnershipUnavailable,
+                );
+            } else {
+                result.expect("a read-only MCP call performs no workspace write");
             }
         }
     }
