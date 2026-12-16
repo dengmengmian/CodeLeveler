@@ -620,6 +620,37 @@ fn open_windows_replace_context(
     })
 }
 
+/// Open the target with write sharing denied. A writer that already holds
+/// write access makes this fail with a sharing violation; a writer that
+/// arrives later cannot open the entry until the commit finishes. Delete
+/// sharing stays enabled because our own rename must replace the entry.
+#[cfg(windows)]
+fn open_windows_target(context: &WindowsReplaceContext) -> std::io::Result<cap_std::fs::File> {
+    use cap_std::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+    context
+        .parent
+        .open_with(std::path::Path::new(&context.target_name), &options)
+}
+
+/// `Ok(None)` means an external writer currently owns the entry. A sharing
+/// violation is a stale write, not an I/O failure.
+#[cfg(windows)]
+fn open_windows_target_or_stale(
+    context: &WindowsReplaceContext,
+) -> std::io::Result<Option<cap_std::fs::File>> {
+    match open_windows_target(context) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.raw_os_error() == Some(32) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Replace a file using only a stable Windows parent-directory capability.
 ///
 /// `cap-std` resolves every component from the held directory handle and keeps
@@ -636,7 +667,9 @@ fn windows_capability_replace(
 ) -> std::io::Result<Option<std::fs::Permissions>> {
     use std::io::{Read, Write};
 
-    let mut target = context.parent.open(&context.target_name)?;
+    let Some(mut target) = open_windows_target_or_stale(&context)? else {
+        return Ok(None);
+    };
     // The object the path currently names must be the object the grant froze.
     // Taking the identity from the opened handle closes the window between the
     // path-based revalidation and this open.
@@ -659,19 +692,24 @@ fn windows_capability_replace(
     temp.as_file().set_permissions(cap_permissions)?;
     temp.as_file().sync_all()?;
 
-    // Re-read at the commit boundary. This is cooperative CAS for normal
-    // editors; the stable parent capability is the security boundary. The
-    // fresh handle is checked against the frozen identity again so a replaced
-    // entry is refused even when its bytes happen to match.
-    let mut verification = context.parent.open(&context.target_name)?;
+    // Re-read at the commit boundary. The handle denies write sharing, so a
+    // non-cooperating writer cannot change the object between this read and
+    // the rename; a writer that already held write access made the open fail
+    // above and the call reports staleness. The fresh handle is checked
+    // against the frozen identity again so a replaced entry is refused even
+    // when its bytes happen to match.
+    let Some(mut verification) = open_windows_target_or_stale(&context)? else {
+        return Ok(None);
+    };
     verify_windows_resource_identity(&verification, authorization)?;
     let mut current = String::new();
     verification.read_to_string(&mut current)?;
-    drop(verification);
     if current != expected {
         return Ok(None);
     }
+    run_windows_commit_barrier();
     temp.replace(&context.target_name)?;
+    drop(verification);
     Ok(Some(std_permissions))
 }
 
@@ -801,26 +839,31 @@ fn windows_capability_replace_secret(
 
     let mut staged = StagedPrivateFile::create(target_path, replacement)?;
 
-    // Re-read at the commit boundary. The staged file is already private and
-    // contains plaintext; if the target diverged, drop it without a rename.
-    match context.parent.open(&context.target_name) {
-        Ok(mut target) => {
+    // Re-read at the commit boundary. The handle denies write sharing, so the
+    // staged plaintext cannot be published over a concurrent writer; the
+    // handle stays open through the rename.
+    let verification = match open_windows_target_or_stale(&context) {
+        Ok(Some(mut target)) => {
             verify_windows_resource_identity(&target, authorization)?;
             let mut current = String::new();
             target.read_to_string(&mut current)?;
             if current != expected {
                 return Ok(None);
             }
+            Some(target)
         }
+        Ok(None) => return Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
-    }
+    };
 
+    run_windows_commit_barrier();
     leveler_win_confine::move_private_file(
         staged.path(),
         target_path,
         existing_permissions.is_some(),
     )?;
+    drop(verification);
     staged.keep = true;
     ensure_private_credential_file(target_path)?;
     Ok(existing_permissions.or(Some(windows_std_permissions_matching(false)?)))
@@ -981,6 +1024,25 @@ fn run_decision_barrier() {
     #[cfg(test)]
     {
         let run = DECISION_BARRIER.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static WINDOWS_COMMIT_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs after the final Windows verification read and before the rename. A
+/// test lands an external write here to prove the commit boundary denies it.
+#[cfg(windows)]
+fn run_windows_commit_barrier() {
+    #[cfg(test)]
+    {
+        let run = WINDOWS_COMMIT_BARRIER.with(|slot| slot.borrow_mut().take());
         if let Some(run) = run {
             run();
         }
@@ -2040,6 +2102,75 @@ mod tests {
             std::fs::read_to_string(root.path().join("src/lib.rs")).unwrap(),
             "new\n"
         );
+    }
+
+    /// A writer that already holds the target must make the replace stale, not
+    /// let it overwrite the writer's object. The holder shares delete so the
+    /// only thing that can refuse the commit is the write-share check.
+    #[cfg(windows)]
+    #[test]
+    fn windows_replace_refuses_a_writer_holding_the_target() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_WRITE: u32 = 0x2;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let workspace = leveler_execution::Workspace::new(root.path()).unwrap();
+        let context =
+            open_windows_replace_context(&workspace.root_dir(), std::path::Path::new("file.txt"))
+                .unwrap();
+        let mut holder = std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&target)
+            .unwrap();
+        let result = windows_capability_replace(context, "approved\n", "replacement\n", None);
+        assert!(
+            matches!(result, Ok(None)),
+            "a live writer must make the replace stale: {result:?}"
+        );
+        use std::io::Write as _;
+        holder.write_all(b"external\n").unwrap();
+        drop(holder);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+    }
+
+    /// A write that lands after the final verification read and before the
+    /// rename must not be overwritten. The rendezvous runs at the real commit
+    /// boundary; the expected outcome is that the OS denies the external write
+    /// while the verified handle is held.
+    #[cfg(windows)]
+    #[test]
+    fn windows_replace_blocks_a_write_at_the_commit_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let workspace = leveler_execution::Workspace::new(root.path()).unwrap();
+        let context =
+            open_windows_replace_context(&workspace.root_dir(), std::path::Path::new("file.txt"))
+                .unwrap();
+        let raced = target.clone();
+        let denied = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let flag = denied.clone();
+        WINDOWS_COMMIT_BARRIER.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                let result = std::fs::write(&raced, "external\n");
+                *flag.lock().unwrap() = Some(result.is_err());
+            }));
+        });
+        let result = windows_capability_replace(context, "approved\n", "replacement\n", None);
+        assert!(
+            matches!(result, Ok(Some(_))),
+            "the uncontended replace must commit: {result:?}"
+        );
+        assert_eq!(
+            *denied.lock().unwrap(),
+            Some(true),
+            "a write at the commit boundary must be denied"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
     }
 
     /// Junctions do not require symlink developer mode and are the common
