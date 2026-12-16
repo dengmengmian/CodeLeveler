@@ -1,7 +1,9 @@
 import {
-  connectionDetails, connectionProblem, connectionUsable, runtimeOf,
+  connectionDetails, connectionProblem, connectionUsable, runtimeOf, startupRecoveryProblem,
 } from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
+
+let startupRecovery = null;
 import { classifyUserShell, parseUserShellInput } from './user-shell.mjs';
 import { renderMarkdown } from './markdown.mjs';
 import { cacheHitReading, contextComposition, formatTokenCount, streamedOutputRate, telemetryProjection } from './telemetry.mjs';
@@ -2565,6 +2567,21 @@ function budgetDurationText(ms) {
   return `${Math.floor(minutes / 60)}小时${String(minutes % 60).padStart(2, '0')}分`;
 }
 
+function renderStartupRecovery() {
+  const banner = $('recovery-banner');
+  if (!banner) return;
+  const problem = startupRecoveryProblem(startupRecovery);
+  if (!problem) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    delete banner.dataset.tone;
+    return;
+  }
+  banner.dataset.tone = problem.tone;
+  banner.replaceChildren(el('span', 'connection-text', problem.text));
+  banner.hidden = false;
+}
+
 function render() {
   renderSidebar();
   renderProviderSetup();
@@ -2577,6 +2594,7 @@ function render() {
   renderTrajectory();
   renderInteractions();
   renderRightbar();
+  renderStartupRecovery();
   controls();
   layout();
   paintComposerCommand();
@@ -7386,6 +7404,7 @@ async function refreshMetadata() {
   const modelBefore = current?.session?.model ?? null;
   const snapshot = await api.snapshot(id);
   if (current?.session.id !== id || staleSequence(snapshot.last_sequence)) return;
+  startupRecovery = snapshot.startup_recovery ?? null;
   // A command-time confirmation cannot clear a plan or diff the event stream
   // already produced.
   current = attachExtras(applySessionMetadata(current, snapshot, { liveProjection: false }), snapshot);
@@ -7405,6 +7424,7 @@ async function refreshSnapshot() {
   const id = current.session.id;
   const snapshot = await api.snapshot(id);
   if (current?.session.id !== id) return;
+  startupRecovery = snapshot.startup_recovery ?? null;
   // Same rule as a broadcast snapshot: a response that predates live state
   // must not replace it (it is the terminal-time refresh, so a slow answer
   // could otherwise resurrect the running row).
@@ -15066,6 +15086,7 @@ api.onEvent(frame => {
     if (!session?.id) return;
     currentSource = result.source_id ?? currentSource;
     history = embeddedHistory(session) ?? [];
+    startupRecovery = session.startup_recovery ?? null;
     current = attachExtras(projectSnapshot(session, history), session);
     resetScheduleProjection();
     resetMcpForSessionChange();
@@ -15124,6 +15145,7 @@ api.onEvent(frame => {
   if (frame.session_id !== current?.session.id) return;
   if (frame.event === 'snapshot') {
     if (staleSequence(frame.data.last_sequence)) return;
+    startupRecovery = frame.data.startup_recovery ?? null;
     lastEventSeq = Math.max(lastEventSeq, frame.data.last_sequence ?? 0);
     const prior = current;
     const diffQuery = current?.diffQuery;
@@ -15164,6 +15186,11 @@ api.onEvent(frame => {
   }
   if (frame.event !== 'runtime') return;
   const event = frame.data;
+  if (event.type === 'startup_recovery') {
+    startupRecovery = event.recovery ?? null;
+    renderStartupRecovery();
+    return;
+  }
   if (event.type === 'diagnostics_loaded') {
     // A query answer, not conversation state: resolve the waiter that asked
     // for this exact report and never let it enter the transcript.

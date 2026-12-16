@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   connectionDetails, connectionProblem, connectionUsable, failureKindLabel, runtimeOf,
+  startupRecoveryProblem,
 } from '../src/connection-state.mjs';
 
 test('a connected bridge with no proven runtime is usable but not called ready',()=>{
@@ -72,4 +73,19 @@ test('details name the real facts and never include secrets',()=>{
   assert.match(text,/失败原因=协议版本不兼容/);
   assert.doesNotMatch(text,/token|api[_-]?key|secret/i);
   assert.equal(failureKindLabel('startup_failed'),'Runtime 启动失败');
+});
+
+test('startup recovery failures and lost host tasks are surfaced, not silent',()=>{
+  assert.equal(startupRecoveryProblem(null),null);
+  assert.equal(startupRecoveryProblem({running:false,failures:[],recovered_tasks:0,unresolved_intents:0}),null);
+  assert.equal(startupRecoveryProblem({running:true,failures:[],recovered_tasks:0,unresolved_intents:0}).text,'正在恢复后台任务…');
+  const failed=startupRecoveryProblem({running:false,failures:[{stage:'execution_services',message:'host state directory refused'}],recovered_tasks:0,unresolved_intents:0});
+  assert.equal(failed.tone,'error');
+  assert.match(failed.text,/后台恢复失败/);
+  assert.match(failed.text,/后台服务恢复/);
+  assert.match(failed.text,/host state directory refused/);
+  const lost=startupRecoveryProblem({running:false,failures:[],recovered_tasks:7,unresolved_intents:2});
+  assert.equal(lost.tone,'warning');
+  assert.match(lost.text,/7 个后台任务控制权丢失/);
+  assert.match(lost.text,/2 个启动意图未决/);
 });

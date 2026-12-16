@@ -19,6 +19,44 @@ export function connectionUsable(frame) {
   return Boolean(frame) && frame.state === 'connected' && !RUNTIME_BLOCKING_STATES.includes(runtimeOf(frame).state);
 }
 
+const RECOVERY_STAGE_LABELS = Object.freeze({
+  execution_services: '后台服务恢复',
+  owed_continuations: '目标续跑恢复',
+});
+
+function recoveryStageLabel(stage) {
+  return RECOVERY_STAGE_LABELS[stage] ?? String(stage ?? '恢复');
+}
+
+/**
+ * The Runtime's own startup-recovery projection, or null when it has nothing
+ * to tell the person. A failed stage is a typed fact, never a silent absence
+ * of background tasks; recovered tasks lost their controlling host and their
+ * change set may be unknown.
+ */
+export function startupRecoveryProblem(recovery) {
+  if (!recovery || typeof recovery !== 'object') return null;
+  const failures = Array.isArray(recovery.failures)
+    ? recovery.failures.filter(item => item && typeof item.message === 'string')
+    : [];
+  const recovered = Number.isSafeInteger(recovery.recovered_tasks) ? recovery.recovered_tasks : 0;
+  const intents = Number.isSafeInteger(recovery.unresolved_intents) ? recovery.unresolved_intents : 0;
+  if (failures.length) {
+    return {
+      tone: 'error',
+      text: `后台恢复失败：${failures.map(item => `${recoveryStageLabel(item.stage)}：${item.message}`).join('；')}`,
+    };
+  }
+  if (recovered > 0 || intents > 0) {
+    return {
+      tone: 'warning',
+      text: `上一个执行宿主已退出：${recovered} 个后台任务控制权丢失，${intents} 个启动意图未决`,
+    };
+  }
+  if (recovery.running === true) return { tone: 'status', text: '正在恢复后台任务…' };
+  return null;
+}
+
 /** Null when there is nothing to tell the person; otherwise one problem. */
 export function connectionProblem(frame) {
   if (!frame) return null;

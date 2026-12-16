@@ -955,8 +955,8 @@ impl BackgroundTaskRegistry {
         };
         let probe = crate::execution_host::ExecutionHostClient::probe(config).await?;
         let Some(client) = probe.client else {
-            self.reconcile_absent_host(config).await?;
-            return Ok(probe.recovery);
+            let absent = self.reconcile_absent_host(config).await?;
+            return Ok(absent.or(probe.recovery));
         };
         let tasks = client.list().await?;
         let owner_lost = self.converge_owner_loss(&client, &tasks).await?;
@@ -1060,7 +1060,7 @@ impl BackgroundTaskRegistry {
     async fn reconcile_absent_host(
         &self,
         config: &crate::execution_host::ExecutionHostConfig,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::execution_host::HostRecovery>, String> {
         let journal = self.journal()?;
         let records = match crate::execution_host::HostRecords::read(&config.state_dir) {
             Ok(records) => records,
@@ -1069,9 +1069,14 @@ impl BackgroundTaskRegistry {
                     %error,
                     "the Execution Host archive is unreadable; write reservations retained"
                 );
-                return Ok(());
+                return Ok(None);
             }
         };
+        // Settlements this pass newly commits are the residue a client can
+        // truthfully show. A reservation that already had a settlement is not
+        // new work and must not keep re-reporting itself on every boot.
+        let mut recovered = Vec::new();
+        let mut unresolved = Vec::new();
         // The archive can outlive the journal. Apply the same matrix here that
         // the live-host path applies: settle a proven exit with the change set
         // unknown, and restore the reservation for a workload that may still
@@ -1079,7 +1084,21 @@ impl BackgroundTaskRegistry {
         // gone.
         for task in records.tasks() {
             if exit_is_proven(task) {
+                let had_settlement = journal
+                    .read(&task.snapshot.id)
+                    .ok()
+                    .and_then(|record| record.settlement)
+                    .is_some();
                 match settle_proven_hosted_task(config, task).await {
+                    Ok(_) if !had_settlement => {
+                        recovered.push(crate::execution_host::RecoveredTask {
+                            task_id: task.snapshot.id.clone(),
+                            program: task.snapshot.program.clone(),
+                            args: task.snapshot.args.clone(),
+                            previous: task.snapshot.status,
+                            process: task.observed_process_presence(),
+                        });
+                    }
                     Ok(_) => {}
                     Err(error) if reconciliation_in_progress(&error) => {
                         tracing::debug!(
@@ -1119,21 +1138,41 @@ impl BackgroundTaskRegistry {
                     %error,
                     "the semantic journal is unreadable; write reservations stay fail-closed"
                 );
-                return Ok(());
+                return Ok((!recovered.is_empty()).then_some(
+                    crate::execution_host::HostRecovery {
+                        observed_at_ms: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64,
+                        tasks: recovered,
+                        unresolved_intents: Vec::new(),
+                    },
+                ));
             }
         };
         if pending.is_empty() {
-            return Ok(());
+            return Ok(
+                (!recovered.is_empty()).then_some(crate::execution_host::HostRecovery {
+                    observed_at_ms: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                    tasks: recovered,
+                    unresolved_intents: unresolved,
+                }),
+            );
         }
         for record in &pending {
             match records.task(&record.task_id) {
                 None if records.has_active_intent(&record.task_id) => {
+                    unresolved.push(record.task_id.clone());
                     tracing::warn!(
                         task = %record.task_id,
                         "this task's spawn may have been launched and was never recorded; write reservation retained"
                     );
                 }
                 None if records.has_unresolved_intent(&record.task_id) => {
+                    unresolved.push(record.task_id.clone());
                     tracing::warn!(
                         task = %record.task_id,
                         "a spawn intent may have launched this task and was never proven; write reservation retained"
@@ -1168,7 +1207,16 @@ impl BackgroundTaskRegistry {
                 }
             }
         }
-        Ok(())
+        Ok((!recovered.is_empty() || !unresolved.is_empty()).then_some(
+            crate::execution_host::HostRecovery {
+                observed_at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+                tasks: recovered,
+                unresolved_intents: unresolved,
+            },
+        ))
     }
 
     /// Read terminal local tool tasks for one owner without moving a log
@@ -6874,6 +6922,43 @@ mod unified_runner_tests {
         assert!(
             journal.pending().unwrap().is_empty(),
             "the released reservation must be gone"
+        );
+    }
+
+    /// An absent host's archive can still hold proven terminal tasks whose
+    /// semantic admission was lost. Recovery commits them and reports the
+    /// residue a client can show; a second pass reports nothing new.
+    #[tokio::test]
+    async fn absent_host_reports_newly_recovered_tasks_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: dir.path().join("host"),
+            repo_root: repo.clone(),
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(&config.state_dir).unwrap();
+        secure_test_state_dir(&config);
+        std::fs::write(
+            config.state_dir.join("tasks.json"),
+            task_archive("host-recovered", "Exited", &config.repo_root),
+        )
+        .unwrap();
+        let registry = host_registry().with_execution_host(config);
+
+        let first = registry
+            .reconcile_hosted()
+            .await
+            .unwrap()
+            .expect("new settlements are reported");
+        assert_eq!(first.tasks.len(), 1);
+        assert_eq!(first.tasks[0].task_id, "host-recovered");
+        assert_eq!(first.tasks[0].previous, BackgroundTaskStatus::Exited);
+        let second = registry.reconcile_hosted().await.unwrap();
+        assert!(
+            second.is_none(),
+            "already-settled residue must not be reported again: {second:?}"
         );
     }
 
