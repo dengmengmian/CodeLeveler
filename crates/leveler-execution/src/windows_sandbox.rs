@@ -287,19 +287,25 @@ pub fn assert_read_scope_spawn_allowed(confined: bool) -> Result<(), WindowsSand
 /// Intent-aware gate. Unrestricted is always allowed; a confined intent
 /// requires a backend that can actually confine it, on the foreground and the
 /// background path alike.
+///
+/// `read_confined` says whether the spawn will take the AppContainer argv
+/// path. That path is the only one that enforces a network deny on Windows:
+/// the low-integrity and plain paths ignore `--deny-network`. A deny request
+/// without it is refused instead of running with the network open.
 pub fn assert_intent_spawn_allowed(
     intent: &FilesystemIntent,
     deny_network: bool,
+    read_confined: bool,
 ) -> Result<(), WindowsSandboxError> {
     #[cfg(not(windows))]
     {
-        let _ = (intent, deny_network);
+        let _ = (intent, deny_network, read_confined);
         Ok(())
     }
     #[cfg(windows)]
     {
         let caps = probe_sandbox_capabilities();
-        if deny_network && !caps.network_deny {
+        if deny_network && !(read_confined && caps.network_deny) {
             return Err(WindowsSandboxError::NetworkDenyUnsupported);
         }
         if intent.is_unrestricted() {
@@ -402,7 +408,7 @@ mod tests {
             &crate::WriteScope::Unrestricted,
             Path::new("C:\\ws"),
         );
-        assert!(assert_intent_spawn_allowed(&intent, false).is_ok());
+        assert!(assert_intent_spawn_allowed(&intent, false, false).is_ok());
     }
 
     /// Both confined intents are allowed on Windows exactly when the launcher
@@ -423,7 +429,7 @@ mod tests {
             FilesystemIntent::WorkspaceWrite { .. }
         ));
         assert_eq!(
-            assert_intent_spawn_allowed(&workspace_write, false).is_ok(),
+            assert_intent_spawn_allowed(&workspace_write, false, false).is_ok(),
             installed
         );
 
@@ -431,7 +437,7 @@ mod tests {
             read_roots: vec![PathBuf::from(r"C:\ws")],
         };
         assert_eq!(
-            assert_intent_spawn_allowed(&read_only, false).is_ok(),
+            assert_intent_spawn_allowed(&read_only, false, false).is_ok(),
             installed
         );
     }
@@ -467,7 +473,7 @@ mod tests {
             },
             Path::new("/tmp/ws"),
         );
-        assert!(assert_intent_spawn_allowed(&intent, true).is_ok());
+        assert!(assert_intent_spawn_allowed(&intent, true, false).is_ok());
     }
 
     #[test]
@@ -608,8 +614,8 @@ mod background_gate_tests {
             },
         ] {
             for deny_network in [false, true] {
-                let once = assert_intent_spawn_allowed(&intent, deny_network);
-                let again = assert_intent_spawn_allowed(&intent, deny_network);
+                let once = assert_intent_spawn_allowed(&intent, deny_network, false);
+                let again = assert_intent_spawn_allowed(&intent, deny_network, false);
                 assert_eq!(once.is_ok(), again.is_ok(), "{intent:?} {deny_network}");
             }
         }
@@ -623,35 +629,51 @@ mod background_gate_tests {
         let confined = FilesystemIntent::WorkspaceWrite {
             write_root: PathBuf::from("/ws"),
         };
-        let allowed = assert_intent_spawn_allowed(&confined, false).is_ok();
+        let allowed = assert_intent_spawn_allowed(&confined, false, false).is_ok();
         #[cfg(not(windows))]
         assert!(allowed);
         #[cfg(windows)]
         assert_eq!(allowed, crate::windows_confine::launcher_path().is_some());
     }
 
-    /// Windows cannot deny a process the network without AppContainer, and
-    /// AppContainer cannot leave the toolchain readable. A request that asks
-    /// for a network deny is refused rather than run with the network open,
-    /// whatever its write scope: an unconfined write scope is not a claim of
-    /// Full access (`WriteScope::Unrestricted` is the request default), and a
-    /// deny request that cannot be enforced must never be silently widened.
+    /// Windows can deny a process the network only through the AppContainer
+    /// argv path, which the spawn selects for a read-confined scope. A request
+    /// that asks for a network deny without that boundary is refused rather
+    /// than run with the network open, whatever its write scope: an
+    /// unconfined write scope is not a claim of Full access
+    /// (`WriteScope::Unrestricted` is the request default), and a deny request
+    /// that cannot be enforced must never be silently widened.
     #[cfg(windows)]
     #[test]
     fn a_network_deny_request_is_refused_on_windows_rather_than_run_open() {
         assert!(matches!(
-            assert_intent_spawn_allowed(&FilesystemIntent::Unrestricted, true),
+            assert_intent_spawn_allowed(&FilesystemIntent::Unrestricted, true, false),
             Err(WindowsSandboxError::NetworkDenyUnsupported)
         ));
         let confined = FilesystemIntent::WorkspaceWrite {
             write_root: PathBuf::from("C:\\ws"),
         };
-        let error = assert_intent_spawn_allowed(&confined, true)
+        let error = assert_intent_spawn_allowed(&confined, true, false)
             .expect_err("network deny must fail closed on Windows");
         assert!(
             matches!(error, WindowsSandboxError::NetworkDenyUnsupported)
                 || matches!(error, WindowsSandboxError::FsBackendMissing { .. }),
             "{error:?}"
+        );
+        // With a read-confined scope the AppContainer path enforces the deny,
+        // so the gate accepts it exactly when that backend is available.
+        let read_confined = FilesystemIntent::ReadOnly {
+            read_roots: vec![PathBuf::from("C:\\ws")],
+        };
+        let caps = probe_sandbox_capabilities();
+        assert_eq!(
+            assert_intent_spawn_allowed(&read_confined, true, true).is_ok(),
+            caps.network_deny
+                && matches!(
+                    caps.write,
+                    FsCapability::WriteRestricted | FsCapability::FullFs
+                ),
+            "read-confined deny tracks the AppContainer backend"
         );
     }
 }
