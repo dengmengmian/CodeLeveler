@@ -164,6 +164,7 @@ impl WorkspaceEditor {
             editing_workspace(context, resolved, leveler_core::Capability::FilesystemWrite)?;
         let lock_path =
             leveler_project::layout::target_lock_path(&context.execution.environment, resolved);
+        #[cfg(unix)]
         let journal_path = leveler_project::layout::target_transaction_path(
             &context.execution.environment,
             resolved,
