@@ -2140,13 +2140,17 @@ function renderHeader() {
   }
   if (!titleEditing) renderHeaderCrumbs(current.session.title || current.session.goal || '新建会话');
   // The reference header carries no status sentence; runtime state is shown in
-  // the transcript and the composer. Keep the element for assistive tech only.
+  // the transcript and the composer. Keep the element for assistive tech only,
+  // except while authoritative state is being resynchronized: then the visible
+  // header label distinguishes "syncing" from Running or a terminal outcome.
   $('conversation-status').textContent = openingTask ? '连接 Runtime…'
+    : stateSyncing ? '正在同步状态…'
     : current.approvals.length || current.clarifications.length
     ? '等待你处理' : current.activity || LABELS[current.status] || current.status;
-  $('conversation-status').dataset.tone = current.status === 'failed' ? 'error'
+  $('conversation-status').dataset.tone = stateSyncing ? 'waiting'
+    : current.status === 'failed' ? 'error'
     : current.status === 'running' ? 'active' : current.approvals.length || current.clarifications.length ? 'waiting' : '';
-  $('conversation-status').hidden = true;
+  $('conversation-status').hidden = !stateSyncing;
   reconcileTurnError();
   const children = current.children ?? [];
   const jobs = current.backgroundTasks ?? [];
