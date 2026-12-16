@@ -14,34 +14,132 @@ CLI:
     python3 scripts/dogfood_models.py show [NAME]
     python3 scripts/dogfood_models.py ref [NAME] [--client codeleveler]
 
-PyYAML is required (`python3 -m pip install pyyaml`). The repo's config files
-are YAML already; the loader keeps the same format rather than inventing one.
+PyYAML is not required: the reader accepts the mapping, scalar and folded-block
+subset this config uses, so it runs in the lab's isolated HOME where a
+developer's user-site packages are absent.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
-import yaml
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "dogfood" / "models.yaml"
 CONFIG_ENV = "LEVELER_DOGFOOD_CONFIG"
+_BLOCK_MARKERS = {">", ">-", ">+", "|", "|-", "|+"}
 
 
 class DogfoodConfigError(RuntimeError):
     """The dogfood model config is missing or does not satisfy its contract."""
 
 
-def config_path(path: Optional[os.PathLike[str] | str] = None) -> Path:
-    if path is not None:
-        return Path(path)
-    override = os.environ.get(CONFIG_ENV)
-    return Path(override) if override else DEFAULT_CONFIG
+def _scalar(raw: str, path: Path, line: int) -> Any:
+    """One plain/quoted YAML scalar; flow syntax stays unsupported."""
+    value = raw.strip()
+    if not value:
+        return ""
+    if value[0] in "[{&*!%@`":
+        raise DogfoodConfigError(
+            f"{path}:{line}: unsupported YAML flow node (use block mappings)")
+    if value[0] == "'":
+        if len(value) < 2 or not value.endswith("'"):
+            raise DogfoodConfigError(f"{path}:{line}: unterminated quoted scalar")
+        return value[1:-1].replace("''", "'")
+    if value[0] == '"':
+        try:
+            return json.loads(value)
+        except ValueError:
+            raise DogfoodConfigError(f"{path}:{line}: invalid double-quoted scalar") from None
+    # A plain scalar ends at a comment that starts after whitespace.
+    value = value.split(" #", 1)[0].rstrip()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    if value in ("null", "~"):
+        return None
+    return value
+
+
+def _parse(text: str, path: Path) -> Dict[str, Any]:
+    """Parse the config's YAML subset: nested mappings, scalars, block text."""
+    lines = text.splitlines()
+    root: Dict[str, Any] = {}
+    stack: list[tuple[int, Dict[str, Any]]] = [(-1, root)]
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
+            continue
+        leading = raw[: len(raw) - len(raw.lstrip(" "))]
+        if "\t" in leading:
+            raise DogfoodConfigError(f"{path}:{index + 1}: tabs are not valid indentation")
+        indent = len(leading)
+        key, separator, value = stripped.partition(":")
+        if not separator or not key.strip():
+            raise DogfoodConfigError(f"{path}:{index + 1}: expected `key: value`")
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        if not stack:
+            raise DogfoodConfigError(f"{path}:{index + 1}: unexpected indentation")
+        parent = stack[-1][1]
+        name = key.strip()
+        value = value.strip()
+        if value in _BLOCK_MARKERS:
+            block: list[str] = []
+            block_indent: Optional[int] = None
+            cursor = index + 1
+            while cursor < len(lines):
+                candidate = lines[cursor]
+                if not candidate.strip():
+                    block.append("")
+                    cursor += 1
+                    continue
+                candidate_indent = len(candidate) - len(candidate.lstrip(" "))
+                if candidate_indent <= indent:
+                    break
+                if block_indent is None:
+                    block_indent = candidate_indent
+                block.append(candidate[block_indent:])
+                cursor += 1
+            while block and not block[-1]:
+                block.pop()
+            if value.startswith(">"):
+                # Folded text: adjacent lines join with a space, blank lines
+                # separate paragraphs. The config's `status`/`notes` use this.
+                paragraphs: list[str] = []
+                current: list[str] = []
+                for line in block:
+                    if line.strip():
+                        current.append(line.strip())
+                    else:
+                        if current:
+                            paragraphs.append(" ".join(current))
+                            current = []
+                        paragraphs.append("")
+                if current:
+                    paragraphs.append(" ".join(current))
+                parent[name] = "\n".join(paragraphs)
+            else:
+                parent[name] = "\n".join(block) + ("" if value.endswith("-") else "\n")
+            index = cursor
+            continue
+        if not value:
+            child: Dict[str, Any] = {}
+            parent[name] = child
+            stack.append((indent, child))
+            index += 1
+            continue
+        parent[name] = _scalar(value, path, index + 1)
+        index += 1
+    return root
 
 
 def _read(path: Path) -> Dict[str, Any]:
@@ -49,13 +147,17 @@ def _read(path: Path) -> Dict[str, Any]:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise DogfoodConfigError(f"missing dogfood model config: {path}") from None
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise DogfoodConfigError(f"invalid YAML in {path}: {exc}") from None
+    data = _parse(text, path)
     if not isinstance(data, dict):
         raise DogfoodConfigError(f"{path}: top level must be a mapping")
     return data
+
+
+def config_path(path: Optional[os.PathLike[str] | str] = None) -> Path:
+    if path is not None:
+        return Path(path)
+    override = os.environ.get(CONFIG_ENV)
+    return Path(override) if override else DEFAULT_CONFIG
 
 
 def _validate(data: Dict[str, Any], path: Path) -> None:
@@ -199,10 +301,50 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dump_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, (int, float)):
+        return str(value)
+    text = str(value)
+    if not text:
+        return '""'
+    ambiguous = (
+        text[0] in "-?:,[]{}#&*!|>'\"%@` "
+        or text[-1] == " "
+        or ": " in text
+        or " #" in text
+        or "\n" in text
+    )
+    return json.dumps(text, ensure_ascii=False) if ambiguous else text
+
+
+def _dump(node: Any, indent: int = 0) -> list[str]:
+    pad = "  " * indent
+    if isinstance(node, dict):
+        lines: list[str] = []
+        for key, value in node.items():
+            if isinstance(value, dict):
+                lines.append(f"{pad}{key}:")
+                lines.extend(_dump(value, indent + 1))
+            elif isinstance(value, list):
+                lines.append(f"{pad}{key}:")
+                for item in value:
+                    lines.append(f"{'  ' * (indent + 1)}- {_dump_scalar(item)}")
+            else:
+                lines.append(f"{pad}{key}: {_dump_scalar(value)}")
+        return lines
+    if isinstance(node, list):
+        return [f"{pad}- {_dump_scalar(item)}" for item in node]
+    return [f"{pad}{_dump_scalar(node)}"]
+
+
 def _cmd_show(args: argparse.Namespace) -> int:
     name = args.name or default_name(args.config)
     found = entry(name, args.config)
-    print(yaml.safe_dump({name: found}, sort_keys=False, allow_unicode=True).rstrip())
+    print("\n".join(_dump({name: found})).rstrip())
     return 0
 
 

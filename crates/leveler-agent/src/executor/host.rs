@@ -626,11 +626,13 @@ impl Executor {
 
     /// Runtime safety gates that precede every permission decision.
     ///
-    /// These facts belong to the runtime, not to the model, a profile, an
-    /// approval or an auto-approver: a live/unknown background writer, an
-    /// unreadable semantic journal, or another executor's active claim over a
-    /// target. A `Some` result is a refusal, never an Ask, and no later
-    /// authorization path can turn it into an Allow.
+    /// These facts belong to the runtime, not to the model, an approval or an
+    /// auto-approver: a live/unknown background writer, an unreadable semantic
+    /// journal, or another executor's active claim over a target. A `Some`
+    /// result is a refusal, never an Ask, and no later authorization path can
+    /// turn it into an Allow. Full lifts the live-writer fence because it is
+    /// the product's explicit zero-restriction profile; an unknown change set
+    /// (`recovered`) and unreadable ownership evidence still fail closed.
     async fn runtime_write_safety(
         &self,
         call: &ToolCall,
@@ -719,9 +721,17 @@ impl Executor {
                 ));
             }
         };
+        // A live reservation is a writer-coordination fact. Full is the
+        // product's explicit zero-restriction profile, so a running writer in
+        // this or another session does not fence it; that authority belongs
+        // to the user's chosen profile. A recovered admission is different:
+        // its change set is unknown, so it is evidence the runtime could not
+        // establish, and no profile may treat that as absent.
+        let full = ctx.policy.unrestricted_execution();
         let writable = reservations
             .iter()
             .filter(|reservation| !matches!(reservation.write_scope, WriteScope::None))
+            .filter(|reservation| !full || reservation.recovered)
             .collect::<Vec<&WriteReservation>>();
         if writable.is_empty() {
             return None;
@@ -6021,12 +6031,43 @@ mod authorize_tests {
         )
     }
 
-    /// A reservation from another session, or from a sibling writer in this
-    /// session, is a runtime safety fact. Every permission mode — including
-    /// Full and an approving/auto-approving approver — must refuse it before
-    /// any approval is generated.
+    struct WriteCapableMcp;
+
+    #[async_trait::async_trait]
+    impl leveler_tools::tool::Tool for WriteCapableMcp {
+        fn name(&self) -> &str {
+            "mcp__test__mutate"
+        }
+        fn description(&self) -> &str {
+            "mutating MCP tool (test)"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn risk(&self) -> leveler_execution::RiskLevel {
+            leveler_execution::RiskLevel::Network
+        }
+        fn mcp_annotations(&self) -> Option<leveler_execution::McpAnnotations> {
+            Some(leveler_execution::McpAnnotations::default())
+        }
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: ToolContext,
+            _cancellation: CancellationToken,
+        ) -> Result<leveler_tools::tool::ToolOutput, leveler_tools::tool::ToolError> {
+            Ok(leveler_tools::tool::ToolOutput::ok("ok"))
+        }
+    }
+
+    /// A live reservation from another session, or from a sibling writer in
+    /// this session, is a runtime safety fact for the profiles that still
+    /// confine writes. An approving/auto-approving approver must not turn it
+    /// into an Allow. Full is the product's explicit zero-restriction
+    /// profile: it runs alongside live writers (see
+    /// `full_mode_runs_alongside_live_reservations`).
     #[tokio::test]
-    async fn write_reservations_cannot_be_approved_away_in_any_permission_mode() {
+    async fn write_reservations_cannot_be_approved_away_in_non_full_modes() {
         for (mode, contract) in [
             (
                 PermissionProfile::RequestApproval,
@@ -6039,10 +6080,6 @@ mod authorize_tests {
             (
                 PermissionProfile::Assisted,
                 leveler_execution::PermissionContract::V2,
-            ),
-            (
-                PermissionProfile::FullAccess,
-                leveler_execution::PermissionContract::V1,
             ),
         ] {
             for (owner, writer) in [("other-session", "parent"), ("default", "child")] {
@@ -6088,35 +6125,6 @@ mod authorize_tests {
     /// mutating surface, including Full and an external MCP server.
     #[tokio::test]
     async fn corrupt_write_ownership_fails_closed_for_every_mutating_surface() {
-        struct WriteCapableMcp;
-        #[async_trait::async_trait]
-        impl leveler_tools::tool::Tool for WriteCapableMcp {
-            fn name(&self) -> &str {
-                "mcp__test__mutate"
-            }
-            fn description(&self) -> &str {
-                "mutating MCP tool (test)"
-            }
-            fn input_schema(&self) -> serde_json::Value {
-                serde_json::json!({"type": "object"})
-            }
-            fn risk(&self) -> leveler_execution::RiskLevel {
-                leveler_execution::RiskLevel::Network
-            }
-            fn mcp_annotations(&self) -> Option<leveler_execution::McpAnnotations> {
-                Some(leveler_execution::McpAnnotations::default())
-            }
-            async fn execute(
-                &self,
-                _input: serde_json::Value,
-                _context: ToolContext,
-                _cancellation: CancellationToken,
-            ) -> Result<leveler_tools::tool::ToolOutput, leveler_tools::tool::ToolError>
-            {
-                Ok(leveler_tools::tool::ToolOutput::ok("ok"))
-            }
-        }
-
         for (mode, contract) in [
             (
                 PermissionProfile::RequestApproval,
@@ -6255,11 +6263,61 @@ mod authorize_tests {
         assert_eq!(approver.asks(), 0);
     }
 
-    /// Full's command authority is unbounded, so the runtime cannot fence it
-    /// away from a reserved namespace. It must refuse rather than run a
-    /// process that could overwrite an unsettled writer.
+    /// Full is the product's zero-restriction profile: a live writer in this
+    /// or another session does not make Full ask or deny. The runtime still
+    /// knows about the reservation for non-Full callers, and the Full call
+    /// itself keeps its own task ownership and settlement facts.
     #[tokio::test]
-    async fn full_commands_are_refused_while_a_reservation_exists() {
+    async fn full_mode_runs_alongside_live_reservations() {
+        for (owner, writer) in [("other-session", "parent"), ("default", "child")] {
+            for surface in ["write", "command", "mcp"] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = tempfile::tempdir().unwrap();
+                let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+                let tool: Option<Arc<dyn leveler_tools::tool::Tool>> = (surface == "mcp")
+                    .then(|| Arc::new(WriteCapableMcp) as Arc<dyn leveler_tools::tool::Tool>);
+                let (exec, _background, journal) = safety_executor(
+                    dir.path(),
+                    state.path(),
+                    PermissionProfile::FullAccess,
+                    leveler_execution::PermissionContract::V1,
+                    approver.clone(),
+                    tool,
+                );
+                journal
+                    .prepare_with_scope(
+                        "host-live",
+                        owner,
+                        writer,
+                        None,
+                        leveler_execution::WriteScope::Workspace {
+                            root: dir.path().to_path_buf(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+
+                let call = match surface {
+                    "write" => write_call("notes.txt"),
+                    "command" => call("command", serde_json::json!({"command": "true"})),
+                    _ => call("mcp__test__mutate", serde_json::json!({})),
+                };
+                admit_call(&exec, call).await.unwrap_or_else(|error| {
+                    panic!("{surface}/{owner}/{writer}: Full must not be fenced: {error:?}")
+                });
+                assert_eq!(
+                    approver.asks(),
+                    0,
+                    "{surface}/{owner}/{writer}: Full never asks"
+                );
+            }
+        }
+    }
+
+    /// A recovered reservation is not a live writer: its change set is
+    /// unknown, so no profile may treat it as absent. Full stays fail-closed.
+    #[tokio::test]
+    async fn full_mode_still_fails_closed_for_a_recovered_reservation() {
         let dir = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
@@ -6272,25 +6330,27 @@ mod authorize_tests {
             None,
         );
         journal
-            .prepare_with_scope(
-                "host-live",
-                "other-session",
-                "parent",
-                None,
-                leveler_execution::WriteScope::Workspace {
-                    root: dir.path().to_path_buf(),
+            .admit_recovered(
+                "host-unknown",
+                &leveler_execution::host_settlement::RecoveredAdmission {
+                    owner: "other-session".into(),
+                    writer: "parent".into(),
+                    origin: leveler_execution::BackgroundTaskOrigin::default(),
+                    write_scope: leveler_execution::WriteScope::Workspace {
+                        root: dir.path().to_path_buf(),
+                    },
                 },
             )
-            .await
             .unwrap();
-        assert_runtime_safety(
-            admit_call(
-                &exec,
-                call("command", serde_json::json!({"command": "true"})),
-            )
-            .await,
-            leveler_execution::RuntimeSafetyCode::WriteReservationConflict,
-        );
+        for call in [
+            write_call("notes.txt"),
+            call("command", serde_json::json!({"command": "true"})),
+        ] {
+            assert_runtime_safety(
+                admit_call(&exec, call).await,
+                leveler_execution::RuntimeSafetyCode::WriteReservationConflict,
+            );
+        }
         assert_eq!(approver.asks(), 0);
     }
 

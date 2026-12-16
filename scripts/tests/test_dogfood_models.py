@@ -134,6 +134,32 @@ class DogfoodModelsTest(unittest.TestCase):
         with self.assertRaises(dogfood_models.DogfoodConfigError):
             dogfood_models.load(path=path)
 
+    def test_comments_and_block_scalars_follow_the_real_config(self):
+        # `dogfood/models.yaml` uses comments and `>-` folded text. The reader
+        # is stdlib-only (the lab runs it under an isolated HOME with no
+        # PyYAML), so these forms are pinned here.
+        path = self.write(
+            """\
+            # local model choices
+            default: a  # the selected entry
+            models:
+              a:
+                model_id: model-a
+                status: >-
+                  verified 2026-12-14: chat 200;
+                  tool_calls 200.
+                notes: |
+                  first line
+                  second line
+                refs:
+                  codeleveler: p/model-a
+            """
+        )
+        found = dogfood_models.entry("a", path)
+        self.assertEqual(found["status"], "verified 2026-12-14: chat 200; tool_calls 200.")
+        self.assertEqual(found["notes"], "first line\nsecond line\n")
+        self.assertEqual(dogfood_models.ref(path=path), "p/model-a")
+
 
 if __name__ == "__main__":
     unittest.main()
