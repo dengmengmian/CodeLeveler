@@ -274,7 +274,7 @@ fn a_running_command_says_it_is_running_without_a_permanent_stop_label() {
     s.elapsed_secs = 45;
     let (_, head) = row_with(&s, "$ certbot").expect("command row");
     assert!(
-        head.contains("◌ $ certbot renew --dry-run · 42s"),
+        head.contains("● $ certbot renew --dry-run · 42s"),
         "{head:?}"
     );
     assert!(
@@ -309,7 +309,7 @@ fn terminal_rows_name_how_the_command_ended() {
     start(&mut s, "ok");
     complete(&mut s, "ok", true, 18_200, Some(0), None);
     assert!(
-        row_with(&s, "✓ $ certbot renew --dry-run · 18.2s").is_some(),
+        row_with(&s, "● $ certbot renew --dry-run · 18.2s").is_some(),
         "{:?}",
         plain(&s)
     );
@@ -318,7 +318,7 @@ fn terminal_rows_name_how_the_command_ended() {
     start(&mut s, "bad");
     complete(&mut s, "bad", false, 18_200, Some(1), None);
     assert!(
-        row_with(&s, "✗ $ certbot renew --dry-run · 18.2s · exit 1").is_some(),
+        row_with(&s, "● $ certbot renew --dry-run · 18.2s · exit 1").is_some(),
         "{:?}",
         plain(&s)
     );
@@ -335,7 +335,7 @@ fn terminal_rows_name_how_the_command_ended() {
     );
     assert_eq!(call(&s, "stopped").status, ToolStatus::Cancelled);
     assert!(
-        row_with(&s, "⊘ $ certbot renew --dry-run · 已停止 · 1.5s").is_some(),
+        row_with(&s, "● $ certbot renew --dry-run · 已停止 · 1.5s").is_some(),
         "{:?}",
         plain(&s)
     );
@@ -713,7 +713,7 @@ fn x_stops_the_focused_command_requesting_only_that_one() {
         Some(UiCommandStop::Confirmed),
     );
     assert!(
-        row_with(&s, "⊘ $ certbot renew --dry-run · 已停止").is_some(),
+        row_with(&s, "● $ certbot renew --dry-run · 已停止").is_some(),
         "{:?}",
         plain(&s)
     );
@@ -726,13 +726,13 @@ fn only_the_focused_running_command_wears_the_selection_marker() {
     let mut s = state();
     start(&mut s, "c1");
     assert!(
-        !plain(&s).iter().any(|l| l.contains("→ ◌ $ certbot")),
+        !plain(&s).iter().any(|l| l.contains("→ ● $ certbot")),
         "unfocused rows keep the execution anchor: {:?}",
         plain(&s)
     );
     focus_command(&mut s);
     assert!(
-        plain(&s).iter().any(|l| l.contains("→ ◌ $ certbot")),
+        plain(&s).iter().any(|l| l.contains("→ ● $ certbot")),
         "the focused row takes the selection marker: {:?}",
         plain(&s)
     );
@@ -790,11 +790,11 @@ fn keyboard_focus_reveals_the_selected_command_before_stopping_it() {
         Some(CommandTarget::Call(ToolCallId::new("first")))
     );
     assert!(
-        row_with(&s, "→ ◌ $ echo first-visible").is_some(),
+        row_with(&s, "→ ● $ echo first-visible").is_some(),
         "keyboard focus reveals the actual selected command: {:?}",
         plain(&s)
     );
-    let (_, selected_row) = cell_of(&s, "→ ◌ $ echo first-visible");
+    let (_, selected_row) = cell_of(&s, "→ ● $ echo first-visible");
     let (_, top, _, height) = s.conv.rect.unwrap();
     assert!(
         (top..top + height).contains(&selected_row),
@@ -810,11 +810,11 @@ fn keyboard_focus_reveals_the_selected_command_before_stopping_it() {
         Some(CommandTarget::Call(ToolCallId::new("second")))
     );
     assert!(
-        row_with(&s, "→ ◌ $ echo second-visible").is_some(),
+        row_with(&s, "→ ● $ echo second-visible").is_some(),
         "moving selection reveals the next command: {:?}",
         plain(&s)
     );
-    let (_, selected_row) = cell_of(&s, "→ ◌ $ echo second-visible");
+    let (_, selected_row) = cell_of(&s, "→ ● $ echo second-visible");
     assert!(
         (top..top + height).contains(&selected_row),
         "next selected row is on screen"
@@ -940,7 +940,7 @@ fn a_refused_stop_returns_the_row_to_running() {
     );
     assert_eq!(call(&s, "c1").stop, StopRequest::None);
     let (_, head) = row_with(&s, "$ certbot").unwrap();
-    assert!(head.contains("◌ $ certbot renew --dry-run · "), "{head:?}");
+    assert!(head.contains("● $ certbot renew --dry-run · "), "{head:?}");
     assert!(!head.contains("正在停止"), "{head:?}");
 }
 
@@ -989,7 +989,7 @@ fn a_command_settles_in_place_without_a_duplicate_row() {
     let command_rows = rows.iter().filter(|r| r.contains("$ certbot")).count();
     assert_eq!(command_rows, 1, "{rows:?}");
     assert!(
-        row_with(&s, "✓ $ certbot renew --dry-run · 14.2s").is_some(),
+        row_with(&s, "● $ certbot renew --dry-run · 14.2s").is_some(),
         "{rows:?}"
     );
     assert!(
@@ -1092,8 +1092,8 @@ fn parallel_commands_keep_independent_identity() {
     let lines = plain(&s);
     assert!(lines.iter().any(|l| l.contains("并行")), "{lines:?}");
     assert!(
-        lines.iter().any(|l| l.contains("◌ $ echo a"))
-            && lines.iter().any(|l| l.contains("✓ $ echo b · 2.0s")),
+        lines.iter().any(|l| l.contains("● $ echo a"))
+            && lines.iter().any(|l| l.contains("● $ echo b · 2.0s")),
         "{lines:?}"
     );
     let (_, row) = cell_of(&s, "$ echo a");
@@ -1613,7 +1613,7 @@ fn a_handed_off_command_settles_when_its_task_exits() {
         .find(|row| row.contains("make e2e"))
         .unwrap_or_else(|| panic!("row missing: {rows:#?}"));
     assert!(
-        row.contains('\u{2713}') && !row.contains("后台运行"),
+        row.contains("● ") && !row.contains("后台运行"),
         "the real result replaces the start: {row}"
     );
     assert!(row.contains("17.0s"), "{row}");
@@ -1767,7 +1767,7 @@ fn a_silent_long_running_task_folds_and_the_reader_can_reopen_it() {
     assert!(
         !rows
             .iter()
-            .any(|row| row.trim_start().starts_with('›') && row.contains("make up")),
+            .any(|row| row.trim_start().starts_with('●') && row.contains("make up")),
         "a silent task is not permanently expanded: {rows:#?}"
     );
     assert_eq!(

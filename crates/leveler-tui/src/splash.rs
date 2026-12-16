@@ -14,10 +14,11 @@ pub(crate) use native::NativeMascot;
 
 /// Whether Conversation is still empty of real turns (welcome/btw ignored).
 pub(crate) fn conversation_is_empty(state: &AppState) -> bool {
-    !state.transcript.items().iter().any(|item| {
-        matches!(
-            item,
-            TranscriptItem::User(_)
+    state.model_processing_secs().is_none()
+        && !state.transcript.items().iter().any(|item| {
+            matches!(
+                item,
+                TranscriptItem::User(_)
                 | TranscriptItem::UserInput(_)
                 | TranscriptItem::Assistant(_)
                 | TranscriptItem::ToolGroup(_)
@@ -35,8 +36,8 @@ pub(crate) fn conversation_is_empty(state: &AppState) -> bool {
                 // A Thought is conversation content: a replay that carried
                 // reasoning is not an empty session.
                 | TranscriptItem::Thought(_)
-        )
-    })
+            )
+        })
 }
 
 const TIP_COMMANDS: [&str; 4] = ["/goal", "/diff", "/context", "/theme"];

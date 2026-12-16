@@ -720,6 +720,8 @@ pub struct AppState {
     pub pending_hits: Vec<crate::pending_inputs::PendingInputHit>,
 
     pub status: RuntimeStatus,
+    /// Local presentation clock for a runtime model attempt awaiting visible output.
+    pub(crate) model_processing_since: Option<std::time::Duration>,
     /// Mechanical post-response stage reported by the runtime. `Some` means
     /// the model is no longer the dependency even though the turn stays busy.
     pub finalization_stage: Option<leveler_client_protocol::FinalizationStage>,
@@ -1266,6 +1268,7 @@ impl AppState {
             terminal_lost: false,
             exit: ExitState::default(),
             tick: 0,
+            model_processing_since: None,
             motion_clock: std::time::Duration::ZERO,
             live_animation: crate::motion::live_animation_enabled(),
             turn_started_at: None,
@@ -1347,6 +1350,12 @@ impl AppState {
             .map(|n| template.replace("{}", &n.to_string()))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    pub(crate) fn model_processing_secs(&self) -> Option<u64> {
+        let started = self.model_processing_since?;
+        (self.is_busy() && self.runtime_connected && !self.turn_cancel_requested)
+            .then(|| self.motion_clock.saturating_sub(started).as_secs())
     }
 
     pub fn is_busy(&self) -> bool {

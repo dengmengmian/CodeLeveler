@@ -224,6 +224,27 @@ pub(crate) fn thought_lines_with_copy(
 // rather than inside the memoized projection, history never re-wraps and no
 // cache entry is invalidated.
 
+pub(crate) fn model_processing_line(
+    theme: &Theme,
+    width: usize,
+    t: &crate::i18n::UiText,
+    seconds: u64,
+) -> Line<'static> {
+    let ink = Style::default().fg(thinking_ink(false, theme));
+    let text = format!(
+        "{} {}",
+        t.model_processing,
+        crate::status_line::fmt_elapsed(seconds)
+    );
+    Line::from(vec![
+        Span::styled("◆ ", ink),
+        Span::styled(
+            crate::render::truncate_display(&text, width.saturating_sub(2)),
+            ink.add_modifier(Modifier::ITALIC),
+        ),
+    ])
+}
+
 /// The gutter a Thought body rides. Its presence as a line's leading span is
 /// what identifies a rail row; nothing else paints `│ ` at line start.
 pub const REASONING_RAIL_GUTTER: &str = "│ ";

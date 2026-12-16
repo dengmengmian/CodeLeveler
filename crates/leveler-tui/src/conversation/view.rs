@@ -28,6 +28,7 @@ pub struct ConvKey {
     /// run time) are painted from it, so a new second is a new frame even when
     /// no transcript event arrived. Constant while idle.
     pub(crate) elapsed_secs: u64,
+    pub(crate) model_processing_secs: Option<u64>,
     /// Bumped whenever a view-time exploration fold is opened or closed. The
     /// fold set itself lives on the view; the cache key reads this counter so
     /// a toggle repaints without the transcript changing.

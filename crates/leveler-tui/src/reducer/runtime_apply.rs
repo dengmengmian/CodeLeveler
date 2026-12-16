@@ -532,6 +532,12 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             state.transcript.begin_assistant(message_id);
         }
         RuntimeEvent::AssistantAttemptReset { message_id } => {
+            // The bridge also uses a reset with an id to retract a duplicate
+            // closeout. With no retry in progress that only retracts text.
+            if message_id.is_none() || state.reconnecting.is_some() {
+                mark_turn_busy(state);
+                state.model_processing_since = Some(state.motion_clock);
+            }
             if let Some(message_id) = message_id {
                 state.transcript.reset_assistant_attempt(&message_id);
             }
@@ -548,14 +554,21 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         }
         RuntimeEvent::AssistantTextDelta { message_id, delta } => {
             mark_turn_busy(state);
+            if !delta.trim().is_empty() {
+                state.model_processing_since = None;
+            }
             state.transcript.append_assistant(&message_id, &delta);
         }
         RuntimeEvent::ReasoningStarted => {
             mark_turn_busy(state);
-            state.transcript.begin_thought();
         }
         RuntimeEvent::ReasoningDelta { delta } => {
             mark_turn_busy(state);
+            if !delta.trim().is_empty() {
+                state.model_processing_since = None;
+            } else if !state.transcript.is_thinking() {
+                return;
+            }
             // The ONE mutable reasoning block: every delta grows the same
             // transcript item in place, so a stream never appends Thought after
             // Thought.
@@ -580,6 +593,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         RuntimeEvent::TurnFinalizing { stage } => {
             mark_turn_busy(state);
             state.finalization_stage = Some(stage);
+            state.model_processing_since = None;
             // A command heartbeat belongs to the command that just ended. The
             // typed finalization stage now owns the status line and its clock.
             clear_activity(state);
@@ -607,6 +621,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // the blip is discarded by the retry's `AssistantAttemptReset`, so
             // no stale text lingers.
             mark_turn_busy(state);
+            state.model_processing_since = None;
             let delay = std::time::Duration::from_millis(delay_ms);
             state.reconnecting = Some(crate::state::Reconnecting {
                 attempt,
@@ -666,6 +681,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             answer_effect,
         } => {
             mark_turn_busy(state);
+            state.model_processing_since = None;
             state.turn_tool_calls = state.turn_tool_calls.saturating_add(1);
             // Acting on the thought ends the reasoning segment: freeze what
             // arrived. A clean completion already froze it; an interrupted one
@@ -2110,6 +2126,7 @@ fn turn_receipt(state: &AppState) -> crate::transcript::TurnReceipt {
 /// A turn terminal has been applied. A command confirmation dispatched before
 /// it carries a snapshot that cannot know the turn settled.
 fn note_turn_settled(state: &mut AppState) {
+    state.model_processing_since = None;
     state.settled_turns = state.settled_turns.saturating_add(1);
 }
 
@@ -2735,6 +2752,7 @@ fn push_turn_receipt(
 }
 
 pub(super) fn start_turn(state: &mut AppState) {
+    state.model_processing_since = None;
     crate::away_summary::cancel(state);
     state.team.retire_settled(state.elapsed_secs);
     // Finished background tasks stay in the projection as the list page's
@@ -3439,6 +3457,10 @@ fn apply_session_with(
     // same-session resync (e.g. after a broadcast lag) must keep live plan/diff/
     // token state intact.
     let switching = state.session_id != session.id;
+    if adoption == TranscriptAdoption::Replace {
+        // Snapshots carry live tools, but no in-flight model attempt.
+        state.model_processing_since = None;
+    }
     apply_meta(state, &session);
     apply_startup_recovery(state, session.startup_recovery.as_ref(), adoption);
     // A snapshot names a session the runtime actually has; the deleted-view

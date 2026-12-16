@@ -1558,6 +1558,7 @@ pub struct UiText {
     pub thinking: &'static str,
     pub thinking_lines: &'static str, // " · {} 行"
     /// Header of a Thought while its reasoning still streams.
+    pub model_processing: &'static str,
     pub thought_live: &'static str,
     /// Header of a completed Thought; `{}` is the measured duration.
     pub thought_for: &'static str,
@@ -3481,6 +3482,7 @@ static ZH: UiText = UiText {
     estimated_tokens: "估算 token：{}",
     thinking: "思考",
     thinking_lines: " · {} 行",
+    model_processing: "处理中…",
     thought_live: "思考中…",
     thought_for: "思考 · {}",
     thought_interrupted: "思考中断 · {}",
@@ -5495,6 +5497,7 @@ static EN: UiText = UiText {
     estimated_tokens: "Estimated tokens: {}",
     thinking: "thinking",
     thinking_lines: " · {} lines",
+    model_processing: "Processing…",
     thought_live: "Thinking…",
     thought_for: "Thought · {}",
     thought_interrupted: "Thought interrupted after {}",

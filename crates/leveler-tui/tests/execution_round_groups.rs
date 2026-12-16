@@ -4,7 +4,7 @@
 //! The runtime stamps every tool call with the model step that requested it.
 //! These tests assert the visible consequence: one model response is one
 //! `ToolGroup`, the next response is a new one, and the round reads as a
-//! lightweight tool node (`› 执行命令 · 完成 3 项`) instead of one giant group
+//! lightweight tool node (`● 执行命令 · 完成 3 项`) instead of one giant group
 //! or a fabricated stage. Geometry is asserted from first call to close, and
 //! "all ok" is never claimed over a call that did not succeed.
 
@@ -206,12 +206,12 @@ fn next_assistant(s: &mut AppState, id: &str) {
     );
 }
 
-/// The row index of the round's own head (`› 执行命令 · …`).
+/// The row index of the round's own head (`● 执行命令 · …`).
 fn round_head_rows(lines: &[String]) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.trim_start().starts_with('\u{203a}') && l.contains("执行命令"))
+        .filter(|(_, l)| l.trim_start().starts_with('●') && l.contains("执行命令"))
         .map(|(i, _)| i)
         .collect()
 }
@@ -299,7 +299,10 @@ fn progress_prose_splits_visible_phases_and_ctrl_o_opens_only_the_latest() {
     read_in_round(&mut s, "after2", "after-two.rs", 2);
     let folded = lines(&s);
     assert_eq!(
-        folded.iter().filter(|line| line.contains("▸ 读取")).count(),
+        folded
+            .iter()
+            .filter(|line| line.contains("▸ ● 读取"))
+            .count(),
         2,
         "{folded:?}"
     );

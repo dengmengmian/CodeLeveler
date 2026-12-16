@@ -1056,13 +1056,13 @@ fn an_open_receipt_does_not_create_hits_for_blank_reasoning() {
     read(&mut s, "t1", "a.rs");
     read(&mut s, "t2", "b.rs");
     settle_group(&mut s);
-    let hidden_item = thought_index(&s);
+    assert!(thoughts(&s).is_empty());
     let (_, hits) = build_conversation_lines_with_hits(&s, W);
     let receipt = hits[0].1;
     toggle_fold(&mut s, receipt);
     let (rows, hits) = build_conversation_lines_with_hits(&s, W);
     assert!(!rows.iter().any(|line| line.to_string().contains("思考")));
-    assert!(!hits.iter().any(|(_, item)| *item == hidden_item));
+    assert!(hits.iter().all(|(_, item)| *item == receipt));
     assert!(text(&s).contains("a.rs"));
     assert!(text(&s).contains("b.rs"));
 }
@@ -1239,13 +1239,20 @@ fn completed_reasoning_retains_duration_without_a_header() {
     assert!(!text.contains("已思考"), "{text}");
 }
 
-/// Streaming reasoning paints its header before the first body token arrives.
 #[test]
-fn live_reasoning_fact_paints_its_conversation_header() {
+fn waiting_for_the_first_reasoning_delta_keeps_the_processing_row() {
     let mut s = opened();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AssistantAttemptReset { message_id: None }),
+    );
     reasoning_start(&mut s);
-    let text = text(&s);
-    assert!(text.contains("◆ 思考中…"), "{text}");
+    assert!(text(&s).contains("◆ 处理中…"));
+    assert!(thoughts(&s).is_empty());
+    reasoning(&mut s, "核对调用路径。");
+    let rendered = text(&s);
+    assert!(rendered.contains("◆ 思考中…"), "{rendered}");
+    assert!(!rendered.contains("处理中…"), "{rendered}");
     assert!(s.transcript.is_thinking());
 }
 
@@ -1287,7 +1294,7 @@ fn single_explore_1_a_lone_read_restores_target_on_disclosure() {
     toggle_fold(&mut s, group);
     let text = text(&s);
     assert!(
-        text.contains("› 读取 backend/internal/modules/sourcing/handler/rfq.go"),
+        text.contains("● 读取 backend/internal/modules/sourcing/handler/rfq.go"),
         "{text}"
     );
     assert!(!text.contains("完成 1 项"), "{text}");
@@ -1304,7 +1311,7 @@ fn single_explore_2_a_lone_search_restores_query_and_result_on_disclosure() {
     let group = s.transcript.last_tool_group_index().unwrap();
     toggle_fold(&mut s, group);
     let text = text(&s);
-    assert!(text.contains("› 搜索 \"missing model\""), "{text}");
+    assert!(text.contains("● 搜索 \"missing model\""), "{text}");
     assert!(text.contains("· 1 行"), "the result summary: {text}");
     assert!(!text.contains("完成 1 项"), "{text}");
 }
@@ -1330,7 +1337,7 @@ fn single_explore_3_a_failed_list_restores_target_on_disclosure() {
     toggle_fold(&mut s, group);
     let text = text(&s);
     assert!(
-        text.contains("› ✗ 列出 backend/internal/modules/sourcing"),
+        text.contains("● 列出 backend/internal/modules/sourcing"),
         "{text}"
     );
     assert!(!text.contains("完成 1 项"), "{text}");
@@ -1345,7 +1352,7 @@ fn single_explore_4_two_or_more_still_aggregate() {
     read_in_round(&mut s, "r2", "b.rs", 1);
     settle_group(&mut s);
     let text = text(&s);
-    assert!(text.contains("▸ 读取 2 次"), "{text}");
+    assert!(text.contains("▸ ● 读取 2 次"), "{text}");
     assert!(!text.contains("a.rs"), "members stay folded: {text}");
 }
 
@@ -1365,9 +1372,9 @@ fn single_explore_5_expanded_members_use_direct_rows() {
         .expect("a group");
     toggle_fold(&mut s, group);
     let text = text(&s);
-    assert!(text.contains("▾ 读取 1 次 · 搜索 1 次"), "{text}");
-    assert!(text.contains("› 读取 a.rs"), "{text}");
-    assert!(text.contains("› 搜索 \"missing model\""), "{text}");
+    assert!(text.contains("▾ ● 读取 1 次 · 搜索 1 次"), "{text}");
+    assert!(text.contains("● 读取 a.rs"), "{text}");
+    assert!(text.contains("● 搜索 \"missing model\""), "{text}");
 }
 
 /// NARROW-EXPLORE-1: a long target shortens by DISPLAY width — CJK included —
@@ -1391,10 +1398,10 @@ fn narrow_explore_1_a_long_target_does_not_break_the_layout() {
         .map(|l| l.spans.iter().map(|sp| sp.content.as_ref()).collect())
         .collect();
     let text = rows.join("\n");
-    assert!(text.contains("› 读取 "), "{text}");
+    assert!(text.contains("● 读取 "), "{text}");
     let row = rows
         .iter()
-        .find(|l| l.contains("› 读取 "))
+        .find(|l| l.trim_start().starts_with("● 读取 "))
         .expect("the read row");
     assert!(
         row.contains('…'),

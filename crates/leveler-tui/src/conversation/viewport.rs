@@ -112,6 +112,47 @@ fn paint_live_shell_rail(
     }
 }
 
+/// Tool rows mark in-flight dots by letting only that span inherit the
+/// success foreground. Resolve the ink on the visible copy before selection.
+fn paint_live_tool_dots(state: &AppState, lines: &mut [Line<'static>]) {
+    let success = state.theme.status.success;
+    let animate = state.live_animation
+        && state.is_busy()
+        && state.runtime_connected
+        && !state.turn_cancel_requested
+        && !state.theme.is_monochrome();
+    let level = if animate {
+        crate::motion::breath_level(
+            state.motion_clock,
+            crate::activity_stream::TOOL_BREATH_PERIOD,
+        )
+    } else {
+        1.0
+    };
+    let mut ink = Style::default().fg(success);
+    if let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) = (success, state.theme.surface.canvas) {
+        let mix = |fg: u8, bg: u8| {
+            (f32::from(fg) + (f32::from(bg) - f32::from(fg)) * (1.0 - level) * 0.28).round() as u8
+        };
+        ink = ink.fg(Color::Rgb(mix(r, br), mix(g, bg), mix(b, bb)));
+    } else if level < 0.5 {
+        ink = ink.add_modifier(Modifier::DIM);
+    }
+    for line in lines {
+        if line.style.fg != Some(success) {
+            continue;
+        }
+        if let Some(dot) = line
+            .spans
+            .iter_mut()
+            .find(|span| span.style.fg.is_none() && matches!(span.content.as_ref(), "● " | "●"))
+        {
+            dot.style = ink;
+            line.style.fg = None;
+        }
+    }
+}
+
 /// Paint the user prompt's band and marker over the projection.
 ///
 /// Both are decoration: the band fills the Transcript content width for every
@@ -275,6 +316,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // scroll anchor are exactly what the projection produced.
     paint_live_reasoning_rail(state, &all, &item_spans, scroll, &mut lines);
     paint_live_shell_rail(state, &item_spans, scroll, &mut lines);
+    paint_live_tool_dots(state, &mut lines);
     // A jumped-to search result highlights its query inside the located
     // entry. Style-only, over the same window, so it cannot re-wrap a line.
     crate::find::highlight::paint(state, &item_spans, &sources, scroll, &mut lines);

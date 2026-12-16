@@ -724,11 +724,11 @@ fn a_tool_run_reads_the_same_live_and_replayed() {
     let live_lines = shape(&live);
     let replayed_lines = shape(&replayed);
     assert!(
-        live_lines.iter().any(|l| l.contains("▸ 读取 2 次")),
+        live_lines.iter().any(|l| l.contains("▸ ● 读取 2 次")),
         "the two consecutive reads are one compact receipt: {live_lines:#?}"
     );
     assert!(
-        live_lines.iter().any(|l| l.contains("▸ 读取 1 次")),
+        live_lines.iter().any(|l| l.contains("▸ ● 读取 1 次")),
         "a lone read after narration retains its own folded receipt: {live_lines:#?}"
     );
     assert_eq!(
@@ -1165,7 +1165,7 @@ fn a_mixed_group_reads_the_same_live_and_replayed() {
     assert!(
         live_lines
             .iter()
-            .any(|l| l.contains("▸ 读取 1 次") && l.contains("搜索 1 次")),
+            .any(|l| l.contains("▸ ● 读取 1 次") && l.contains("搜索 1 次")),
         "a read and a search are one compact receipt: {live_lines:#?}"
     );
     assert_eq!(
@@ -1249,7 +1249,7 @@ fn a_settled_command_reads_as_one_row_live_and_replayed() {
         .collect();
     assert_eq!(rows.len(), 1, "{live_lines:#?}");
     assert!(
-        rows[0].contains("✓ $ cargo test -p leveler-update · 14.2s"),
+        rows[0].contains("● $ cargo test -p leveler-update · 14.2s"),
         "{live_lines:#?}"
     );
     assert!(
@@ -1356,9 +1356,9 @@ fn conversation_rows(s: &AppState) -> Vec<String> {
 #[test]
 fn a_background_command_row_settles_when_the_process_exits() {
     let cases = [
-        ("ok", true, false, Some(0), "\u{2713}", "25.0s"),
-        ("failed", false, false, Some(1), "\u{2717}", "exit 1"),
-        ("stopped", false, true, Some(143), "\u{2298}", "已停止"),
+        ("ok", true, false, Some(0), "●", "25.0s"),
+        ("failed", false, false, Some(1), "●", "exit 1"),
+        ("stopped", false, true, Some(143), "●", "已停止"),
     ];
     for (name, ok, stopped, exit_code, glyph, fact) in cases {
         let mut live = state();
@@ -1438,7 +1438,7 @@ fn a_background_command_row_settles_when_the_process_exits() {
         .find(|line| line.contains("sleep 25"))
         .expect("replayed row");
     assert!(
-        !row.contains("后台运行") && row.contains('\u{2713}') && row.contains("25.0s"),
+        !row.contains("后台运行") && row.contains("● ") && row.contains("25.0s"),
         "replay keeps the running mark: {row}"
     );
 }

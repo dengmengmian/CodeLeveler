@@ -125,6 +125,7 @@ impl AppState {
             tools_expanded: self.tools_expanded,
             awaiting_approval: self.approval_gated_call().cloned(),
             elapsed_secs: self.elapsed_secs,
+            model_processing_secs: self.model_processing_secs(),
             fold_version: self.conv.fold_version,
             focused_command: self.focused_command().cloned(),
             focused_user_shell: self.focused_user_shell_id().cloned(),
@@ -573,6 +574,15 @@ fn build_conversation(
         }
     }
 
+    if let Some(secs) = state.model_processing_secs() {
+        out.push(crate::render::transcript_lines::model_processing_line(
+            theme, width, t, secs,
+        ));
+        copy.push(crate::selection::PlainRow {
+            skip: true,
+            ..Default::default()
+        });
+    }
     *state.conv.item_cache.borrow_mut() = super::view::ItemLineCache { units: new_units };
     debug_assert_eq!(
         copy.len(),
@@ -1021,7 +1031,6 @@ fn render_process_fold(
                 call: call_index,
                 stoppable: crate::activity_stream::process_call_stoppable(
                     call,
-                    theme,
                     t,
                     state.elapsed_secs,
                     state.approval_gated_call(),
@@ -2446,7 +2455,7 @@ mod exploration_fold_tests {
         let lines = render(&s);
         let found = receipts(&lines);
         assert_eq!(found.len(), 1, "one aggregate receipt: {lines:#?}");
-        assert_eq!(found[0].trim_end(), "\u{25b8} 读取 2 次 \u{b7} 搜索 1 次");
+        assert_eq!(found[0].trim_end(), "\u{25b8} ● 读取 2 次 \u{b7} 搜索 1 次");
         assert!(
             !lines.iter().any(|l| l.contains("思考 ·")),
             "no Thought header while folded: {lines:#?}"
@@ -3565,7 +3574,7 @@ mod diff_default_tests {
 
             // The head names the file and keeps its status glyph.
             assert!(
-                rows.iter().any(|r| r.contains(path) && r.contains('✓')),
+                rows.iter().any(|r| r.contains(path) && r.contains('●')),
                 "{path}: head keeps glyph + file: {rows:#?}"
             );
         }
@@ -3716,8 +3725,9 @@ mod diff_default_tests {
         s.transcript.push_note("tail".into());
         let rows = render(&s, 80);
         assert!(
-            rows.iter().any(|r| r.contains("⊘")),
-            "a cancelled edit keeps the cancelled glyph: {rows:#?}"
+            rows.iter()
+                .any(|r| r.starts_with("● ") && r.contains("src/stopped.rs")),
+            "a cancelled edit keeps the tool dot: {rows:#?}"
         );
         assert!(
             !rows.iter().any(|r| r.contains("never()")),
