@@ -13,7 +13,7 @@ use leveler_lifecycle::{
     VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
 };
 use leveler_model::{
-    CompactionRecord, ContentPart, ControlContext, FinishReason, Message, ModelError,
+    CompactionRecord, ContentPart, ControlContext, FinishReason, Message, ModelError, ModelRef,
     PromptAuthority, PromptSegment, PromptSource, ProtocolRepairKind, Role, RuntimeNoticeKind,
     SegmentLifecycle, ToolCall, ToolResultContent, TranscriptOrigin,
     scoped_rule_paths_in_legacy_system,
@@ -66,10 +66,43 @@ use leveler_context::compact_messages;
 
 use leveler_agent_core::{
     Agent, AgentCoreError, AgentHarness, BudgetDimension, BudgetExhaustion, Flow, LoopContext,
-    LoopStop, ModelRound, ModelStepLimits, SpentBefore, StopReason as KernelStop,
+    LoopStop, ModelRound, ModelStepLimits, RequestShape, SpentBefore, StopReason as KernelStop,
 };
 use leveler_lifecycle::ProgressLedger;
 use leveler_model::ToolDefinition;
+
+/// The per-request shape for one model, from the policy the host resolved for
+/// it.
+///
+/// ONE mapping for the drive's opening request and for every live switch: the
+/// kernel must not re-derive a budget the harness resolved, and two mappings
+/// would eventually disagree about what a model's limits mean.
+fn request_shape(
+    model: leveler_model::ModelRef,
+    pricing: Option<leveler_model::ModelPricing>,
+    max_output_tokens: u32,
+    policy: &crate::TurnPolicy,
+) -> RequestShape {
+    let context = policy.context_policy;
+    RequestShape {
+        model,
+        max_output_tokens: Some(max_output_tokens),
+        reasoning_effort: policy.reasoning_effort,
+        thinking_disabled: policy.thinking_disabled,
+        pricing,
+        reasoning_retention: policy.reasoning_retention,
+        reasoning_replay: policy.reasoning_replay,
+        context_window: Some(context.context_window),
+        compact_at: Some(context.pressure_threshold),
+        input_capacity: context
+            .hard_capacity()
+            .map(|capacity| capacity.min(u64::from(u32::MAX)) as u32),
+        output_reservation: (context.output_limit > 0).then_some(context.output_limit),
+        headroom: None,
+        safety_margin_tokens: context.safety_margin,
+        min_output_tokens: context.min_output_tokens,
+    }
+}
 
 /// Prefix of the deterministic facts row a fold inserts (`retained_facts_after_fold`).
 const RETAINED_FACTS_MARKER: &str = "## Retained execution facts";
@@ -252,6 +285,26 @@ pub(crate) fn finalization_point(
 /// now because the kernel, not this code, owns the iteration.
 pub(crate) struct Drive<'a> {
     executor: &'a Executor,
+    /// The model THIS drive's next request addresses. A committed live switch
+    /// updates it at a request boundary. Request records, reasoning effort and
+    /// every model-derived policy decision below read this field — the
+    /// executor's `model` is only the turn-START model.
+    model: ModelRef,
+    /// The current execution policy. Loop-shape fields (goal mode, delegation,
+    /// completion) are the turn's and never change here; a live switch updates
+    /// only the model-derived fields (thinking, context, reasoning projection).
+    policy: crate::TurnPolicy,
+    /// Pricing of the model the next request addresses (per-attempt cost).
+    pricing: Option<leveler_model::ModelPricing>,
+    /// Completion ceiling of the model the next request addresses.
+    max_output_tokens: u32,
+    /// The kernel's per-request shape handle, adopted at run start. The host
+    /// writes it when a live switch takes effect; the kernel reads it before
+    /// assembling each request.
+    request_shape: Option<Arc<std::sync::Mutex<leveler_agent_core::RequestShape>>>,
+    /// The turn-scoped channel carrying a committed model selection, when the
+    /// host exposes this turn to switching. Delegated children never set it.
+    model_switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
     /// Isolated tool authority for this drive's selected skill versions.
     tool_context: leveler_tools::ToolContext,
     observer: &'a mut (dyn FnMut(AgentEvent) + Send),
@@ -1301,6 +1354,12 @@ impl Executor {
         bound_references.extend(references);
         let mut harness = Drive {
             executor: self,
+            model: self.model.clone(),
+            policy: self.policy.clone(),
+            pricing: self.pricing,
+            max_output_tokens: self.max_output_tokens,
+            request_shape: None,
+            model_switch: self.model_switch.clone(),
             tool_context: self
                 .tool_context
                 .clone()
@@ -1452,30 +1511,17 @@ impl Executor {
         };
         let agent = Agent::new(self.runtime.clone(), self.model.clone())
             .with_limits(limits)
-            .with_pricing(self.pricing)
-            .with_max_output_tokens(Some(self.max_output_tokens))
-            .with_reasoning_effort(self.policy.reasoning_effort)
-            .with_thinking_disabled(self.policy.thinking_disabled)
-            .with_context_window(self.policy.context_policy.context_window)
-            .with_reasoning_replay(self.policy.reasoning_replay)
-            .with_compact_at(self.policy.context_policy.pressure_threshold)
             // The accounting publishes the SAME resolved budget the fold
             // decisions read: effective input capacity, safety margin, output
-            // limit and the dynamic per-request output budget.
-            .with_input_budget(
-                self.policy
-                    .context_policy
-                    .hard_capacity()
-                    .map(|capacity| capacity.min(u64::from(u32::MAX)) as u32),
-                self.policy.context_policy.output_limit,
-                0,
-            )
-            .with_output_budget_policy(
-                self.policy.context_policy.safety_margin,
-                self.policy.context_policy.min_output_tokens,
-            )
+            // limit and the dynamic per-request output budget. A live switch
+            // replaces the whole shape through the same mapping.
+            .with_request_shape(request_shape(
+                self.model.clone(),
+                self.pricing,
+                self.max_output_tokens,
+                &self.policy,
+            ))
             .with_context_usage_anchor(context_usage_anchor.clone())
-            .with_reasoning_retention(self.policy.reasoning_retention)
             .with_compaction_record(compaction_record.clone());
         let mut result = agent.run(messages, &mut harness, cancellation).await;
         if result.is_err() {
@@ -4005,7 +4051,7 @@ impl Drive<'_> {
                 // mislabelled field, a route that reports another quantity):
                 // carrying it forward as a fixed gap would make every later
                 // fold fail against a cost that folding cannot remove.
-                let window = u64::from(self.executor.policy.context_policy.context_window);
+                let window = u64::from(self.policy.context_policy.context_window);
                 if window == 0 {
                     return 0;
                 }
@@ -4069,7 +4115,7 @@ impl Drive<'_> {
         calls: usize,
     ) -> usize {
         let static_budget = self.executor.tool_context.policy.tool_output_budget;
-        let policy = self.executor.policy.context_policy;
+        let policy = self.policy.context_policy;
         if calls == 0 || !policy.folding_enabled() {
             return static_budget;
         }
@@ -4079,8 +4125,8 @@ impl Drive<'_> {
         let projected = leveler_model::RequestProjection::project_with_control_context(
             messages,
             &self.tools,
-            self.executor.policy.reasoning_replay,
-            self.executor.policy.reasoning_retention,
+            self.policy.reasoning_replay,
+            self.policy.reasoning_retention,
             &self.request_context(rt),
             self.executor.route_identity().as_ref(),
         )
@@ -4322,11 +4368,11 @@ impl Drive<'_> {
             // serial, and a main seat can never put more than three requests
             // on the wire from one round. The model's declared
             // `max_parallel_tool_calls` is not consulted here.
-            let read_limit = match self.executor.policy.max_parallel_tools {
+            let read_limit = match self.policy.max_parallel_tools {
                 0 => jobs.len(),
                 n => n,
             };
-            let network_limit = match self.executor.policy.max_parallel_tools {
+            let network_limit = match self.policy.max_parallel_tools {
                 0 => MAX_NETWORK_PARALLEL,
                 n => n.min(MAX_NETWORK_PARALLEL),
             };
@@ -4641,6 +4687,97 @@ async fn retained_facts_after_fold(
     ))
 }
 
+impl Drive<'_> {
+    /// Adopt a committed live model selection at this request boundary.
+    ///
+    /// The in-flight request has already settled and the next one has not been
+    /// assembled yet, so this is the only place a switch may take effect. The
+    /// selection is already committed in the session row either way; a
+    /// rejection only says THIS turn cannot use it, and the host reports it.
+    async fn adopt_live_model_switch(&mut self, messages: &[Message]) -> Result<(), AgentError> {
+        let Some(switch) = self.model_switch.clone() else {
+            return Ok(());
+        };
+        let Some(request) = switch.take() else {
+            return Ok(());
+        };
+        if request.model == self.model {
+            // The committed selection IS the route this turn already uses.
+            return Ok(());
+        }
+        let profile = match self.executor.runtime.profile(&request.model).await {
+            Ok(profile) => profile,
+            Err(error) => {
+                switch.rejected(
+                    &request.model,
+                    crate::SwitchRejection::ProfileUnavailable(error.to_string()),
+                );
+                return Ok(());
+            }
+        };
+        // The next request must carry this turn's tool table and whatever the
+        // transcript already holds. A route that cannot receive either would
+        // drop content or fail on the wire; say so instead of switching.
+        if !profile.capabilities.tool_calling && !self.tools.is_empty() {
+            switch.rejected(
+                &request.model,
+                crate::SwitchRejection::ToolCallingUnsupported,
+            );
+            return Ok(());
+        }
+        if !profile.capabilities.vision
+            && messages.iter().any(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, leveler_model::ContentPart::Image { .. }))
+            })
+        {
+            switch.rejected(&request.model, crate::SwitchRejection::ImagesUnsupported);
+            return Ok(());
+        }
+        let resolved = crate::coding::policy::resolve_execution_policy_for_role(
+            &profile,
+            crate::coding::policy::ExecutionRole::Main,
+            request.overrides.as_ref(),
+        );
+        // Only the model-derived half changes: loop shape, completion rules,
+        // delegation and permission facts belong to the turn, not the model.
+        self.policy.reasoning_effort = resolved.reasoning_effort;
+        self.policy.thinking_disabled = resolved.thinking_disabled;
+        self.policy.context_policy = resolved.context_policy;
+        self.policy.reasoning_replay = resolved.reasoning_replay;
+        self.policy.reasoning_retention = resolved.reasoning_retention;
+        self.tool_context.policy.tool_output_budget = resolved.max_tool_output_bytes;
+        self.model = request.model.clone();
+        self.pricing = profile.pricing;
+        // Mirror the turn-start builder: a profile that declares no cap keeps
+        // the turn's existing ceiling instead of a zero allowance.
+        if resolved.max_output_tokens > 0 {
+            self.max_output_tokens = resolved.max_output_tokens;
+        }
+        // A provider prompt measurement belongs to the tokenization that
+        // produced it; the new route's first request is estimated from its
+        // full projection instead of the old model's anchor.
+        if let Ok(mut anchor) = self.context_usage_anchor.lock() {
+            *anchor = None;
+        }
+        self.soft_fold_retry_at = None;
+        if let Some(shape) = &self.request_shape
+            && let Ok(mut shape) = shape.lock()
+        {
+            *shape = request_shape(
+                self.model.clone(),
+                self.pricing,
+                self.max_output_tokens,
+                &self.policy,
+            );
+        }
+        switch.applied(&self.model);
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl AgentHarness for Drive<'_> {
     type Stop = AgentOutcome;
@@ -4648,6 +4785,10 @@ impl AgentHarness for Drive<'_> {
 
     fn on_event(&mut self, event: leveler_agent_core::AgentEvent) {
         self.forward_kernel_event(event);
+    }
+
+    fn adopt_request_shape(&mut self, shape: Arc<std::sync::Mutex<RequestShape>>) {
+        self.request_shape = Some(shape);
     }
 
     fn model_attempt_interrupt(&self) -> Option<tokio_util::sync::CancellationToken> {
@@ -4660,7 +4801,7 @@ impl AgentHarness for Drive<'_> {
                 "model request has no authoritative projection for admission".into(),
             )
         })?;
-        let output = u64::from(self.executor.max_output_tokens);
+        let output = u64::from(self.max_output_tokens);
         let local = ProgressLedger {
             cumulative_model_tokens: rt.model_tokens_spent(),
             cumulative_cost_usd_micros: rt.cost_spent_micros(),
@@ -4672,7 +4813,7 @@ impl AgentHarness for Drive<'_> {
             &local,
             input,
             output,
-            self.executor.pricing.as_ref(),
+            self.pricing.as_ref(),
         )?;
         self.budget_reservation = self
             .executor
@@ -4688,9 +4829,9 @@ impl AgentHarness for Drive<'_> {
     ) -> Result<(), AgentError> {
         let mut record = super::model_attempt_record(
             attempt,
-            &self.executor.model,
+            &self.model,
             crate::ModelCallKind::Round,
-            self.executor.policy.reasoning_effort,
+            self.policy.reasoning_effort,
         );
         // The reasoning channel of the SAME projection this round admitted
         // itself on. The drive captured it from the `ContextUsage` of the
@@ -4741,7 +4882,7 @@ impl AgentHarness for Drive<'_> {
             .map(|s| leveler_core::truncate_head_bytes(&s.step, 128, "…"))
             .collect();
         let limits = rt.limits();
-        let context_policy = self.executor.policy.context_policy;
+        let context_policy = self.policy.context_policy;
         let state = serde_json::json!({
             // Mechanical counts of the agent's own request cadence. Neither is
             // a measure of task progress, and the runtime never reads them as
@@ -5047,6 +5188,17 @@ impl AgentHarness for Drive<'_> {
         // this window's verification record before the next request.
         self.sync_bound_goal_verification().await?;
         Ok(Flow::Continue)
+    }
+
+    async fn on_request_boundary(
+        &mut self,
+        _rt: &mut LoopContext,
+        messages: &mut Vec<Message>,
+    ) -> Result<(), AgentError> {
+        // A committed live model selection takes effect HERE: admission
+        // passed, the previous request settled, and the next one is about to
+        // be assembled from the shape this replaces.
+        self.adopt_live_model_switch(messages).await
     }
 
     async fn on_round_admitted(
@@ -5951,7 +6103,7 @@ impl AgentHarness for Drive<'_> {
                                 goal_mode: self.executor.goal_mode(),
                                 depth: self.executor.depth,
                                 host_input: self.tool_context.policy.unrestricted_execution()
-                                    || self.executor.policy.allow_host_input,
+                                    || self.policy.allow_host_input,
                                 review_seat: self.executor.agent_role == AgentRole::Reviewer,
                                 capability,
                                 capability_available: available,
@@ -9315,7 +9467,7 @@ impl AgentHarness for Drive<'_> {
                             .join(", ")
                     ))
                 } else if (self.progress.children_spawned_total as usize)
-                    >= self.executor.policy.max_total_agents
+                    >= self.policy.max_total_agents
                 {
                     // MA-RT-1: the durable task-epoch total, not a
                     // drive-local counter — a turn, window, or restart
@@ -9323,7 +9475,7 @@ impl AgentHarness for Drive<'_> {
                     Some(format!(
                         "Sub-agent limit reached ({} total for this task). Do the \
                              remaining work directly.",
-                        self.executor.policy.max_total_agents
+                        self.policy.max_total_agents
                     ))
                 } else {
                     None
@@ -10150,8 +10302,8 @@ impl AgentHarness for Drive<'_> {
         let projected_context = leveler_model::RequestProjection::project_with_control_context(
             messages,
             &self.tools,
-            self.executor.policy.reasoning_replay,
-            self.executor.policy.reasoning_retention,
+            self.policy.reasoning_replay,
+            self.policy.reasoning_retention,
             &self.request_context(rt),
             self.executor.route_identity().as_ref(),
         )
@@ -10160,7 +10312,7 @@ impl AgentHarness for Drive<'_> {
         // Fold when the last request's estimate crossed the budget. One
         // threshold, one action: the runtime does not read the model's
         // re-reads as evidence that it "deserves" a bigger window.
-        let context_policy = self.executor.policy.context_policy;
+        let context_policy = self.policy.context_policy;
         let over_budget = context_policy.folding_enabled()
             && context_tokens > u64::from(context_policy.pressure_threshold);
         let requirement = fold_requirement(&context_policy, context_tokens);
@@ -10202,8 +10354,8 @@ impl AgentHarness for Drive<'_> {
                     leveler_model::RequestProjection::project_with_control_context(
                         base,
                         &self.tools,
-                        self.executor.policy.reasoning_replay,
-                        self.executor.policy.reasoning_retention,
+                        self.policy.reasoning_replay,
+                        self.policy.reasoning_retention,
                         &self.request_context(rt),
                         self.executor.route_identity().as_ref(),
                     )
@@ -10271,12 +10423,12 @@ impl AgentHarness for Drive<'_> {
                 .and_then(|guard| *guard);
             let request = leveler_context::summary_request(
                 runtime.as_ref(),
-                &self.executor.model,
+                &self.model,
                 crate::ModelCallKind::Compaction.default_reasoning_effort(),
                 &summary_input,
                 keep_recent_messages,
                 keep_recent_tokens,
-                self.executor.max_output_tokens,
+                self.max_output_tokens,
                 usage_anchor.as_ref(),
             )
             .await;
@@ -10291,7 +10443,7 @@ impl AgentHarness for Drive<'_> {
                     self.executor.step_limits,
                     &self.progress,
                     &request,
-                    self.executor.pricing.as_ref(),
+                    self.pricing.as_ref(),
                 ) {
                     summary_failure = Some("no_budget");
                 } else {
@@ -10400,8 +10552,8 @@ impl AgentHarness for Drive<'_> {
                                 leveler_model::RequestProjection::project_with_control_context(
                                     &folded_preview,
                                     &self.tools,
-                                    self.executor.policy.reasoning_replay,
-                                    self.executor.policy.reasoning_retention,
+                                    self.policy.reasoning_replay,
+                                    self.policy.reasoning_retention,
                                     &self.request_context(rt),
                                     self.executor.route_identity().as_ref(),
                                 )
@@ -10473,8 +10625,8 @@ impl AgentHarness for Drive<'_> {
                 leveler_model::RequestProjection::project_with_control_context(
                     candidate_slice,
                     &self.tools,
-                    self.executor.policy.reasoning_replay,
-                    self.executor.policy.reasoning_retention,
+                    self.policy.reasoning_replay,
+                    self.policy.reasoning_retention,
                     &self.request_context(rt),
                     self.executor.route_identity().as_ref(),
                 )
@@ -10499,8 +10651,8 @@ impl AgentHarness for Drive<'_> {
                     let projected = leveler_model::RequestProjection::project_with_control_context(
                         msgs,
                         &self.tools,
-                        self.executor.policy.reasoning_replay,
-                        self.executor.policy.reasoning_retention,
+                        self.policy.reasoning_replay,
+                        self.policy.reasoning_retention,
                         &self.request_context(rt),
                         self.executor.route_identity().as_ref(),
                     )
@@ -10631,7 +10783,7 @@ impl AgentHarness for Drive<'_> {
         // from the transcript, and snapshotting it anyway made the log
         // grow by the whole context every round. `context_trace` (eval
         // measurement) restores the per-round copy on request.
-        if has_next_model_step && (self.context_diverged || self.executor.policy.context_trace) {
+        if has_next_model_step && (self.context_diverged || self.policy.context_trace) {
             (self.observer)(AgentEvent::ContextSnapshot {
                 through_ordinal: self.sink.watermark().await?,
                 messages: messages.clone(),

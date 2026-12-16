@@ -2289,8 +2289,15 @@ fn model_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
     }
     // The switch is not real until the runtime's row says so: keep the
     // committed label and mark the choice pending until `SessionUpdated`
-    // settles it (or a rejection rolls it back).
-    state.pending_model = Some(model.clone());
+    // settles it (or THIS command's rejection rolls it back). The envelope
+    // id is minted here so another command's failure cannot settle it.
+    let command_id = leveler_client_protocol::CommandId::generate();
+    state.pending_model = Some(crate::state::PendingModelSwitch {
+        session_id: state.session_id.clone(),
+        command_id: command_id.clone(),
+        model: model.clone(),
+        observed_version: state.snapshot_version,
+    });
     state.notification = Some(Notification {
         level: NotificationLevel::Info,
         message: state
@@ -2298,17 +2305,21 @@ fn model_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
             .model_switching
             .replace("{model}", &model.to_string()),
     });
-    if set_default {
-        vec![Effect::Send(ClientCommand::SetDefaultModel {
+    let command = if set_default {
+        ClientCommand::SetDefaultModel {
             session_id: state.session_id.clone(),
             model,
-        })]
+        }
     } else {
-        vec![Effect::Send(ClientCommand::SelectModel {
+        ClientCommand::SelectModel {
             session_id: state.session_id.clone(),
             model,
-        })]
-    }
+        }
+    };
+    vec![Effect::SendTracked {
+        command,
+        command_id,
+    }]
 }
 
 /// `/permission [ask|auto|full]`: the same runtime setting the picker sends.

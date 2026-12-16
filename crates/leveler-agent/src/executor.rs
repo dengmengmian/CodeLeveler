@@ -1728,6 +1728,10 @@ pub struct Executor {
     capabilities: Option<Arc<crate::capability::CapabilityDisclosure>>,
     tool_context: ToolContext,
     model: ModelRef,
+    /// The turn-scoped channel that carries a committed model selection into
+    /// this run. `None` for executors the host does not expose to switching
+    /// (headless runs, delegated children).
+    model_switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
     continuation: ContinuationPolicy,
     max_output_tokens: u32,
     pricing: Option<ModelPricing>,
@@ -1915,6 +1919,7 @@ impl Executor {
             capabilities: None,
             tool_context,
             model,
+            model_switch: None,
             continuation: if model_step_window == 0 {
                 ContinuationPolicy::UntilTerminal
             } else {
@@ -2709,6 +2714,10 @@ impl Executor {
             tool_discovery: None,
             tool_context,
             model: model_override.unwrap_or_else(|| self.model.clone()),
+            // A delegated agent keeps the model it was launched on: the
+            // user's live selection applies to the main turn they are
+            // watching, not to independently running children.
+            model_switch: None,
             continuation: match profile.max_rounds() {
                 Some(n) if n > 0 => ContinuationPolicy::bounded(n),
                 _ => ContinuationPolicy::UntilTerminal,
@@ -2966,6 +2975,17 @@ impl Executor {
     /// Attach auditable provider pricing for an optional cost budget.
     pub fn with_pricing(mut self, pricing: Option<ModelPricing>) -> Self {
         self.pricing = pricing;
+        self
+    }
+
+    /// Attach the turn-scoped channel that carries a committed live model
+    /// selection into this run. Only the host that owns the session row and
+    /// its clients may set it; delegated children never inherit it.
+    pub fn with_live_model_switch(
+        mut self,
+        switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
+    ) -> Self {
+        self.model_switch = switch;
         self
     }
 

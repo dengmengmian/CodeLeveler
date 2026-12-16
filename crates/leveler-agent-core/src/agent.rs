@@ -12,7 +12,7 @@ use leveler_model::{
 
 use crate::error::AgentCoreError;
 use crate::event::AgentEvent;
-use crate::harness::{AgentHarness, Flow, LoopContext};
+use crate::harness::{AgentHarness, Flow, LoopContext, RequestShape};
 use crate::limits::{ModelStepAdmission, ModelStepLimits};
 use crate::model_round::{ModelRoundObserver, run_model_round_observed};
 use crate::stop::StopReason;
@@ -93,6 +93,30 @@ impl Agent {
 
     pub fn with_limits(mut self, limits: ModelStepLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Apply an explicitly composed request shape.
+    ///
+    /// The host that composes the shape owns every model-derived field; this
+    /// is the same shape a live switch later replaces through
+    /// [`AgentHarness::adopt_request_shape`], so the first and every later
+    /// request are described by one mapping.
+    pub fn with_request_shape(mut self, shape: RequestShape) -> Self {
+        self.model = shape.model;
+        self.max_output_tokens = shape.max_output_tokens;
+        self.reasoning_effort = shape.reasoning_effort;
+        self.thinking_disabled = shape.thinking_disabled;
+        self.pricing = shape.pricing;
+        self.reasoning_retention = shape.reasoning_retention;
+        self.reasoning_replay = shape.reasoning_replay;
+        self.context_window = shape.context_window;
+        self.compact_at = shape.compact_at;
+        self.input_capacity = shape.input_capacity;
+        self.output_reservation = shape.output_reservation;
+        self.headroom = shape.headroom;
+        self.safety_margin_tokens = shape.safety_margin_tokens;
+        self.min_output_tokens = shape.min_output_tokens;
         self
     }
 
@@ -213,6 +237,28 @@ impl Agent {
         &self.model
     }
 
+    /// The per-model facts this loop derives each request from, as configured.
+    /// A host may replace them for later rounds through
+    /// [`AgentHarness::adopt_request_shape`].
+    pub fn request_shape(&self) -> RequestShape {
+        RequestShape {
+            model: self.model.clone(),
+            max_output_tokens: self.max_output_tokens,
+            reasoning_effort: self.reasoning_effort,
+            thinking_disabled: self.thinking_disabled,
+            pricing: self.pricing,
+            reasoning_retention: self.reasoning_retention,
+            reasoning_replay: self.reasoning_replay,
+            context_window: self.context_window,
+            compact_at: self.compact_at,
+            input_capacity: self.input_capacity,
+            output_reservation: self.output_reservation,
+            headroom: self.headroom,
+            safety_margin_tokens: self.safety_margin_tokens,
+            min_output_tokens: self.min_output_tokens,
+        }
+    }
+
     pub fn runtime(&self) -> &Arc<dyn ModelRuntime> {
         &self.runtime
     }
@@ -256,11 +302,12 @@ impl Agent {
             .into());
         }
         let mut ctx = LoopContext::new(self.limits, cancellation);
-        // The route this run addresses, when the runtime can name it. Projected
-        // requests need it to tell their own historical reasoning from another
-        // model's; a runtime that reports no identity leaves it unknown, which
-        // is a recorded fact rather than an assumption.
-        let route = self.runtime.route_identity(&self.model);
+        // The request shape is a shared, host-replaceable fact: the loop reads
+        // it before every model step, and a host that supports a committed
+        // live model switch replaces it at a round boundary. Everything else
+        // (limits, cancellation, anchor) is per-run state and stays here.
+        let shape_source = Arc::new(Mutex::new(self.request_shape()));
+        harness.adopt_request_shape(shape_source.clone());
 
         loop {
             match harness.on_round_start(&mut ctx, &mut messages).await? {
@@ -334,6 +381,25 @@ impl Agent {
                 Flow::NextRound => continue,
                 Flow::Stop(stop) => return Ok(stop),
             }
+            // The next request is about to be assembled. A host that supports
+            // a committed live model switch replaces the request shape here.
+            harness.on_request_boundary(&mut ctx, &mut messages).await?;
+
+            // This request's model facts, read at the assembly point. The host
+            // replaces the shape at a round boundary when a committed live
+            // model switch takes effect; the request, its accounting and its
+            // cost attribution all describe the model they actually address.
+            let shape = {
+                let guard = shape_source
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.clone()
+            };
+            // The route this request addresses, when the runtime can name it.
+            // Projected requests need it to tell their own historical reasoning
+            // from another model's; a runtime that reports no identity leaves
+            // it unknown, which is a recorded fact rather than an assumption.
+            let route = self.runtime.route_identity(&shape.model);
 
             // The provider request is a PROJECTION of the durable transcript,
             // computed once here by the projection owner: the retention arm
@@ -343,20 +409,20 @@ impl Agent {
             // accounting below read one decision instead of deriving two.
             // `messages` itself is never touched, so persistence, telemetry
             // and re-analysis still see the full reasoning.
-            let mut request = ModelRequest::new(self.model.clone(), messages.clone());
+            let mut request = ModelRequest::new(shape.model.clone(), messages.clone());
             request.control_context = harness.request_context(&ctx);
             request.tools = harness.tool_definitions();
             request.projection = Some(RequestProjection::project_with_control_context(
                 &request.messages,
                 &request.tools,
-                self.reasoning_replay,
-                self.reasoning_retention,
+                shape.reasoning_replay,
+                shape.reasoning_retention,
                 &request.control_context,
                 route.as_ref(),
             ));
             request.tool_choice = ToolChoice::Auto;
-            request.reasoning_effort = self.reasoning_effort;
-            request.thinking_disabled = self.thinking_disabled;
+            request.reasoning_effort = shape.reasoning_effort;
+            request.thinking_disabled = shape.thinking_disabled;
 
             let estimated_request_tokens = request
                 .projection
@@ -377,16 +443,16 @@ impl Agent {
             // Per-request completion allowance: min(configured/model limit,
             // window - estimated input - safety margin). The configured maximum
             // is a ceiling, never a fixed deduction from every request.
-            let mut output_budget = self.max_output_tokens;
-            if let Some(window) = self.context_window.filter(|window| *window > 0)
-                && let Some(configured) = self.max_output_tokens
+            let mut output_budget = shape.max_output_tokens;
+            if let Some(window) = shape.context_window.filter(|window| *window > 0)
+                && let Some(configured) = shape.max_output_tokens
             {
                 match leveler_model::effective_output_budget(
                     window,
                     effective_input_tokens,
                     configured,
-                    self.safety_margin_tokens,
-                    self.min_output_tokens,
+                    shape.safety_margin_tokens,
+                    shape.min_output_tokens,
                 ) {
                     Ok(budget) => output_budget = Some(budget),
                     Err(shortfall) => {
@@ -394,7 +460,7 @@ impl Agent {
                             "estimated input {effective_input_tokens} leaves {} tokens after the {} \
                              safety margin, below the {} minimum completion allowance",
                             shortfall.remaining_after_safety,
-                            self.safety_margin_tokens,
+                            shape.safety_margin_tokens,
                             shortfall.minimum_output_tokens,
                         ))
                         .into());
@@ -402,7 +468,7 @@ impl Agent {
                 }
             }
             request.max_output_tokens = output_budget;
-            let compaction_reserve = match (self.input_capacity, self.compact_at) {
+            let compaction_reserve = match (shape.input_capacity, shape.compact_at) {
                 (Some(capacity), Some(compact_at)) => {
                     Some(u64::from(capacity).saturating_sub(u64::from(compact_at)))
                 }
@@ -418,18 +484,18 @@ impl Agent {
                     .as_ref()
                     .expect("the projection was just set");
                 ContextAccounting::compute(
-                    self.model.clone(),
+                    shape.model.clone(),
                     projection,
-                    self.context_window,
-                    self.compact_at,
+                    shape.context_window,
+                    shape.compact_at,
                     self.compaction.lock().ok().and_then(|g| *g),
                 )
                 .with_context_budget(
-                    self.input_capacity,
+                    shape.input_capacity,
                     anchored_input_tokens,
-                    self.max_output_tokens,
+                    shape.max_output_tokens,
                     output_budget,
-                    self.safety_margin_tokens,
+                    shape.safety_margin_tokens,
                     compaction_reserve,
                 )
             };
@@ -446,7 +512,7 @@ impl Agent {
                 &mut KernelObserver {
                     harness,
                     ctx: &mut ctx,
-                    pricing: self.pricing.as_ref(),
+                    pricing: shape.pricing.as_ref(),
                     limits: &self.limits,
                 },
             )
@@ -475,7 +541,7 @@ impl Agent {
             // window was declared and the count fits in it (the same contract
             // the measured-gap correction uses).
             if round.usage.input_tokens > 0
-                && self.context_window.is_some_and(|window| {
+                && shape.context_window.is_some_and(|window| {
                     window > 0 && round.usage.input_tokens <= u64::from(window)
                 })
                 && let Ok(mut slot) = self.context_usage_anchor.lock()
@@ -489,7 +555,7 @@ impl Agent {
             }
             // Answer-local statistics remain distinct from the per-attempt
             // task spend already folded by the observer.
-            round.cost_usd_micros = self
+            round.cost_usd_micros = shape
                 .pricing
                 .as_ref()
                 .and_then(|p| p.cost_for_usage(&round.usage));
@@ -1697,6 +1763,105 @@ mod tests {
         assert!(
             model.requests.lock().unwrap().is_empty(),
             "a request that cannot fund a meaningful answer must not be sent"
+        );
+    }
+
+    /// A committed live model switch takes effect at the NEXT request
+    /// boundary: the request already admitted keeps the route it started on,
+    /// and the request assembled after the boundary addresses the new model
+    /// under that model's own completion and context budget.
+    #[tokio::test]
+    async fn a_host_can_replace_the_request_shape_at_a_round_boundary() {
+        struct Switching {
+            inner: BasicHarness<Echo>,
+            shape: Option<Arc<Mutex<RequestShape>>>,
+            boundary: u32,
+        }
+        #[async_trait]
+        impl AgentHarness for Switching {
+            type Stop = crate::stop::LoopStop;
+            type Error = AgentCoreError;
+
+            fn tool_definitions(&self) -> Vec<ToolDefinition> {
+                self.inner.tool_definitions()
+            }
+
+            fn adopt_request_shape(&mut self, shape: Arc<Mutex<RequestShape>>) {
+                self.shape = Some(shape);
+            }
+
+            async fn on_round_start(
+                &mut self,
+                ctx: &mut LoopContext,
+                messages: &mut Vec<Message>,
+            ) -> Result<Flow<Self::Stop>, Self::Error> {
+                if ctx.model_steps() == self.boundary
+                    && let Some(shape) = &self.shape
+                {
+                    let mut shape = shape.lock().unwrap();
+                    shape.model = ModelRef::new("mock", "b");
+                    shape.max_output_tokens = Some(2048);
+                    shape.context_window = Some(200_000);
+                }
+                self.inner.on_round_start(ctx, messages).await
+            }
+
+            async fn execute_calls(
+                &mut self,
+                ctx: &mut LoopContext,
+                assistant: Message,
+                calls: Vec<ToolCall>,
+                messages: &mut Vec<Message>,
+            ) -> Result<Flow<Self::Stop>, Self::Error> {
+                self.inner
+                    .execute_calls(ctx, assistant, calls, messages)
+                    .await
+            }
+
+            async fn on_stop(
+                &mut self,
+                ctx: &mut LoopContext,
+                stop: Self::Stop,
+            ) -> Result<Self::Stop, Self::Error> {
+                self.inner.on_stop(ctx, stop).await
+            }
+        }
+
+        let (agent, model) = agent(Scripted::new(vec![
+            call("echo", serde_json::json!({"text": "a"})),
+            text("done"),
+        ]));
+        let mut harness = Switching {
+            inner: BasicHarness::new(Echo),
+            shape: None,
+            // The round that starts after the first one completed.
+            boundary: 1,
+        };
+        let stop = agent
+            .run(
+                vec![Message::text(Role::User, "go")],
+                &mut harness,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop.model_steps, 2);
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].model,
+            ModelRef::new("mock", "m"),
+            "the admitted request keeps the shape it started on"
+        );
+        assert_eq!(
+            requests[1].model,
+            ModelRef::new("mock", "b"),
+            "the request after the boundary uses the committed model"
+        );
+        assert_eq!(
+            requests[1].max_output_tokens,
+            Some(2048),
+            "the new model's completion ceiling is re-read, not the old one's"
         );
     }
 }

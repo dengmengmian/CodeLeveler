@@ -909,11 +909,20 @@ pub struct AppState {
     /// header shows and tracks active execution time across interruptions.
     pub active_goal: Option<crate::active_goal::ActiveGoal>,
     pub model_label: String,
+    /// The committed model the session row names — the user's choice, and the
+    /// route the next request or turn uses.
+    pub configured_model: Option<leveler_client_protocol::ModelRef>,
+    /// The model a LIVE turn is sending to. It differs from
+    /// [`Self::configured_model`] only while a committed switch waits for the
+    /// next request boundary; nothing derived from model identity (context
+    /// accounting, vision, thinking) reads a model that is not executing yet.
+    pub executing_model: Option<leveler_client_protocol::ModelRef>,
     /// A model choice this client sent but the runtime has not confirmed yet.
-    /// The label keeps the runtime's committed value until `SessionUpdated`
-    /// reports the choice (or a rejection rolls it back), so the UI never
-    /// claims a switch that has not happened.
-    pub pending_model: Option<leveler_client_protocol::ModelRef>,
+    /// Bound to the session and the exact command that carried it, so a late
+    /// receipt, another command's failure, or another session's snapshot
+    /// cannot settle it. The label keeps the runtime's committed value until
+    /// `SessionUpdated` reports the choice (or its rejection rolls it back).
+    pub pending_model: Option<PendingModelSwitch>,
     /// The session's Thinking Level for the active model, canonical and
     /// user-facing. `None` means the runtime did not report one.
     pub thinking: Option<leveler_client_protocol::UiThinkingState>,
@@ -994,6 +1003,43 @@ pub struct AppState {
     pub untrusted_config: Vec<String>,
 
     boot: Boot,
+}
+
+/// A model choice this client sent, bound to the exact command and session.
+///
+/// Matching on the model alone let a late snapshot or another command's
+/// failure settle the wrong switch: the executing model could "confirm" a
+/// choice the runtime had not committed, and a rename rejection could erase
+/// an unrelated pending switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingModelSwitch {
+    /// The session the command targeted. Another session's snapshot cannot
+    /// settle this choice.
+    pub session_id: SessionId,
+    /// The envelope id of the command that carried the choice. Only THIS
+    /// command's rejection or unknown outcome may settle the pending state.
+    pub command_id: CommandId,
+    pub model: leveler_client_protocol::ModelRef,
+    /// The settings version this client observed when it issued the command.
+    /// Kept as the diagnostic identity of the view the choice was made
+    /// against; the committed row is still what confirms it.
+    pub observed_version: Option<i64>,
+}
+
+impl AppState {
+    /// Whether a committed switch is waiting to take effect.
+    ///
+    /// Only a RUNNING turn can be waiting: once it ends, the next request —
+    /// in a later turn — simply uses the committed model. While true, the
+    /// executing model (and everything derived from it: context accounting,
+    /// vision, thinking) is the OLD model, and the UI says so.
+    pub fn model_switch_waiting(&self) -> bool {
+        self.status == leveler_client_protocol::RuntimeStatus::Busy
+            && match (&self.executing_model, &self.configured_model) {
+                (Some(executing), Some(configured)) => executing != configured,
+                _ => false,
+            }
+    }
 }
 
 impl AppState {
@@ -1192,6 +1238,8 @@ impl AppState {
             staged_goal: None,
             active_goal: None,
             model_label: "—".to_string(),
+            configured_model: None,
+            executing_model: None,
             pending_model: None,
             thinking: boot.thinking.clone(),
             mode_label: "—".to_string(),

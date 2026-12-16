@@ -2990,10 +2990,12 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
     // user's committed choice. `model` names the model a live turn is still
     // sending to; a switch made mid-turn must be visible here, or the picker
     // would present the old model as the current selection.
-    let model_label = session
+    let configured = session
         .configured_model
+        .clone()
+        .or_else(|| session.model.clone());
+    let model_label = configured
         .as_ref()
-        .or(session.model.as_ref())
         .map(|m| m.to_string())
         .unwrap_or_else(|| "Auto".to_string());
     if state.model_label != model_label {
@@ -3009,19 +3011,49 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
         state.token_cached = 0;
     }
     state.model_label = model_label;
+    // A committed switch is WAITING while a turn still sends to the old model.
+    // Capture that before adopting the snapshot's facts: the transition out of
+    // it is what tells the person the new model actually started executing.
+    let was_waiting = state.model_switch_waiting();
+    state.configured_model = configured.clone();
+    state.executing_model = session.model.clone();
     // A switch this client sent is settled only by the runtime's own row
-    // naming the choice — a receipt or a label is not proof it was applied.
+    // naming the choice — and only in the session the command targeted. The
+    // executing model is NOT a confirmation: re-selecting the model a running
+    // turn already uses (A→B→A) would then "confirm" a choice the runtime had
+    // not committed.
     if let Some(pending) = state.pending_model.clone()
-        && (session.configured_model.as_ref() == Some(&pending)
-            || session.model.as_ref() == Some(&pending))
+        && pending.session_id == session.id
+        && configured.as_ref() == Some(&pending.model)
     {
         state.pending_model = None;
+        let switched = state.t().model_switched;
+        let waiting = state.t().model_switch_pending_live;
         state.notification = Some(Notification {
             level: NotificationLevel::Info,
-            message: state
-                .t()
-                .model_switched
-                .replace("{model}", &pending.to_string()),
+            // While a turn runs, the row names the COMMITTED choice; the
+            // request boundary has not come yet, so do not claim it is already
+            // executing.
+            message: if session.status == "running" && session.model.as_ref() != configured.as_ref()
+            {
+                waiting.replace("{model}", &pending.model.to_string())
+            } else {
+                switched.replace("{model}", &pending.model.to_string())
+            },
+        });
+    }
+    // The running turn adopted the committed model: the executing model moved
+    // onto the choice that was waiting. This is the runtime's own fact (its
+    // snapshot now names the new model for the live turn), not a label read.
+    if was_waiting && !state.model_switch_waiting() && session.status == "running" {
+        let switched = state.t().model_switched;
+        let model = configured
+            .as_ref()
+            .map(|m| m.to_string())
+            .unwrap_or_default();
+        state.notification = Some(Notification {
+            level: NotificationLevel::Info,
+            message: switched.replace("{model}", &model),
         });
     }
     state.mode = session.mode;

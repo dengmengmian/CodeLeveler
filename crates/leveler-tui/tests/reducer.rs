@@ -3022,7 +3022,7 @@ fn slash_model_argument_switches_the_session_and_default_is_explicit() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::SelectModel { model, .. })]
+            [Effect::SendTracked { command: ClientCommand::SelectModel { model, .. }, .. }]
                 if model.to_string() == "mock/m"
         ),
         "{effects:?}"
@@ -3033,7 +3033,7 @@ fn slash_model_argument_switches_the_session_and_default_is_explicit() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::SetDefaultModel { model, .. })]
+            [Effect::SendTracked { command: ClientCommand::SetDefaultModel { model, .. }, .. }]
                 if model.to_string() == "mock/m"
         ),
         "{effects:?}"
@@ -3109,6 +3109,24 @@ fn slash_permission_contract_adopts_only_v2_and_keeps_the_tier() {
     );
 }
 
+fn glm5() -> leveler_client_protocol::ModelRef {
+    leveler_client_protocol::ModelRef::parse("glm/5").unwrap()
+}
+
+fn tracked_model_command(
+    effects: &[Effect],
+) -> (ClientCommand, leveler_client_protocol::CommandId) {
+    match effects {
+        [
+            Effect::SendTracked {
+                command,
+                command_id,
+            },
+        ] => (command.clone(), command_id.clone()),
+        other => panic!("expected one tracked command, got {other:?}"),
+    }
+}
+
 #[test]
 fn model_picker_confirm_switches_the_session() {
     let mut s = opened();
@@ -3118,20 +3136,24 @@ fn model_picker_confirm_switches_the_session() {
     let effects = reduce(&mut s, key(KeyCode::Char('2')));
     // `/model` is one product action across clients: switch THIS session.
     // Changing the global default is the separate `/model default <ref>`.
+    let (command, command_id) = tracked_model_command(&effects);
     assert_eq!(
-        effects,
-        vec![Effect::Send(ClientCommand::SelectModel {
+        command,
+        ClientCommand::SelectModel {
             session_id: SessionId::new("s1"),
-            model: leveler_client_protocol::ModelRef::parse("glm/5").unwrap(),
-        })]
+            model: glm5(),
+        }
     );
     assert!(s.overlay.is_none());
     // The label keeps the runtime's committed model until `SessionUpdated`
     // names the choice; the client does not claim a switch it has not seen.
     assert_eq!(s.model_label, "deepseek/v3");
+    let pending = s.pending_model.as_ref().expect("pending choice");
+    assert_eq!(pending.model, glm5());
+    assert_eq!(pending.session_id, SessionId::new("s1"));
     assert_eq!(
-        s.pending_model,
-        Some(leveler_client_protocol::ModelRef::parse("glm/5").unwrap())
+        pending.command_id, command_id,
+        "the pending choice is bound to the exact command"
     );
     let note = s.notification.as_ref().expect("switch-in-flight notice");
     assert!(note.message.contains("glm/5"), "{}", note.message);
@@ -3142,8 +3164,8 @@ fn model_picker_confirm_switches_the_session() {
     );
 }
 
-/// The runtime's own row settles a pending switch: the label moves and the
-/// success notice replaces the in-flight one.
+/// The runtime's own row settles a pending switch while the session is idle:
+/// the label moves and the success notice replaces the in-flight one.
 #[test]
 fn session_updated_settles_a_pending_model_switch() {
     let mut s = opened();
@@ -3153,7 +3175,7 @@ fn session_updated_settles_a_pending_model_switch() {
     assert_eq!(s.model_label, "deepseek/v3");
 
     let mut confirmed = snapshot();
-    confirmed.configured_model = Some(leveler_client_protocol::ModelRef::parse("glm/5").unwrap());
+    confirmed.configured_model = Some(glm5());
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::SessionUpdated { session: confirmed }),
@@ -3169,23 +3191,23 @@ fn session_updated_settles_a_pending_model_switch() {
     );
 }
 
-/// A rejection rolls the pending choice back: the snapshot's committed model
-/// is the label, and the error is what the user sees.
+/// A rejection rolls the pending choice back, but ONLY the rejected command's
+/// own answer may do that. Another command failing in the same session says
+/// nothing about a model switch the runtime has not answered yet.
 #[test]
 fn a_rejected_model_switch_rolls_back_the_pending_choice() {
     let mut s = opened();
     typed(&mut s, "/model");
     reduce(&mut s, key(KeyCode::Enter));
-    reduce(&mut s, key(KeyCode::Char('2')));
+    let effects = reduce(&mut s, key(KeyCode::Char('2')));
+    let (command, command_id) = tracked_model_command(&effects);
     assert!(s.pending_model.is_some());
 
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
-            command: ClientCommand::SelectModel {
-                session_id: SessionId::new("s1"),
-                model: leveler_client_protocol::ModelRef::parse("glm/5").unwrap(),
-            },
+            command,
+            command_id,
             message: "version conflict: resync required".into(),
             snapshot: Some(Box::new(snapshot())),
         }),
@@ -3196,6 +3218,241 @@ fn a_rejected_model_switch_rolls_back_the_pending_choice() {
     let note = s.notification.as_ref().expect("rejection notice");
     assert!(
         note.message.contains("version conflict"),
+        "{}",
+        note.message
+    );
+}
+
+/// A DIFFERENT command's rejection must not erase the pending choice.
+#[test]
+fn another_commands_rejection_does_not_clear_a_pending_model_switch() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    let pending_before = s.pending_model.clone().expect("pending choice");
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
+            command: ClientCommand::RenameSession {
+                session_id: SessionId::new("s1"),
+                name: "new name".into(),
+            },
+            message: "session is busy".into(),
+            snapshot: Some(Box::new(snapshot())),
+        }),
+    );
+
+    assert_eq!(
+        s.pending_model,
+        Some(pending_before),
+        "an unrelated command's failure must not settle the model choice"
+    );
+}
+
+/// An UNKNOWN outcome is reported only for the command that carried the
+/// choice; another command's silence leaves the pending switch alone.
+#[test]
+fn another_commands_unknown_outcome_does_not_claim_a_model_switch_outcome() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    let pending_before = s.pending_model.clone().expect("pending choice");
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command_id: leveler_client_protocol::CommandId::generate(),
+            command: ClientCommand::RenameSession {
+                session_id: SessionId::new("s1"),
+                name: "new name".into(),
+            },
+            snapshot: None,
+        }),
+    );
+
+    assert_eq!(s.pending_model, Some(pending_before));
+    assert!(
+        !s.notification
+            .as_ref()
+            .is_some_and(|notice| notice.message.contains("切换请求结果未知")),
+        "another command's unknown outcome must not be reported as the switch's: {:?}",
+        s.notification
+    );
+}
+
+/// The EXECUTING model is not a confirmation of a new setting. Re-selecting
+/// the model the live turn is already sending to (A→B→A) must wait for the
+/// runtime's committed row, or the client claims a choice the runtime never
+/// applied.
+#[test]
+fn the_executing_model_does_not_confirm_a_pending_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    // The committed model is deepseek/v3; the person re-selects the LIVE
+    // turn's model by choosing v3 again (the fixture's `model`).
+    // Quick-select #1 = deepseek/v3.
+    let effects = reduce(&mut s, key(KeyCode::Char('1')));
+    let (_command, _id) = tracked_model_command(&effects);
+    assert!(s.pending_model.is_some());
+
+    // A snapshot whose EXECUTING model matches the pending choice but whose
+    // committed row does not: nothing was applied.
+    let mut stale = snapshot();
+    stale.model = Some(leveler_client_protocol::ModelRef::parse("deepseek/v3").unwrap());
+    stale.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: stale }),
+    );
+
+    assert!(
+        s.pending_model.is_some(),
+        "the executing model is not the committed row and cannot confirm the choice"
+    );
+}
+
+/// A snapshot from ANOTHER session cannot settle this session's pending
+/// switch, even when it names the same model.
+#[test]
+fn another_sessions_snapshot_cannot_confirm_the_pending_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    assert!(s.pending_model.is_some());
+
+    let mut other = snapshot();
+    other.id = SessionId::new("s2");
+    other.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: other }),
+    );
+
+    // Opening another session moves the view; the pending choice for s1 is
+    // not settled by s2's row.
+    assert!(
+        s.pending_model.is_some(),
+        "another session cannot settle it"
+    );
+}
+
+/// Consecutive switches keep the LATEST choice: an answer naming the
+/// superseded middle choice must not settle it or announce a switch.
+#[test]
+fn consecutive_switches_keep_the_latest_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2'))); // glm/5
+    typed(&mut s, "/model deepseek/v3");
+    let (_, latest_id) = tracked_model_command(&reduce(&mut s, key(KeyCode::Enter)));
+
+    let pending = s
+        .pending_model
+        .as_ref()
+        .expect("the latest choice is pending");
+    assert_eq!(pending.command_id, latest_id);
+    assert_eq!(
+        pending.model,
+        leveler_client_protocol::ModelRef::parse("deepseek/v3").unwrap()
+    );
+
+    // A late snapshot naming the superseded choice (glm/5) does not settle it.
+    let mut middle = snapshot();
+    middle.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: middle }),
+    );
+    assert!(
+        s.pending_model.is_some(),
+        "the superseded choice must not settle the latest one"
+    );
+}
+
+/// While a turn runs, a committed choice is reported as what it is: the next
+/// model request will use it. The executing model has not changed yet.
+#[test]
+fn a_committed_switch_while_running_reports_the_next_request_boundary() {
+    let mut s = opened();
+    // A live turn's status comes from its own events; SessionUpdated carries
+    // the model facts. This client is watching a running turn.
+    s.status = RuntimeStatus::Busy;
+
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2'))); // glm/5
+
+    // The runtime committed glm/5; the live turn still executes deepseek/v3.
+    let mut confirmed = snapshot();
+    confirmed.status = "running".to_string();
+    confirmed.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: confirmed }),
+    );
+
+    assert_eq!(
+        s.pending_model, None,
+        "the committed row settles the choice"
+    );
+    assert_eq!(
+        s.model_label, "glm/5",
+        "the picker shows the committed choice"
+    );
+    assert!(
+        s.model_switch_waiting(),
+        "the running turn has not adopted it yet"
+    );
+    let note = s.notification.as_ref().expect("waiting notice");
+    assert!(
+        note.message.contains("将在下一次模型请求时切换") && note.message.contains("glm/5"),
+        "{}",
+        note.message
+    );
+    assert!(
+        !note.message.contains("已切换"),
+        "a committed choice is not an executed one: {}",
+        note.message
+    );
+}
+
+/// The running turn actually adopting the committed model is its own fact:
+/// the runtime's snapshot now names the new model for the live turn.
+#[test]
+fn the_running_turn_adopting_the_choice_announces_the_switch() {
+    let mut s = opened();
+    // A committed switch waiting for the boundary.
+    s.status = RuntimeStatus::Busy;
+    let mut waiting = snapshot();
+    waiting.status = "running".to_string();
+    waiting.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: waiting }),
+    );
+    assert!(s.model_switch_waiting());
+
+    // The next request boundary was crossed: the executing model is the choice.
+    let mut adopted = snapshot();
+    adopted.status = "running".to_string();
+    adopted.model = Some(glm5());
+    adopted.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: adopted }),
+    );
+
+    assert!(!s.model_switch_waiting());
+    let note = s.notification.as_ref().expect("switch notice");
+    assert!(
+        note.message.contains("已切换") && note.message.contains("glm/5"),
         "{}",
         note.message
     );
@@ -10043,6 +10300,7 @@ fn a_rejected_command_notice_retires_on_the_next_submit() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::RunReview {
                 session_id: SessionId::new("s1"),
                 focus: String::new(),
@@ -10088,6 +10346,7 @@ fn retiring_a_command_notice_leaves_a_newer_notice_alone() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::CompactContext {
                 session_id: SessionId::new("s1"),
             },
@@ -10118,6 +10377,7 @@ fn a_runtime_rejection_is_not_reported_as_a_lost_connection() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::CompactContext {
                 session_id: SessionId::new("s1"),
             },
@@ -17127,6 +17387,7 @@ fn a_started_review_clears_the_stale_scope_error() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::RunReview {
                 session_id: SessionId::new("s1"),
                 focus: String::new(),

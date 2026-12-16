@@ -7,15 +7,16 @@
 //! tools and run them has a neutral default, so a plain tool-calling agent is
 //! [`BasicHarness`] over a [`ToolRuntime`] and nothing else.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use leveler_model::{
-    ControlContext, FinishReason, Message, ModelError, ModelErrorKind, TokenUsage, ToolCall,
+    ControlContext, FinishReason, Message, ModelError, ModelErrorKind, ModelPricing, ModelRef,
+    ReasoningEffort, ReasoningReplayContract, ReasoningRetention, TokenUsage, ToolCall,
     ToolDefinition,
 };
 
@@ -258,6 +259,48 @@ impl LoopContext {
     }
 }
 
+/// Everything the loop derives from ONE model when it assembles a request.
+///
+/// The kernel owns the loop and its mechanical limits; everything here names
+/// the model the NEXT request addresses: which route the request goes to, how
+/// the transcript is projected for that route, and the context/completion
+/// budget resolved from that model's declared limits. A host that supports a
+/// committed live model switch replaces this shape at a round boundary; the
+/// loop reads it before every request, so the in-flight request finishes on
+/// the model it started on and the next one is assembled for the new model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestShape {
+    /// The route this request addresses. The runtime resolves the provider,
+    /// protocol and capabilities from it.
+    pub model: ModelRef,
+    /// The completion allowance ceiling for this request.
+    pub max_output_tokens: Option<u32>,
+    /// Per-request reasoning effort resolved from this model's capabilities.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Ask the route to turn thinking off (the user's `off` level).
+    pub thinking_disabled: bool,
+    /// Pricing for per-attempt cost attribution on this route.
+    pub pricing: Option<ModelPricing>,
+    /// How much historical reasoning this route's request carries.
+    pub reasoning_retention: ReasoningRetention,
+    /// What this route's protocol does with captured reasoning.
+    pub reasoning_replay: ReasoningReplayContract,
+    /// This model's declared context window (`None` = unknown).
+    pub context_window: Option<u32>,
+    /// The SOFT fold threshold the harness folds at.
+    pub compact_at: Option<u32>,
+    /// The effective input capacity (window − reservation − headroom).
+    pub input_capacity: Option<u32>,
+    /// The completion reservation the accounting reports.
+    pub output_reservation: Option<u32>,
+    /// Safety headroom beyond the reservation.
+    pub headroom: Option<u32>,
+    /// Safety margin held back from the window for estimator/wire error.
+    pub safety_margin_tokens: u32,
+    /// Smallest completion allowance a request may carry.
+    pub min_output_tokens: u32,
+}
+
 /// The seams the loop calls, in model-step order:
 ///
 /// 1. [`on_round_start`](Self::on_round_start) — before the loop decides
@@ -302,6 +345,15 @@ pub trait AgentHarness: Send {
         None
     }
 
+    /// Receive the shape the loop reads before every model request.
+    ///
+    /// Called once, before the first model step. A host that supports a
+    /// committed live model switch keeps this handle and replaces its contents
+    /// at a round boundary; the kernel re-reads it before assembling the next
+    /// request. The default ignores it: the loop then uses the shape its
+    /// [`crate::agent::Agent`] was configured with.
+    fn adopt_request_shape(&mut self, _shape: Arc<Mutex<RequestShape>>) {}
+
     /// Round top, before admission. Inject anything that must reach the model
     /// before it is asked (host input, settled background work).
     async fn on_round_start(
@@ -320,6 +372,19 @@ pub trait AgentHarness: Send {
         _messages: &mut Vec<Message>,
     ) -> Result<Flow<Self::Stop>, Self::Error> {
         Ok(Flow::Continue)
+    }
+
+    /// The next request is about to be assembled: admission passed and nothing
+    /// can stop the step before the request shape is read. A committed live
+    /// model switch takes effect here; a round that admission refused (cancel,
+    /// budget) or that the harness ended in [`Self::on_round_admitted`] never
+    /// reaches this point.
+    async fn on_request_boundary(
+        &mut self,
+        _ctx: &mut LoopContext,
+        _messages: &mut Vec<Message>,
+    ) -> Result<(), Self::Error> {
+        Ok(())
     }
 
     /// The model call behind this model step failed after the loop's own

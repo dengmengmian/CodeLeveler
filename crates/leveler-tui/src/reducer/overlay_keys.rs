@@ -86,9 +86,15 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                 Some(model) => {
                     // The switch is not real until the runtime's row says so.
                     // Keep showing the committed model and mark the choice
-                    // pending; `SessionUpdated` settles it, a rejection rolls
-                    // it back.
-                    state.pending_model = Some(model.clone());
+                    // pending; `SessionUpdated` settles it, THIS command's
+                    // rejection rolls it back.
+                    let command_id = leveler_client_protocol::CommandId::generate();
+                    state.pending_model = Some(crate::state::PendingModelSwitch {
+                        session_id: state.session_id.clone(),
+                        command_id: command_id.clone(),
+                        model: model.clone(),
+                        observed_version: state.snapshot_version,
+                    });
                     state.notification = Some(Notification {
                         level: NotificationLevel::Info,
                         message: state
@@ -100,10 +106,13 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                     // default is a separate, explicit action
                     // (`/model default <ref>`); the other clients already
                     // treat a model choice as session-scoped.
-                    vec![Effect::Send(ClientCommand::SelectModel {
-                        session_id: state.session_id.clone(),
-                        model,
-                    })]
+                    vec![Effect::SendTracked {
+                        command: ClientCommand::SelectModel {
+                            session_id: state.session_id.clone(),
+                            model,
+                        },
+                        command_id,
+                    }]
                 }
                 None => Vec::new(),
             },
@@ -119,7 +128,13 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                     // Same contract as the session picker: the label waits for
                     // the runtime. Whether the choice also became the PERSISTED
                     // default is the runtime's fact, not this client's to claim.
-                    state.pending_model = Some(model.clone());
+                    let command_id = leveler_client_protocol::CommandId::generate();
+                    state.pending_model = Some(crate::state::PendingModelSwitch {
+                        session_id: state.session_id.clone(),
+                        command_id: command_id.clone(),
+                        model: model.clone(),
+                        observed_version: state.snapshot_version,
+                    });
                     state.notification = Some(Notification {
                         level: NotificationLevel::Info,
                         message: state
@@ -131,10 +146,13 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
                     // switches this session, so the header follows once the
                     // runtime confirms; only the runtime may rewrite the
                     // persisted default.
-                    vec![Effect::Send(ClientCommand::SetDefaultModel {
-                        session_id: state.session_id.clone(),
-                        model,
-                    })]
+                    vec![Effect::SendTracked {
+                        command: ClientCommand::SetDefaultModel {
+                            session_id: state.session_id.clone(),
+                            model,
+                        },
+                        command_id,
+                    }]
                 }
                 None => Vec::new(),
             },

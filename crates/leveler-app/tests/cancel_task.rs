@@ -760,6 +760,7 @@ async fn cancelling_the_continued_window_ends_the_logical_goal() {
             &mut |_| {},
             CancellationToken::new(),
             None,
+            None,
         )
         .await;
     assert!(

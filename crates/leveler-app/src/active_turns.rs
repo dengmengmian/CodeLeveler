@@ -36,6 +36,10 @@ pub(crate) struct TurnLease {
     /// while an unclean process exit still reads as an interruption.
     turn_cancel: Arc<AtomicBool>,
     steering: Arc<ActiveSteering>,
+    /// The turn-scoped live model switch channel. `SelectModel` commits the
+    /// session row and offers the new selection here; the running turn adopts
+    /// it at its next request boundary. Removed with the turn.
+    model_switch: Arc<leveler_agent::LiveModelSwitch>,
 }
 
 impl TurnLease {
@@ -56,6 +60,11 @@ impl TurnLease {
     pub(crate) fn steering(&self) -> Arc<ActiveSteering> {
         self.steering.clone()
     }
+
+    /// The turn-scoped live model switch channel this lease runs under.
+    pub(crate) fn model_switch(&self) -> Arc<leveler_agent::LiveModelSwitch> {
+        self.model_switch.clone()
+    }
 }
 
 struct ActiveTurn {
@@ -75,6 +84,10 @@ struct ActiveTurn {
     /// can change the session's NEXT model while this turn keeps running; the
     /// UI must be able to name what the live turn is using.
     run_model: Option<leveler_model::ModelRef>,
+    /// The turn-scoped live model switch channel. Created with the admission,
+    /// dropped with it: a selection offered after the turn ended belongs to
+    /// the persisted row and the next turn.
+    model_switch: Arc<leveler_agent::LiveModelSwitch>,
     /// The accepted input this turn was promoted from, if any. A retry of the
     /// same submission must not also queue it as a mid-turn steer.
     seed_input_id: Option<String>,
@@ -191,6 +204,7 @@ impl ActiveTurns {
         let task_cancel = Arc::new(AtomicBool::new(false));
         let turn_cancel = Arc::new(AtomicBool::new(false));
         let steering = Arc::new(ActiveSteering::default());
+        let model_switch = Arc::new(leveler_agent::LiveModelSwitch::new());
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let now = Instant::now();
         active.insert(
@@ -203,6 +217,7 @@ impl ActiveTurns {
                 started_at: now,
                 last_activity_at: now,
                 run_model: None,
+                model_switch: model_switch.clone(),
                 seed_input_id: None,
                 steering: steering.clone(),
             },
@@ -214,6 +229,7 @@ impl ActiveTurns {
             task_cancel,
             turn_cancel,
             steering,
+            model_switch,
         })
     }
 
@@ -366,6 +382,30 @@ impl ActiveTurns {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .and_then(|turn| turn.run_model.clone())
+    }
+
+    /// Offer a committed model selection to the session's live turn.
+    ///
+    /// The session row is already the authority for the choice; this only
+    /// hands the newest not-yet-adopted selection to the running loop. A
+    /// `false` result means nothing was running, and the next turn's own
+    /// config read applies the choice.
+    pub(crate) fn offer_model(
+        &self,
+        session_id: &SessionId,
+        request: leveler_agent::ModelSwitchRequest,
+    ) -> bool {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match active.get(session_id) {
+            Some(turn) => {
+                turn.model_switch.offer(request);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Read-only snapshots of every active turn, oldest first — the facts a

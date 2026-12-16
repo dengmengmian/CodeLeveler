@@ -876,6 +876,7 @@ fn an_unconfirmed_thinking_command_does_not_paint_the_new_level() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command,
             message: "runtime config persistence failed".into(),
             snapshot: None,

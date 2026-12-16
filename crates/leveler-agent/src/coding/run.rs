@@ -1920,6 +1920,20 @@ impl CodingRuntime {
         self
     }
 
+    /// Attach the turn-scoped live model switch channel.
+    ///
+    /// Only the interactive host that owns the session row writes to it; every
+    /// executor this engine builds for the turn reads it at request boundaries.
+    /// Headless and eval runs leave it unset, so their turns keep the model
+    /// they started on.
+    pub fn with_model_switch(
+        mut self,
+        switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
+    ) -> Self {
+        self.factory.model_switch = switch;
+        self
+    }
+
     /// Attach the explicit-task-cancellation flag this turn runs under.
     ///
     /// The flag is created with the turn's admission slot and set by the

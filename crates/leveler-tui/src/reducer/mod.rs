@@ -772,6 +772,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
         }
         EffectCompletion::CommandRejected {
             command,
+            command_id,
             message,
             snapshot,
         } => {
@@ -801,9 +802,18 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             if let Some(snapshot) = snapshot {
                 runtime_apply::apply_session_confirmation(state, *snapshot, false);
             }
-            // A rejected switch is a definite answer: the snapshot above is
-            // the runtime's committed model, so the pending choice is over.
-            state.pending_model = None;
+            // A rejected switch is a definite answer only for the command
+            // that carried it. Clearing on ANY rejection let an unrelated
+            // failure (a rename, a permission edit) erase a model choice the
+            // runtime had not even answered yet, and then its confirmation
+            // arrived with nothing left to settle.
+            if state
+                .pending_model
+                .as_ref()
+                .is_some_and(|pending| pending.command_id == command_id)
+            {
+                state.pending_model = None;
+            }
             crate::pending_steer::completed(state, &command, false);
             if scope_facts_error {
                 state.review_scope_query = None;
@@ -836,20 +846,29 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 });
             }
         }
-        EffectCompletion::CommandUncertain { command, snapshot } => {
+        EffectCompletion::CommandUncertain {
+            command,
+            command_id,
+            snapshot,
+        } => {
             let resynced = snapshot.is_some();
             if let Some(snapshot) = snapshot {
                 runtime_apply::apply_session_confirmation(state, *snapshot, false);
             }
             // A switch with no definite answer is reported as unknown — never
-            // as applied. The pending choice stays until a snapshot names it.
-            if let Some(pending) = state.pending_model.clone() {
+            // as applied. Only the command that carried THIS choice speaks for
+            // it; another command's unknown outcome says nothing about it.
+            if let Some(pending) = state
+                .pending_model
+                .clone()
+                .filter(|pending| pending.command_id == command_id)
+            {
                 state.notification = Some(Notification {
                     level: NotificationLevel::Warning,
                     message: state
                         .t()
                         .model_switch_unknown
-                        .replace("{model}", &pending.to_string()),
+                        .replace("{model}", &pending.model.to_string()),
                 });
             }
             // `/recover` asked for a fresh runtime answer and did not get a

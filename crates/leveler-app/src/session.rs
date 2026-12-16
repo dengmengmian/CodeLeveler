@@ -1006,6 +1006,7 @@ impl Application {
             leveler_agent::ContinuationPolicy::UntilTerminal,
             unattended_limits(self.top_level_limits()),
             None,
+            None,
         )
         .await
     }
@@ -1032,6 +1033,9 @@ impl Application {
         turn_cancel: Arc<AtomicBool>,
         observer: &mut (dyn FnMut(EngineEvent) + Send),
         cancellation: CancellationToken,
+        // The turn-scoped live model switch channel, when the host exposes
+        // this turn to switching. Headless callers pass `None`.
+        model_switch: Option<Arc<leveler_agent::LiveModelSwitch>>,
     ) -> Result<AgentOutcome, AppError> {
         self.run_in_session_with_policy(
             session_id,
@@ -1049,6 +1053,7 @@ impl Application {
             leveler_agent::ContinuationPolicy::UntilTerminal,
             self.top_level_limits(),
             None,
+            model_switch,
         )
         .await
     }
@@ -1091,6 +1096,7 @@ impl Application {
             leveler_agent::ContinuationPolicy::bounded(max_rounds),
             leveler_agent::StepLimits::default(),
             None,
+            None,
         )
         .await
     }
@@ -1128,6 +1134,7 @@ impl Application {
         continuation: leveler_agent::ContinuationPolicy,
         limits: leveler_agent::StepLimits,
         definition_trust_authorizer: Option<Arc<dyn leveler_tools::DefinitionTrustAuthorizer>>,
+        model_switch: Option<Arc<leveler_agent::LiveModelSwitch>>,
     ) -> Result<AgentOutcome, AppError> {
         let db = self.open_database().await?;
 
@@ -1152,7 +1159,8 @@ impl Application {
             .await?
             .with_steering(steering)
             .with_task_cancel(task_cancel)
-            .with_turn_cancel(turn_cancel);
+            .with_turn_cancel(turn_cancel)
+            .with_model_switch(model_switch);
         let engine = match definition_trust_authorizer {
             Some(authorizer) => engine.with_definition_trust_authorizer(authorizer),
             None => engine,
@@ -1223,6 +1231,9 @@ impl Application {
         observer: &mut (dyn FnMut(EngineEvent) + Send),
         cancellation: CancellationToken,
         definition_trust_authorizer: Option<Arc<dyn leveler_tools::DefinitionTrustAuthorizer>>,
+        // The turn-scoped live model switch channel, when the host exposes
+        // this turn to switching.
+        model_switch: Option<Arc<leveler_agent::LiveModelSwitch>>,
     ) -> Result<AgentOutcome, AppError> {
         let db = self.open_database().await?;
 
@@ -1242,7 +1253,8 @@ impl Application {
             .await?
             .with_steering(steering)
             .with_task_cancel(task_cancel)
-            .with_turn_cancel(turn_cancel);
+            .with_turn_cancel(turn_cancel)
+            .with_model_switch(model_switch);
         let engine = match definition_trust_authorizer {
             Some(authorizer) => engine.with_definition_trust_authorizer(authorizer),
             None => engine,
@@ -1438,6 +1450,7 @@ impl Application {
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
                 None,
+                None,
             )
             .await?;
         let result = engine
@@ -1478,6 +1491,9 @@ impl Application {
         observer: &mut (dyn FnMut(leveler_engine::EngineEvent) + Send),
         cancellation: CancellationToken,
         definition_trust_authorizer: Option<Arc<dyn leveler_tools::DefinitionTrustAuthorizer>>,
+        // The turn-scoped live model switch channel, when the host exposes
+        // this continuation window to switching.
+        model_switch: Option<Arc<leveler_agent::LiveModelSwitch>>,
     ) -> Result<AgentOutcome, AppError> {
         crate::interactive::reconcile_background_evidence(self, session_id).await;
         let (engine, spec, model) = self
@@ -1488,6 +1504,7 @@ impl Application {
                 task_cancel,
                 turn_cancel,
                 definition_trust_authorizer,
+                model_switch,
             )
             .await?;
         let engine = engine.with_steering(steering);
@@ -1527,6 +1544,9 @@ impl Application {
         observer: &mut (dyn FnMut(leveler_engine::EngineEvent) + Send),
         cancellation: CancellationToken,
         definition_trust_authorizer: Option<Arc<dyn leveler_tools::DefinitionTrustAuthorizer>>,
+        // The turn-scoped live model switch channel, when the host exposes
+        // this continuation window to switching.
+        model_switch: Option<Arc<leveler_agent::LiveModelSwitch>>,
     ) -> Result<AgentOutcome, AppError> {
         crate::interactive::reconcile_background_evidence(self, session_id).await;
         let (engine, spec, model) = self
@@ -1537,6 +1557,7 @@ impl Application {
                 task_cancel,
                 turn_cancel,
                 definition_trust_authorizer,
+                model_switch,
             )
             .await?;
         let engine = engine.with_steering(steering);
@@ -1562,6 +1583,7 @@ impl Application {
         task_cancel: Arc<AtomicBool>,
         turn_cancel: Arc<AtomicBool>,
         definition_trust_authorizer: Option<Arc<dyn leveler_tools::DefinitionTrustAuthorizer>>,
+        model_switch: Option<Arc<leveler_agent::LiveModelSwitch>>,
     ) -> Result<(leveler_agent::coding::CodingRuntime, TaskSpec, ModelRef), AppError> {
         let db = self.open_database().await?;
 
@@ -1599,7 +1621,8 @@ impl Application {
             )
             .await?
             .with_task_cancel(task_cancel)
-            .with_turn_cancel(turn_cancel);
+            .with_turn_cancel(turn_cancel)
+            .with_model_switch(model_switch);
         let engine = match definition_trust_authorizer {
             Some(authorizer) => engine.with_definition_trust_authorizer(authorizer),
             None => engine,

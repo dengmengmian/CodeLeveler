@@ -2784,6 +2784,9 @@ impl Application {
                 })),
                 tool_context,
                 model: model.clone(),
+                // Attached per turn by the interactive host that owns the
+                // session row and its clients (see `CodingRuntime::with_model_switch`).
+                model_switch: None,
                 commit_co_author: snapshot.loaded.vcs_co_author,
                 overrides: self
                     .execution_overrides_for_session(session_scope, Some(model))

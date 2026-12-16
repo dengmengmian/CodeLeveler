@@ -30,6 +30,10 @@ pub enum EffectCompletion {
         /// The command that was refused, so a control waiting on it (a stop
         /// request) can settle.
         command: ClientCommand,
+        /// The envelope id this delivery used. A pending operation the
+        /// reducer bound to that id (a model switch) settles only from this
+        /// command's own answer.
+        command_id: CommandId,
         message: String,
         /// Best-effort authoritative state used to roll back optimistic UI.
         snapshot: Option<Box<UiSessionSnapshot>>,
@@ -37,6 +41,8 @@ pub enum EffectCompletion {
     /// No answer: the command may or may not have run.
     CommandUncertain {
         command: ClientCommand,
+        /// The envelope id this delivery used; see [`Self::CommandRejected`].
+        command_id: CommandId,
         snapshot: Option<Box<UiSessionSnapshot>>,
     },
     /// The runtime admitted this turn input (now, or on an earlier attempt).
@@ -204,6 +210,16 @@ pub struct CleanHost {
 pub enum Effect {
     /// Send a command to the runtime.
     Send(ClientCommand),
+    /// Send a command under a [`CommandId`] the reducer minted and remembers.
+    ///
+    /// A control that must settle from ITS command's answer (a model switch)
+    /// cannot match on the command text alone: another command carrying the
+    /// same fields would answer for it. The id this delivery uses is what the
+    /// completion names.
+    SendTracked {
+        command: ClientCommand,
+        command_id: CommandId,
+    },
     /// The second command is eligible only after the first is acknowledged.
     SendThen {
         command: ClientCommand,

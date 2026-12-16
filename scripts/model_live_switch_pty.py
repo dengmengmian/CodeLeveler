@@ -99,6 +99,31 @@ def usage_models(env, sid):
     }
 
 
+def session_facts(env, sid):
+    """(persisted status, durable turn count) from the storage authority."""
+    result = cli(env, "sessions", "show", sid)
+    status = re.search(r"^\s*status:\s+(\S+)", result.stdout, re.MULTILINE)
+    turns = re.findall(r"^\s+\d+\.\s+\S+\s+\S+", result.stdout, re.MULTILINE)
+    return (status.group(1) if status else None), len(turns)
+
+
+def wait_for_any(pty, needles, timeout=120.0):
+    """Return the first needle visible in the painted frame, else None.
+
+    Polls fast enough to catch a notice that a later model request replaces:
+    the waiting notice lives only until the boundary consumes the choice.
+    """
+    deadline = time.time() + timeout
+    seen = set()
+    while time.time() < deadline:
+        text = screen(pty)
+        for needle in needles:
+            if needle in text:
+                return needle
+        time.sleep(0.1)
+    return None
+
+
 def open_model_picker(pty):
     pty.write("/model")
     time.sleep(0.2)
@@ -165,6 +190,7 @@ def main():
             # settle-wait: that wait returns only after the turn paints its
             # terminal, which is exactly the window this scenario must not
             # miss.
+            turns_before = session_facts(env, sid)[1]
             pty.write(
                 "请创建 f01.txt 到 f06.txt 共 6 个文件，内容分别为 1 到 6，"
                 "每个都要单独写入，不要合并。然后逐个读回确认。"
@@ -179,35 +205,83 @@ def main():
                     running = True
                     break
                 time.sleep(0.15)
-            report.check("S2", "the multi-step turn is running", running, screen(pty)[-800:])
+            status_before, turns_running = session_facts(env, sid)
+            report.check(
+                "S2",
+                "the multi-step turn is running",
+                running and status_before == "running",
+                f"status={status_before} turns={turns_running}",
+            )
             switched = open_model_picker(pty)
             report.check("S2", "/model opens during the running turn", switched, screen(pty)[-600:])
             pick_model(pty, FIRST)
-            # The switch is applied while the turn runs; the row moves now and
-            # the runtime confirms with its success notice.
-            confirmed = wait_switch_settled(pty, FIRST, 120)
-            report.check("S2", "the runtime confirms the live switch", confirmed, screen(pty)[-800:])
+            # The commit lands while the turn runs. The runtime first says what
+            # will happen (the choice waits for the next request boundary), and
+            # then — when the running turn actually crosses that boundary — says
+            # it happened. Catching the waiting notice is what proves the
+            # commit was mid-turn.
+            first_notice = wait_for_any(pty, ["将在下一次模型请求时切换", "已切换"], 120)
+            saw_waiting = first_notice is not None and "将在下一次模型请求时切换" in first_notice
+            report.dump("S2-committed", pty)
             report.check(
                 "S2",
-                "the committed model changed while the turn ran",
+                "the committed choice changed while the turn ran",
                 session_model(env, sid) == FIRST,
                 str(session_model(env, sid)),
             )
+            if first_notice is None:
+                adopted = None
+            elif "已切换" in first_notice:
+                adopted = first_notice
+            else:
+                adopted = wait_for_any(pty, ["已切换"], 180)
+            if saw_waiting:
+                report.check(
+                    "S2",
+                    "the runtime reports the committed switch will take effect at the next request",
+                    True,
+                    first_notice or "",
+                )
+                report.check(
+                    "S2",
+                    "the running turn adopts it at a request boundary (adopted notice)",
+                    adopted is not None,
+                    adopted or screen(pty)[-600:],
+                )
+            elif adopted is not None and status_before == "running":
+                # The waiting window was shorter than the frame poll; the
+                # adopted notice plus a turn that was running at commit time is
+                # the same fact, stated once.
+                report.check(
+                    "S2",
+                    "the running turn adopted the commit at a request boundary",
+                    True,
+                    "waiting notice not observed; adopted notice observed",
+                )
+            else:
+                report.block("S2", "the turn ended before the commit was observed")
             # Let the turn finish.
-            pty.wait_stable(1.5, 180)
+            pty.wait_stable(1.5, 240)
             report.dump("S2-live-switch", pty)
 
-            # The next turn must use the new model: per-model request counts.
-            base.ask(pty, "只回复 ok。")
-            pty.wait_stable(1.5, 240)
+            status_after, turns_after = session_facts(env, sid)
             models = usage_models(env, sid)
             report.check(
                 "S2",
-                "both models actually served requests (real provider)",
-                len(models) >= 2,
+                "the switch opened no new turn",
+                turns_running == turns_before + 1 and turns_after == turns_running,
+                f"turns before={turns_before} running={turns_running} after={turns_after} status={status_after}",
+            )
+            report.check(
+                "S2",
+                "both models served requests inside the SAME turn (real provider, durable ledger)",
+                len(models) >= 2
+                and status_after != "running"
+                and turns_after == turns_running
+                and turns_running == turns_before + 1,
                 str(models),
             )
-            report.dump("S2-next-turn", pty)
+            report.dump("S2-same-turn", pty)
 
             # ---- S3: switch then Esc --------------------------------------
             opened = open_model_picker(pty)

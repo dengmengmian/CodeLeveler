@@ -29,7 +29,7 @@ import {
   approvalDecisions, clarificationAnswer, uploadDraft, applyUploadEvent, reconcileUploadReply,
   workspaceDraftText, attachmentSubmissionError, permissionCommand, permissionConfirmed,
   beginDiffQuery, expireDiffQuery, retainInterruptedThoughts, mergeRestoredConversation,
-  reconcileBackgroundJobs, settledJobState,
+  reconcileBackgroundJobs, settledJobState, sessionModelState, sameModel,
 } from './state.mjs';
 import { fileIcon } from './icons.mjs';
 import {
@@ -345,6 +345,10 @@ let queuedMessages = [];
 // Chosen before a session exists. It becomes a session fact only through the
 // create command; opening or browsing the picker never creates one.
 let pendingModel = null;
+// The committed model a live turn has not adopted yet. A later snapshot whose
+// EXECUTING model reaches it is the runtime's own proof the switch crossed a
+// request boundary; that is when this client says it happened.
+let awaitingSwitch = null;
 // The collaboration axis for the NEXT session, before one exists. The current
 // session's axis is always read from the Runtime snapshot; this is only the
 // pre-session choice. Switching an existing session is never optimistic: the
@@ -2353,15 +2357,18 @@ function renderComposerMeta() {
   }
   // Before a session exists the composer shows the configured default until
   // the person picks another model; it is the same model the next session
-  // will start on, not an invented choice.
-  const model = current ? current.session.model : (pendingModel ?? providerState.data?.resolved_default_model ?? null);
+  // will start on, not an invented choice. Inside a session it shows the
+  // COMMITTED choice (`configured_model`), never the model a live turn is
+  // still finishing on.
+  const modelState = current ? sessionModelState(current.session) : null;
+  const model = current ? modelState.configured : (pendingModel ?? providerState.data?.resolved_default_model ?? null);
   const modelText = modelLabel(model) || '请选择模型';
   $('model-picker').replaceChildren(
     el('span', 'trigger-label', modelText),
     iconNode('chevronDown', { size: 12, className: 'trigger-chevron' }),
   );
   $('model-picker').dataset.tooltip = model
-    ? `模型：${modelText} · 提供商：${model.provider}${current ? '' : '（新会话使用）'}`
+    ? `模型：${modelText} · 提供商：${model.provider}${current ? '' : '（新会话使用）'}${modelState?.waiting ? ' · 将在下一次模型请求时切换' : ''}`
     : '选择模型';
   $('model-picker').setAttribute('aria-label', current ? `选择模型，当前：${modelText}` : `选择新会话模型，当前：${modelText}`);
   $('send').replaceChildren(iconNode('arrowUp', { size: 16, stroke: 1.8 }));
@@ -6427,12 +6434,23 @@ function openModelMenu(anchor) {
         items.push({
           label: model.model,
           badge: model.provider,
-          checked: current.session.model?.provider === model.provider && current.session.model?.model === model.model,
+          checked: sameModel(sessionModelState(current.session).configured, model),
           onSelect: () => action(async () => {
             if (uploadPending()) throw new Error('附件处理尚未完成，暂不能切换模型');
             await deliver({ type: 'select_model', session_id: current.session.id, model });
             await refreshMetadata();
-            if (current.session.model?.provider !== model.provider || current.session.model?.model !== model.model) throw new Error('Runtime 尚未确认模型切换');
+            // The runtime's committed row is the confirmation; the model the
+            // live turn is still sending to is NOT evidence the row moved.
+            const committed = sessionModelState(current.session).configured;
+            if (!sameModel(committed, model)) throw new Error('Runtime 尚未确认模型切换');
+            if (sessionModelState(current.session).waiting) {
+              // Committed mid-turn: say what will happen, not what did.
+              awaitingSwitch = model;
+              toast(`将在下一次模型请求时切换至 ${model.model}`, { tone: 'info', holdMs: 2600 });
+            } else {
+              awaitingSwitch = null;
+              toast(`已切换模型：${model.model}`, { tone: 'info', holdMs: 1800 });
+            }
           }),
         });
       }
@@ -7401,7 +7419,7 @@ async function refreshTasks() {
 async function refreshMetadata() {
   if (!current) return;
   const id = current.session.id;
-  const modelBefore = current?.session?.model ?? null;
+  const modelBefore = current ? sessionModelState(current.session) : null;
   const snapshot = await api.snapshot(id);
   if (current?.session.id !== id || staleSequence(snapshot.last_sequence)) return;
   startupRecovery = snapshot.startup_recovery ?? null;
@@ -7414,8 +7432,9 @@ async function refreshMetadata() {
   renderComposerMeta();
   renderContextMeter();
   renderSidebar();
-  const modelChanged = (modelBefore?.provider ?? null) !== (current?.session?.model?.provider ?? null)
-    || (modelBefore?.model ?? null) !== (current?.session?.model?.model ?? null);
+  const modelAfter = sessionModelState(current.session);
+  const modelChanged = !sameModel(modelBefore?.configured, modelAfter.configured)
+    || !sameModel(modelBefore?.executing, modelAfter.executing);
   if (modelChanged) refreshContextUsage();
 }
 
@@ -8112,7 +8131,9 @@ function paintReviewDialog() {
   submit.addEventListener('click', () => { void submitReview(); });
   const actions = el('div', 'modal-actions');
   actions.append(cancel, submit);
-  const sessionModel = current?.session?.model;
+  // A review is a new run: it uses the session's COMMITTED model, not the
+  // one a live turn happens to still be finishing on.
+  const sessionModel = current ? sessionModelState(current.session).configured : null;
   const model = [sessionModel?.provider, modelLabel(sessionModel)].filter(Boolean).join('/') || '当前会话的模型';
   const controls = el('div', 'review-dialog-controls');
   controls.append(el('p', 'review-model-note', `会调用 ${model}`), actions);
@@ -15150,15 +15171,15 @@ api.onEvent(frame => {
     const prior = current;
     const diffQuery = current?.diffQuery;
     const diffError = current?.diffError;
-    const previousModel = prior?.session?.model ?? null;
+    const previousModels = prior ? sessionModelState(prior.session) : null;
     const settledBackgroundTasks = current?.settledBackgroundTasks ?? [];
     const priorBackgroundTasks = current?.backgroundTasks ?? [];
     history = embeddedHistory(frame.data) ?? history;
     const replayed = projectSnapshot(frame.data, history);
-    const nextModel = replayed.session?.model ?? null;
+    const nextModels = sessionModelState(replayed.session);
     const modelChanged = Boolean(prior)
-      && ((previousModel?.provider ?? null) !== (nextModel?.provider ?? null)
-        || (previousModel?.model ?? null) !== (nextModel?.model ?? null));
+      && (!sameModel(previousModels?.configured, nextModels.configured)
+        || !sameModel(previousModels?.executing, nextModels.executing));
     const priorContext = modelChanged ? null : (current?.contextUsage ?? null);
     current = attachExtras(mergeRestoredConversation(replayed, prior), frame.data);
     current.session = replayed.session;
@@ -15250,11 +15271,11 @@ api.onEvent(frame => {
   if (event.type === 'session_opened') {
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
-    const previousModel = current?.session?.model ?? null;
-    const nextModel = event.session?.model ?? null;
+    const previousModels = current ? sessionModelState(current.session) : null;
+    const nextModels = sessionModelState(event.session);
     const modelChanged = Boolean(current)
-      && ((previousModel?.provider ?? null) !== (nextModel?.provider ?? null)
-        || (previousModel?.model ?? null) !== (nextModel?.model ?? null));
+      && (!sameModel(previousModels?.configured, nextModels.configured)
+        || !sameModel(previousModels?.executing, nextModels.executing));
     const priorContext = modelChanged ? null : (current?.contextUsage ?? null);
     // The stale replay buffer predates whatever forced the reconnect; the
     // snapshot is the newer truth. Reload the durable log right after.
@@ -15284,10 +15305,23 @@ api.onEvent(frame => {
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
     const planBefore = current.plan;
-    const modelBefore = current?.session?.model ?? null;
+    const modelBefore = current ? sessionModelState(current.session) : null;
     current = attachExtras(applySessionMetadata(current, event.session), event.session);
-    const modelChanged = (modelBefore?.provider ?? null) !== (current?.session?.model?.provider ?? null)
-      || (modelBefore?.model ?? null) !== (current?.session?.model?.model ?? null);
+    const modelAfter = sessionModelState(current.session);
+    // Any movement of the committed choice or the executing model changes
+    // whose context accounting the meter may show.
+    const modelChanged = !sameModel(modelBefore?.configured, modelAfter.configured)
+      || !sameModel(modelBefore?.executing, modelAfter.executing);
+    // The committed switch has been adopted by the live turn: the executing
+    // model reached the choice WHILE the turn is running. A finished turn's
+    // snapshot names the committed row as its model; that is not an adoption.
+    const stillRunning = ['running', 'waiting_user'].includes(current.session.status);
+    if (stillRunning && awaitingSwitch && modelAfter.executing && sameModel(modelAfter.executing, awaitingSwitch)
+      && sameModel(modelAfter.executing, modelAfter.configured)) {
+      const adopted = awaitingSwitch;
+      awaitingSwitch = null;
+      toast(`已切换模型：${adopted.model}`, { tone: 'info', holdMs: 1800 });
+    }
     reconcileUserShellTabs();
     renderHeader();
     renderComposerMeta();

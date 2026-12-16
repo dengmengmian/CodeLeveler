@@ -307,6 +307,7 @@ pub async fn drive_turn(
             modified_files: Vec::new(),
         })?
         .with_turn_id(turn_id.clone())
+        .with_live_model_switch(factory.model_switch.clone())
         .with_approver(approver)
         .with_clarifier(clarifier)
         // Side-effect barrier: tool dispatch waits until the announcing

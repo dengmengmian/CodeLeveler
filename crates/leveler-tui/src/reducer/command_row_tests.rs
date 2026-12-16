@@ -78,6 +78,7 @@ fn thinking_commands_do_not_claim_success_before_runtime_confirmation() {
         reduce(
             &mut s,
             Action::EffectCompleted(EffectCompletion::CommandRejected {
+                command_id: leveler_client_protocol::CommandId::generate(),
                 command: command.clone(),
                 message: "runtime config persistence failed".into(),
                 snapshot: None,
@@ -908,6 +909,7 @@ fn a_stop_whose_delivery_is_unknown_says_so() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command,
             snapshot: None,
         }),
@@ -930,6 +932,7 @@ fn a_refused_stop_returns_the_row_to_running() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command,
             message: "该命令已结束或尚未开始执行,无需停止".into(),
             snapshot: None,

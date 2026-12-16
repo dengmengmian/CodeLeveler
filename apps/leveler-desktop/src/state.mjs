@@ -21,6 +21,32 @@ export function embeddedHistory(snapshot) {
   return Array.isArray(snapshot?.history?.entries) ? snapshot.history.entries : null;
 }
 
+/** Whether two model refs name the same route. */
+export function sameModel(a, b) {
+  return !!a && !!b && a.provider === b.provider && a.model === b.model;
+}
+
+/**
+ * The model facts one session presents.
+ *
+ * `configured` is the committed choice the session row names — the picker,
+ * the header and the confirmation all read it. `executing` is the model a live
+ * turn is actually sending to; it differs from `configured` only while a
+ * committed switch waits for the live turn's next model request boundary.
+ * Nothing derived from the executing model (context accounting, vision,
+ * thinking) may be presented as the configured one, and vice versa.
+ */
+export function sessionModelState(session) {
+  const executing = session?.model ?? null;
+  const configured = session?.configured_model ?? executing;
+  const running = ['running', 'waiting_user'].includes(session?.status);
+  return {
+    executing,
+    configured,
+    waiting: running && !!executing && !!configured && !sameModel(executing, configured),
+  };
+}
+
 export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? []) {
   let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null};
   if (history.length > 0) {

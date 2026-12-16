@@ -520,3 +520,28 @@ test('a metadata model change drops the previous model context accounting', () =
  const switched = applySessionMetadata(base, { ...snapshot, model: { provider: 'p', model: 'b' } });
  assert.equal(switched.contextUsage, null);
 });
+
+test('the committed model, not the executing one, is the picker/header fact', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const executing = { provider: 'deepseek', model: 'v3' };
+  const configured = { provider: 'glm', model: '5' };
+  const midTurn = sessionModelState({ model: executing, configured_model: configured, status: 'running' });
+  assert.deepEqual(midTurn.configured, configured, 'the committed choice is what the session presents');
+  assert.deepEqual(midTurn.executing, executing, 'the live turn still sends to the old model');
+  assert.equal(midTurn.waiting, true, 'a committed switch waits for the next request boundary while the turn runs');
+});
+
+test('an idle session presents its committed model with no waiting state', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const model = { provider: 'glm', model: '5' };
+  const idle = sessionModelState({ model, configured_model: model, status: 'idle' });
+  assert.deepEqual(idle.configured, model);
+  assert.equal(idle.waiting, false, 'nothing is waiting when no turn is running');
+});
+
+test('a legacy snapshot without configured_model falls back to its model', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const model = { provider: 'deepseek', model: 'v3' };
+  const legacy = sessionModelState({ model, status: 'idle' });
+  assert.deepEqual(legacy.configured, model);
+});

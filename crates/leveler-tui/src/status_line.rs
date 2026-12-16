@@ -154,7 +154,17 @@ pub(crate) fn runtime_status_chip(state: &AppState, max_width: usize) -> String 
     if max_width == 0 {
         return String::new();
     }
-    let model = friendly_model_label(&state.model_label, &state.available_models);
+    let model = {
+        let label = friendly_model_label(&state.model_label, &state.available_models);
+        // One model at a time: while the committed choice waits for the live
+        // turn's next request boundary, the chip keeps showing that choice and
+        // marks the wait instead of naming both models.
+        if state.model_switch_waiting() {
+            format!("{label}·{}", state.t().model_switch_waiting_marker)
+        } else {
+            label
+        }
+    };
     let effort = state.thinking.as_ref().and_then(|thinking| {
         (thinking.access == UiThinkingAccess::Adjustable)
             .then(|| format!("({})", thinking.effective))

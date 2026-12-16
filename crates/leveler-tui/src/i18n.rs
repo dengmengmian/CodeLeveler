@@ -2207,6 +2207,12 @@ pub struct UiText {
     /// The switch request never got a definite answer. The runtime's row is
     /// still the authority; the client says so instead of guessing.
     pub model_switch_unknown: &'static str,
+    /// The runtime committed the choice, but a RUNNING turn has not reached
+    /// the next model request boundary yet. The executing model is still the
+    /// old one; this states what will happen, not what did.
+    pub model_switch_pending_live: &'static str,
+    /// Lightweight marker on the model chip while that wait is in progress.
+    pub model_switch_waiting_marker: &'static str,
     pub collab_plan_hint: &'static str,
     pub collab_switched: &'static str,
     pub checkpoint_confirm_title: &'static str,
@@ -4426,6 +4432,8 @@ static ZH: UiText = UiText {
     model_switched: "已切换模型: {model}",
     model_switching: "正在切换到 {model}…",
     model_switch_unknown: "切换请求结果未知: {model}（以运行时状态为准）",
+    model_switch_pending_live: "将在下一次模型请求时切换至 {model}",
+    model_switch_waiting_marker: "切换中",
     collab_plan_hint: "协作=计划（只读）。确认后用 /collab goal 或 /goal <任务> 开始执行",
     collab_switched: "协作 → {collab}",
     checkpoint_confirm_title: "确认回退检查点？",
@@ -6432,6 +6440,8 @@ static EN: UiText = UiText {
     model_switched: "Switched model: {model}",
     model_switching: "Switching to {model}…",
     model_switch_unknown: "Switch outcome unknown: {model} (runtime state is authoritative)",
+    model_switch_pending_live: "Will switch to {model} at the next model request",
+    model_switch_waiting_marker: "switching",
     collab_plan_hint: "Collaboration=plan (read-only). Confirm with /collab goal or /goal <task> to start.",
     collab_switched: "Collaboration → {collab}",
     checkpoint_confirm_title: "Restore this checkpoint?",
