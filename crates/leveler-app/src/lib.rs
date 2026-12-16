@@ -1926,6 +1926,19 @@ impl Application {
         &self,
     ) -> Result<Option<leveler_execution::HostRecovery>, AppError> {
         self.bind_runtime_boot()?;
+        // A crash between the atomic exchange and its cleanup leaves a
+        // durable replace record. Resolve those before any tool call can
+        // observe or edit the affected file.
+        let files = leveler_tools::recover_pending_file_transactions(&self.environment);
+        if files.recovered > 0 {
+            tracing::info!(
+                recovered = files.recovered,
+                "pending file transactions reconciled at startup"
+            );
+        }
+        for failure in files.failures {
+            tracing::warn!(%failure, "pending file transaction needs attention");
+        }
         self.reconcile_hosted_backgrounds().await
     }
 

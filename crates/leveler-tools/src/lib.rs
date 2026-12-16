@@ -43,6 +43,7 @@ pub use registry::{
 };
 pub use tool::{ParallelClass, Tool, ToolContext, ToolError, ToolOutput};
 pub use tools::record_secret_call_decision;
+pub use workspace::{PendingFileRecovery, recover_pending_file_transactions};
 
 // Re-export the risk vocabulary so consumers need not depend on execution.
 pub use leveler_execution::{PermissionProfile, RiskLevel};

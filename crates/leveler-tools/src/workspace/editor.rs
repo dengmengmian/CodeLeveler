@@ -164,6 +164,10 @@ impl WorkspaceEditor {
             editing_workspace(context, resolved, leveler_core::Capability::FilesystemWrite)?;
         let lock_path =
             leveler_project::layout::target_lock_path(&context.execution.environment, resolved);
+        let journal_path = leveler_project::layout::target_transaction_path(
+            &context.execution.environment,
+            resolved,
+        );
         let lock = tokio::task::spawn_blocking({
             let lock_path = lock_path.clone();
             move || TargetLock::acquire(lock_path)
@@ -206,9 +210,11 @@ impl WorkspaceEditor {
             );
             let target = resolved.to_path_buf();
             let private = secret;
+            let transaction = journal_path.clone();
             let committed = tokio::task::spawn_blocking(move || {
                 descriptor_relative_replace(
                     &root_fd,
+                    &root,
                     &relative,
                     &unique,
                     &expected,
@@ -217,6 +223,7 @@ impl WorkspaceEditor {
                         .as_ref()
                         .map(|resource| (target.as_path(), resource)),
                     private,
+                    &transaction,
                 )
             })
             .await
@@ -890,32 +897,39 @@ fn metadata_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-/// Identity of whatever the given name currently resolves to, never following
-/// a final symlink. `None` when the object cannot be opened read-only (for
-/// example a substituted symlink or a directory we must not read).
-#[cfg(unix)]
-fn current_identity<P: rustix::path::Arg>(
-    directory: &impl std::os::fd::AsFd,
-    name: P,
-) -> Option<(u64, u64)> {
-    use rustix::fs::{Mode, OFlags, openat};
-    let fd = openat(
-        directory,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let metadata = std::fs::File::from(fd).metadata().ok()?;
-    Some(metadata_identity(&metadata))
-}
-
 /// Test-only rendezvous at the exact window an external process would use to
 /// swap the directory entry between the identity check and the commit. Only
 /// the object-binding race tests arm it, and `take()` makes it single-shot.
 #[cfg(all(test, unix))]
 static COMMIT_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
     std::sync::Mutex::new(None);
+
+#[cfg(all(test, unix))]
+static EXCHANGE_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(all(test, unix))]
+static ROLLBACK_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(all(test, unix))]
+static POST_VERIFY_BARRIER: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(all(test, unix))]
+static UNSUPPORTED_EXCHANGE_ONCE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test, unix))]
+static FAIL_REVERSE_EXCHANGE: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+
+#[cfg(all(test, unix))]
+static FAIL_STAGING_SYNC_ENOSPC: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test, unix))]
+static FAIL_JOURNAL_WRITE_ENOSPC: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(unix)]
 fn run_commit_barrier() {
@@ -928,21 +942,379 @@ fn run_commit_barrier() {
 }
 
 #[cfg(unix)]
+fn run_exchange_barrier() {
+    #[cfg(test)]
+    if let Ok(mut slot) = EXCHANGE_BARRIER.lock()
+        && let Some(run) = slot.take()
+    {
+        run();
+    }
+}
+
+#[cfg(unix)]
+fn run_rollback_barrier() {
+    #[cfg(test)]
+    if let Ok(mut slot) = ROLLBACK_BARRIER.lock()
+        && let Some(run) = slot.take()
+    {
+        run();
+    }
+}
+
+#[cfg(unix)]
+fn run_post_verify_barrier() {
+    #[cfg(test)]
+    if let Ok(mut slot) = POST_VERIFY_BARRIER.lock()
+        && let Some(run) = slot.take()
+    {
+        run();
+    }
+}
+
+/// Atomic directory-entry exchange. Test-only fault injection simulates a
+/// filesystem that rejects `RENAME_EXCHANGE`; production always calls it.
+#[cfg(unix)]
+fn atomic_exchange(
+    directory: &impl std::os::fd::AsFd,
+    from: &str,
+    to: &std::ffi::OsStr,
+) -> Result<(), rustix::io::Errno> {
+    #[cfg(test)]
+    if UNSUPPORTED_EXCHANGE_ONCE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err(rustix::io::Errno::NOTSUP);
+    }
+    rustix::fs::renameat_with(
+        directory,
+        from,
+        directory,
+        to,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+}
+
+/// Reverse exchange used by rollback and crash recovery. Test-only fault
+/// injection records a failure once; production calls the kernel directly.
+#[cfg(unix)]
+fn reverse_exchange(
+    directory: &impl std::os::fd::AsFd,
+    from: &str,
+    to: &std::ffi::OsStr,
+) -> Result<(), rustix::io::Errno> {
+    #[cfg(all(test, unix))]
+    if let Ok(mut slot) = FAIL_REVERSE_EXCHANGE.lock()
+        && let Some(raw) = slot.take()
+    {
+        return Err(rustix::io::Errno::from_raw_os_error(raw));
+    }
+    rustix::fs::renameat_with(
+        directory,
+        from,
+        directory,
+        to,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+}
+
+/// Outcome of startup recovery over pending replace transactions.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PendingFileRecovery {
+    pub recovered: usize,
+    pub failures: Vec<String>,
+}
+
+/// Recover pending workspace replace transactions left by an unclean exit.
+/// Each journal is processed under its target lock, so recovery is idempotent
+/// and concurrent runtimes cannot both commit or roll back the same record.
+#[cfg(unix)]
+pub fn recover_pending_file_transactions(
+    environment: &leveler_core::EnvSnapshot,
+) -> PendingFileRecovery {
+    let mut outcome = PendingFileRecovery::default();
+    let home = leveler_core::LevelerHome::resolve(environment);
+    let Ok(entries) = std::fs::read_dir(home.locks_dir()) else {
+        return outcome;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("txn") {
+            continue;
+        }
+        let lock_path = path.with_extension("lock");
+        let result = (|| -> std::io::Result<()> {
+            let _lock = TargetLock::acquire(lock_path)?;
+            recover_transaction_file(&path)
+        })();
+        match result {
+            Ok(()) => outcome.recovered += 1,
+            Err(error) => outcome
+                .failures
+                .push(format!("{}: {error}", path.display())),
+        }
+    }
+    outcome
+}
+
+/// Non-Unix replacement currently uses a platform-specific commit path and
+/// has no exchange transaction record to recover.
+#[cfg(not(unix))]
+pub fn recover_pending_file_transactions(
+    _environment: &leveler_core::EnvSnapshot,
+) -> PendingFileRecovery {
+    PendingFileRecovery::default()
+}
+
+/// Filesystem metadata attached to the exact bytes of one object version.
+/// Used by the in-flight commit, rollback, and the durable transaction record
+/// so recovery can recognize which object is at each name after a crash.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ObjectStamp {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    len: u64,
+    sha256: String,
+}
+
+#[cfg(unix)]
+impl ObjectStamp {
+    fn from_bytes(metadata: &std::fs::Metadata, bytes: &[u8]) -> Self {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            mode: metadata.permissions().mode(),
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            len: bytes.len() as u64,
+            sha256: content_sha256(bytes),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn content_sha256(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    let digest = sha2::Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        write!(hex, "{byte:02x}").expect("writing to String");
+    }
+    hex
+}
+
+/// Stamp of whatever the name currently resolves to, without following a
+/// final symlink. `None` when the entry is absent, is not a regular file, or
+/// cannot be read. Never used to decide that an unverified object may be
+/// deleted; it only classifies what recovery is looking at.
+#[cfg(unix)]
+fn probe_object<P: rustix::path::Arg>(
+    directory: &impl std::os::fd::AsFd,
+    name: P,
+) -> Option<ObjectStamp> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let fd = openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = std::fs::File::from(fd);
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+    Some(ObjectStamp::from_bytes(&metadata, &bytes))
+}
+
+/// The durable, minimal record written and fsynced before the atomic
+/// exchange. It stores paths and content hashes only — never file contents —
+/// so a crash after the exchange is recoverable without the caller's memory
+/// and without copying credential plaintext anywhere else.
+/// Identity of the exact parent directory the exchange was resolved against.
+/// Startup recovery re-opens the path from the journal; without this check a
+/// renamed-away and recreated parent would let recovery act in a different
+/// directory that happens to have the same path.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DirectoryIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn directory_identity(directory: &impl std::os::fd::AsFd) -> std::io::Result<DirectoryIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    let metadata = std::fs::File::from(rustix::io::dup(directory)?).metadata()?;
+    Ok(DirectoryIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    })
+}
+
+#[cfg(unix)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct ReplaceTransaction {
+    version: u32,
+    root: String,
+    relative: String,
+    temp_name: String,
+    parent: DirectoryIdentity,
+    approved: ObjectStamp,
+    staged: ObjectStamp,
+}
+
+#[cfg(unix)]
+fn transaction_object_path(transaction: &ReplaceTransaction) -> std::path::PathBuf {
+    let relative = std::path::Path::new(&transaction.relative);
+    let parent = relative
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    std::path::Path::new(&transaction.root)
+        .join(parent)
+        .join(&transaction.temp_name)
+}
+
+#[cfg(unix)]
+fn write_transaction(
+    journal_path: &std::path::Path,
+    transaction: &ReplaceTransaction,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(all(test, unix))]
+    if FAIL_JOURNAL_WRITE_ENOSPC.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::from(rustix::io::Errno::NOSPC));
+    }
+    if let Some(parent) = journal_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = journal_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("transaction");
+    let temporary = journal_path.with_file_name(format!(
+        ".{file_name}.{}.tmp",
+        leveler_core::new_uuid_string()
+    ));
+    let body = serde_json::to_vec(transaction)
+        .map_err(|error| std::io::Error::other(format!("encode replace transaction: {error}")))?;
+    let write = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(&body)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, journal_path)?;
+        Ok(())
+    })();
+    if write.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    write
+}
+
+#[cfg(unix)]
+fn remove_transaction(journal_path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(journal_path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A conflict that preserved every object is still a failed operation for the
+/// caller: nothing was confirmed, and the user must know where the preserved
+/// version lives before re-reading and retrying.
+#[cfg(unix)]
+fn conflict_error(transaction: &ReplaceTransaction, message: &str) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{message}; the displaced object is preserved at {}; re-read {}/{} and retry",
+        transaction_object_path(transaction).display(),
+        transaction.root.trim_end_matches('/'),
+        transaction.relative
+    ))
+}
+
+/// Restore the object the exchange displaced, without ever deleting content
+/// we did not stage and verify. A writer that touched the published name after
+/// the exchange keeps that content in place; the displaced object stays at the
+/// staging name as conflict evidence.
+#[cfg(unix)]
+fn rollback_displaced(
+    directory: &impl std::os::fd::AsFd,
+    file_name: &std::ffi::OsStr,
+    transaction: &ReplaceTransaction,
+    journal_path: &std::path::Path,
+) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, unlinkat};
+    run_rollback_barrier();
+    let temp_name = transaction.temp_name.as_str();
+    if probe_object(directory, file_name).as_ref() != Some(&transaction.staged) {
+        remove_transaction(journal_path)?;
+        return Err(conflict_error(
+            transaction,
+            "another writer changed the target after the atomic exchange; \
+             the rollback did not overwrite it",
+        ));
+    }
+    if let Err(error) = reverse_exchange(directory, temp_name, file_name) {
+        return Err(std::io::Error::other(format!(
+            "commit race detected but the displaced object could not be restored: {error}; \
+             the target still holds the unconfirmed replacement and the displaced object \
+             remains at {}; the pending replace record is kept at {} so a retry can \
+             complete the rollback",
+            transaction_object_path(transaction).display(),
+            journal_path.display()
+        )));
+    }
+    let after = probe_object(directory, temp_name);
+    if after.as_ref() == Some(&transaction.staged) {
+        unlinkat(directory, temp_name, AtFlags::empty())?;
+        remove_transaction(journal_path)?;
+        Ok(())
+    } else {
+        remove_transaction(journal_path)?;
+        Err(conflict_error(
+            transaction,
+            "the target was rewritten again during rollback; \n\
+             the rollback restored the displaced object and preserved the later writer's content",
+        ))
+    }
+}
+
+#[cfg(unix)]
 fn descriptor_relative_replace(
     root: &impl std::os::fd::AsFd,
+    root_path: &std::path::Path,
     relative: &std::path::Path,
     temp_name: &str,
     expected: &str,
     replacement: &str,
     authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
     private: bool,
+    journal_path: &std::path::Path,
 ) -> std::io::Result<Option<(std::fs::Permissions, std::fs::Metadata)>> {
-    use rustix::fs::{
-        AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, unlinkat,
-    };
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
     use std::io::{Read, Write};
 
     let (directory, file_name) = open_relative_parent(root, relative, false)?;
+    // A previous process may have died between exchange and cleanup. Recover
+    // that exact path before touching it; a surviving conflict aborts this
+    // operation instead of overwriting evidence.
+    if journal_path.exists() {
+        recover_transaction_with_parent(&directory, &file_name, journal_path)?;
+    }
     let target_fd = openat(
         &directory,
         &file_name,
@@ -978,15 +1350,38 @@ fn descriptor_relative_replace(
     if !private {
         temp.set_permissions(target_permissions.clone())?;
     }
-    if let Err(error) = temp
-        .write_all(replacement.as_bytes())
-        .and_then(|_| temp.sync_all())
-    {
+    #[cfg(all(test, unix))]
+    let injected_staging_error =
+        FAIL_STAGING_SYNC_ENOSPC.swap(false, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(all(test, unix)))]
+    let injected_staging_error = false;
+    if let Err(error) = temp.write_all(replacement.as_bytes()).and_then(|_| {
+        if injected_staging_error {
+            Err(std::io::Error::from(rustix::io::Errno::NOSPC))
+        } else {
+            temp.sync_all()
+        }
+    }) {
         let _ = unlinkat(&directory, temp_name, AtFlags::empty());
         return Err(error);
     }
     let receipt_metadata = temp.metadata()?;
-    let staged_identity = metadata_identity(&receipt_metadata);
+    let transaction = ReplaceTransaction {
+        version: 1,
+        root: root_path.to_string_lossy().into_owned(),
+        relative: relative.to_string_lossy().into_owned(),
+        temp_name: temp_name.to_string(),
+        parent: directory_identity(&directory)?,
+        approved: ObjectStamp::from_bytes(&target_metadata, expected.as_bytes()),
+        staged: ObjectStamp::from_bytes(&receipt_metadata, replacement.as_bytes()),
+    };
+    // The record must be durable before the entry is swapped: after a SIGKILL
+    // between exchange and verification, this is the only authority that can
+    // tell a verified commit from an unverified stale write.
+    if let Err(error) = write_transaction(journal_path, &transaction) {
+        let _ = unlinkat(&directory, temp_name, AtFlags::empty());
+        return Err(error);
+    }
 
     // ONE atomic exchange both publishes the staged content and detaches the
     // entry the name held at that instant; the decision is then made from the
@@ -995,100 +1390,66 @@ fn descriptor_relative_replace(
     // change that landed after the read is detected and rolled back instead of
     // being silently overwritten.
     //
-    // Residual boundary: POSIX offers no conditional rename. Between the
-    // exchange and a rollback exchange, a writer that targets the name modifies
-    // the staged object and can lose that write when the rollback restores the
-    // displaced object. That window is the verification duration and exists
-    // only on the stale path; the committed path has no such ambiguity.
+    // This is an atomic directory-entry exchange plus post-hoc verification,
+    // not a filesystem compare-and-swap. The remaining boundary is documented
+    // in `EXCHANGE-ROLLBACK-RECOVERY.md`.
     run_commit_barrier();
-    if let Err(error) = renameat_with(
-        &directory,
-        temp_name,
-        &directory,
-        &file_name,
-        RenameFlags::EXCHANGE,
-    ) {
-        if exchange_unsupported(error) {
-            // The filesystem cannot exchange atomically. Revalidate the name
-            // and the already-open object as late as possible, then rename.
-            // The remaining recheck-to-rename window is this filesystem's
-            // documented capability boundary.
-            let content_matches = {
-                use std::io::Seek;
-                target.seek(std::io::SeekFrom::Start(0)).and_then(|_| {
-                    let mut current = String::new();
-                    match target.read_to_string(&mut current) {
-                        Ok(_) => Ok(current == expected),
-                        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(false),
-                        Err(error) => Err(error),
-                    }
-                })
-            }
-            .unwrap_or(false);
-            let metadata_matches = target
-                .metadata()
-                .map(|metadata| {
-                    use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
-                    metadata_identity(&metadata) == approved_identity
-                        && (metadata.uid(), metadata.gid()) == approved_owner
-                        && metadata.permissions().mode() == target_permissions.mode()
-                })
-                .unwrap_or(false);
-            if !content_matches
-                || !metadata_matches
-                || current_identity(&directory, &file_name) != Some(approved_identity)
-            {
-                let _ = unlinkat(&directory, temp_name, AtFlags::empty());
-                return Ok(None);
-            }
-            if let Err(error) = renameat(&directory, temp_name, &directory, &file_name) {
-                let _ = unlinkat(&directory, temp_name, AtFlags::empty());
-                return Err(error.into());
-            }
-            return Ok(Some((target_permissions, receipt_metadata)));
-        }
+    if let Err(error) = atomic_exchange(&directory, temp_name, &file_name) {
         let _ = unlinkat(&directory, temp_name, AtFlags::empty());
+        remove_transaction(journal_path)?;
+        if exchange_unsupported(error) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!(
+                    "{} does not support the atomic rename exchange (RENAME_EXCHANGE) required \
+                     for a safe replace; refusing the write instead of falling back to a \
+                     recheck-then-rename that can overwrite a concurrent change. Move the \
+                     workspace to a filesystem that supports atomic exchange, or write a new \
+                     file and move it into place yourself",
+                    relative.display()
+                ),
+            ));
+        }
         return Err(error.into());
     }
+    run_exchange_barrier();
 
-    let displaced = match verify_displaced_object(
+    let displaced = verify_displaced_object(
         &directory,
         temp_name,
         approved_identity,
         approved_owner,
         &target_permissions,
         expected,
-    ) {
-        Ok(displaced) => displaced,
-        Err(error) => {
-            // The verification could not read the displaced object. It is
-            // still the external object the name held; restore it before
-            // reporting the observation failure.
-            restore_displaced(
-                &directory,
-                temp_name,
-                file_name.as_os_str(),
-                staged_identity,
-            )?;
-            return Err(error);
-        }
-    };
+    );
     match displaced {
-        DisplacedObject::Approved => {
-            // The approved object left the name; unlinking it is exactly the
-            // authorized effect.
+        Ok(DisplacedObject::Approved) => {
+            // The displaced object is the version we read. Before claiming the
+            // replacement took effect, make sure the object now at the target
+            // is still exactly what we staged: an external write may have
+            // landed after the exchange.
+            if probe_object(&directory, &file_name).as_ref() != Some(&transaction.staged) {
+                remove_transaction(journal_path)?;
+                return Err(conflict_error(
+                    &transaction,
+                    "the target was modified by another writer after the atomic exchange; \
+                     the requested replacement was not confirmed and was left unclaimed",
+                ));
+            }
+            run_post_verify_barrier();
             unlinkat(&directory, temp_name, AtFlags::empty())?;
+            remove_transaction(journal_path)?;
             Ok(Some((target_permissions, receipt_metadata)))
         }
-        displaced => {
+        Ok(displaced) => {
             // The entry no longer names the approved bytes. Restore it and
             // remove only our own staged content; an object we did not stage
             // and verify is never unlinked.
-            restore_displaced(
+            rollback_displaced(
                 &directory,
-                temp_name,
                 file_name.as_os_str(),
-                staged_identity,
+                &transaction,
+                journal_path,
             )?;
             match displaced {
                 DisplacedObject::Substituted => Err(std::io::Error::new(
@@ -1098,35 +1459,184 @@ fn descriptor_relative_replace(
                 _ => Ok(None),
             }
         }
+        Err(error) => {
+            rollback_displaced(
+                &directory,
+                file_name.as_os_str(),
+                &transaction,
+                journal_path,
+            )?;
+            Err(error)
+        }
     }
 }
 
-/// Exchange the displaced object back into the name and remove only our staged
-/// content. Never unlinks an object this commit did not stage.
 #[cfg(unix)]
-fn restore_displaced(
+fn recover_transaction_with_parent(
     directory: &impl std::os::fd::AsFd,
-    temp_name: &str,
     file_name: &std::ffi::OsStr,
-    staged_identity: (u64, u64),
+    journal_path: &std::path::Path,
 ) -> std::io::Result<()> {
-    use rustix::fs::{AtFlags, RenameFlags, renameat_with, unlinkat};
-    if let Err(error) = renameat_with(
-        directory,
-        temp_name,
-        directory,
-        file_name,
-        RenameFlags::EXCHANGE,
-    ) {
+    use rustix::fs::{AtFlags, unlinkat};
+    let body = std::fs::read(journal_path)?;
+    let transaction: ReplaceTransaction = serde_json::from_slice(&body).map_err(|error| {
+        std::io::Error::other(format!(
+            "corrupt replace transaction {}: {error}",
+            journal_path.display()
+        ))
+    })?;
+    if transaction.version != 1 {
         return Err(std::io::Error::other(format!(
-            "commit race detected but the displaced object could not be restored: \
-             {error}; staged content remains at {temp_name}"
+            "unsupported replace transaction version {} at {}",
+            transaction.version,
+            journal_path.display()
         )));
     }
-    if current_identity(directory, temp_name) == Some(staged_identity) {
-        let _ = unlinkat(directory, temp_name, AtFlags::empty());
+    if transaction.relative.is_empty()
+        || std::path::Path::new(&transaction.relative)
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(std::io::Error::other(format!(
+            "replace transaction {} names a non-relative path",
+            journal_path.display()
+        )));
     }
-    Ok(())
+    let expected_name = std::path::Path::new(&transaction.relative)
+        .file_name()
+        .map(std::ffi::OsStr::to_owned)
+        .ok_or_else(|| std::io::Error::other("replace transaction has no file name"))?;
+    if expected_name != file_name {
+        return Err(std::io::Error::other(format!(
+            "replace transaction {} does not belong to this target",
+            journal_path.display()
+        )));
+    }
+    if directory_identity(directory)? != transaction.parent {
+        return Err(std::io::Error::other(format!(
+            "replace transaction {} was recorded for a different parent directory              (the workspace parent was renamed or replaced); the record is kept at {}              and neither directory was modified",
+            journal_path.display(),
+            journal_path.display()
+        )));
+    }
+    let target = probe_object(directory, file_name);
+    let temp = probe_object(directory, transaction.temp_name.as_str());
+    let target_is = |stamp: &ObjectStamp| target.as_ref() == Some(stamp);
+    let temp_is = |stamp: &ObjectStamp| temp.as_ref() == Some(stamp);
+
+    if target_is(&transaction.staged) {
+        if temp_is(&transaction.approved) {
+            // Verified commit; only cleanup was interrupted.
+            unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
+            remove_transaction(journal_path)?;
+            return Ok(());
+        }
+        if temp.is_none() {
+            // The displaced object was already removed; the staged content is
+            // durable at the target. Complete the cleanup.
+            remove_transaction(journal_path)?;
+            return Ok(());
+        }
+        // Exchange happened but the displaced object is not the approved
+        // version: the commit was going to be refused. Roll it back exactly
+        // as the live path would.
+        if let Err(error) = reverse_exchange(directory, transaction.temp_name.as_str(), file_name) {
+            return Err(std::io::Error::other(format!(
+                "pending replace at {} could not be rolled back: {error}; the transaction \
+                 record is kept for the next attempt",
+                journal_path.display()
+            )));
+        }
+        let restored = probe_object(directory, transaction.temp_name.as_str());
+        if restored.as_ref() == Some(&transaction.staged) {
+            unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
+            remove_transaction(journal_path)?;
+            return Ok(());
+        }
+        remove_transaction(journal_path)?;
+        return Err(conflict_error(
+            &transaction,
+            "crash recovery detected a writer that changed the target during rollback; \
+             the later content was preserved",
+        ));
+    }
+
+    if target_is(&transaction.approved) {
+        if temp_is(&transaction.staged) {
+            // Crash before the exchange: the staged file is ours and the
+            // target never changed.
+            unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
+            remove_transaction(journal_path)?;
+            return Ok(());
+        }
+        remove_transaction(journal_path)?;
+        if temp.is_none() {
+            // The staged file is gone and the target is unchanged.
+            return Ok(());
+        }
+        return Err(conflict_error(
+            &transaction,
+            "crash recovery found the staged file modified before the exchange; \
+             the target was left unchanged",
+        ));
+    }
+
+    if target.is_none() && temp_is(&transaction.staged) {
+        // Crash before the exchange and the target was removed externally;
+        // our staged object was never published.
+        unlinkat(directory, transaction.temp_name.as_str(), AtFlags::empty())?;
+        remove_transaction(journal_path)?;
+        return Ok(());
+    }
+
+    // Any other combination means a later writer owns the target, or the
+    // staged object was modified after the crash. Never touch either name;
+    // preserve the evidence, drop the record, and report the conflict.
+    remove_transaction(journal_path)?;
+    Err(conflict_error(
+        &transaction,
+        "crash recovery found that the target changed after the interrupted replace; \
+         nothing was overwritten or deleted",
+    ))
+}
+
+#[cfg(unix)]
+pub(crate) fn recover_transaction_file(journal_path: &std::path::Path) -> std::io::Result<()> {
+    if !journal_path.exists() {
+        return Ok(());
+    }
+    let body = std::fs::read(journal_path)?;
+    let transaction: ReplaceTransaction = serde_json::from_slice(&body).map_err(|error| {
+        std::io::Error::other(format!(
+            "corrupt replace transaction {}: {error}",
+            journal_path.display()
+        ))
+    })?;
+    if transaction.version != 1 {
+        return Err(std::io::Error::other(format!(
+            "unsupported replace transaction version {} at {}",
+            transaction.version,
+            journal_path.display()
+        )));
+    }
+    let relative = std::path::Path::new(&transaction.relative);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(std::io::Error::other(format!(
+            "replace transaction {} names a non-relative path",
+            journal_path.display()
+        )));
+    }
+    let root_fd = rustix::fs::open(
+        std::path::Path::new(&transaction.root),
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    let (directory, file_name) = open_relative_parent(&root_fd, relative, false)?;
+    recover_transaction_with_parent(&directory, &file_name, journal_path)
 }
 
 /// What the atomic exchange actually displaced.
@@ -1477,12 +1987,14 @@ mod tests {
         std::fs::write(&target, "same-content").unwrap();
         let replaced = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("victim"),
             ".temp-replace",
             "same-content",
             "bad",
             Some((&target, &frozen)),
             false,
+            &parent.join(".victim.txn"),
         );
         assert!(replaced.is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "same-content");
@@ -1509,7 +2021,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn granted_replace_refuses_a_substitute_swapped_after_verification() {
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let target = parent.join("config.json");
@@ -1522,12 +2036,14 @@ mod tests {
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("config.json"),
             ".config.json.tmp",
             "approved\n",
             "replacement\n",
             Some((&target, &frozen)),
             false,
+            &parent.join(".config.json.txn"),
         );
         assert!(
             ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -1547,7 +2063,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ordinary_replace_refuses_content_written_at_the_commit_boundary() {
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let target = parent.join("file.txt");
@@ -1556,19 +2074,21 @@ mod tests {
         let raced = target.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             std::fs::write(&raced, "external\n").unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("file.txt"),
             ".file.txt.tmp",
             "approved\n",
             "replacement\n",
             None,
             false,
+            &parent.join(".file.txt.txn"),
         );
         assert!(
             ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -1587,7 +2107,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn granted_replace_refuses_content_changed_on_the_same_object() {
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let target = parent.join("config.json");
@@ -1597,19 +2119,21 @@ mod tests {
         let raced = target.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             std::fs::write(&raced, "external\n").unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("config.json"),
             ".config.json.tmp",
             "approved\n",
             "replacement\n",
             Some((&target, &frozen)),
             false,
+            &parent.join(".config.json.txn"),
         );
         assert!(
             ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -1629,7 +2153,9 @@ mod tests {
     #[test]
     fn ordinary_replace_refuses_a_mode_change_at_the_commit_boundary() {
         use std::os::unix::fs::PermissionsExt;
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let target = parent.join("file.txt");
@@ -1639,19 +2165,21 @@ mod tests {
         let raced = target.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             std::fs::set_permissions(&raced, std::fs::Permissions::from_mode(0o444)).unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("file.txt"),
             ".file.txt.tmp",
             "approved\n",
             "replacement\n",
             None,
             false,
+            &parent.join(".file.txt.txn"),
         );
         assert!(
             ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -1684,12 +2212,14 @@ mod tests {
 
         let replaced = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("config.json"),
             ".config.json.tmp",
             "approved\n",
             "replacement\n",
             Some((&target, &frozen)),
             false,
+            &parent.join(".config.json.txn"),
         );
         assert!(replaced.unwrap().is_some());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
@@ -1715,12 +2245,14 @@ mod tests {
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("config.json"),
             ".config.json.tmp",
             "approved\n",
             "replacement\n",
             Some((&target, &frozen)),
             false,
+            &parent.join(".config.json.txn"),
         );
         assert!(
             result.is_err(),
@@ -1736,7 +2268,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn granted_replace_binds_the_pinned_parent_when_the_path_is_swapped() {
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap().join("src");
         std::fs::create_dir(&parent).unwrap();
@@ -1749,7 +2283,7 @@ mod tests {
         let pinned_parent = parent.clone();
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             std::fs::rename(&pinned_parent, &renamed_to).unwrap();
             std::fs::create_dir(&pinned_parent).unwrap();
             std::fs::write(pinned_parent.join("config.json"), "substitute\n").unwrap();
@@ -1758,12 +2292,14 @@ mod tests {
 
         let result = descriptor_relative_replace(
             &workspace.root_fd(),
+            &parent,
             std::path::Path::new("config.json"),
             ".config.json.tmp",
             "approved\n",
             "replacement\n",
             Some((&target, &frozen)),
             false,
+            &parent.join(".config.json.txn"),
         );
         assert!(
             ran.load(std::sync::atomic::Ordering::SeqCst),
@@ -1794,7 +2330,9 @@ mod tests {
     #[test]
     fn a_private_replace_stages_the_new_plaintext_with_0600() {
         use std::os::unix::fs::PermissionsExt;
-        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let target = parent.join(".env");
@@ -1810,13 +2348,14 @@ mod tests {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
         let observed = seen.clone();
         let staged = parent.join(".env.stage");
-        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             let mode = std::fs::metadata(&staged).unwrap().permissions().mode();
-            *observed.lock().unwrap() = Some(mode);
+            *observed.lock().unwrap_or_else(|e| e.into_inner()) = Some(mode);
         }));
 
         let replaced = descriptor_relative_replace(
             &root_fd,
+            &parent,
             std::path::Path::new(".env"),
             ".env.stage",
             "OLD=1
@@ -1825,6 +2364,7 @@ mod tests {
 ",
             Some((&target, &frozen)),
             true,
+            &parent.join(".env.txn"),
         )
         .unwrap();
         assert!(replaced.is_some(), "the matching target must commit");
@@ -1858,7 +2398,7 @@ mod tests {
     ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
         let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
-        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
             std::fs::rename(&substitute, &target).unwrap();
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
         }));
@@ -1886,12 +2426,14 @@ mod tests {
 
         let result = descriptor_relative_replace(
             &root_fd,
+            &root,
             std::path::Path::new("src/victim.txt"),
             ".victim.tmp",
             "outside",
             "compromised",
             None,
             false,
+            &root.join(".victim.txn"),
         );
         assert!(
             result.is_err(),
@@ -1905,5 +2447,796 @@ mod tests {
         std::fs::remove_file(root.join("src")).ok();
         std::fs::remove_dir_all(root).ok();
         std::fs::remove_dir_all(outside).ok();
+    }
+
+    #[cfg(unix)]
+    fn reset_editor_hooks() {
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *ROLLBACK_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *POST_VERIFY_BARRIER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        UNSUPPORTED_EXCHANGE_ONCE.store(false, std::sync::atomic::Ordering::SeqCst);
+        *FAIL_REVERSE_EXCHANGE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        FAIL_STAGING_SYNC_ENOSPC.store(false, std::sync::atomic::Ordering::SeqCst);
+        FAIL_JOURNAL_WRITE_ENOSPC.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(unix)]
+    fn fresh_journal() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target.txn");
+        (dir, path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exchange_unsupported_is_refused_without_unsafe_fallback() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        UNSUPPORTED_EXCHANGE_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        let error = result.expect_err("unsupported exchange must refuse the dangerous replace");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        let message = error.to_string();
+        assert!(
+            message.contains("atomic rename exchange") || message.contains("RENAME_EXCHANGE"),
+            "error must state the missing capability: {message}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_preserves_external_write_that_lands_after_exchange() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let before = target.clone();
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::write(&before, "external\n").unwrap();
+        }));
+        let after = target.clone();
+        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::write(&after, "user-new\n").unwrap();
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(
+            result.is_err(),
+            "a write that lands after exchange must not be reported as a clean commit: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "user-new\n",
+            "the writer's new content must stay at the target"
+        );
+        let displaced = parent.join(".file.txt.tmp");
+        assert!(
+            displaced.exists(),
+            "the displaced object must be preserved as conflict evidence"
+        );
+        assert_eq!(std::fs::read_to_string(&displaced).unwrap(), "external\n");
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_preserves_third_party_object_swapped_after_exchange() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let before = target.clone();
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::write(&before, "external\n").unwrap();
+        }));
+        let after = target.clone();
+        let swap_dir = parent.clone();
+        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            let third = swap_dir.join(".third-party-source");
+            std::fs::write(&third, "third-party\n").unwrap();
+            std::fs::rename(&third, &after).unwrap();
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "third-party\n",
+            "rollback must not move away a third-party object that replaced the target"
+        );
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "external\n",
+            "the displaced object is preserved"
+        );
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reverse_exchange_failure_preserves_evidence_and_retry_recovers() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let before = target.clone();
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::write(&before, "external\n").unwrap();
+        }));
+        *FAIL_REVERSE_EXCHANGE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(rustix::io::Errno::NOSPC.raw_os_error());
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        let error = result.expect_err("reverse exchange failure must be reported");
+        let message = error.to_string();
+        assert!(
+            message.contains(".file.txt.tmp"),
+            "error must name the preserved displaced object: {message}"
+        );
+        assert!(
+            txn_path.exists(),
+            "an unrecovered transaction record must stay for restart recovery"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "external\n"
+        );
+
+        // The next operation on the same target recovers the pending record
+        // before evaluating its own observation.
+        let retried = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp2",
+            "approved\n",
+            "would-overwrite\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(retried.is_ok());
+        assert!(
+            retried.unwrap().is_none(),
+            "the observation is stale after rollback"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "external\n",
+            "recovery restores the externally changed content"
+        );
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!parent.join(".file.txt.tmp2").exists());
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_file_modified_before_exchange_is_not_committed() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let staged = parent.join(".file.txt.tmp");
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::write(&staged, "tampered\n").unwrap();
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(
+            result.is_err(),
+            "a staged file modified before exchange must not be reported as committed: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "tampered\n",
+            "the unexpected content is preserved, not silently reported as our replacement"
+        );
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "approved\n",
+            "the displaced original is preserved as conflict evidence"
+        );
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_write_after_exchange_on_approved_path_is_reported() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let after = target.clone();
+        *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::write(&after, "user-new\n").unwrap();
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(
+            result.is_err(),
+            "a target modified after exchange must not be reported as committed: {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "user-new\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "approved\n",
+            "the displaced original is preserved as conflict evidence"
+        );
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disk_full_while_recording_transaction_preserves_target() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        FAIL_JOURNAL_WRITE_ENOSPC.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        let error = result.expect_err("a failed transaction record must fail the replace");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(rustix::io::Errno::NOSPC.raw_os_error())
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disk_full_during_staging_preserves_target() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        FAIL_STAGING_SYNC_ENOSPC.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        let error = result.expect_err("ENOSPC during staging must fail the replace");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(rustix::io::Errno::NOSPC.raw_os_error())
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_replace_refuses_git_checkout_version() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let replacement_path = parent.join(".checkout-version");
+        std::fs::write(&replacement_path, "branch-version\n").unwrap();
+        let checkout_target = target.clone();
+        *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+            std::fs::rename(&replacement_path, &checkout_target).unwrap();
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(result.is_err(), "the new checkout version must be refused");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "branch-version\n"
+        );
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+    }
+
+    #[cfg(unix)]
+    fn spawn_crash_child(
+        scenario: &str,
+        parent: &std::path::Path,
+        target: &std::path::Path,
+        journal: &std::path::Path,
+        temp_name: &str,
+        expected: &str,
+        replacement: &str,
+        marker: &std::path::Path,
+    ) -> std::process::Child {
+        let exe = std::env::current_exe().unwrap();
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "workspace::editor::tests::crash_child_worker",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("LEVELER_EDITOR_CRASH_SCENARIO", scenario)
+            .env("LEVELER_EDITOR_CRASH_ROOT", parent)
+            .env("LEVELER_EDITOR_CRASH_TARGET", target)
+            .env("LEVELER_EDITOR_CRASH_JOURNAL", journal)
+            .env("LEVELER_EDITOR_CRASH_TEMP", temp_name)
+            .env("LEVELER_EDITOR_CRASH_EXPECTED", expected)
+            .env("LEVELER_EDITOR_CRASH_REPLACEMENT", replacement)
+            .env("LEVELER_EDITOR_CRASH_MARKER", marker)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn crash worker")
+    }
+
+    #[cfg(unix)]
+    fn wait_for_marker_and_kill(mut child: std::process::Child, marker: &std::path::Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !marker.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("crash worker exited before reaching the barrier: {status}");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "crash worker timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.kill().expect("SIGKILL crash worker");
+        let status = child.wait().expect("reap crash worker");
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(9), "worker must die by SIGKILL");
+    }
+
+    /// Child entry point for the SIGKILL crash-recovery tests. It is ignored
+    /// during normal runs and only runs when spawned by a test with the crash
+    /// environment variables set.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn crash_child_worker() {
+        let Ok(scenario) = std::env::var("LEVELER_EDITOR_CRASH_SCENARIO") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(std::env::var("LEVELER_EDITOR_CRASH_ROOT").unwrap());
+        let target =
+            std::path::PathBuf::from(std::env::var("LEVELER_EDITOR_CRASH_TARGET").unwrap());
+        let journal =
+            std::path::PathBuf::from(std::env::var("LEVELER_EDITOR_CRASH_JOURNAL").unwrap());
+        let temp = std::env::var("LEVELER_EDITOR_CRASH_TEMP").unwrap();
+        let expected = std::env::var("LEVELER_EDITOR_CRASH_EXPECTED").unwrap();
+        let replacement = std::env::var("LEVELER_EDITOR_CRASH_REPLACEMENT").unwrap();
+        let marker =
+            std::path::PathBuf::from(std::env::var("LEVELER_EDITOR_CRASH_MARKER").unwrap());
+        let workspace = leveler_execution::Workspace::new(&root).unwrap();
+        match scenario.as_str() {
+            "kill_after_exchange_stale" => {
+                let before = target.clone();
+                *COMMIT_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Box::new(move || {
+                        std::fs::write(&before, "external\n").unwrap();
+                    }));
+                let ready = marker.clone();
+                *EXCHANGE_BARRIER.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Box::new(move || {
+                        std::fs::write(&ready, b"ready").unwrap();
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_secs(60));
+                        }
+                    }));
+            }
+            "kill_after_verify" => {
+                let ready = marker.clone();
+                *POST_VERIFY_BARRIER
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+                    std::fs::write(&ready, b"ready").unwrap();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                }));
+            }
+            other => panic!("unknown crash scenario {other}"),
+        }
+        let _ = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &root,
+            std::path::Path::new("file.txt"),
+            &temp,
+            &expected,
+            &replacement,
+            None,
+            false,
+            &journal,
+        );
+        panic!("crash worker descriptor returned without reaching the barrier");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigkill_after_exchange_rolls_back_stale_commit_on_restart() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        assert!(
+            txn_path.exists(),
+            "the transaction record must be durable before exchange"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "external\n"
+        );
+
+        recover_transaction_file(&txn_path).expect("recover pending replace");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "external\n",
+            "restart recovery rolls back the unverified stale replace"
+        );
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+        // Idempotent: a second recovery run is a no-op.
+        recover_transaction_file(&txn_path).expect("second recovery is a no-op");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        drop(marker_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sigkill_after_verify_before_cleanup_finalizes_without_recommit() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_verify",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        assert!(txn_path.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "approved\n"
+        );
+
+        recover_transaction_file(&txn_path).expect("recover verified commit");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(!txn_path.exists());
+
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let stale = descriptor_relative_replace(
+            &workspace.root_fd(),
+            &parent,
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp2",
+            "approved\n",
+            "should-not-apply\n",
+            None,
+            false,
+            &txn_path,
+        );
+        assert!(matches!(stale, Ok(None)));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "replacement\n",
+            "the committed result is not re-applied or overwritten"
+        );
+        drop(marker_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_recovery_scans_home_transactions() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let home_dir = tempfile::tempdir().unwrap();
+        let environment = leveler_core::EnvSnapshot::new(
+            [(
+                std::ffi::OsString::from("LEVELER_HOME"),
+                home_dir.path().as_os_str().to_owned(),
+            )],
+            parent.clone(),
+            std::env::temp_dir(),
+        );
+        let txn_path = leveler_project::layout::target_transaction_path(&environment, &target);
+        let (marker_dir, marker) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        assert!(txn_path.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "replacement\n");
+
+        let outcome = super::recover_pending_file_transactions(&environment);
+        assert_eq!(outcome.recovered, 1, "one pending record: {outcome:?}");
+        assert!(outcome.failures.is_empty(), "{outcome:?}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        assert!(!txn_path.exists());
+        drop(marker_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_recovery_refuses_a_replaced_parent_directory() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap().join("ws");
+        std::fs::create_dir(&parent).unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+
+        let moved = parent.with_file_name("ws-old");
+        std::fs::rename(&parent, &moved).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&target, "attacker\n").unwrap();
+
+        let result = recover_transaction_file(&txn_path);
+        assert!(
+            result.is_err(),
+            "recovery must refuse a recreated parent directory: {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "attacker\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+        assert!(txn_path.exists(), "the unapplied record is kept");
+        assert_eq!(
+            std::fs::read_to_string(moved.join("file.txt")).unwrap(),
+            "replacement\n",
+            "the original directory is untouched"
+        );
+        drop(marker_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_recovery_preserves_content_written_after_crash() {
+        let _serial = OBJECT_BINDING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        reset_editor_hooks();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let (marker_dir, marker) = fresh_journal();
+        let (_txn_dir, txn_path) = fresh_journal();
+        let child = spawn_crash_child(
+            "kill_after_exchange_stale",
+            &parent,
+            &target,
+            &txn_path,
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            &marker,
+        );
+        wait_for_marker_and_kill(child, &marker);
+        std::fs::write(&target, "user-new\n").unwrap();
+
+        let result = recover_transaction_file(&txn_path);
+        assert!(
+            result.is_err(),
+            "recovery must refuse to clobber content written after the crash: {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "user-new\n");
+        assert_eq!(
+            std::fs::read_to_string(parent.join(".file.txt.tmp")).unwrap(),
+            "external\n",
+            "the displaced object stays available as conflict evidence"
+        );
+        drop(marker_dir);
     }
 }

@@ -9,6 +9,7 @@ pub(crate) mod editor;
 pub(crate) mod reader;
 
 pub(crate) use editor::{Commit, WorkspaceEditor};
+pub use editor::{PendingFileRecovery, recover_pending_file_transactions};
 
 /// Reject materializing the runtime's secret placeholder into a file. The
 /// model sees `[REDACTED]` where a real value was hidden; copying that text

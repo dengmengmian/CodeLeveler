@@ -344,6 +344,19 @@ pub fn target_lock_path(environment: &leveler_core::EnvSnapshot, target_abs: &Pa
         .join(format!("{}.lock", path_hash(&target_abs.to_string_lossy())))
 }
 
+/// Durable pending-replace transaction record for a workspace file, beside
+/// the advisory target lock under `<home>/run/locks/<hash>.txn`. Lives outside
+/// the workspace so a crash never leaves transaction metadata in the user's
+/// tree; contains paths and content hashes only, never file contents.
+pub fn target_transaction_path(
+    environment: &leveler_core::EnvSnapshot,
+    target_abs: &Path,
+) -> PathBuf {
+    LevelerHome::resolve(environment)
+        .locks_dir()
+        .join(format!("{}.txn", path_hash(&target_abs.to_string_lossy())))
+}
+
 /// Encode an absolute repo path into a single directory-name segment:
 /// readable slug + short stable hash of the full path.
 ///
@@ -552,6 +565,16 @@ mod tests {
             !repo.path().join(".leveler").exists(),
             "no `.leveler` may appear in the repo"
         );
+    }
+
+    #[test]
+    fn target_transaction_path_lives_beside_the_lock_never_in_the_workspace() {
+        let env = env_home("/home/x/.leveler");
+        let lock = target_lock_path(&env, Path::new("/repo/src/lib.rs"));
+        let transaction = target_transaction_path(&env, Path::new("/repo/src/lib.rs"));
+        assert_eq!(transaction, lock.with_extension("txn"));
+        assert_eq!(transaction.parent(), lock.parent());
+        assert!(!transaction.starts_with("/repo"));
     }
 
     #[test]
