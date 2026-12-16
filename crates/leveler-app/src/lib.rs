@@ -1939,7 +1939,20 @@ impl Application {
         for failure in files.failures {
             tracing::warn!(%failure, "pending file transaction needs attention");
         }
-        self.reconcile_hosted_backgrounds().await
+        let result = self.reconcile_hosted_backgrounds().await;
+        // A daemon/Desktop runtime reconciles here from `engine_for_session`
+        // rather than through `spawn_startup_recovery`. Record what this pass
+        // newly settled so the snapshot's structured recovery projection is
+        // not silently empty on those clients.
+        if let Ok(Some(recovery)) = &result {
+            self.startup_recovery
+                .begin(crate::startup_recovery::EXECUTION_SERVICES);
+            self.startup_recovery.finish_with_recovery(
+                crate::startup_recovery::EXECUTION_SERVICES,
+                Ok(Some(recovery.clone())),
+            );
+        }
+        result
     }
 
     async fn reconcile_hosted_backgrounds(
