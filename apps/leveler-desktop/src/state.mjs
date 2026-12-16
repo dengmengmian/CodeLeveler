@@ -502,7 +502,11 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // session must not resurrect the owed-goal badge the Runtime just cleared.
   if(!Object.hasOwn(metadata,'execution_task'))metadata.execution_task=undefined;
   if(!Object.hasOwn(metadata,'task_terminal'))metadata.task_terminal=undefined;
-  const nextModel=metadata.model;
+  // The header/picker shows the session's NEXT model (the committed choice).
+  // `model` names the model a live turn is still sending to; showing it as
+  // the selection would present the old model as current after a mid-turn
+  // switch. An older runtime omits `configured_model`.
+  const nextModel=metadata.configured_model ?? metadata.model;
   const modelChanged=nextModel!=null&&((state.session?.model?.provider??null)!==(nextModel.provider??null)||(state.session?.model?.model??null)!==(nextModel.model??null));
   const next={...state,session:{...state.session,...metadata},status:snapshot.task_status??snapshot.status??state.status,...(modelChanged?{contextUsage:null}:{})};
   // A fetched confirmation snapshot carries no event sequence and may be taken

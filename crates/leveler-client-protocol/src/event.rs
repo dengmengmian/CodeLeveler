@@ -1441,6 +1441,7 @@ mod tests {
             goal: "goal".to_string(),
             title: None,
             model: Some(ModelRef::new("openai", "gpt-4o")),
+            configured_model: None,
             mode: crate::PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: Some("main".to_string()),

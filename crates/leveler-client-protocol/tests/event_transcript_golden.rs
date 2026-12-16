@@ -43,6 +43,7 @@ fn snapshot() -> UiSessionSnapshot {
         goal: "修一个 bug".to_string(),
         title: None,
         model: None,
+        configured_model: None,
         mode: PermissionProfile::RequestApproval,
         permission_contract: PermissionContract::V1,
         branch: Some("main".to_string()),

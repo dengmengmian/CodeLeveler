@@ -2287,8 +2287,17 @@ fn model_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         });
         return Vec::new();
     }
-    state.model_label = model.to_string();
-    state.thinking = None;
+    // The switch is not real until the runtime's row says so: keep the
+    // committed label and mark the choice pending until `SessionUpdated`
+    // settles it (or a rejection rolls it back).
+    state.pending_model = Some(model.clone());
+    state.notification = Some(Notification {
+        level: NotificationLevel::Info,
+        message: state
+            .t()
+            .model_switching
+            .replace("{model}", &model.to_string()),
+    });
     if set_default {
         vec![Effect::Send(ClientCommand::SetDefaultModel {
             session_id: state.session_id.clone(),

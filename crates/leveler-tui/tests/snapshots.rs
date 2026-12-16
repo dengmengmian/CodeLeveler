@@ -26,6 +26,7 @@ fn session_snapshot(collaboration: Option<String>) -> UiSessionSnapshot {
         goal: "interactive session".to_string(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
+        configured_model: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".to_string()),
@@ -883,7 +884,7 @@ fn a_plan_transition_repaints_on_the_same_frame() {
     let before = render_at(100, 30, &mut state);
     let plan_row = before
         .lines()
-        .position(|line| line.contains("● 计划 0/3 ━ ─ ─ 骨架 ↗"))
+        .position(|line| line.contains("● 计划 0/3 · 骨架 ↗"))
         .unwrap_or_else(|| panic!("initial plan row missing: {before}"));
     assert!(
         before.lines().nth(plan_row + 1).unwrap().contains("run"),
@@ -897,7 +898,7 @@ fn a_plan_transition_repaints_on_the_same_frame() {
             .lines()
             .nth(plan_row)
             .unwrap()
-            .contains("● 计划 1/3 ━ ━ ─ 首页 ↗"),
+            .contains("● 计划 1/3 · 首页 ↗"),
         "the indicator follows the transition: {after}"
     );
     assert!(

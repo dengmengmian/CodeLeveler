@@ -2986,9 +2986,14 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
     state.repository = session.repository.clone();
     state.branch = session.branch.clone();
     state.goal = session.goal.clone();
+    // The header and the model picker show the session's NEXT model — the
+    // user's committed choice. `model` names the model a live turn is still
+    // sending to; a switch made mid-turn must be visible here, or the picker
+    // would present the old model as the current selection.
     let model_label = session
-        .model
+        .configured_model
         .as_ref()
+        .or(session.model.as_ref())
         .map(|m| m.to_string())
         .unwrap_or_else(|| "Auto".to_string());
     if state.model_label != model_label {
@@ -3004,6 +3009,21 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
         state.token_cached = 0;
     }
     state.model_label = model_label;
+    // A switch this client sent is settled only by the runtime's own row
+    // naming the choice — a receipt or a label is not proof it was applied.
+    if let Some(pending) = state.pending_model.clone()
+        && (session.configured_model.as_ref() == Some(&pending)
+            || session.model.as_ref() == Some(&pending))
+    {
+        state.pending_model = None;
+        state.notification = Some(Notification {
+            level: NotificationLevel::Info,
+            message: state
+                .t()
+                .model_switched
+                .replace("{model}", &pending.to_string()),
+        });
+    }
     state.mode = session.mode;
     state.permission_contract = session.permission_contract;
     state.mode_label = mode_label(session.mode).to_string();

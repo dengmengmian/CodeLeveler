@@ -171,6 +171,7 @@ fn snapshot() -> UiSessionSnapshot {
         goal: "interactive session".to_string(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
+        configured_model: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".to_string()),
@@ -3125,16 +3126,77 @@ fn model_picker_confirm_switches_the_session() {
         })]
     );
     assert!(s.overlay.is_none());
-    assert_eq!(s.model_label, "glm/5");
-    // The client claims only what it did: the SWITCH. Whether the choice also
-    // became the persisted default is the runtime's fact — it declines when the
-    // model is not resolvable in the default environment — so the message must
-    // not pre-claim persistence.
-    let note = s.notification.as_ref().expect("model-switch notice");
+    // The label keeps the runtime's committed model until `SessionUpdated`
+    // names the choice; the client does not claim a switch it has not seen.
+    assert_eq!(s.model_label, "deepseek/v3");
+    assert_eq!(
+        s.pending_model,
+        Some(leveler_client_protocol::ModelRef::parse("glm/5").unwrap())
+    );
+    let note = s.notification.as_ref().expect("switch-in-flight notice");
     assert!(note.message.contains("glm/5"), "{}", note.message);
     assert!(
-        !note.message.contains("默认"),
-        "the client must not claim persistence before the runtime decides: {}",
+        !note.message.contains("已切换"),
+        "the client must not claim the switch happened before the runtime confirms: {}",
+        note.message
+    );
+}
+
+/// The runtime's own row settles a pending switch: the label moves and the
+/// success notice replaces the in-flight one.
+#[test]
+fn session_updated_settles_a_pending_model_switch() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter)); // open picker
+    reduce(&mut s, key(KeyCode::Char('2'))); // confirm glm/5
+    assert_eq!(s.model_label, "deepseek/v3");
+
+    let mut confirmed = snapshot();
+    confirmed.configured_model = Some(leveler_client_protocol::ModelRef::parse("glm/5").unwrap());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: confirmed }),
+    );
+
+    assert_eq!(s.model_label, "glm/5");
+    assert_eq!(s.pending_model, None);
+    let note = s.notification.as_ref().expect("switch-confirmed notice");
+    assert!(
+        note.message.contains("已切换") && note.message.contains("glm/5"),
+        "{}",
+        note.message
+    );
+}
+
+/// A rejection rolls the pending choice back: the snapshot's committed model
+/// is the label, and the error is what the user sees.
+#[test]
+fn a_rejected_model_switch_rolls_back_the_pending_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    assert!(s.pending_model.is_some());
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command: ClientCommand::SelectModel {
+                session_id: SessionId::new("s1"),
+                model: leveler_client_protocol::ModelRef::parse("glm/5").unwrap(),
+            },
+            message: "version conflict: resync required".into(),
+            snapshot: Some(Box::new(snapshot())),
+        }),
+    );
+
+    assert_eq!(s.model_label, "deepseek/v3");
+    assert_eq!(s.pending_model, None);
+    let note = s.notification.as_ref().expect("rejection notice");
+    assert!(
+        note.message.contains("version conflict"),
+        "{}",
         note.message
     );
 }

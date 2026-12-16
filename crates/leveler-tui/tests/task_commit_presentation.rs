@@ -72,6 +72,7 @@ fn snapshot(status: &str, task: Option<UiExecutionTask>) -> UiSessionSnapshot {
         goal: "会话标题".to_string(),
         title: None,
         model: ModelRef::parse("deepseek/v3"),
+        configured_model: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: None,

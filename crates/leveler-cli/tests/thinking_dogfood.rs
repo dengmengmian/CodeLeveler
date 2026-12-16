@@ -91,6 +91,7 @@ fn blank() -> UiSessionSnapshot {
         goal: "dogfood".into(),
         title: None,
         model: None,
+        configured_model: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: None,

@@ -124,6 +124,7 @@ fn snapshot(id: &str, goal: &str, repo: Option<&str>, model: &str) -> UiSessionS
         goal: goal.into(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse(model),
+        configured_model: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),

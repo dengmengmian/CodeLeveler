@@ -2200,6 +2200,13 @@ pub struct UiText {
     pub model_invalid: &'static str,
     pub model_unavailable: &'static str,
     pub model_switched: &'static str,
+    /// Shown the moment the user confirms a model choice: the runtime has not
+    /// accepted it yet, so this claims a switch is in flight — never that it
+    /// happened.
+    pub model_switching: &'static str,
+    /// The switch request never got a definite answer. The runtime's row is
+    /// still the authority; the client says so instead of guessing.
+    pub model_switch_unknown: &'static str,
     pub collab_plan_hint: &'static str,
     pub collab_switched: &'static str,
     pub checkpoint_confirm_title: &'static str,
@@ -4417,6 +4424,8 @@ static ZH: UiText = UiText {
     model_invalid: "无效模型: {model}（格式 provider/model）",
     model_unavailable: "模型不可用: {model}",
     model_switched: "已切换模型: {model}",
+    model_switching: "正在切换到 {model}…",
+    model_switch_unknown: "切换请求结果未知: {model}（以运行时状态为准）",
     collab_plan_hint: "协作=计划（只读）。确认后用 /collab goal 或 /goal <任务> 开始执行",
     collab_switched: "协作 → {collab}",
     checkpoint_confirm_title: "确认回退检查点？",
@@ -6421,6 +6430,8 @@ static EN: UiText = UiText {
     model_invalid: "Invalid model: {model} (format: provider/model)",
     model_unavailable: "Model unavailable: {model}",
     model_switched: "Switched model: {model}",
+    model_switching: "Switching to {model}…",
+    model_switch_unknown: "Switch outcome unknown: {model} (runtime state is authoritative)",
     collab_plan_hint: "Collaboration=plan (read-only). Confirm with /collab goal or /goal <task> to start.",
     collab_switched: "Collaboration → {collab}",
     checkpoint_confirm_title: "Restore this checkpoint?",

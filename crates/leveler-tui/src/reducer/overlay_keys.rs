@@ -84,19 +84,16 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
             SelectionOutcome::Cancel => Vec::new(),
             SelectionOutcome::Confirm(key) => match ModelRef::parse(&key) {
                 Some(model) => {
-                    state.model_label = model.to_string();
-                    // The level is model-specific; the runtime re-projects it for
-                    // the new model, so do not keep the previous model's value.
-                    state.thinking = None;
+                    // The switch is not real until the runtime's row says so.
+                    // Keep showing the committed model and mark the choice
+                    // pending; `SessionUpdated` settles it, a rejection rolls
+                    // it back.
+                    state.pending_model = Some(model.clone());
                     state.notification = Some(Notification {
                         level: NotificationLevel::Info,
-                        // Neutral on purpose: whether the choice also became the
-                        // PERSISTED default is the runtime's fact, not this
-                        // client's to claim. The runtime says so itself when it
-                        // declines (a model only this environment can resolve).
                         message: state
                             .t()
-                            .model_switched
+                            .model_switching
                             .replace("{model}", &model.to_string()),
                     });
                     // `/model` switches THIS session. Changing the global
@@ -119,18 +116,21 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
             SelectionOutcome::Cancel => Vec::new(),
             SelectionOutcome::Confirm(key) => match ModelRef::parse(&key) {
                 Some(model) => {
-                    state.model_label = model.to_string();
-                    state.thinking = None;
+                    // Same contract as the session picker: the label waits for
+                    // the runtime. Whether the choice also became the PERSISTED
+                    // default is the runtime's fact, not this client's to claim.
+                    state.pending_model = Some(model.clone());
                     state.notification = Some(Notification {
                         level: NotificationLevel::Info,
                         message: state
                             .t()
-                            .model_switched
+                            .model_switching
                             .replace("{model}", &model.to_string()),
                     });
                     // The explicit "use this from now on" command. It also
-                    // switches this session, so the header follows at once;
-                    // only the runtime may rewrite the persisted default.
+                    // switches this session, so the header follows once the
+                    // runtime confirms; only the runtime may rewrite the
+                    // persisted default.
                     vec![Effect::Send(ClientCommand::SetDefaultModel {
                         session_id: state.session_id.clone(),
                         model,

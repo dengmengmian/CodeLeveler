@@ -37,6 +37,7 @@ impl MockRuntimeClient {
             goal: "interactive session".to_string(),
             title: None,
             model: None,
+            configured_model: None,
             mode: PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: Some("main".to_string()),

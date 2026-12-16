@@ -183,6 +183,7 @@ mod tests {
             goal: "g".into(),
             title: None,
             model: None,
+            configured_model: None,
             mode: crate::PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: None,
@@ -264,6 +265,7 @@ mod tests {
             goal: "g".into(),
             title: None,
             model: None,
+            configured_model: None,
             mode: crate::PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: None,
@@ -902,6 +904,14 @@ pub struct UiSessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_terminal: Option<crate::UiTaskTerminal>,
     pub model: Option<ModelRef>,
+    /// The model the session's NEXT turn will use — the persisted choice,
+    /// independent of the model a live turn is already sending to. A switch
+    /// made during a running turn moves this value while `model` keeps naming
+    /// the executing turn's model, so a client can show the user's choice
+    /// without claiming the running turn switched. Additive: an older runtime
+    /// omits it and clients fall back to `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_model: Option<ModelRef>,
     pub mode: PermissionProfile,
     /// The contract the session runs under. An older runtime omits it and the
     /// client treats the omission as V1 — never as V2.

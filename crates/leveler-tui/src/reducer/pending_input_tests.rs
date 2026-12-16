@@ -890,6 +890,7 @@ fn idle_snapshot() -> leveler_client_protocol::UiSessionSnapshot {
         goal: "interactive session".into(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
+        configured_model: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),

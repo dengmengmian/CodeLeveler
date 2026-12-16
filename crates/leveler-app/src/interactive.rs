@@ -12021,6 +12021,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             goal: record.goal,
             title: Some(title),
             model,
+            configured_model: config.model.clone(),
             mode: protocol_mode(config.mode),
             permission_contract: protocol_contract(config.permission_contract),
             branch: self
@@ -13509,6 +13510,7 @@ async fn compact_conversation(
                 goal: record.goal,
                 title: Some(title),
                 model: model.clone(),
+                configured_model: model.clone(),
                 mode: protocol_mode(mode),
                 permission_contract,
                 branch: app.layout.primary_workspace().and_then(detect_branch_label),

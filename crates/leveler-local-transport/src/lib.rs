@@ -4727,6 +4727,7 @@ mod tests {
                     goal: "interactive session".to_string(),
                     title: None,
                     model: Some(ModelRef::new("mock", "m")),
+                    configured_model: None,
                     mode: PermissionProfile::Assisted,
                     permission_contract: leveler_client_protocol::PermissionContract::V1,
                     branch: None,

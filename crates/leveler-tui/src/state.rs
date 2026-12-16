@@ -909,6 +909,11 @@ pub struct AppState {
     /// header shows and tracks active execution time across interruptions.
     pub active_goal: Option<crate::active_goal::ActiveGoal>,
     pub model_label: String,
+    /// A model choice this client sent but the runtime has not confirmed yet.
+    /// The label keeps the runtime's committed value until `SessionUpdated`
+    /// reports the choice (or a rejection rolls it back), so the UI never
+    /// claims a switch that has not happened.
+    pub pending_model: Option<leveler_client_protocol::ModelRef>,
     /// The session's Thinking Level for the active model, canonical and
     /// user-facing. `None` means the runtime did not report one.
     pub thinking: Option<leveler_client_protocol::UiThinkingState>,
@@ -1187,6 +1192,7 @@ impl AppState {
             staged_goal: None,
             active_goal: None,
             model_label: "—".to_string(),
+            pending_model: None,
             thinking: boot.thinking.clone(),
             mode_label: "—".to_string(),
             pending_permission: None,
