@@ -51,8 +51,7 @@ fn created_file_diff(lines: usize) -> String {
     let content: String = (1..=lines)
         .map(|i| format!("    expectCookie{i}(t)\n"))
         .collect();
-    let hunks = leveler_tools::tools::applied_diff::whole_file_hunks("", &content);
-    leveler_tools::tools::applied_diff::unified_diff(PATH, &hunks).expect("real applied diff")
+    leveler_tools::tools::applied_diff::file_diff(PATH, "", &content).expect("real applied diff")
 }
 
 fn write(s: &mut AppState, id: &str, lines: usize) {

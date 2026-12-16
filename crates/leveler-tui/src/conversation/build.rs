@@ -3498,8 +3498,8 @@ mod diff_default_tests {
 
     /// The canonical diff the runtime reports for a whole-file write.
     fn whole_file_diff(path: &str, before: &str, after: &str) -> String {
-        let hunks = leveler_tools::tools::applied_diff::whole_file_hunks(before, after);
-        leveler_tools::tools::applied_diff::unified_diff(path, &hunks).expect("a real applied diff")
+        leveler_tools::tools::applied_diff::file_diff(path, before, after)
+            .expect("a real applied diff")
     }
 
     fn write(s: &mut AppState, id: &str, path: &str, before: &str, after: &str) -> String {
@@ -3818,8 +3818,8 @@ mod diff_copy_tests {
     }
 
     fn whole_file_diff(path: &str, before: &str, after: &str) -> String {
-        let hunks = leveler_tools::tools::applied_diff::whole_file_hunks(before, after);
-        leveler_tools::tools::applied_diff::unified_diff(path, &hunks).expect("a real applied diff")
+        leveler_tools::tools::applied_diff::file_diff(path, before, after)
+            .expect("a real applied diff")
     }
 
     fn edit(s: &mut AppState, id: &str, path: &str, before: &str, after: &str) -> String {
@@ -3947,7 +3947,7 @@ mod diff_copy_tests {
         after = after.replace("line30\n", "line30 changed\n");
         let mut s = state();
         let diff = edit(&mut s, "e1", "src/main.rs", &before, &after);
-        assert_eq!(diff.matches("@@").count(), 2, "two hunks: {diff}");
+        assert_eq!(diff.matches("\n@@ ").count(), 2, "two hunks: {diff}");
         let item = s.transcript.items().len() - 1;
         let copied = copy_item(&s, 80, item);
         let lines: Vec<&str> = copied.lines().collect();
@@ -3959,6 +3959,10 @@ mod diff_copy_tests {
             .iter()
             .position(|l| l.trim() == "line30 changed")
             .expect("second hunk copied");
+        assert!(
+            !lines.contains(&"line20"),
+            "omitted context copied: {copied:?}"
+        );
         assert!(second > first, "hunks keep their own order: {copied:?}");
         // The separator between hunks ends the previous line: two unrelated
         // source lines are never glued into one.
@@ -4058,9 +4062,8 @@ mod diff_copy_tests {
         let item = s.transcript.items().len() - 1;
         let (start, _) = s.item_span(item, 80).expect("span");
         let (plain, layout) = s.conversation_plain(80);
-        // The head row is `start`; the code rows follow it.
-        let first_code = start + 1;
-        let second_code = start + 2;
+        let first_code = start + 2;
+        let second_code = first_code + 1;
         assert!(
             plain[first_code].contains("alpha beta"),
             "{:?}",
@@ -4093,7 +4096,7 @@ mod diff_copy_tests {
         let item = s.transcript.items().len() - 1;
         let (start, _) = s.item_span(item, 80).expect("span");
         let (plain, layout) = s.conversation_plain(80);
-        let row = start + 1;
+        let row = start + 2;
         let indent = usize::from(layout[row].indent);
         assert_eq!(indent, 10, "the painted gutter width");
         let mut sel = TextSelection::default();

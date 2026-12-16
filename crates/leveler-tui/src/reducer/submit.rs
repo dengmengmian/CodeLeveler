@@ -2978,8 +2978,8 @@ mod copy_diff_tests {
     }
 
     fn whole_file_diff(path: &str, before: &str, after: &str) -> String {
-        let hunks = leveler_tools::tools::applied_diff::whole_file_hunks(before, after);
-        leveler_tools::tools::applied_diff::unified_diff(path, &hunks).expect("a real applied diff")
+        leveler_tools::tools::applied_diff::file_diff(path, before, after)
+            .expect("a real applied diff")
     }
 
     fn write(s: &mut AppState, id: &str, path: &str, after: &str, applied: Option<String>) {

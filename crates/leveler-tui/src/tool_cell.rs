@@ -1266,7 +1266,7 @@ pub(crate) fn edit_patch_for(block: &ToolCallBlock) -> Option<String> {
     if block.name == "replace" {
         return replace_patch_from_arguments(&block.arguments);
     }
-    if block.name == "edit" {
+    if block.name == "edit" && block.status == ToolStatus::Running {
         return edit_patch_from_arguments(&block.arguments);
     }
     if block.status == ToolStatus::Running {
@@ -1411,15 +1411,15 @@ pub(crate) fn patch_files_key(arguments: &str) -> String {
     patch_touched_files(&patch_text_from_arguments(arguments)).join("\u{1}")
 }
 
-/// Hunk count and +/- line totals over one patch argument string.
+/// Change runs and +/- line totals over one patch argument string.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PatchStats {
-    pub hunks: usize,
+    pub changes: usize,
     pub added: usize,
     pub removed: usize,
 }
 
-/// Count hunks / +/- lines in raw patch text (also used for synthesized replace).
+/// Count contiguous changes and +/- lines in raw patch text.
 ///
 /// Only column 0 is a diff marker: an unchanged code line that happens to
 /// start with `+` or `-` after indentation (a markdown bullet, a Rust
@@ -1427,14 +1427,20 @@ pub(crate) struct PatchStats {
 /// change.
 pub(crate) fn patch_stats_from_text(patch: &str) -> PatchStats {
     let mut stats = PatchStats::default();
+    let mut changing = false;
     for line in patch.lines() {
-        if line.starts_with("@@") {
-            stats.hunks += 1;
-        } else if line.starts_with('+') && !line.starts_with("+++") {
+        if line.starts_with('+') && !line.starts_with("+++ ") {
             stats.added += 1;
-        } else if line.starts_with('-') && !line.starts_with("---") {
+        } else if line.starts_with('-') && !line.starts_with("--- ") {
             stats.removed += 1;
+        } else {
+            if line != "\\ No newline at end of file" {
+                changing = false;
+            }
+            continue;
         }
+        stats.changes += usize::from(!changing);
+        changing = true;
     }
     stats
 }
@@ -1801,6 +1807,23 @@ mod m1_tests {
             supersedes_refusal: false,
             plan_created: None,
             plan_steps: None,
+        }
+    }
+
+    #[test]
+    fn settled_edit_never_reconstructs_an_unconfirmed_diff() {
+        for (status, new) in [
+            (ToolStatus::Ok, "old"),
+            (ToolStatus::Failed, "new"),
+            (ToolStatus::Cancelled, "new"),
+        ] {
+            let mut block = edit_block(
+                "edit",
+                serde_json::json!({"path":"a.txt", "old_text":"old", "new_text":new}),
+                None,
+            );
+            block.status = status;
+            assert_eq!(edit_patch_for(&block), None, "{status:?}");
         }
     }
 
@@ -3756,7 +3779,7 @@ index 1111111..2222222 100644
 +new line
 ";
         let stats = patch_stats_from_text(patch);
-        assert_eq!(stats.hunks, 1, "{stats:?}");
+        assert_eq!(stats.changes, 1, "{stats:?}");
         assert_eq!(stats.added, 1, "only the real addition counts: {stats:?}");
         assert_eq!(stats.removed, 1, "only the real removal counts: {stats:?}");
     }

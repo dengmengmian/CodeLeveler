@@ -82,8 +82,7 @@ fn created_patch(lines: usize) -> String {
     let content: String = (1..=lines)
         .map(|line| format!("    expectCookie{line}(t)\n"))
         .collect();
-    let hunks = leveler_tools::tools::applied_diff::whole_file_hunks("", &content);
-    leveler_tools::tools::applied_diff::unified_diff("a.rs", &hunks).expect("patch")
+    leveler_tools::tools::applied_diff::file_diff("a.rs", "", &content).expect("patch")
 }
 
 #[test]

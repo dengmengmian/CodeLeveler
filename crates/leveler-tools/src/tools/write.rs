@@ -114,13 +114,12 @@ impl Tool for WriteTool {
                     };
                     let lines = input.content.lines().count();
                     let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });
-                    if let Some(previous) = previous_content {
-                        let previous = String::from_utf8_lossy(&previous);
-                        let hunks =
-                            super::applied_diff::whole_file_hunks(&previous, &input.content);
-                        if let Some(diff) = super::applied_diff::unified_diff(&input.path, &hunks) {
-                            meta["applied_diff"] = serde_json::Value::String(diff);
-                        }
+                    let previous =
+                        String::from_utf8_lossy(previous_content.as_deref().unwrap_or_default());
+                    if let Some(diff) =
+                        super::applied_diff::file_diff(&input.path, &previous, &input.content)
+                    {
+                        meta["applied_diff"] = serde_json::Value::String(diff);
                     }
                     Ok(
                         ToolOutput::ok(format!("{verb} {} ({lines} lines)", input.path))
@@ -237,12 +236,12 @@ impl Tool for WriteTool {
             .file_state
             .record_identity(&lexical, &resolved);
 
-        let hunks = super::applied_diff::whole_file_hunks(
-            existing.as_deref().unwrap_or(""),
-            &input.content,
-        );
         let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });
-        if let Some(diff) = super::applied_diff::unified_diff(&input.path, &hunks) {
+        if let Some(diff) = super::applied_diff::file_diff(
+            &input.path,
+            existing.as_deref().unwrap_or_default(),
+            &input.content,
+        ) {
             meta["applied_diff"] = serde_json::Value::String(diff);
         }
         let verb = if existing.is_some() {
@@ -607,6 +606,69 @@ mod tests {
             .execute(args, ctx, CancellationToken::new())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn applied_diff_splits_distant_changes_with_independent_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx =
+            super::super::test_ctx_in(dir.path(), leveler_execution::PermissionProfile::Assisted);
+        let middle: String = (1..=12).map(|line| format!("{line}\n")).collect();
+        let before = format!("first\n{middle}last\nend\n");
+        std::fs::write(dir.path().join("a.txt"), &before).unwrap();
+        let args = |content: &str| serde_json::json!({"path":"a.txt", "content":content});
+        let same = run(ctx.clone(), args(&before)).await;
+        assert!(!same.is_error && same.metadata.get("applied_diff").is_none());
+        let out = run(ctx, args(&format!("new\nextra\n{middle}"))).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            out.metadata["applied_diff"].as_str().unwrap(),
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1,4 +1,5 @@\n-first\n+new\n+extra\n 1\n 2\n 3\n@@ -11,5 +12,3 @@\n 10\n 11\n 12\n-last\n-end\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn applied_diff_covers_memory_creation_edit_and_overwrite() {
+        use leveler_memory::{
+            MemoryAccessPolicy, MemoryAccessResource, MemoryScope, ensure_scope_initialized,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let global = root.join("global");
+        let project = root.join("workspaces/project");
+        ensure_scope_initialized(&root, &global, MemoryScope::Global).unwrap();
+        ensure_scope_initialized(&root, &project, MemoryScope::Workspace).unwrap();
+        let policy = MemoryAccessPolicy::new(&global, &project).unwrap();
+        let ctx = super::super::test_ctx_in(&root, leveler_execution::PermissionProfile::Assisted)
+            .with_memory(MemoryAccessResource(std::sync::Arc::new(policy)));
+        let path = project.join("topics/style.md");
+        let text = "# Style\n1\n2\n3\nold\n4\n5\n6\n7\n";
+        let args = serde_json::json!({"path":path,"content":text});
+        let created = run(ctx.clone(), args.clone()).await;
+        assert!(!created.is_error, "{}", created.content);
+        assert!(
+            created.metadata["applied_diff"]
+                .as_str()
+                .is_some_and(|diff| diff.contains("+# Style\n+1"))
+        );
+        let edited = super::super::edit::EditTool
+            .execute(
+                serde_json::json!({"path":path,"old_text":"old","new_text":"new"}),
+                ctx.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let restored = run(ctx, args).await;
+        for output in [edited, restored] {
+            assert!(!output.is_error, "{}", output.content);
+            assert!(
+                output.metadata["applied_diff"]
+                    .as_str()
+                    .unwrap()
+                    .contains("@@ -2,7 +2,7 @@")
+            );
+        }
     }
 
     #[tokio::test]

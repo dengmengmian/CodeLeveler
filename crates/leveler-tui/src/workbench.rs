@@ -130,13 +130,10 @@ struct PlanStrip {
     glyph_color: ratatui::style::Color,
     /// `计划 3/4` — the plan's name and its declared progress.
     core: String,
-    total: usize,
     /// The step declared in progress, or the plan's state word. Never a step
     /// the plan has not declared.
     detail: Option<String>,
     detail_color: ratatui::style::Color,
-    /// Width to preserve for a state label before fitting decorative marks.
-    detail_floor: usize,
 }
 
 /// Build the plan indicator from the live plan.
@@ -163,13 +160,11 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
             glyph: "✕",
             glyph_color: theme.status.error,
             core,
-            total,
             detail: Some(join_detail(
                 Some(t.plan_state_failed.to_string()),
                 history.as_deref(),
             )),
             detail_color: theme.status.error,
-            detail_floor: 1 + t.plan_state_failed.width(),
         };
     }
     if live && all_settled {
@@ -177,13 +172,11 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
             glyph: "✓",
             glyph_color: theme.status.success,
             core,
-            total,
             detail: Some(join_detail(
                 Some(t.plan_state_done.to_string()),
                 history.as_deref(),
             )),
             detail_color: theme.status.success,
-            detail_floor: 1 + t.plan_state_done.width(),
         };
     }
     if live {
@@ -215,10 +208,8 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
             glyph: "●",
             glyph_color,
             core,
-            total,
             detail,
             detail_color: theme.text.secondary,
-            detail_floor: 5,
         };
     }
     let label = if waiting_for_user {
@@ -230,10 +221,8 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
         glyph: "○",
         glyph_color: theme.text.muted,
         core,
-        total,
         detail: Some(join_detail(Some(label.to_string()), history.as_deref())),
         detail_color: theme.text.muted,
-        detail_floor: 1 + label.width(),
     }
 }
 
@@ -718,8 +707,6 @@ fn repo_basename(repo: &str) -> String {
 /// constant width keeps every later cell's x position stable.
 const STRIP_GAP: usize = 3;
 
-const MAX_PLAN_SEGMENTS: usize = 8;
-
 /// The plan's entry to the full Plan page, including its leading space.
 const STRIP_ARROW: &str = " ↗";
 
@@ -1055,44 +1042,16 @@ fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {
         ),
     ];
     if core_w + arrow_w <= budget {
-        let mut room = budget - core_w - arrow_w;
+        let room = budget - core_w - arrow_w;
         let detail = ind
             .detail
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        // Keep each visible mark tied to one current item. Hide the whole
-        // indicator rather than implying that a partial sample is the plan.
-        if (1..=MAX_PLAN_SEGMENTS).contains(&ind.total) {
-            let segment_width = ind.total * (" ".width() + "━".width());
-            let title_floor = if detail.is_some() {
-                ind.detail_floor
-            } else {
-                0
-            };
-            if room >= segment_width + title_floor {
-                for step in &plan.steps {
-                    let (mark, color, modifier) = match step.status {
-                        PlanStepStatus::Done => ("━", theme.plan.primary, Modifier::empty()),
-                        PlanStepStatus::Running => ("━", theme.plan.active, Modifier::BOLD),
-                        PlanStepStatus::Pending => ("─", theme.plan.dim, Modifier::empty()),
-                        PlanStepStatus::Failed => ("×", theme.status.error, Modifier::empty()),
-                        PlanStepStatus::Skipped => ("·", theme.text.muted, Modifier::empty()),
-                        PlanStepStatus::Abandoned => continue,
-                    };
-                    spans.push(Span::raw(" "));
-                    spans.push(Span::styled(
-                        mark,
-                        Style::default().fg(color).add_modifier(modifier),
-                    ));
-                }
-                room -= segment_width;
-            }
-        }
-        if let Some(detail) = detail.filter(|_| room >= 3) {
-            let text = plan_title(detail, room - 1);
+        if let Some(detail) = detail.filter(|_| room > " · ".width()) {
+            let text = plan_title(detail, room - " · ".width());
             spans.push(Span::styled(
-                format!(" {text}"),
+                format!(" · {text}"),
                 Style::default().fg(ind.detail_color),
             ));
         }
@@ -3992,7 +3951,7 @@ mod tests {
         assert_eq!(buf[(end - 1, row)].symbol(), "↗");
         assert_eq!(buf[(x + 2, row + 1)].symbol(), "目");
         assert_ne!(buf[(x, row + 1)].symbol(), " ");
-        assert!((x..end).any(|col| buf[(col, row)].symbol() == "━"));
+        assert!((x..end).any(|col| buf[(col, row)].symbol() == "·"));
     }
 
     #[test]
@@ -4049,7 +4008,7 @@ mod tests {
     }
 
     #[test]
-    fn segments_show_nonsequential_states_in_plan_order() {
+    fn mixed_plan_states_keep_failure_progress_and_history() {
         use PlanStepStatus::*;
         let mut state = test_state();
         state.theme = crate::theme::Theme::dark();
@@ -4065,22 +4024,8 @@ mod tests {
         let buf = strip_buffer(&mut state, Some(plan), 90);
         let plan_text = painted_text(&buf, 0, buf.area.width as usize);
         assert!(plan_text.contains("1 项历史步骤已弃用"), "{plan_text}");
-        let marks: Vec<_> = strip_buffer_cells(&buf)
-            .into_iter()
-            .take_while(|(symbol, _)| symbol != "执")
-            .filter(|(symbol, _)| ["─", "━", "·", "×"].contains(&symbol.as_str()))
-            .map(|(symbol, color)| (symbol.chars().next().unwrap(), color))
-            .collect();
-        assert_eq!(
-            marks,
-            [
-                ('─', state.theme.plan.dim),
-                ('━', state.theme.plan.primary),
-                ('━', state.theme.plan.active),
-                ('·', state.theme.text.muted),
-                ('×', state.theme.status.error),
-            ]
-        );
+        assert!(plan_text.contains("✕ 计划 2/5 · 执行失败"), "{plan_text}");
+        assert!(!plan_text.contains(['─', '━', '×']));
         assert_eq!(plan_title("A👩‍💻e\u{301}中文字", 5), "A👩‍💻e\u{301}…");
     }
 
@@ -4092,7 +4037,7 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         let rows = strip_rows(&mut state, Some(sample_plan()), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("● 计划 1/3 ━ ━ ─ edit module ↗"), "{line}");
+        assert!(line.contains("● 计划 1/3 · edit module ↗"), "{line}");
         assert!(
             !line.contains("已完成 1/3"),
             "the fraction already carries the done count: {line}"
@@ -4107,7 +4052,7 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Idle;
         let rows = strip_rows(&mut state, Some(sample_plan()), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("○ 计划 1/3 ━ ━ ─ 最后记录 ↗"), "{line}");
+        assert!(line.contains("○ 计划 1/3 · 最后记录 ↗"), "{line}");
         assert!(!line.contains("进行中"), "{line}");
     }
 
@@ -4144,7 +4089,7 @@ mod tests {
         };
         let rows = strip_rows(&mut state, Some(plan), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("● 计划 0/4 ─ ─ ─ ─ 4 项待办"), "{line}");
+        assert!(line.contains("● 计划 0/4 · 4 项待办"), "{line}");
         assert!(!line.contains("侦察仓库结构"), "{line}");
         assert!(
             !line.contains("进行中"),
@@ -4163,7 +4108,7 @@ mod tests {
         let buf = strip_buffer(&mut state, Some(completed_plan()), 100);
         let rows = strip_rows(&mut state, Some(completed_plan()), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("✓ 计划 2/2 ━ ━ 已完成 ↗"), "{line}");
+        assert!(line.contains("✓ 计划 2/2 · 已完成 ↗"), "{line}");
         let glyph = (0..buf.area.width)
             .map(|x| buf[(x, 0)].clone())
             .find(|cell| cell.symbol() == "✓")
@@ -4317,7 +4262,7 @@ mod tests {
         let (row, x0, x1) = state.plan_hit.expect("plan hit published");
         assert_eq!(row, 0);
         let painted = painted_text(&buf, x0 as usize, x1 as usize);
-        assert_eq!(painted, "● 计划 1/3 ━ ━ ─ edit module ↗", "{line}");
+        assert_eq!(painted, "● 计划 1/3 · edit module ↗", "{line}");
         let cells = strip_buffer_cells(&buf);
         assert!(
             cells[x1 as usize..].iter().all(|(c, _)| c == " "),
@@ -4384,7 +4329,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_and_idle_plan_labels_take_space_before_segments() {
+    fn failed_and_idle_plan_labels_fit_narrow_rows() {
         let mut state = test_state();
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         let mut failed = running_plan(8, 0);
@@ -4918,7 +4863,7 @@ mod tests {
         let rows = strip_rows(&mut state, Some(running_plan(9, 5)), 70);
         assert_eq!(rows.len(), 2, "{rows:?}");
         let line = rows[0].trim_end();
-        assert!(line.contains("● 计划 5/9 步骤 6 ↗"), "{line}");
+        assert!(line.contains("● 计划 5/9 · 步骤 6 ↗"), "{line}");
         assert!(line.ends_with('↗'), "{line}");
     }
 
@@ -4947,7 +4892,7 @@ mod tests {
         let buf = strip_buffer(&mut state, Some(plan.clone()), 100);
         let rows = strip_rows(&mut state, Some(plan), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("✕ 计划 2/4 ━ ━ × ─ 执行失败 ↗"), "{line}");
+        assert!(line.contains("✕ 计划 2/4 · 执行失败 ↗"), "{line}");
         let glyph = (0..buf.area.width)
             .map(|x| buf[(x, 0)].clone())
             .find(|cell| cell.symbol() == "✕")

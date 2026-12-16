@@ -3768,7 +3768,7 @@ fn edit_unit_lines(
     // are drawn from. Counting the request instead put a `+3 −0` header above
     // two changed lines, and an edit whose diff the runtime never reported has
     // no line counts to state at all.
-    let mut hunks = 0usize;
+    let mut changes = 0usize;
     let mut added = 0usize;
     let mut removed = 0usize;
     let mut has_diff = false;
@@ -3778,7 +3778,7 @@ fn edit_unit_lines(
         };
         has_diff = true;
         let stats = crate::tool_cell::patch_stats_from_text(&patch);
-        hunks += stats.hunks;
+        changes += stats.changes;
         added += stats.added;
         removed += stats.removed;
     }
@@ -3858,22 +3858,22 @@ fn edit_unit_lines(
         return (out, false, Vec::new());
     }
 
-    // A merged node stacks several applied diffs of one file; the summary row
-    // says how many, and its totals match the rows below it.
-    if calls.len() > 1 {
-        let edits = if hunks == 0 { calls.len() } else { hunks };
-        let (pre, post) = split_placeholder(t.edit_merge_summary);
-        out.push(Line::from(vec![
-            Span::styled("  └ ", Style::default().fg(theme.ink(Ink::Subtle))),
-            Span::styled(pre.to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(edits.to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(post.to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(" · ".to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(
-                format!("+{added} −{removed}"),
-                Style::default().fg(theme.ink(Ink::Meta)),
-            ),
-        ]));
+    if changes > 0 && (calls.len() > 1 || matches!(first.name.as_str(), "edit" | "write")) {
+        let label = if changes == 1 && locale == Locale::En {
+            "1 change".to_string()
+        } else {
+            t.edit_merge_summary.replace("{}", &changes.to_string())
+        };
+        let summary = format!("  └ {label} · +{added} −{removed}");
+        let summary = if summary.width() <= width {
+            summary
+        } else {
+            format!("+{added} −{removed}")
+        };
+        out.push(Line::styled(
+            truncate_display(&summary, width),
+            Style::default().fg(theme.ink(Ink::Meta)),
+        ));
     }
 
     let mut copy = Vec::new();
@@ -4950,6 +4950,29 @@ mod tests {
             !text.contains("+1") && !text.contains("处修改"),
             "an expanded node states its rows, not a stat: {text}"
         );
+    }
+
+    #[test]
+    fn one_call_counts_separate_changes_even_in_a_merged_hunk() {
+        for (name, locale, label) in [
+            ("edit", Locale::Zh, "2 处修改"),
+            ("write", Locale::En, "2 changes"),
+        ] {
+            let mut tool = call(name, r#"{"path":"a.txt"}"#, ToolStatus::Ok);
+            tool.expanded = true;
+            tool.applied_diff = leveler_tools::tools::applied_diff::file_diff(
+                "a.txt",
+                "old\nkeep\nlast\n",
+                "new\nmore\nkeep\nchanged\n",
+            );
+            let lines = render_group_text(&group(vec![tool]), 60, locale);
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains(label) && line.contains("+3 −2")),
+                "{lines:?}"
+            );
+        }
     }
 
     /// A new file is an edit: its contents are the change, and a `write`

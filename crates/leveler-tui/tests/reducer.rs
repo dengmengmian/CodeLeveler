@@ -392,7 +392,7 @@ fn resumed_plan_keeps_nonsequential_status_and_clears_its_hit_when_removed() {
         }),
     );
     let frame = rendered(&mut s, 100, 24);
-    assert!(frame.contains("计划 2/4 ─ ━ ━ · 恢复计划 2"), "{frame}");
+    assert!(frame.contains("计划 2/4 · 恢复计划 2"), "{frame}");
     assert!(s.plan_hit.is_some());
     snap.plan = None;
     reduce(
