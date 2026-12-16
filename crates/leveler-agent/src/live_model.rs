@@ -39,6 +39,12 @@ pub enum SwitchRejection {
     ImagesUnsupported,
     /// The runtime could not resolve the new route's profile.
     ProfileUnavailable(String),
+    /// The host could not resolve the model-scoped execution overrides the
+    /// live switch needs; the committed choice remains for later turns.
+    ExecutionOverridesUnavailable(String),
+    /// The new route's context window cannot safely host the next request,
+    /// even after the normal compaction mechanism ran.
+    ContextWindowInsufficient(String),
 }
 
 impl SwitchRejection {
@@ -56,8 +62,26 @@ impl SwitchRejection {
             Self::ProfileUnavailable(error) => {
                 format!("the selected model's profile could not be resolved: {error}")
             }
+            Self::ExecutionOverridesUnavailable(error) => {
+                format!("the selected model's execution overrides could not be resolved: {error}")
+            }
+            Self::ContextWindowInsufficient(detail) => {
+                format!("the selected model's context window cannot fit the next request: {detail}")
+            }
         }
     }
+}
+
+/// The turn-scoped state of the newest committed model selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSwitchStatus {
+    /// Committed and offered; no request boundary has taken it yet.
+    Pending(ModelRef),
+    /// Taken at a boundary; its target request has not actually started yet.
+    Applying(ModelRef),
+    /// The selection was consumed (or could not be offered) and this turn
+    /// cannot apply it. Later turns use the committed choice.
+    Rejected(ModelRef, SwitchRejection),
 }
 
 /// How the host hears about the outcome of an offered selection.
@@ -76,8 +100,19 @@ pub struct LiveModelSwitchHost {
 /// required A→B→C linearization: the boundary reads the LATEST committed
 /// selection, never a stale one that arrived earlier.
 #[derive(Default)]
+struct Channel {
+    /// Incremented for every committed selection handed to this channel
+    /// (offer or a rejected commit). A boundary that took an older generation
+    /// can see a newer selection superseded it before it writes the shape.
+    generation: u64,
+    pending: Option<(u64, ModelSwitchRequest)>,
+    applying: Option<(u64, ModelRef)>,
+    rejected: Option<(ModelRef, SwitchRejection)>,
+}
+
+#[derive(Default)]
 pub struct LiveModelSwitch {
-    pending: Mutex<Option<ModelSwitchRequest>>,
+    channel: Mutex<Channel>,
     host: Mutex<Option<LiveModelSwitchHost>>,
 }
 
@@ -90,18 +125,85 @@ impl LiveModelSwitch {
     /// the host's settings-edit lock until the session row committed, so two
     /// offers cannot arrive out of commit order.
     pub fn offer(&self, request: ModelSwitchRequest) {
-        *self
-            .pending
+        let mut channel = self
+            .channel
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        channel.generation = channel.generation.wrapping_add(1);
+        channel.pending = Some((channel.generation, request));
+        // A new committed selection supersedes the previous selection's
+        // failure: its own outcome is what the person waits for.
+        channel.rejected = None;
     }
 
     /// Take the latest unadopted selection. Called at a model request boundary.
     pub fn take(&self) -> Option<ModelSwitchRequest> {
-        self.pending
+        self.take_with_generation().map(|(_, request)| request)
+    }
+
+    /// Take the latest unadopted selection together with the commit
+    /// generation it was offered under. The boundary must verify
+    /// [`Self::is_current`] after any await before committing the new shape: a
+    /// newer committed selection supersedes it.
+    pub fn take_with_generation(&self) -> Option<(u64, ModelSwitchRequest)> {
+        let mut channel = self
+            .channel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (generation, request) = channel.pending.take()?;
+        channel.applying = Some((generation, request.model.clone()));
+        Some((generation, request))
+    }
+
+    /// Whether `generation` is still the newest committed selection offered
+    /// to this channel. `false` means a newer committed selection exists and
+    /// this boundary must not adopt the older one.
+    pub fn is_current(&self, generation: u64) -> bool {
+        self.channel
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+            .generation
+            == generation
+    }
+
+    /// Give up an adopted-into-shape attempt that a newer committed selection
+    /// superseded before its request started. Only clears the matching
+    /// in-progress mark; the newer pending state remains.
+    pub fn abandon(&self, generation: u64, model: &ModelRef) {
+        let mut channel = self
+            .channel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if channel.applying.as_ref() == Some(&(generation, model.clone())) {
+            channel.applying = None;
+        }
+    }
+
+    /// The structured state of the selection `configured` describes.
+    ///
+    /// `None` means this turn has no live switch state for that selection: it
+    /// was never offered, or this turn already adopted it.
+    pub fn status_for(&self, configured: &ModelRef) -> Option<ModelSwitchStatus> {
+        let channel = self
+            .channel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, pending)) = &channel.pending
+            && pending.model == *configured
+        {
+            return Some(ModelSwitchStatus::Pending(pending.model.clone()));
+        }
+        if let Some((_, applying)) = &channel.applying
+            && applying == configured
+        {
+            return Some(ModelSwitchStatus::Applying(configured.clone()));
+        }
+        if let Some((model, reason)) = &channel.rejected
+            && model == configured
+        {
+            return Some(ModelSwitchStatus::Rejected(model.clone(), reason.clone()));
+        }
+        None
     }
 
     /// Attach the host that reports adoption or rejection. Set once, when the
@@ -114,6 +216,26 @@ impl LiveModelSwitch {
     }
 
     pub fn applied(&self, model: &ModelRef) {
+        {
+            let mut channel = self
+                .channel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if channel
+                .applying
+                .as_ref()
+                .is_some_and(|(_, applying)| applying == model)
+            {
+                channel.applying = None;
+            }
+            if channel
+                .rejected
+                .as_ref()
+                .is_some_and(|(rejected, _)| rejected == model)
+            {
+                channel.rejected = None;
+            }
+        }
         let host = self
             .host
             .lock()
@@ -124,6 +246,45 @@ impl LiveModelSwitch {
     }
 
     pub fn rejected(&self, model: &ModelRef, reason: SwitchRejection) {
+        {
+            let mut channel = self
+                .channel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if channel
+                .applying
+                .as_ref()
+                .is_some_and(|(_, applying)| applying == model)
+            {
+                channel.applying = None;
+            }
+            channel.rejected = Some((model.clone(), reason.clone()));
+        }
+        let host = self
+            .host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(host) = host.as_ref() {
+            (host.rejected)(model, reason);
+        }
+    }
+
+    /// Reject a committed selection that could not even be offered to this
+    /// turn (for example its execution overrides failed to resolve).
+    ///
+    /// Any older unread offer is dropped and any older adoption still in
+    /// flight is superseded: the row now names this newer selection, so an
+    /// older one must never be adopted in its place.
+    pub fn reject_without_offer(&self, model: &ModelRef, reason: SwitchRejection) {
+        {
+            let mut channel = self
+                .channel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            channel.generation = channel.generation.wrapping_add(1);
+            channel.pending = None;
+            channel.rejected = Some((model.clone(), reason.clone()));
+        }
         let host = self
             .host
             .lock()
@@ -185,5 +346,101 @@ mod tests {
         switch.rejected(&model("c"), SwitchRejection::ToolCallingUnsupported);
         assert_eq!(applied.load(Ordering::SeqCst), 1);
         assert_eq!(rejected.load(Ordering::SeqCst), 1);
+    }
+
+    /// One selection's lifecycle: offered -> pending, taken -> applying,
+    /// reported applied or rejected. Another selection's state cannot answer
+    /// for the configured one.
+    #[test]
+    fn status_tracks_one_selection_from_offer_to_outcome() {
+        let switch = LiveModelSwitch::new();
+        switch.offer(ModelSwitchRequest {
+            model: model("b"),
+            overrides: None,
+        });
+        assert_eq!(
+            switch.status_for(&model("b")),
+            Some(ModelSwitchStatus::Pending(model("b")))
+        );
+        assert_eq!(switch.status_for(&model("c")), None);
+
+        assert_eq!(switch.take().map(|request| request.model), Some(model("b")));
+        assert_eq!(
+            switch.status_for(&model("b")),
+            Some(ModelSwitchStatus::Applying(model("b")))
+        );
+        switch.rejected(&model("b"), SwitchRejection::ImagesUnsupported);
+        assert_eq!(
+            switch.status_for(&model("b")),
+            Some(ModelSwitchStatus::Rejected(
+                model("b"),
+                SwitchRejection::ImagesUnsupported
+            ))
+        );
+
+        switch.offer(ModelSwitchRequest {
+            model: model("c"),
+            overrides: None,
+        });
+        assert_eq!(
+            switch.status_for(&model("c")),
+            Some(ModelSwitchStatus::Pending(model("c"))),
+            "a newer committed selection clears the previous rejection"
+        );
+        assert_eq!(
+            switch.status_for(&model("b")),
+            None,
+            "the superseded selection has no live state"
+        );
+    }
+
+    /// A selection committed while an older one is still being adopted leaves
+    /// the newer pending offer untouched when the older one reports applied;
+    /// the newer one is taken at the next boundary.
+    #[test]
+    fn a_newer_offer_survives_an_older_adoption_report() {
+        let switch = LiveModelSwitch::new();
+        switch.offer(ModelSwitchRequest {
+            model: model("b"),
+            overrides: None,
+        });
+        assert!(switch.take().is_some());
+        switch.offer(ModelSwitchRequest {
+            model: model("c"),
+            overrides: None,
+        });
+        switch.applied(&model("b"));
+        assert_eq!(
+            switch.status_for(&model("c")),
+            Some(ModelSwitchStatus::Pending(model("c")))
+        );
+        assert_eq!(switch.take().map(|request| request.model), Some(model("c")));
+    }
+
+    /// A committed selection whose overrides cannot be resolved drops any
+    /// older unread offer: the older model must never be adopted in place of
+    /// the newer committed row.
+    #[test]
+    fn a_rejected_commit_drops_an_older_offer() {
+        let switch = LiveModelSwitch::new();
+        switch.offer(ModelSwitchRequest {
+            model: model("b"),
+            overrides: None,
+        });
+        switch.reject_without_offer(
+            &model("c"),
+            SwitchRejection::ExecutionOverridesUnavailable("bad".into()),
+        );
+        assert!(
+            switch.take().is_none(),
+            "the stale offer must not be adopted"
+        );
+        assert_eq!(
+            switch.status_for(&model("c")),
+            Some(ModelSwitchStatus::Rejected(
+                model("c"),
+                SwitchRejection::ExecutionOverridesUnavailable("bad".into())
+            ))
+        );
     }
 }

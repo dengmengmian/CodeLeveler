@@ -158,9 +158,10 @@ pub use snapshot::{
     RuntimeIdleEvictionState, RuntimeInfo, RuntimeStatus, STALE_TURN_WARN_AFTER,
     UiActiveBackgroundTask, UiActiveToolCall, UiBackgroundTaskBlocker, UiBackgroundTaskRecord,
     UiBackgroundTaskState, UiCheckpoint, UiExecutionTask, UiInputState, UiInterruptedCallState,
-    UiInterruptedToolCall, UiMessage, UiMessageKind, UiRole, UiSessionHistory, UiSessionSnapshot,
-    UiSessionSummary, UiStartupRecovery, UiStartupRecoveryFailure, UiTaskDeclaration,
-    UiThinkingAccess, UiThinkingState, UiToolTiming, UiTurnBlocker, UiUserShell,
+    UiInterruptedToolCall, UiMessage, UiMessageKind, UiModelSwitch, UiModelSwitchRejection,
+    UiModelSwitchState, UiRole, UiSessionHistory, UiSessionSnapshot, UiSessionSummary,
+    UiStartupRecovery, UiStartupRecoveryFailure, UiTaskDeclaration, UiThinkingAccess,
+    UiThinkingState, UiToolTiming, UiTurnBlocker, UiUserShell,
 };
 pub use usage::{UiModelUsage, UiUsageReport, UiUsageScope};
 pub use version::{

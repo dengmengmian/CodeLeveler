@@ -2967,6 +2967,34 @@ fn restore_history(
     // transcript would name another entry.
 }
 
+/// Localized text for a structured live-switch rejection.
+fn switch_rejected_message(
+    t: &crate::i18n::UiText,
+    switch: Option<&leveler_client_protocol::UiModelSwitch>,
+    model: &leveler_client_protocol::ModelRef,
+) -> String {
+    let reason = match switch.and_then(|switch| switch.rejection) {
+        Some(leveler_client_protocol::UiModelSwitchRejection::ToolCallingUnsupported) => {
+            t.switch_reject_tool_calling
+        }
+        Some(leveler_client_protocol::UiModelSwitchRejection::ImagesUnsupported) => {
+            t.switch_reject_images
+        }
+        Some(leveler_client_protocol::UiModelSwitchRejection::ProfileUnavailable) => {
+            t.switch_reject_profile
+        }
+        Some(leveler_client_protocol::UiModelSwitchRejection::ExecutionOverridesUnavailable) => {
+            t.switch_reject_overrides
+        }
+        Some(leveler_client_protocol::UiModelSwitchRejection::ContextWindowInsufficient) | None => {
+            t.switch_reject_context_window
+        }
+    };
+    t.model_switch_rejected
+        .replace("{reason}", reason)
+        .replace("{model}", &model.to_string())
+}
+
 /// Update header metadata from a snapshot without touching the transcript.
 fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
     if state.session_id != session.id {
@@ -3011,12 +3039,37 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
         state.token_cached = 0;
     }
     state.model_label = model_label;
-    // A committed switch is WAITING while a turn still sends to the old model.
-    // Capture that before adopting the snapshot's facts: the transition out of
-    // it is what tells the person the new model actually started executing.
+    // A committed switch is WAITING while the runtime reports a live pending
+    // switch state. Capture the previous facts before adopting the snapshot's
+    // own; the transition out of waiting is the runtime's adoption fact.
     let was_waiting = state.model_switch_waiting();
+    let previously_rejected = matches!(
+        state.model_switch.as_ref(),
+        Some(leveler_client_protocol::UiModelSwitch {
+            state: leveler_client_protocol::UiModelSwitchState::Rejected,
+            ..
+        })
+    );
     state.configured_model = configured.clone();
     state.executing_model = session.model.clone();
+    state.model_switch = session.model_switch.clone();
+    // The snapshot's own status says whether a turn is live; `state.status`
+    // is updated by the caller after apply_meta on an open/resync snapshot.
+    let now_waiting = session.status == "running"
+        && matches!(
+            state.model_switch.as_ref(),
+            Some(leveler_client_protocol::UiModelSwitch {
+                state: leveler_client_protocol::UiModelSwitchState::Pending,
+                ..
+            })
+        );
+    let now_rejected = matches!(
+        state.model_switch.as_ref(),
+        Some(leveler_client_protocol::UiModelSwitch {
+            state: leveler_client_protocol::UiModelSwitchState::Rejected,
+            ..
+        })
+    );
     // A switch this client sent is settled only by the runtime's own row
     // naming the choice — and only in the session the command targeted. The
     // executing model is NOT a confirmation: re-selecting the model a running
@@ -3028,24 +3081,33 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
     {
         state.pending_model = None;
         let switched = state.t().model_switched;
-        let waiting = state.t().model_switch_pending_live;
+        // While a turn runs, the row names the COMMITTED choice; the request
+        // boundary has not come yet, so do not claim it is already executing.
+        let message = if now_waiting {
+            state
+                .t()
+                .model_switch_pending_live
+                .replace("{model}", &pending.model.to_string())
+        } else if now_rejected {
+            switch_rejected_message(state.t(), state.model_switch.as_ref(), &pending.model)
+        } else {
+            switched.replace("{model}", &pending.model.to_string())
+        };
         state.notification = Some(Notification {
             level: NotificationLevel::Info,
-            // While a turn runs, the row names the COMMITTED choice; the
-            // request boundary has not come yet, so do not claim it is already
-            // executing.
-            message: if session.status == "running" && session.model.as_ref() != configured.as_ref()
-            {
-                waiting.replace("{model}", &pending.model.to_string())
-            } else {
-                switched.replace("{model}", &pending.model.to_string())
-            },
+            message,
         });
     }
-    // The running turn adopted the committed model: the executing model moved
-    // onto the choice that was waiting. This is the runtime's own fact (its
-    // snapshot now names the new model for the live turn), not a label read.
-    if was_waiting && !state.model_switch_waiting() && session.status == "running" {
+    // The running turn adopted the committed model: the runtime's structured
+    // state cleared because the executing model moved onto the configured
+    // choice. A rejection is NOT an adoption and never announces one.
+    if was_waiting
+        && !now_waiting
+        && !now_rejected
+        && session.status == "running"
+        && session.model.is_some()
+        && session.model == configured
+    {
         let switched = state.t().model_switched;
         let model = configured
             .as_ref()
@@ -3055,6 +3117,21 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
             level: NotificationLevel::Info,
             message: switched.replace("{model}", &model),
         });
+    }
+    // A rejection is an explicit result for THIS turn: show its structured
+    // reason once when the state first turns rejected.
+    if now_rejected && !previously_rejected {
+        let model = state
+            .model_switch
+            .as_ref()
+            .map(|state| state.model.clone())
+            .or_else(|| configured.clone());
+        if let Some(model) = model {
+            state.notification = Some(Notification {
+                level: NotificationLevel::Warning,
+                message: switch_rejected_message(state.t(), state.model_switch.as_ref(), &model),
+            });
+        }
     }
     state.mode = session.mode;
     state.permission_contract = session.permission_contract;

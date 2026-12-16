@@ -635,6 +635,9 @@ impl<H: AgentHarness> ModelRoundObserver for KernelObserver<'_, H> {
     fn on_event(&mut self, event: AgentEvent) {
         self.harness.on_event(event);
     }
+    fn on_request_started(&mut self) {
+        self.harness.on_request_started();
+    }
     async fn on_attempt(
         &mut self,
         mut attempt: leveler_model::ModelAttempt,

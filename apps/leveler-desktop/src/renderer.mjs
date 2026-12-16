@@ -345,9 +345,10 @@ let queuedMessages = [];
 // Chosen before a session exists. It becomes a session fact only through the
 // create command; opening or browsing the picker never creates one.
 let pendingModel = null;
-// The committed model a live turn has not adopted yet. A later snapshot whose
-// EXECUTING model reaches it is the runtime's own proof the switch crossed a
-// request boundary; that is when this client says it happened.
+// The committed model a live turn has not adopted yet, bound to the session
+// that committed it: a later snapshot from another session can never settle
+// this wait. A snapshot whose EXECUTING model reaches it (while still running)
+// is the runtime's own proof the switch crossed a request boundary.
 let awaitingSwitch = null;
 // The collaboration axis for the NEXT session, before one exists. The current
 // session's axis is always read from the Runtime snapshot; this is only the
@@ -2069,6 +2070,18 @@ function reconcileTurnError() {
   // authority: an answered/completed current turn supersedes that error.
   if (['answered', 'completed', 'idle'].includes(current.status)) showError('');
 }
+/** User-facing text for a structured live-switch rejection reason. */
+function modelRejectionLabel(reason) {
+  switch (reason) {
+    case 'tool_calling_unsupported': return '所选模型不支持工具调用';
+    case 'images_unsupported': return '所选模型无法接收当前对话中的图片';
+    case 'profile_unavailable': return '无法解析所选模型的配置';
+    case 'execution_overrides_unavailable': return '无法解析所选模型的执行配置';
+    case 'context_window_insufficient': return '所选模型的上下文窗口无法安全容纳当前对话';
+    default: return '本轮切换未生效';
+  }
+}
+
 function renderHeader() {
   paintSettingsRuntime();
   const home = isHome();
@@ -2368,7 +2381,7 @@ function renderComposerMeta() {
     iconNode('chevronDown', { size: 12, className: 'trigger-chevron' }),
   );
   $('model-picker').dataset.tooltip = model
-    ? `模型：${modelText} · 提供商：${model.provider}${current ? '' : '（新会话使用）'}${modelState?.waiting ? ' · 将在下一次模型请求时切换' : ''}`
+    ? `模型：${modelText} · 提供商：${model.provider}${current ? '' : '（新会话使用）'}${modelState?.waiting ? ' · 将在下一次模型请求时切换' : ''}${modelState?.rejected ? ` · 上一次切换未生效：${modelRejectionLabel(modelState.rejected.rejection)}` : ''}`
     : '选择模型';
   $('model-picker').setAttribute('aria-label', current ? `选择模型，当前：${modelText}` : `选择新会话模型，当前：${modelText}`);
   $('send').replaceChildren(iconNode('arrowUp', { size: 16, stroke: 1.8 }));
@@ -6441,11 +6454,15 @@ function openModelMenu(anchor) {
             await refreshMetadata();
             // The runtime's committed row is the confirmation; the model the
             // live turn is still sending to is NOT evidence the row moved.
-            const committed = sessionModelState(current.session).configured;
-            if (!sameModel(committed, model)) throw new Error('Runtime 尚未确认模型切换');
-            if (sessionModelState(current.session).waiting) {
+            const selected = sessionModelState(current.session);
+            if (!sameModel(selected.configured, model)) throw new Error('Runtime 尚未确认模型切换');
+            if (selected.rejected) {
+              // The running turn could not apply this committed choice; the
+              // runtime's own notification carries the detailed result.
+              awaitingSwitch = null;
+            } else if (selected.waiting) {
               // Committed mid-turn: say what will happen, not what did.
-              awaitingSwitch = model;
+              awaitingSwitch = { sessionId: current.session.id, model };
               toast(`将在下一次模型请求时切换至 ${model.model}`, { tone: 'info', holdMs: 2600 });
             } else {
               awaitingSwitch = null;
@@ -15271,6 +15288,7 @@ api.onEvent(frame => {
   if (event.type === 'session_opened') {
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
+    awaitingSwitch = null;
     const previousModels = current ? sessionModelState(current.session) : null;
     const nextModels = sessionModelState(event.session);
     const modelChanged = Boolean(current)
@@ -15316,11 +15334,16 @@ api.onEvent(frame => {
     // model reached the choice WHILE the turn is running. A finished turn's
     // snapshot names the committed row as its model; that is not an adoption.
     const stillRunning = ['running', 'waiting_user'].includes(current.session.status);
-    if (stillRunning && awaitingSwitch && modelAfter.executing && sameModel(modelAfter.executing, awaitingSwitch)
-      && sameModel(modelAfter.executing, modelAfter.configured)) {
-      const adopted = awaitingSwitch;
-      awaitingSwitch = null;
-      toast(`已切换模型：${adopted.model}`, { tone: 'info', holdMs: 1800 });
+    if (stillRunning && awaitingSwitch && awaitingSwitch.sessionId === current.session.id) {
+      if (modelAfter.rejected && sameModel(modelAfter.rejected.model, awaitingSwitch.model)) {
+        // The running turn could not apply the choice: this is not adoption.
+        awaitingSwitch = null;
+      } else if (modelAfter.executing && sameModel(modelAfter.executing, awaitingSwitch.model)
+        && sameModel(modelAfter.executing, modelAfter.configured)) {
+        const adopted = awaitingSwitch.model;
+        awaitingSwitch = null;
+        toast(`已切换模型：${adopted.model}`, { tone: 'info', holdMs: 1800 });
+      }
     }
     reconcileUserShellTabs();
     renderHeader();

@@ -40,11 +40,13 @@ export function sessionModelState(session) {
   const executing = session?.model ?? null;
   const configured = session?.configured_model ?? executing;
   const running = ['running', 'waiting_user'].includes(session?.status);
-  return {
-    executing,
-    configured,
-    waiting: running && !!executing && !!configured && !sameModel(executing, configured),
-  };
+  // The runtime's structured state is the authority for a live switch. The
+  // two model fields differing alone never means a switch is waiting.
+  const switchState = session?.model_switch ?? null;
+  const describesConfigured = !!switchState?.model && (!configured || sameModel(switchState.model, configured));
+  const waiting = running && describesConfigured && switchState?.state === 'pending';
+  const rejected = running && describesConfigured && switchState?.state === 'rejected' ? switchState : null;
+  return {executing, configured, waiting, rejected};
 }
 
 export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? []) {
@@ -528,6 +530,7 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // session must not resurrect the owed-goal badge the Runtime just cleared.
   if(!Object.hasOwn(metadata,'execution_task'))metadata.execution_task=undefined;
   if(!Object.hasOwn(metadata,'task_terminal'))metadata.task_terminal=undefined;
+  if(!Object.hasOwn(metadata,'model_switch'))metadata.model_switch=undefined;
   // The header/picker shows the session's NEXT model (the committed choice).
   // `model` names the model a live turn is still sending to; showing it as
   // the selection would present the old model as current after a mid-turn

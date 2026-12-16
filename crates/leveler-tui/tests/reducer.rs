@@ -172,6 +172,7 @@ fn snapshot() -> UiSessionSnapshot {
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
         configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".to_string()),
@@ -3113,6 +3114,27 @@ fn glm5() -> leveler_client_protocol::ModelRef {
     leveler_client_protocol::ModelRef::parse("glm/5").unwrap()
 }
 
+fn pending_switch(
+    model: leveler_client_protocol::ModelRef,
+) -> leveler_client_protocol::UiModelSwitch {
+    leveler_client_protocol::UiModelSwitch {
+        model,
+        state: leveler_client_protocol::UiModelSwitchState::Pending,
+        rejection: None,
+    }
+}
+
+fn rejected_switch(
+    model: leveler_client_protocol::ModelRef,
+    rejection: leveler_client_protocol::UiModelSwitchRejection,
+) -> leveler_client_protocol::UiModelSwitch {
+    leveler_client_protocol::UiModelSwitch {
+        model,
+        state: leveler_client_protocol::UiModelSwitchState::Rejected,
+        rejection: Some(rejection),
+    }
+}
+
 fn tracked_model_command(
     effects: &[Effect],
 ) -> (ClientCommand, leveler_client_protocol::CommandId) {
@@ -3393,6 +3415,7 @@ fn a_committed_switch_while_running_reports_the_next_request_boundary() {
     let mut confirmed = snapshot();
     confirmed.status = "running".to_string();
     confirmed.configured_model = Some(glm5());
+    confirmed.model_switch = Some(pending_switch(glm5()));
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::SessionUpdated { session: confirmed }),
@@ -3433,6 +3456,7 @@ fn the_running_turn_adopting_the_choice_announces_the_switch() {
     let mut waiting = snapshot();
     waiting.status = "running".to_string();
     waiting.configured_model = Some(glm5());
+    waiting.model_switch = Some(pending_switch(glm5()));
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::SessionUpdated { session: waiting }),
@@ -3455,6 +3479,86 @@ fn the_running_turn_adopting_the_choice_announces_the_switch() {
         note.message.contains("已切换") && note.message.contains("glm/5"),
         "{}",
         note.message
+    );
+}
+
+/// A rejected live switch is an explicit result for this turn: the wait ends,
+/// the committed choice stays, and the client never claims it switched.
+#[test]
+fn a_rejected_live_switch_clears_the_wait_and_keeps_the_committed_choice() {
+    let mut s = opened();
+    s.status = RuntimeStatus::Busy;
+    let mut waiting = snapshot();
+    waiting.status = "running".to_string();
+    waiting.configured_model = Some(glm5());
+    waiting.model_switch = Some(pending_switch(glm5()));
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: waiting }),
+    );
+    assert!(s.model_switch_waiting());
+
+    let mut rejected = snapshot();
+    rejected.status = "running".to_string();
+    rejected.configured_model = Some(glm5());
+    rejected.model_switch = Some(rejected_switch(
+        glm5(),
+        leveler_client_protocol::UiModelSwitchRejection::ToolCallingUnsupported,
+    ));
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: rejected }),
+    );
+
+    assert!(!s.model_switch_waiting(), "a rejection ends the wait");
+    assert_eq!(s.model_label, "glm/5", "the committed choice stays shown");
+    assert_eq!(s.configured_model, Some(glm5()));
+    let note = s.notification.as_ref().expect("rejection notice");
+    assert!(
+        note.message.contains("模型未切换") && note.message.contains("工具调用"),
+        "{}",
+        note.message
+    );
+    assert!(
+        !note.message.contains("已切换"),
+        "a rejection must never announce a successful switch: {}",
+        note.message
+    );
+
+    // A later structured abandonment (turn ended) neither announces success.
+    let mut done = snapshot();
+    done.status = "completed".to_string();
+    done.configured_model = Some(glm5());
+    done.model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: done }),
+    );
+    assert!(
+        !s.notification
+            .as_ref()
+            .is_some_and(|notice| notice.message.contains("已切换")),
+        "the turn ended without adopting the rejected choice: {:?}",
+        s.notification
+    );
+}
+
+/// `configured_model != model` alone is not a waiting state: only the
+/// runtime's structured pending state is.
+#[test]
+fn differing_models_without_structured_state_are_not_waiting() {
+    let mut s = opened();
+    s.status = RuntimeStatus::Busy;
+    let mut snapshot = snapshot();
+    snapshot.status = "running".to_string();
+    snapshot.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: snapshot }),
+    );
+    assert!(
+        !s.model_switch_waiting(),
+        "the client must not infer a wait from the two model fields"
     );
 }
 

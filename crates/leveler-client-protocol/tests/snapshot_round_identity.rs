@@ -91,6 +91,7 @@ fn a_session_snapshot_carries_the_rounds_of_its_running_calls() {
         title: None,
         model: None,
         configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: PermissionContract::V1,
         branch: None,

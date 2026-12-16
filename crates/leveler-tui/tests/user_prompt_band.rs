@@ -60,6 +60,7 @@ fn snapshot(messages: Vec<UiMessage>) -> UiSessionSnapshot {
         title: None,
         model: ModelRef::parse("deepseek/v3"),
         configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),

@@ -50,6 +50,7 @@ fn snapshot(calls: Vec<UiInterruptedToolCall>, last_sequence: Option<i64>) -> Ui
         title: None,
         model: None,
         configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: None,

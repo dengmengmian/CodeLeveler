@@ -387,6 +387,14 @@ pub trait AgentHarness: Send {
         Ok(())
     }
 
+    /// The physical request left the assembly boundary: the request was built,
+    /// budget admission passed, cancellation was checked, and the runtime
+    /// accepted the request (or the transport proved it may have been sent).
+    /// Called once per physical attempt that actually starts; pre-send
+    /// failures (local resolution/encode, connect failure, steer or
+    /// cancellation) never call this.
+    fn on_request_started(&mut self) {}
+
     /// The model call behind this model step failed after the loop's own
     /// retries. `Continue` or `NextRound` re-runs the round with whatever the
     /// harness appended;

@@ -525,10 +525,43 @@ test('the committed model, not the executing one, is the picker/header fact', as
   const { sessionModelState } = await import('../src/state.mjs');
   const executing = { provider: 'deepseek', model: 'v3' };
   const configured = { provider: 'glm', model: '5' };
-  const midTurn = sessionModelState({ model: executing, configured_model: configured, status: 'running' });
+  const midTurn = sessionModelState({
+    model: executing,
+    configured_model: configured,
+    model_switch: { model: configured, state: 'pending' },
+    status: 'running',
+  });
   assert.deepEqual(midTurn.configured, configured, 'the committed choice is what the session presents');
   assert.deepEqual(midTurn.executing, executing, 'the live turn still sends to the old model');
-  assert.equal(midTurn.waiting, true, 'a committed switch waits for the next request boundary while the turn runs');
+  assert.equal(midTurn.waiting, true, 'the structured pending state waits for the next request boundary');
+});
+
+test('differing model fields without the structured pending state are not waiting', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const executing = { provider: 'deepseek', model: 'v3' };
+  const configured = { provider: 'glm', model: '5' };
+  const midTurn = sessionModelState({ model: executing, configured_model: configured, status: 'running' });
+  assert.equal(midTurn.waiting, false, 'the client must not infer a wait from the two model fields');
+});
+
+test('a structured rejection ends the wait and exposes its reason', async () => {
+  const { sessionModelState, applySessionMetadata } = await import('../src/state.mjs');
+  const executing = { provider: 'deepseek', model: 'v3' };
+  const configured = { provider: 'glm', model: '5' };
+  const rejectedSession = {
+    model: executing,
+    configured_model: configured,
+    model_switch: { model: configured, state: 'rejected', rejection: 'tool_calling_unsupported' },
+    status: 'running',
+  };
+  const state = sessionModelState(rejectedSession);
+  assert.equal(state.waiting, false, 'a rejection ends the waiting state');
+  assert.equal(state.rejected?.rejection, 'tool_calling_unsupported');
+  assert.deepEqual(state.configured, configured, 'the committed choice is unchanged');
+
+  const base = { session: { id: 's', model: executing, configured_model: configured } };
+  const next = applySessionMetadata(base, { id: 's', model: executing, configured_model: configured, status: 'running' });
+  assert.equal(next.session.model_switch, undefined, 'omitting the field clears the previous rejection');
 });
 
 test('an idle session presents its committed model with no waiting state', async () => {

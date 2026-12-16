@@ -80,6 +80,17 @@
         }
       ]
     },
+    "configured_model": {
+      "description": "The model the session's NEXT turn will use — the persisted choice, independent of the model a live turn is already sending to. A switch made during a running turn moves this value while `model` keeps naming the executing turn's model, so a client can show the user's choice without claiming the running turn switched. Additive: an older runtime omits it and clients fall back to `model`.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ModelRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "diff": {
       "default": null,
       "anyOf": [
@@ -177,6 +188,17 @@
       "anyOf": [
         {
           "$ref": "#/definitions/ModelRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "model_switch": {
+      "description": "The live turn's model-switch state for the committed selection, when one exists. Additive: an older runtime omits it.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/UiModelSwitch"
         },
         {
           "type": "null"
@@ -9566,6 +9588,97 @@
         }
       ]
     },
+    "UiModelSwitch": {
+      "description": "The running turn's model-switch state for the current committed selection.\n\nPresent only while a turn is running and the selection has a live state: a committed switch waiting for the next request boundary (`pending`), or a selection this turn rejected (`rejected`). Absence means there is nothing waiting — clients must not infer waiting from `configured_model != model`.",
+      "type": "object",
+      "required": [
+        "model",
+        "state"
+      ],
+      "properties": {
+        "model": {
+          "description": "The committed selection this state describes.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            }
+          ]
+        },
+        "rejection": {
+          "description": "Present exactly when `state` is `rejected`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiModelSwitchRejection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/UiModelSwitchState"
+        }
+      }
+    },
+    "UiModelSwitchRejection": {
+      "description": "Why a committed live model switch could not take effect in the running turn. Structured so clients decide presentation from a typed fact rather than from notification text.",
+      "oneOf": [
+        {
+          "description": "The target model cannot call tools and this turn advertises tools.",
+          "type": "string",
+          "enum": [
+            "tool_calling_unsupported"
+          ]
+        },
+        {
+          "description": "The target model cannot receive images the conversation already holds.",
+          "type": "string",
+          "enum": [
+            "images_unsupported"
+          ]
+        },
+        {
+          "description": "The runtime could not resolve the target model's profile.",
+          "type": "string",
+          "enum": [
+            "profile_unavailable"
+          ]
+        },
+        {
+          "description": "The host could not resolve the model-scoped execution overrides.",
+          "type": "string",
+          "enum": [
+            "execution_overrides_unavailable"
+          ]
+        },
+        {
+          "description": "The target model's context window cannot safely host the next request, even after the normal compaction mechanism considered it.",
+          "type": "string",
+          "enum": [
+            "context_window_insufficient"
+          ]
+        }
+      ]
+    },
+    "UiModelSwitchState": {
+      "description": "One live model switch's state in a running turn.",
+      "oneOf": [
+        {
+          "description": "Committed and waiting for the live turn's next model request boundary.",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "The running turn cannot apply this committed selection; it continues on its executing model and later turns use the committed choice.",
+          "type": "string",
+          "enum": [
+            "rejected"
+          ]
+        }
+      ]
+    },
     "UiModelUsage": {
       "description": "One provider/model's share of a report. Requests are grouped by the provider key and the model id actually sent on the wire, so switching models mid-session splits here instead of blending.",
       "type": "object",
@@ -11347,6 +11460,17 @@
             }
           ]
         },
+        "configured_model": {
+          "description": "The model the session's NEXT turn will use — the persisted choice, independent of the model a live turn is already sending to. A switch made during a running turn moves this value while `model` keeps naming the executing turn's model, so a client can show the user's choice without claiming the running turn switched. Additive: an older runtime omits it and clients fall back to `model`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diff": {
           "default": null,
           "anyOf": [
@@ -11444,6 +11568,17 @@
           "anyOf": [
             {
               "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_switch": {
+          "description": "The live turn's model-switch state for the committed selection, when one exists. Additive: an older runtime omits it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiModelSwitch"
             },
             {
               "type": "null"

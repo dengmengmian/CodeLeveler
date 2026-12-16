@@ -923,6 +923,11 @@ pub struct AppState {
     /// cannot settle it. The label keeps the runtime's committed value until
     /// `SessionUpdated` reports the choice (or its rejection rolls it back).
     pub pending_model: Option<PendingModelSwitch>,
+    /// The runtime's structured live-switch state for the committed model
+    /// selection, when one exists. Clients read THIS for the waiting/rejected
+    /// presentation; they never infer a wait from `configured_model !=
+    /// executing_model` alone.
+    pub model_switch: Option<leveler_client_protocol::UiModelSwitch>,
     /// The session's Thinking Level for the active model, canonical and
     /// user-facing. `None` means the runtime did not report one.
     pub thinking: Option<leveler_client_protocol::UiThinkingState>,
@@ -1035,10 +1040,13 @@ impl AppState {
     /// vision, thinking) is the OLD model, and the UI says so.
     pub fn model_switch_waiting(&self) -> bool {
         self.status == leveler_client_protocol::RuntimeStatus::Busy
-            && match (&self.executing_model, &self.configured_model) {
-                (Some(executing), Some(configured)) => executing != configured,
-                _ => false,
-            }
+            && matches!(
+                self.model_switch.as_ref(),
+                Some(leveler_client_protocol::UiModelSwitch {
+                    state: leveler_client_protocol::UiModelSwitchState::Pending,
+                    ..
+                })
+            )
     }
 }
 
@@ -1239,6 +1247,7 @@ impl AppState {
             active_goal: None,
             model_label: "—".to_string(),
             configured_model: None,
+            model_switch: None,
             executing_model: None,
             pending_model: None,
             thinking: boot.thinking.clone(),

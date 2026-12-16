@@ -63,6 +63,7 @@ fn opened(goal: &str) -> AppState {
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/deepseek-flash"),
         configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),

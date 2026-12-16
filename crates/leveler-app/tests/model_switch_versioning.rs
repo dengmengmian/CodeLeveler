@@ -13,9 +13,10 @@ use observed_command::ObservedSettings;
 use std::sync::Arc;
 use std::time::Duration;
 
-use leveler_app::{Application, InProcessRuntimeClient};
+use leveler_app::{Application, InProcessRuntimeClient, ReloadOrigin, ReloadOutcome};
 use leveler_client_protocol::{
-    ClientCommand, CommandEnvelope, InteractiveRuntimeClient, RuntimeEvent, UiSessionSnapshot,
+    AttachmentRef, ClientCommand, CommandEnvelope, InteractiveRuntimeClient, RuntimeEvent,
+    UiSessionSnapshot,
 };
 use leveler_core::{CommandId, SessionId};
 use leveler_execution::PermissionProfile;
@@ -48,14 +49,30 @@ fn write_config(root: &std::path::Path, base_url: &str) {
     // assembled from the target model's facts, not the turn-start model's.
     // `other` caps output at 512, `third` uses a smaller window, and `notools`
     // cannot call tools at all.
-    for (id, provider_model, window, reliable, output, tool_calling) in [
-        ("m", "model-m", 131_072u32, 65_536u32, 1024u32, true),
-        ("other", "model-other", 131_072, 65_536, 512, true),
-        ("third", "model-third", 32_768, 16_384, 1024, true),
-        ("notools", "model-notools", 131_072, 65_536, 1024, false),
+    for (id, provider_model, window, reliable, output, tool_calling, vision) in [
+        ("m", "model-m", 131_072u32, 65_536u32, 1024u32, true, false),
+        ("other", "model-other", 131_072, 65_536, 512, true, false),
+        ("third", "model-third", 32_768, 16_384, 1024, true, false),
+        (
+            "notools",
+            "model-notools",
+            131_072,
+            65_536,
+            1024,
+            false,
+            false,
+        ),
         // A window smaller than the product's own safety margin: no request
         // can be funded, so a switch to it must fail explicitly.
-        ("tiny", "model-tiny", 2_048, 1_024, 256, true),
+        ("tiny", "model-tiny", 2_048, 1_024, 256, true, false),
+        // A smaller route whose normal soft threshold sits below the history
+        // the old large-window route carries: switching triggers the normal
+        // compaction mechanism.
+        ("small", "model-small", 65_536, 32_768, 1024, true, false),
+        // A route whose hard capacity is above zero but too small to hold the
+        // turn's non-foldable prefix: compaction cannot make it fit.
+        ("cramped", "model-cramped", 12_000, 3_000, 1024, true, false),
+        ("vision", "model-vision", 131_072, 65_536, 1024, true, true),
     ] {
         std::fs::write(
             root.join(format!("configs/models/{id}.yaml")),
@@ -71,7 +88,7 @@ capabilities:
   parallel_tool_calls: false
   structured_output: true
   reasoning: false
-  vision: false
+  vision: {vision}
 limits:
   context_window: {window}
   reliable_context: {reliable}
@@ -97,6 +114,10 @@ struct Harness {
 }
 
 async fn harness(responses: Vec<MockResponse>) -> Harness {
+    harness_for_model(responses, "m").await
+}
+
+async fn harness_for_model(responses: Vec<MockResponse>, model_id: &str) -> Harness {
     let server = MockServer::start(responses).await;
     let tmp = tempfile::tempdir().unwrap();
     write_config(tmp.path(), &server.base_url());
@@ -106,11 +127,11 @@ async fn harness(responses: Vec<MockResponse>) -> Harness {
         tmp.path().join("state"),
     );
     let app = Arc::new(Application::assemble(layout).unwrap());
-    let model = ModelRef::new("mock", "m");
+    let model = ModelRef::new("mock", model_id);
     let session_id = app.create_session(&model, "goal").await.unwrap();
     let client = Arc::new(InProcessRuntimeClient::new(
         app.clone(),
-        model,
+        model.clone(),
         PermissionProfile::Assisted,
         false,
     ));
@@ -422,6 +443,149 @@ fn tool_call_tail(id: &str, name: &str, args: serde_json::Value) -> String {
     )
 }
 
+/// Plan progress survives a live switch: a plan declared before the switch is
+/// still present in the next request and the new model can advance the same
+/// plan inside the same turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plan_progress_stays_continuous_across_a_live_switch() {
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(vec![
+        MockResponse::GatedSse {
+            first: delta_frame("working"),
+            tail: tool_call_tail(
+                "c-plan-1",
+                "update_plan",
+                serde_json::json!({"plan": [
+                    {"step": "collect inputs", "status": "in_progress", "id": "s1"},
+                    {"step": "write report", "status": "pending", "id": "s2"}
+                ]}),
+            ),
+            release: release_first.clone(),
+        },
+        MockResponse::Sse {
+            body: tool_call_tail(
+                "c-plan-2",
+                "update_plan",
+                serde_json::json!({"plan": [
+                    {"step": "collect inputs", "status": "completed", "id": "s1"},
+                    {"step": "write report", "status": "completed", "id": "s2"}
+                ]}),
+            ),
+        },
+        MockResponse::Sse {
+            body: format!(
+                "data: {}\n\n",
+                serde_json::json!({"choices":[{"delta":{"content":"planned"},"finish_reason":"stop"}]})
+            ),
+        },
+    ])
+    .await;
+    let mut events = harness.client.subscribe_session(&harness.session_id);
+
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session_id.clone(),
+            content: "make a plan".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("working")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the first request starts streaming");
+
+    harness
+        .client
+        .send_observed(ClientCommand::SelectModel {
+            session_id: harness.session_id.clone(),
+            model: ModelRef::new("mock", "other"),
+        })
+        .await
+        .expect("the switch is committed");
+    release_first.notify_waiters();
+    let mut plans = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::PlanUpdated { plan, .. } => plans.push(plan),
+                RuntimeEvent::TurnCompleted
+                | RuntimeEvent::TurnAnswered
+                | RuntimeEvent::TurnCompletedWithWarnings { .. }
+                | RuntimeEvent::TurnCompletedPartiallyUnverified { .. }
+                | RuntimeEvent::TurnFailed { .. }
+                | RuntimeEvent::TurnIncomplete { .. }
+                | RuntimeEvent::TurnCancelled
+                | RuntimeEvent::TurnInterrupted => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn completes");
+    assert!(
+        plans.len() >= 2,
+        "both plan updates were projected: {plans:?}"
+    );
+    assert_eq!(
+        plans[0].steps.first().map(|step| step.description.as_str()),
+        Some("collect inputs"),
+        "the plan was declared before the switch"
+    );
+    assert!(
+        plans.last().is_some_and(|plan| plan
+            .steps
+            .iter()
+            .all(|step| step.status == leveler_client_protocol::PlanStepStatus::Done)),
+        "the switched model advanced the same plan: {plans:?}"
+    );
+
+    let bodies = harness._server.request_bodies().await;
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+    assert!(bodies[0].contains("\"model\":\"model-m\""));
+    assert!(
+        bodies[1].contains("\"model\":\"model-other\"")
+            && bodies[2].contains("\"model\":\"model-other\""),
+        "the requests after the boundary use the new model"
+    );
+    assert!(
+        bodies[1].contains("collect inputs") && bodies[1].contains("write report"),
+        "the request after the switch still carries the declared plan: {}",
+        bodies[1]
+    );
+    let snapshot = harness.client.snapshot(&harness.session_id).await.unwrap();
+    let plan = snapshot
+        .plan
+        .expect("the plan is part of the session snapshot");
+    let statuses: Vec<_> = plan.steps.iter().map(|step| step.status).collect();
+    assert_eq!(
+        statuses,
+        vec![
+            leveler_client_protocol::PlanStepStatus::Done,
+            leveler_client_protocol::PlanStepStatus::Done
+        ],
+        "the same plan progresses across the switch: {plan:?}"
+    );
+    let db = harness.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&harness.session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        1,
+        "the plan stayed in the same turn: {turns:?}"
+    );
+}
+
 /// A switch committed while the FIRST request of a turn is still streaming
 /// takes effect at the next request boundary of the SAME turn.
 ///
@@ -483,6 +647,21 @@ async fn a_mid_turn_switch_takes_effect_at_the_next_request_boundary() {
         })
         .await
         .expect("a switch from the current view is applied while the turn runs");
+    // Before the boundary the runtime reports the committed switch as
+    // pending, not as an executed model.
+    let waiting = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(waiting.model, Some(ModelRef::new("mock", "m")));
+    assert!(
+        matches!(
+            waiting.model_switch,
+            Some(leveler_client_protocol::UiModelSwitch {
+                state: leveler_client_protocol::UiModelSwitchState::Pending,
+                ..
+            })
+        ),
+        "a committed switch waiting for the boundary is structured pending: {:?}",
+        waiting.model_switch
+    );
     release_first.notify_waiters();
 
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -508,6 +687,10 @@ async fn a_mid_turn_switch_takes_effect_at_the_next_request_boundary() {
         running.configured_model,
         Some(ModelRef::new("mock", "other")),
         "the committed selection and the executing model agree once adopted"
+    );
+    assert_eq!(
+        running.model_switch, None,
+        "once adopted there is no pending switch state"
     );
     release_second.notify_waiters();
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -763,13 +946,30 @@ async fn an_incompatible_selection_is_reported_and_the_turn_keeps_its_model() {
         bodies[1]
     );
     // The committed row still names the user's choice; later turns apply it.
-    let committed = harness
-        .client
-        .snapshot(&harness.session_id)
-        .await
-        .unwrap()
-        .configured_model;
-    assert_eq!(committed, Some(ModelRef::new("mock", "notools")));
+    let rejected = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(
+        rejected.configured_model,
+        Some(ModelRef::new("mock", "notools"))
+    );
+    assert_eq!(
+        rejected.model,
+        Some(ModelRef::new("mock", "m")),
+        "the live turn keeps executing its own model"
+    );
+    assert!(
+        matches!(
+            rejected.model_switch,
+            Some(leveler_client_protocol::UiModelSwitch {
+                state: leveler_client_protocol::UiModelSwitchState::Rejected,
+                rejection: Some(
+                    leveler_client_protocol::UiModelSwitchRejection::ToolCallingUnsupported
+                ),
+                ..
+            })
+        ),
+        "the rejection is a structured fact, not only a notice: {:?}",
+        rejected.model_switch
+    );
 }
 
 /// A Goal turn is a long task: the switch takes effect between its requests
@@ -1003,21 +1203,25 @@ async fn a_steer_and_a_switch_committed_together_both_reach_the_next_request() {
     );
 }
 
-/// A switch to a model whose window cannot fund the next request fails
-/// explicitly: nothing is sent under a silently truncated context, and the
-/// failure is reported rather than swallowed. The committed choice stays.
+/// A switch to a model whose window cannot host the next request is rejected
+/// explicitly: no request is sent under a silently truncated context, the
+/// running turn keeps its model and reaches its own terminal, the structured
+/// rejection is published, and the committed choice stays for later turns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_window_too_small_for_the_next_request_fails_explicitly() {
+async fn an_unfundable_window_selection_is_rejected_and_the_turn_continues_on_its_model() {
     let release_first = Arc::new(tokio::sync::Notify::new());
+    let release_second = Arc::new(tokio::sync::Notify::new());
     let harness = harness(vec![
         MockResponse::GatedSse {
             first: delta_frame("working"),
             tail: tool_call_tail("c-read", "read", serde_json::json!({"path": "probe.txt"})),
             release: release_first.clone(),
         },
-        // Must never be consumed: the tiny model's request cannot be funded.
-        MockResponse::Sse {
-            body: "data: {\"choices\":[{\"delta\":{\"content\":\"never\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
+        // The rest of the SAME turn continues on the old model.
+        MockResponse::GatedSse {
+            first: delta_frame("still old"),
+            tail: stop_tail(),
+            release: release_second.clone(),
         },
     ])
     .await;
@@ -1055,45 +1259,307 @@ async fn a_window_too_small_for_the_next_request_fails_explicitly() {
         .expect("the switch is committed");
     release_first.notify_waiters();
 
-    let mut failure = None;
+    let mut refusal = None;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match events.recv().await.unwrap() {
-                RuntimeEvent::TurnFailed { error, .. } => {
-                    failure = Some(error);
+                RuntimeEvent::AssistantTextDelta { delta, .. } if delta.contains("still old") => {
                     break;
                 }
-                RuntimeEvent::TurnCompleted | RuntimeEvent::TurnAnswered => break,
+                RuntimeEvent::Notification { message, .. } if message.contains("模型未切换") =>
+                {
+                    refusal = Some(message);
+                }
+                RuntimeEvent::TurnFailed { .. } => panic!("the rejection must not fail the turn"),
                 _ => {}
             }
         }
     })
     .await
-    .expect("the turn ends");
-    let failure = failure.expect("the un-fundable request must fail the turn, not finish it");
+    .expect("the turn continues on its executing model after the rejection");
+    let refusal = refusal.expect("the refusal must be reported, not swallowed");
     assert!(
-        failure.contains("safety margin") || failure.contains("completion allowance"),
-        "the failure names the real budget shortfall: {failure}"
+        refusal.contains("上下文窗口"),
+        "the refusal names the real reason: {refusal}"
     );
+
+    // While the continued request is still running, the runtime names the
+    // executing old model and publishes the structured rejection.
+    let snapshot = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(snapshot.model, Some(ModelRef::new("mock", "m")));
+    assert_eq!(
+        snapshot.configured_model,
+        Some(ModelRef::new("mock", "tiny")),
+        "the committed choice is still persisted"
+    );
+    assert!(
+        matches!(
+            snapshot.model_switch,
+            Some(leveler_client_protocol::UiModelSwitch {
+                model: ModelRef { ref provider, ref model },
+                state: leveler_client_protocol::UiModelSwitchState::Rejected,
+                rejection: Some(
+                    leveler_client_protocol::UiModelSwitchRejection::ContextWindowInsufficient
+                ),
+            }) if provider == "mock" && model == "tiny"
+        ),
+        "the snapshot carries the structured rejection: {:?}",
+        snapshot.model_switch
+    );
+    release_second.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                RuntimeEvent::TurnCompleted
+                    | RuntimeEvent::TurnAnswered
+                    | RuntimeEvent::TurnCompletedWithWarnings { .. }
+                    | RuntimeEvent::TurnCompletedPartiallyUnverified { .. }
+                    | RuntimeEvent::TurnFailed { .. }
+                    | RuntimeEvent::TurnIncomplete { .. }
+                    | RuntimeEvent::TurnCancelled
+                    | RuntimeEvent::TurnInterrupted
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the turn reaches its terminal state");
 
     let bodies = harness._server.request_bodies().await;
     assert_eq!(
         bodies.len(),
-        1,
-        "no request may be sent under a context that does not fit: {bodies:?}"
+        2,
+        "only the in-flight request and the continued old-model request: {bodies:?}"
     );
-    let committed = harness
-        .client
-        .snapshot(&harness.session_id)
+    assert!(
+        bodies[1].contains("\"model\":\"model-m\""),
+        "the continued request stays on the old model: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies.iter().all(|body| !body.contains("model-tiny")),
+        "no request may be sent under the unfundable window: {bodies:?}"
+    );
+    assert!(
+        bodies[1].contains("probe contents"),
+        "the tool result from before the rejected switch is preserved: {}",
+        bodies[1]
+    );
+
+    // The durable turn row proves the turn kept its identity.
+    let db = harness.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&harness.session_id)
         .await
-        .unwrap()
-        .configured_model;
-    assert_eq!(committed, Some(ModelRef::new("mock", "tiny")));
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        1,
+        "the rejection opened no new turn: {turns:?}"
+    );
+    // The request ledger names only the old model: the new model never ran.
+    let turn_id = leveler_core::TurnId::new(turns[0].id.clone());
+    let stores = leveler_storage::EngineStores::from_database(&db);
+    let requests = stores
+        .model_requests
+        .load_for_turn(&harness.session_id, &turn_id)
+        .await
+        .unwrap();
+    let models: Vec<String> = requests
+        .iter()
+        .map(|record| format!("{}/{}", record.provider, record.model))
+        .collect();
+    assert!(
+        models.iter().all(|model| model == "mock/m") && models.len() == 2,
+        "the rejected model has no request record: {models:?}"
+    );
 }
 
-/// Switching and cancelling the turn in the same window: the cancel wins, the
-/// cancelled turn sends no further request, and the committed choice stays for
-/// the next turn.
+/// Switching to a smaller-window route reuses the normal compaction
+/// mechanism when the history exceeds the new route's threshold: the summary
+/// call and the folded request are sent to the new model inside the SAME turn,
+/// with no tool replay and no new turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_smaller_window_switch_compacts_with_the_normal_mechanism() {
+    let release_second = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(vec![
+        MockResponse::Sse {
+            body: tool_call_tail("c-read-1", "read", serde_json::json!({"path": "big1.txt"})),
+        },
+        MockResponse::GatedSse {
+            first: delta_frame("working"),
+            tail: tool_call_tail("c-read-2", "read", serde_json::json!({"path": "big2.txt"})),
+            release: release_second.clone(),
+        },
+        // The normal compaction summary request (to the new model).
+        MockResponse::Sse {
+            body: format!(
+                "data: {}\n\n",
+                serde_json::json!({"choices":[{"delta":{"content":"SUMMARY: read both files"},"finish_reason":"stop"}]})
+            ),
+        },
+        // The folded main request (to the new model).
+        MockResponse::Sse {
+            body: format!(
+                "data: {}\n\n",
+                serde_json::json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]})
+            ),
+        },
+    ])
+    .await;
+    std::fs::write(
+        harness._tmp.path().join("big1.txt"),
+        format!(
+            "BIG1-MARKER\n{}",
+            "alpha beta gamma delta epsilon zeta eta theta\n".repeat(1600)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        harness._tmp.path().join("big2.txt"),
+        format!(
+            "BIG2-MARKER\n{}",
+            "iota kappa lambda mu nu xi omicron pi\n".repeat(1600)
+        ),
+    )
+    .unwrap();
+    let mut events = harness.client.subscribe_session(&harness.session_id);
+
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session_id.clone(),
+            content: "read both big files".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("working")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the second request starts streaming");
+
+    harness
+        .client
+        .send_observed(ClientCommand::SelectModel {
+            session_id: harness.session_id.clone(),
+            model: ModelRef::new("mock", "small"),
+        })
+        .await
+        .expect("the switch is committed");
+    release_second.notify_waiters();
+
+    let mut refusal = None;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::Notification { message, .. } if message.contains("模型未切换") =>
+                {
+                    refusal = Some(message);
+                }
+                RuntimeEvent::TurnCompleted
+                | RuntimeEvent::TurnAnswered
+                | RuntimeEvent::TurnCompletedWithWarnings { .. }
+                | RuntimeEvent::TurnCompletedPartiallyUnverified { .. }
+                | RuntimeEvent::TurnFailed { .. }
+                | RuntimeEvent::TurnIncomplete { .. }
+                | RuntimeEvent::TurnCancelled
+                | RuntimeEvent::TurnInterrupted => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn completes");
+    assert_eq!(refusal, None, "the switch must be accepted: {refusal:?}");
+
+    let bodies = harness._server.request_bodies().await;
+    assert_eq!(
+        bodies.len(),
+        4,
+        "two old-model requests, one summary request and one folded request: {bodies:?}"
+    );
+    assert!(
+        bodies[0].contains("\"model\":\"model-m\"") && bodies[1].contains("\"model\":\"model-m\""),
+        "the pre-switch requests stay on the old model"
+    );
+    assert!(
+        bodies[2].contains("\"model\":\"model-small\"")
+            && bodies[3].contains("\"model\":\"model-small\""),
+        "the summary and the folded request both address the new model"
+    );
+    assert!(
+        bodies[2].contains("CONTEXT CHECKPOINT COMPACTION"),
+        "the third request is the normal compaction briefing: {}",
+        &bodies[2][..bodies[2].len().min(400)]
+    );
+    assert!(
+        bodies[3].contains("SUMMARY: read both files"),
+        "the folded request carries the model's summary"
+    );
+    assert!(
+        bodies[3].contains(leveler_model::COMPACTION_BREADCRUMB_MARKER),
+        "the folded request carries the normal compaction breadcrumb"
+    );
+    assert!(
+        !bodies[3].contains("BIG1-MARKER"),
+        "the older tool result was folded out, not silently kept in full"
+    );
+    assert!(
+        bodies[3].contains("BIG2-MARKER"),
+        "the recent retained tail is still present verbatim"
+    );
+
+    let snapshot = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(
+        snapshot.configured_model,
+        Some(ModelRef::new("mock", "small"))
+    );
+    assert_eq!(snapshot.model, Some(ModelRef::new("mock", "small")));
+    assert_eq!(snapshot.model_switch, None);
+
+    let db = harness.app.open_database().await.unwrap();
+    let turns = leveler_storage::TurnRepository::new(&db)
+        .list(&harness.session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        turns.len(),
+        1,
+        "compaction must not create a new turn: {turns:?}"
+    );
+    let turn_id = leveler_core::TurnId::new(turns[0].id.clone());
+    let stores = leveler_storage::EngineStores::from_database(&db);
+    let requests = stores
+        .model_requests
+        .load_for_turn(&harness.session_id, &turn_id)
+        .await
+        .unwrap();
+    let models: Vec<String> = requests
+        .iter()
+        .map(|record| format!("{}/{}", record.provider, record.model))
+        .collect();
+    assert_eq!(
+        models,
+        vec![
+            "mock/m".to_string(),
+            "mock/m".to_string(),
+            "mock/small".to_string(),
+            "mock/small".to_string()
+        ],
+        "the summary request is recorded under the model that ran it too: {models:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_switch_racing_a_cancel_leaves_the_choice_for_the_next_turn() {
     let release = Arc::new(tokio::sync::Notify::new());
@@ -1206,4 +1672,536 @@ async fn a_switch_racing_a_cancel_leaves_the_choice_for_the_next_turn() {
             .is_some_and(|body| body.contains("\"model\":\"model-other\"")),
         "the next turn uses the committed choice: {bodies:?}"
     );
+}
+
+const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk\
++A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+async fn add_picture(client: &InProcessRuntimeClient, session: &SessionId) -> AttachmentRef {
+    let mut events = client.subscribe();
+    client
+        .send(ClientCommand::AddAttachmentData {
+            session_id: session.clone(),
+            name: "layout.png".to_string(),
+            data_base64: PNG_1X1.to_string(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AttachmentAdded { attachment, .. } = events.recv().await.unwrap() {
+                return attachment;
+            }
+        }
+    })
+    .await
+    .expect("the picture is attached")
+}
+
+/// A newer committed selection supersedes an older pending one even when the
+/// newer one is rejected: the older model must never be adopted in its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_newer_rejected_selection_supersedes_an_older_pending_one() {
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let release_second = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(vec![
+        MockResponse::GatedSse {
+            first: delta_frame("working"),
+            tail: tool_call_tail("c-read", "read", serde_json::json!({"path": "probe.txt"})),
+            release: release_first.clone(),
+        },
+        MockResponse::GatedSse {
+            first: delta_frame("still old"),
+            tail: stop_tail(),
+            release: release_second.clone(),
+        },
+    ])
+    .await;
+    std::fs::write(harness._tmp.path().join("probe.txt"), "probe contents\n").unwrap();
+    let mut events = harness.client.subscribe_session(&harness.session_id);
+
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session_id.clone(),
+            content: "read the probe".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("working")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the first request starts streaming");
+
+    // B is committed, then C is committed before the boundary. C cannot call
+    // tools, so THIS turn rejects C; B must not be adopted in its place.
+    for model in ["other", "notools"] {
+        harness
+            .client
+            .send_observed(ClientCommand::SelectModel {
+                session_id: harness.session_id.clone(),
+                model: ModelRef::new("mock", model),
+            })
+            .await
+            .expect("the selection is committed");
+    }
+    release_first.notify_waiters();
+    let mut refusal = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::AssistantTextDelta { delta, .. } if delta.contains("still old") => {
+                    break;
+                }
+                RuntimeEvent::Notification { message, .. } if message.contains("模型未切换") =>
+                {
+                    refusal = Some(message);
+                }
+                RuntimeEvent::TurnFailed { .. } => panic!("the rejection must not fail the turn"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn keeps its model");
+    assert!(refusal.is_some(), "the rejection is reported");
+    let snapshot = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(snapshot.model, Some(ModelRef::new("mock", "m")));
+    assert_eq!(
+        snapshot.configured_model,
+        Some(ModelRef::new("mock", "notools"))
+    );
+    assert!(
+        matches!(
+            snapshot.model_switch,
+            Some(leveler_client_protocol::UiModelSwitch {
+                state: leveler_client_protocol::UiModelSwitchState::Rejected,
+                rejection: Some(
+                    leveler_client_protocol::UiModelSwitchRejection::ToolCallingUnsupported
+                ),
+                ..
+            })
+        ),
+        "the newest selection's rejection is the structured state: {:?}",
+        snapshot.model_switch
+    );
+    release_second.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                RuntimeEvent::TurnCompleted | RuntimeEvent::TurnAnswered
+            ) {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let bodies = harness._server.request_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(
+        bodies[1].contains("\"model\":\"model-m\""),
+        "the superseded selection must never reach the wire: {}",
+        bodies[1]
+    );
+    assert!(
+        !bodies.iter().any(|body| body.contains("model-other")),
+        "the older pending model must never be adopted over the newer commit: {bodies:?}"
+    );
+    assert!(
+        !bodies.iter().any(|body| body.contains("model-notools")),
+        "the rejected model never reaches the wire: {bodies:?}"
+    );
+}
+
+/// The live-switch state is turn- and session-scoped: another session never
+/// sees it, and once the turn ends the rejected state disappears with the turn
+/// while the committed choice stays persisted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_switch_state_is_scoped_to_its_turn_and_session() {
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let release_second = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(vec![
+        MockResponse::GatedSse {
+            first: delta_frame("working"),
+            tail: tool_call_tail("c-read", "read", serde_json::json!({"path": "probe.txt"})),
+            release: release_first.clone(),
+        },
+        MockResponse::GatedSse {
+            first: delta_frame("still old"),
+            tail: stop_tail(),
+            release: release_second.clone(),
+        },
+    ])
+    .await;
+    std::fs::write(harness._tmp.path().join("probe.txt"), "probe contents\n").unwrap();
+    let mut events = harness.client.subscribe_session(&harness.session_id);
+
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session_id.clone(),
+            content: "read the probe".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("working")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the first request starts streaming");
+
+    harness
+        .client
+        .send_observed(ClientCommand::SelectModel {
+            session_id: harness.session_id.clone(),
+            model: ModelRef::new("mock", "notools"),
+        })
+        .await
+        .expect("the selection is committed");
+    release_first.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("still old")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the turn continues on its model");
+
+    let first = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert!(matches!(
+        first.model_switch,
+        Some(leveler_client_protocol::UiModelSwitch {
+            state: leveler_client_protocol::UiModelSwitchState::Rejected,
+            ..
+        })
+    ));
+    // Another session on the same application carries no switch state and no
+    // committed choice from session one.
+    let other_session = harness
+        .app
+        .create_session(&ModelRef::new("mock", "m"), "other goal")
+        .await
+        .unwrap();
+    let other = harness.client.snapshot(&other_session).await.unwrap();
+    assert_eq!(other.model_switch, None);
+    assert_eq!(other.configured_model, Some(ModelRef::new("mock", "m")));
+    assert_eq!(other.model, Some(ModelRef::new("mock", "m")));
+
+    release_second.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                RuntimeEvent::TurnCompleted | RuntimeEvent::TurnAnswered
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the turn completes");
+    let settled = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(
+        settled.model_switch, None,
+        "the rejection lived only with the turn that rejected it"
+    );
+    assert_eq!(
+        settled.configured_model,
+        Some(ModelRef::new("mock", "notools")),
+        "the committed choice survives the turn"
+    );
+}
+
+/// A committed selection whose profile the running turn's fixed configuration
+/// generation cannot resolve is rejected explicitly; the turn continues on its
+/// model and the committed choice stays for the next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unresolvable_profile_selection_is_rejected_with_structured_state() {
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let release_second = Arc::new(tokio::sync::Notify::new());
+    let harness = harness(vec![
+        MockResponse::GatedSse {
+            first: delta_frame("working"),
+            tail: tool_call_tail("c-read", "read", serde_json::json!({"path": "probe.txt"})),
+            release: release_first.clone(),
+        },
+        MockResponse::GatedSse {
+            first: delta_frame("still old"),
+            tail: stop_tail(),
+            release: release_second.clone(),
+        },
+    ])
+    .await;
+    std::fs::write(harness._tmp.path().join("probe.txt"), "probe contents\n").unwrap();
+    let mut events = harness.client.subscribe_session(&harness.session_id);
+
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session_id.clone(),
+            content: "read the probe".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("working")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the first request starts streaming");
+
+    // A new model added by a config reload IS selectable by the runtime, but
+    // the running turn keeps the config generation it started with.
+    std::fs::write(
+        harness._tmp.path().join("configs/models/late.yaml"),
+        r#"
+id: late
+provider: mock
+model_id: model-late
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: false
+  structured_output: true
+  reasoning: false
+  vision: false
+limits:
+  context_window: 131072
+  reliable_context: 65536
+  max_output_tokens: 1024
+  max_tool_schema_bytes: 8192
+  max_parallel_tool_calls: 1
+compatibility:
+  synthesize_tool_call_ids: true
+  drop_unsupported_fields: true
+"#,
+    )
+    .unwrap();
+    let outcome = harness.app.reload_config(ReloadOrigin::Command, true).await;
+    assert!(
+        matches!(outcome, ReloadOutcome::Applied(_)),
+        "the reload must apply: {outcome:?}"
+    );
+    harness
+        .client
+        .send_observed(ClientCommand::SelectModel {
+            session_id: harness.session_id.clone(),
+            model: ModelRef::new("mock", "late"),
+        })
+        .await
+        .expect("the selection is committed");
+    release_first.notify_waiters();
+
+    let mut refusal = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::AssistantTextDelta { delta, .. } if delta.contains("still old") => {
+                    break;
+                }
+                RuntimeEvent::Notification { message, .. } if message.contains("模型未切换") =>
+                {
+                    refusal = Some(message);
+                }
+                RuntimeEvent::TurnFailed { .. } => panic!("the rejection must not fail the turn"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn keeps its model");
+    let refusal = refusal.expect("the refusal is reported");
+    assert!(
+        refusal.contains("配置"),
+        "the refusal names the profile resolution failure: {refusal}"
+    );
+    let snapshot = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(snapshot.model, Some(ModelRef::new("mock", "m")));
+    assert_eq!(
+        snapshot.configured_model,
+        Some(ModelRef::new("mock", "late"))
+    );
+    assert!(
+        matches!(
+            snapshot.model_switch,
+            Some(leveler_client_protocol::UiModelSwitch {
+                state: leveler_client_protocol::UiModelSwitchState::Rejected,
+                rejection: Some(
+                    leveler_client_protocol::UiModelSwitchRejection::ProfileUnavailable
+                ),
+                ..
+            })
+        ),
+        "the profile failure is structured: {:?}",
+        snapshot.model_switch
+    );
+    release_second.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                RuntimeEvent::TurnCompleted | RuntimeEvent::TurnAnswered
+            ) {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let bodies = harness._server.request_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(bodies[1].contains("\"model\":\"model-m\""));
+    assert!(!bodies.iter().any(|body| body.contains("model-late")));
+}
+
+/// A selection that cannot receive images the conversation already contains is
+/// rejected explicitly without dropping the picture; the turn continues on its
+/// vision model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vision_less_selection_is_rejected_and_the_picture_is_preserved() {
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let release_second = Arc::new(tokio::sync::Notify::new());
+    let harness = harness_for_model(
+        vec![
+            MockResponse::GatedSse {
+                first: delta_frame("working"),
+                tail: tool_call_tail("c-read", "read", serde_json::json!({"path": "probe.txt"})),
+                release: release_first.clone(),
+            },
+            MockResponse::GatedSse {
+                first: delta_frame("still old"),
+                tail: stop_tail(),
+                release: release_second.clone(),
+            },
+        ],
+        "vision",
+    )
+    .await;
+    std::fs::write(harness._tmp.path().join("probe.txt"), "probe contents\n").unwrap();
+    let attachment = add_picture(&harness.client, &harness.session_id).await;
+    let mut events = harness.client.subscribe_session(&harness.session_id);
+
+    harness
+        .client
+        .send(ClientCommand::SubmitMessage {
+            session_id: harness.session_id.clone(),
+            content: "look at this picture and read the probe".into(),
+            attachments: vec![attachment],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let RuntimeEvent::AssistantTextDelta { delta, .. } = events.recv().await.unwrap()
+                && delta.contains("working")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the vision request starts streaming");
+
+    harness
+        .client
+        .send_observed(ClientCommand::SelectModel {
+            session_id: harness.session_id.clone(),
+            model: ModelRef::new("mock", "other"),
+        })
+        .await
+        .expect("the selection is committed");
+    release_first.notify_waiters();
+
+    let mut refusal = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::AssistantTextDelta { delta, .. } if delta.contains("still old") => {
+                    break;
+                }
+                RuntimeEvent::Notification { message, .. } if message.contains("模型未切换") =>
+                {
+                    refusal = Some(message);
+                }
+                RuntimeEvent::TurnFailed { .. } => panic!("the rejection must not fail the turn"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the turn continues on its vision model");
+    let refusal = refusal.expect("the refusal is reported");
+    assert!(
+        refusal.contains("图片"),
+        "the refusal names the image capability: {refusal}"
+    );
+    let snapshot = harness.client.snapshot(&harness.session_id).await.unwrap();
+    assert_eq!(snapshot.model, Some(ModelRef::new("mock", "vision")));
+    assert_eq!(
+        snapshot.configured_model,
+        Some(ModelRef::new("mock", "other"))
+    );
+    assert!(
+        matches!(
+            snapshot.model_switch,
+            Some(leveler_client_protocol::UiModelSwitch {
+                state: leveler_client_protocol::UiModelSwitchState::Rejected,
+                rejection: Some(leveler_client_protocol::UiModelSwitchRejection::ImagesUnsupported),
+                ..
+            })
+        ),
+        "the image rejection is structured: {:?}",
+        snapshot.model_switch
+    );
+    release_second.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                events.recv().await.unwrap(),
+                RuntimeEvent::TurnCompleted | RuntimeEvent::TurnAnswered
+            ) {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let bodies = harness._server.request_bodies().await;
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(bodies[1].contains("\"model\":\"model-vision\""));
+    assert!(
+        bodies[1].contains("image_url"),
+        "the picture stays in the continued request: {}",
+        bodies[1]
+    );
+    assert!(bodies[1].contains("probe contents"));
+    assert!(!bodies.iter().any(|body| body.contains("model-other")));
 }

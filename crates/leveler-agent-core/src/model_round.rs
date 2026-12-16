@@ -229,6 +229,10 @@ pub trait ModelRoundObserver: Send {
         Ok(())
     }
     fn on_event(&mut self, event: AgentEvent);
+    /// The physical request was handed to the runtime and the runtime accepted
+    /// it (or the transport proved it left the process). Not called for
+    /// cancellation, deadline-before-send, or a provably NotSent failure.
+    fn on_request_started(&mut self) {}
     async fn on_attempt(&mut self, attempt: leveler_model::ModelAttempt)
     -> Result<(), Self::Error>;
 }
@@ -303,7 +307,7 @@ async fn run_model_round_observed_with<O: ModelRoundObserver>(
             attempt_request,
             cancellation,
             interrupt.as_ref(),
-            &mut |event| observer.on_event(event),
+            observer,
             &mut observed_usage,
             &mut output_estimate,
             &mut diagnostics,
@@ -526,14 +530,14 @@ async fn wait_for_deadline(deadline: Option<std::time::Instant>) {
 /// place that observes the boundaries between reasoning and the answer or a
 /// tool call. The closed segment is recorded with its measured duration so a
 /// host can persist one displayable Thought per segment.
-fn close_reasoning_segment(
+fn close_reasoning_segment<O: ModelRoundObserver>(
     segment: &mut Option<(std::time::Instant, String)>,
     segments: &mut Vec<ReasoningSegment>,
-    on_event: &mut (dyn FnMut(AgentEvent) + Send),
+    observer: &mut O,
 ) {
     if let Some((started, text)) = segment.take() {
         let duration_ms = started.elapsed().as_millis() as u64;
-        on_event(AgentEvent::ReasoningCompleted {
+        observer.on_event(AgentEvent::ReasoningCompleted {
             elapsed_ms: duration_ms,
         });
         segments.push(ReasoningSegment { text, duration_ms });
@@ -568,12 +572,12 @@ fn steer_superseded(delivery: DeliveryState) -> AgentCoreError {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn stream_round(
+async fn stream_round<O: ModelRoundObserver>(
     runtime: &dyn ModelRuntime,
     request: ModelRequest,
     cancellation: &CancellationToken,
     interrupt: Option<&CancellationToken>,
-    on_event: &mut (dyn FnMut(AgentEvent) + Send),
+    observer: &mut O,
     observed_usage: &mut Option<TokenUsage>,
     output_estimate: &mut leveler_model::TokenEstimate,
     diagnostics: &mut AttemptDiagnostics,
@@ -618,11 +622,27 @@ async fn stream_round(
         result = runtime.stream(request, attempt_cancellation) => result,
     };
     let mut stream = match started_stream {
-        Ok(s) => s,
+        Ok(s) => {
+            // The runtime returned a response stream: the request was sent.
+            observer.on_request_started();
+            s
+        }
         Err(e) if cancellation.is_cancelled() || e.kind == ModelErrorKind::Cancelled => {
             return Err(AgentCoreError::Cancelled);
         }
-        Err(e) => return Err(AgentCoreError::Model(e)),
+        Err(e) => {
+            // A transport failure with a proven delivery state means the
+            // request left the process; NotSent and Unknown are not proof.
+            if matches!(
+                e.delivery_state,
+                DeliveryState::SentNoResponse
+                    | DeliveryState::Responded
+                    | DeliveryState::StreamInterrupted { .. }
+            ) {
+                observer.on_request_started();
+            }
+            return Err(AgentCoreError::Model(e));
+        }
     };
 
     let mut canonical_content = None;
@@ -721,7 +741,7 @@ async fn stream_round(
         }
         match event {
             Ok(ModelEvent::MessageContent { content }) if !completed => {
-                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, on_event);
+                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, observer);
                 canonical_content = Some(content)
             }
             Ok(ModelEvent::TextDelta { delta }) if !completed => {
@@ -730,18 +750,18 @@ async fn stream_round(
                     close_reasoning_segment(
                         &mut reasoning_segment,
                         &mut reasoning_segments,
-                        on_event,
+                        observer,
                     );
                     output_estimate.add_text(&delta);
                     text.push_str(&delta);
-                    on_event(AgentEvent::AssistantDelta(delta));
+                    observer.on_event(AgentEvent::AssistantDelta(delta));
                 }
             }
             Ok(ModelEvent::ReasoningDelta { delta }) if !completed => {
                 if !delta.is_empty() {
                     if reasoning_segment.is_none() {
                         reasoning_segment = Some((std::time::Instant::now(), String::new()));
-                        on_event(AgentEvent::ReasoningStarted);
+                        observer.on_event(AgentEvent::ReasoningStarted);
                     }
                     // The segment's own text is what the durable projection
                     // records; `reasoning` below stays the provider's joined
@@ -752,7 +772,7 @@ async fn stream_round(
                     reasoning_started = true;
                     output_estimate.add_text(&delta);
                     reasoning.push_str(&delta);
-                    on_event(AgentEvent::ReasoningDelta(delta));
+                    observer.on_event(AgentEvent::ReasoningDelta(delta));
                 }
             }
             Ok(ModelEvent::ReasoningMetadata { bytes }) if !completed => {
@@ -760,25 +780,25 @@ async fn stream_round(
                 output_estimate.add_opaque_bytes(bytes);
             }
             Ok(ModelEvent::ToolCallCompleted { call }) if !completed => {
-                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, on_event);
+                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, observer);
                 calls.push(call)
             }
             // A tool call the model began describing but had not finished. The
             // arguments are never joined, so the call is not executable; the
             // fact that output started is what matters for retry safety.
             Ok(ModelEvent::ToolCallArgumentsDelta { delta, .. }) if !completed => {
-                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, on_event);
+                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, observer);
                 output_estimate.add_tool(&delta);
                 tool_args_started = true;
             }
             Ok(ModelEvent::ToolCallStarted { .. }) if !completed => {
-                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, on_event);
+                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, observer);
                 tool_args_started = true;
             }
             Ok(ModelEvent::MessageCompleted {
                 finish_reason: reason,
             }) => {
-                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, on_event);
+                close_reasoning_segment(&mut reasoning_segment, &mut reasoning_segments, observer);
                 finish_reason = Some(reason);
                 diagnostics.finish_reason = Some(reason);
                 completed = true;

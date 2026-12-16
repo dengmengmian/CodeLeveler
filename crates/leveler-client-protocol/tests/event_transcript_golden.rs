@@ -44,6 +44,7 @@ fn snapshot() -> UiSessionSnapshot {
         title: None,
         model: None,
         configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::RequestApproval,
         permission_contract: PermissionContract::V1,
         branch: Some("main".to_string()),
