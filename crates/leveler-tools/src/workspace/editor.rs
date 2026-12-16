@@ -858,11 +858,14 @@ fn windows_capability_replace_secret(
     };
 
     run_windows_commit_barrier();
-    leveler_win_confine::move_private_file(
-        staged.path(),
-        target_path,
-        existing_permissions.is_some(),
-    )?;
+    if existing_permissions.is_some() {
+        // The target is open through the deny-write verification handle, so a
+        // move cannot replace it; `ReplaceFileW` keeps the target's DACL,
+        // which `secure_private_file` already tightened above.
+        leveler_win_confine::replace_private_file(staged.path(), target_path)?;
+    } else {
+        leveler_win_confine::move_private_file(staged.path(), target_path, false)?;
+    }
     drop(verification);
     staged.keep = true;
     ensure_private_credential_file(target_path)?;

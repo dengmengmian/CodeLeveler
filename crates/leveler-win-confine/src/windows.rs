@@ -26,7 +26,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FileBasicInfo, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
     GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    OPEN_EXISTING,
+    OPEN_EXISTING, ReplaceFileW,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 
@@ -1002,6 +1002,36 @@ pub(crate) fn move_file(source: &Path, target: &Path, replace: bool) -> io::Resu
     let target_w = wide(target);
     // SAFETY: both path buffers are NUL-terminated and live for the call.
     let ok = unsafe { MoveFileExW(source_w.as_ptr(), target_w.as_ptr(), flags) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Commit `source` over an existing `target`, preserving the target's
+/// security descriptor.
+///
+/// `MoveFileExW(REPLACE_EXISTING)` fails with `ERROR_ACCESS_DENIED` while
+/// another handle keeps the target open — even one that allows delete sharing.
+/// The secret write path holds a deny-write verification handle across the
+/// commit so a concurrent writer cannot slip in, so it cannot use a move.
+/// `ReplaceFileW` replaces the contents in place, which works with that
+/// handle and keeps the target's already-private DACL.
+pub(crate) fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+    let target_w = wide(target);
+    let source_w = wide(source);
+    // SAFETY: both path buffers are NUL-terminated and live for the call; the
+    // optional backup name and reserved parameters are null.
+    let ok = unsafe {
+        ReplaceFileW(
+            target_w.as_ptr(),
+            source_w.as_ptr(),
+            null(),
+            0,
+            null(),
+            null(),
+        )
+    };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }

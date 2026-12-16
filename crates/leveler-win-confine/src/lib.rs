@@ -218,6 +218,28 @@ pub fn move_private_file(source: &Path, target: &Path, replace: bool) -> io::Res
     }
 }
 
+/// Commit `source` over an existing `target` while another handle keeps the
+/// target open, preserving the target's security descriptor.
+///
+/// `move_private_file` with `replace = true` cannot do this: `MoveFileExW`
+/// reports `ERROR_ACCESS_DENIED` for a target that still has an open handle,
+/// even one that shares delete. The credential path needs that handle open
+/// across the commit (it denies write sharing so a concurrent writer cannot
+/// change the object between the final check and the replace), so it uses this
+/// instead. The target must already carry the private DACL; `ReplaceFileW`
+/// keeps the replaced file's descriptor.
+pub fn replace_private_file(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::replace_file(source, target)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, target);
+        Err(unsupported())
+    }
+}
+
 /// Read a process's creation time as its stable start token.
 ///
 /// `ERROR_INVALID_PARAMETER` means no process with that id exists;
