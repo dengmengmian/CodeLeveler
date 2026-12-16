@@ -11,6 +11,15 @@
 export const RUNTIME_TERMINAL_STATES = Object.freeze(['incompatible', 'unavailable', 'restore_failed']);
 export const RUNTIME_BLOCKING_STATES = Object.freeze(['reconnecting', ...RUNTIME_TERMINAL_STATES]);
 
+/**
+ * Whether a snapshot read error is the bounded liveness timeout of a
+ * read-only read (or its unknown-outcome projection), which is retryable.
+ * A definitive runtime or snapshot-store failure is not.
+ */
+export function snapshotFailureRetryable(message) {
+  return /did not answer snapshot|timed out|outcome unknown/i.test(String(message ?? ''));
+}
+
 export function runtimeOf(frame) {
   return frame && typeof frame.runtime === 'object' && frame.runtime ? frame.runtime : { state: 'unverified' };
 }

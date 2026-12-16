@@ -2469,8 +2469,11 @@ impl CommandRunner {
                 })??;
         }
         let intent = request.filesystem_intent();
-        if let Err(err) = crate::windows_sandbox::assert_intent_spawn_allowed(&intent, deny_network)
-        {
+        if let Err(err) = crate::windows_sandbox::assert_intent_spawn_allowed(
+            &intent,
+            deny_network,
+            request.read_scope.is_confined(),
+        ) {
             return Err(ProcessError::SandboxPolicy(err.to_string()));
         }
         if let Err(err) = crate::windows_sandbox::assert_read_scope_spawn_allowed(

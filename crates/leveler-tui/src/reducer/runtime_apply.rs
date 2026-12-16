@@ -207,7 +207,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         // still show pre-break state, so say so; input stays locked because no
         // snapshot has re-established authority. The transport logs the raw
         // failure; it is diagnostic, not user copy.
-        RuntimeEvent::SessionResyncFailed { error } => {
+        RuntimeEvent::SessionResyncFailed { error, .. } => {
             tracing::warn!(%error, "session resync failed after reconnect");
             let message = state.t().reconnect_resync_failed.to_string();
             state.notification = Some(Notification {

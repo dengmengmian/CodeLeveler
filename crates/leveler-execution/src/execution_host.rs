@@ -2591,7 +2591,11 @@ pub async fn serve_with_idle_timeout(
                 event = events.recv() => match event {
                     Ok(event) => {
                         dirty = true;
-                        #[cfg(debug_assertions)]
+                        // Defined for the debug fault hook and for tests:
+                        // release test builds have `test` on but
+                        // `debug_assertions` off, and a plain release build
+                        // uses neither.
+                        #[cfg(any(debug_assertions, test))]
                         let exited = matches!(&event, crate::BackgroundTaskEvent::Exited { .. });
                         if matches!(
                             &event,

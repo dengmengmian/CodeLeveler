@@ -284,6 +284,7 @@ fn a_resync_failure_is_sticky_until_a_snapshot_proves_recovery() {
         &mut s,
         Action::Runtime(RuntimeEvent::SessionResyncFailed {
             error: "engine error: unexpected EOF".into(),
+            retryable: false,
         }),
     );
     let notice = s.notification.as_ref().expect("a stale view is not silent");
@@ -343,6 +344,7 @@ fn the_notices_speak_the_ui_language() {
         &mut s,
         Action::Runtime(RuntimeEvent::SessionResyncFailed {
             error: "boom".into(),
+            retryable: false,
         }),
     );
     assert_eq!(

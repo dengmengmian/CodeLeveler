@@ -699,6 +699,41 @@ impl WireError {
     }
 }
 
+/// A snapshot read failed in a way clients can distinguish.
+///
+/// A slow runtime that misses the request liveness bound answered nothing,
+/// but it is neither failed nor gone: a read-only snapshot is safe to retry,
+/// and the client's authoritative state is simply not confirmed yet.
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    /// The runtime accepted the connection but did not answer the read
+    /// within the liveness bound. Safe to retry; not a delivery-uncertain
+    /// mutation.
+    #[error("local runtime did not answer snapshot within {timeout_ms}ms")]
+    Timeout { timeout_ms: u64 },
+    /// A definitive failure (runtime error, protocol mismatch, transport
+    /// failure other than the bound).
+    #[error("{0}")]
+    Failed(#[from] ClientError),
+}
+
+impl SnapshotError {
+    /// Whether this failure is a bounded liveness timeout that a read-only
+    /// snapshot can safely retry.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout { .. })
+    }
+
+    pub fn into_client_error(self) -> ClientError {
+        match self {
+            Self::Timeout { timeout_ms } => ClientError::OutcomeUnknown(format!(
+                "local runtime did not answer snapshot within {timeout_ms}ms"
+            )),
+            Self::Failed(error) => error,
+        }
+    }
+}
+
 /// The first frame a TCP client must send: it presents the shared bearer token
 /// before any request is read. Unix-socket clients present the same shape with
 /// the per-runtime access token; the socket's `0600` permission is not an
@@ -2298,6 +2333,38 @@ mod transport {
             Ok(events)
         }
 
+        /// Read a session snapshot while preserving whether the failure was a
+        /// liveness timeout. Timeouts are retryable reads; every other failure
+        /// keeps its typed client meaning.
+        pub async fn snapshot_detailed(
+            &self,
+            session_id: &SessionId,
+        ) -> Result<UiSessionSnapshot, SnapshotError> {
+            self.ensure_session_subscription(session_id)
+                .await
+                .map_err(|error| match error {
+                    TransportError::NoAnswer { timeout_ms, .. } => {
+                        SnapshotError::Timeout { timeout_ms }
+                    }
+                    other => SnapshotError::Failed(transport_client_error(other)),
+                })?;
+            match self
+                .request(WireRequest::Snapshot {
+                    session_id: session_id.clone(),
+                })
+                .await
+                .map_err(|error| match error {
+                    TransportError::NoAnswer { timeout_ms, .. } => {
+                        SnapshotError::Timeout { timeout_ms }
+                    }
+                    other => SnapshotError::Failed(transport_client_error(other)),
+                })? {
+                WireResponse::Snapshot(snapshot) => Ok(snapshot),
+                WireResponse::Error(error) => Err(SnapshotError::Failed(error.into_client_error())),
+                response => Err(SnapshotError::Failed(unexpected_response(response))),
+            }
+        }
+
         pub async fn create_session(
             &self,
             request: CreateSessionRequest,
@@ -2617,22 +2684,9 @@ mod transport {
         }
 
         async fn snapshot(&self, session_id: &SessionId) -> Result<UiSessionSnapshot, ClientError> {
-            // Establish the event stream first. Events racing the snapshot are
-            // buffered in the local broadcast channel and applied afterwards.
-            self.ensure_session_subscription(session_id)
+            self.snapshot_detailed(session_id)
                 .await
-                .map_err(transport_client_error)?;
-            match self
-                .request(WireRequest::Snapshot {
-                    session_id: session_id.clone(),
-                })
-                .await
-                .map_err(transport_client_error)?
-            {
-                WireResponse::Snapshot(snapshot) => Ok(snapshot),
-                WireResponse::Error(error) => Err(error.into_client_error()),
-                response => Err(unexpected_response(response)),
-            }
+                .map_err(SnapshotError::into_client_error)
         }
     }
 
@@ -3387,7 +3441,13 @@ mod transport {
                                         runtime_restarted,
                                     });
                                     if let Some(session_id) = session_id.clone() {
-                                        resync_session(&endpoint, session_id, events.clone()).await;
+                                        resync_session(
+                                            &endpoint,
+                                            session_id,
+                                            events.clone(),
+                                            &shutdown,
+                                        )
+                                        .await;
                                     }
                                     break 'reattach;
                                 }
@@ -3508,7 +3568,7 @@ mod transport {
                             runtime_restarted,
                         });
                         if let Some(session_id) = session_id.clone() {
-                            resync_session(&endpoint, session_id, events.clone()).await;
+                            resync_session(&endpoint, session_id, events.clone(), &shutdown).await;
                         }
                         break 'reattach;
                     }
@@ -3637,33 +3697,75 @@ mod transport {
     }
 
     /// Re-read the selected session after a reconnect. A failure is reported
-    /// as a fact (the view may be pre-break state), never as success.
+    /// as a fact (the view may be pre-break state), never as success. A
+    /// read-only snapshot that missed the liveness bound is retried with
+    /// bounded backoff while the runtime answers again; the server may simply
+    /// be busy, and the client must converge on its own when it recovers.
     async fn resync_session(
         endpoint: &Endpoint,
         session_id: SessionId,
         events: broadcast::Sender<RuntimeEvent>,
+        shutdown: &CancellationToken,
     ) {
-        let resync = request_endpoint(endpoint, WireRequest::Snapshot { session_id }).await;
-        match resync {
-            Ok(WireResponse::Snapshot(snapshot)) => {
-                let _ = events.send(RuntimeEvent::SessionOpened { session: snapshot });
-            }
-            // The client is now watching a session whose state it could not
-            // re-read. Staying silent would present pre-break state as current.
-            Ok(WireResponse::Error(error)) => {
-                let _ = events.send(RuntimeEvent::SessionResyncFailed {
-                    error: error.message,
-                });
-            }
-            Ok(response) => {
-                let _ = events.send(RuntimeEvent::SessionResyncFailed {
-                    error: format!("unexpected response: {response:?}"),
-                });
-            }
-            Err(error) => {
-                let _ = events.send(RuntimeEvent::SessionResyncFailed {
-                    error: error.to_string(),
-                });
+        let mut delay = Duration::from_millis(250);
+        let mut timeout_reported = false;
+        loop {
+            let resync = request_endpoint(
+                endpoint,
+                WireRequest::Snapshot {
+                    session_id: session_id.clone(),
+                },
+            )
+            .await;
+            match resync {
+                Ok(WireResponse::Snapshot(snapshot)) => {
+                    let _ = events.send(RuntimeEvent::SessionOpened { session: snapshot });
+                    return;
+                }
+                // The client is now watching a session whose state it could
+                // not re-read. Staying silent would present pre-break state
+                // as current.
+                Ok(WireResponse::Error(error)) => {
+                    let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                        error: error.message,
+                        retryable: false,
+                    });
+                    return;
+                }
+                Ok(response) => {
+                    let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                        error: format!("unexpected response: {response:?}"),
+                        retryable: false,
+                    });
+                    return;
+                }
+                Err(error @ TransportError::NoAnswer { .. }) => {
+                    if !timeout_reported {
+                        let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                            error: error.to_string(),
+                            retryable: true,
+                        });
+                        timeout_reported = true;
+                    }
+                    tracing::warn!(
+                        session = session_id.as_str(),
+                        %error,
+                        next_delay_ms = delay.as_millis() as u64,
+                        "session resync snapshot timed out; retrying the read-only read"
+                    );
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    delay = (delay * 2).min(Duration::from_secs(5));
+                }
+                Err(error) => {
+                    let _ = events.send(RuntimeEvent::SessionResyncFailed {
+                        error: error.to_string(),
+                        retryable: false,
+                    });
+                    return;
+                }
             }
         }
     }
@@ -5992,7 +6094,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             match tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await {
-                Ok(Ok(RuntimeEvent::SessionResyncFailed { error })) => return error,
+                Ok(Ok(RuntimeEvent::SessionResyncFailed { error, .. })) => return error,
                 Ok(Ok(_)) => {}
                 _ if tokio::time::Instant::now() < deadline => {}
                 _ => panic!("{what} was never reported"),

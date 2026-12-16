@@ -1017,6 +1017,16 @@ fn check_mechanical<'a>(
             };
             match effect_execution(facts, item) {
                 RunCheck::Found(run) => Mechanical::Satisfied(Some(run)),
+                RunCheck::Pending(started) if started.outcome_unknown => {
+                    Mechanical::Failed(format!(
+                        "`{}` [effect] `{target}` was interrupted by a runtime crash after it \
+                         started; its outcome is unknown and it was not replayed. The runtime \
+                         cannot establish that this one-time action ran exactly once, so it \
+                         cannot be marked done or repeated. Report blocked naming the unknown \
+                         outcome.",
+                        item.id
+                    ))
+                }
                 RunCheck::Pending(_) => Mechanical::Failed(format!(
                     "`{}` [effect] `{target}` has only STARTED and reported no result yet. \
                      Wait for it to finish before accounting for this one-time action.",
@@ -2422,6 +2432,7 @@ mod tests {
             task_id: None,
             call_id: Some("call-append".to_string()),
             started_mutation_ops: Some(2),
+            outcome_unknown: false,
             check_start: None,
         }];
         let decision = decide(&ScopeFacts {
@@ -2646,6 +2657,7 @@ mod tests {
             task_id: None,
             call_id: Some("call-pending".to_string()),
             started_mutation_ops: Some(3),
+            outcome_unknown: false,
             check_start: None,
         }];
         let decision = decide(&ScopeFacts {
@@ -3084,6 +3096,7 @@ mod tests {
                     task_id: None,
                     call_id: None,
                     started_mutation_ops: None,
+                    outcome_unknown: false,
                     check_start: None,
                 }],
                 &absent,
@@ -3270,6 +3283,7 @@ mod tests {
             task_id: Some("bg-1".to_string()),
             call_id: Some("call-1".to_string()),
             started_mutation_ops: Some(0),
+            outcome_unknown: false,
             check_start: None,
         }];
         let decision = decide(&ScopeFacts {
