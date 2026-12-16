@@ -673,6 +673,12 @@ def isolated_env(provider: str, mock: MockProvider | None, short: bool = False):
         # override lets a run use another configured model without editing the
         # person's real config.
         override = os.environ.get("LEVELER_DOGFOOD_MODEL")
+        if not override:
+            # Every live dogfood run selects from dogfood/models.yaml unless a
+            # caller names a model explicitly.
+            import dogfood_models
+
+            override = dogfood_models.ref()
         if override:
             import re as _re
 

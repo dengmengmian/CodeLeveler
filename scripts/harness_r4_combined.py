@@ -26,6 +26,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pty_dogfood as base  # noqa: E402
+import dogfood_models  # noqa: E402
 import secret_broker_real_dogfood as broker  # noqa: E402
 from synthetic_canary import SyntheticCanaryRun  # noqa: E402
 
@@ -35,6 +36,7 @@ base.EVIDENCE = EVIDENCE
 broker.EVIDENCE = EVIDENCE
 
 RUN = SyntheticCanaryRun("r4-combined")
+MODEL = dogfood_models.selected_ref()
 SEED = RUN.require(RUN.issue("seed", shape="sk"))
 STEER = RUN.require(RUN.issue("steer", shape="sk"))
 STEER_MARKER = "R4-STEER-7Q2"
@@ -248,7 +250,7 @@ def main() -> int:
     report.check("env", f"a real provider is configured ({provider})", True)
     pty = None
     try:
-        pty = base.boot(report, env, 132, 46, extra=["--model", "deepseek/deepseek-v4.1-flash-1017"])
+        pty = base.boot(report, env, 132, 46, extra=["--model", MODEL])
         pty.write("/goal " + goal_text(env.repo))
         time.sleep(0.5)
         pty.key("\r")
@@ -405,7 +407,7 @@ def main() -> int:
             env,
             132,
             46,
-            extra=["--model", "deepseek/deepseek-v4.1-flash-1017", "--session", sid],
+            extra=["--model", MODEL, "--session", sid],
         )
         resumed = wait(pty, lambda: "blocked" in flat(pty) or "目标受阻" in flat(pty), 30)
         after_resume = session_state(env, sid)
@@ -425,7 +427,7 @@ def main() -> int:
 
         summary = {
             "provider": provider,
-            "model": "deepseek/deepseek-v4.1-flash-1017",
+            "model": MODEL,
             "session": sid,
             "state": state,
             "service": service.log(),

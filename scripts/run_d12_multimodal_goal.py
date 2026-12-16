@@ -35,11 +35,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import pty_dogfood as dog  # noqa: E402
+import dogfood_models  # noqa: E402
 
 BINARY = str(Path(sys.argv[1]).resolve())
 OUT = Path(sys.argv[2]).resolve()
 OUT.mkdir(parents=True, exist_ok=True)
-MODEL = sys.argv[3] if len(sys.argv) > 3 else "deepseek/deepseek-v4.1-flash-1017"
+MODEL = sys.argv[3] if len(sys.argv) > 3 else dogfood_models.selected_ref(require={"vision": True})
 RUN = random.randint(1000, 9999)
 
 os.environ["LEVELER_DOGFOOD_MODEL"] = MODEL

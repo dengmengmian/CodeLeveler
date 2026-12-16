@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import pty_dogfood as dog  # noqa: E402
+import dogfood_models  # noqa: E402
 
 BIN = os.environ.get("LEVELER_BIN") or os.path.join(ROOT, "target", "release", "leveler")
 REPO = "/Users/mengmian/Develop/app/csdn/DevOrder"
@@ -105,7 +106,7 @@ def main() -> int:
             "--permission",
             "full-access",
             "--model",
-            "deepseek/deepseek-v4.1-flash-1017",
+            dogfood_models.selected_ref(),
         ],
         os.environ.copy(),
         132,

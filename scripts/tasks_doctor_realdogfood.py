@@ -2,7 +2,7 @@
 """Real-provider dogfood for `/tasks` and `/doctor`.
 
 Runs the real `leveler` binary on a real PTY against the machine's configured
-provider (default: `deepseek/deepseek-v4.1-flash-1017`) in an isolated repo and
+provider (the model selected by `dogfood/models.yaml`) in an isolated repo and
 LEVELER_HOME. The task is a small multi-module Python deliverable with real
 tests. During the turn the script opens `/tasks` and `/doctor` and reads the
 frames; after the turn it runs the project's tests itself.
@@ -12,7 +12,7 @@ records the child row; if it does not, the deterministic PTY suite in
 `tasks_doctor_dogfood.py` covers the child path.
 
 Evidence: .dev/audit/task-diagnostics/evidence/dogfood/
-Set LEVELER_REAL_MODEL to override the default model (provider/id).
+Set LEVELER_DOGFOOD_MODEL to override the selected model (provider/id).
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import pty_dogfood as h  # noqa: E402
+import dogfood_models  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 SHARED = os.environ.get("LEVELER_TARGET_DIR") or os.path.join(
@@ -99,7 +100,7 @@ def main() -> int:
         "bin": h.BIN,
         "repo": env.repo,
         "prompt": PROMPT,
-        "models": os.environ.get("LEVELER_REAL_MODEL", "config default"),
+        "models": dogfood_models.selected_ref(),
         "child_observed": False,
         "doctor_opened": False,
         "turn_terminal": None,

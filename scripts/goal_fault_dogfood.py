@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Real-model fault injection on the REAL provider wire.
 
-The model is the machine's configured provider (deepseek-v4.1-flash-1017 by
-default). A local forwarding proxy sits between the runtime and that provider.
+The model is the machine's configured provider selected by
+`dogfood/models.yaml`. A local forwarding proxy sits between the runtime and
+that provider.
 It forwards every request byte-for-byte, except one response: once the model
 has begun emitting a tool call, the proxy truncates the SSE stream and closes
 the client connection. That is exactly the original failure shape — reasoning

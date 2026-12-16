@@ -27,6 +27,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pty_dogfood import Screen  # noqa: E402  (same VT model as the mock harness)
+import dogfood_models  # noqa: E402
 
 SPINNERS = set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷")
 RESIDUE = ["impofmt", "pack\"fmt\"", "paos\" mt\"", "))]", "pt\"", "il)", "funce:="]
@@ -503,7 +504,7 @@ def main():
     ap.add_argument("--task", required=True, choices=sorted(TASKS))
     ap.add_argument("--bin", default="target/debug/leveler")
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--model", default="deepseek/deepseek-v4-pro")
+    ap.add_argument("--model", default=dogfood_models.selected_ref())
     ap.add_argument("--cols", type=int, default=120)
     ap.add_argument("--rows", type=int, default=40)
     ap.add_argument("--timeout", type=float, default=1500)
