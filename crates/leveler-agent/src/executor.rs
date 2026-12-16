@@ -3185,6 +3185,7 @@ impl Executor {
                 rule_diagnostics,
                 user_language: crate::prompt::user_language(request),
                 repo_map: root.map(workspace_listing).unwrap_or_default(),
+                goal_controls: self.goal_mode(),
             })
             .segments();
         let mut prompt = String::new();

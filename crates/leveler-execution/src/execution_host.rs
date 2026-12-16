@@ -192,6 +192,13 @@ impl HostedTask {
             BackgroundTaskStatus::Running | BackgroundTaskStatus::Killing => false,
         }
     }
+
+    /// Re-observe the OS evidence for an archived record whose controlling
+    /// host is gone. Read-only: it never signals, adopts or replays the
+    /// workload. Only `Gone` is proof; every other answer stays conservative.
+    pub fn observed_process_presence(&self) -> ProcessPresence {
+        task_process_presence(self)
+    }
 }
 
 /// What a recovery pass could observe about the process a lost host owned.

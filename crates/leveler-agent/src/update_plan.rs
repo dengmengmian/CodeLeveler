@@ -120,18 +120,10 @@ impl Tool for UpdatePlanTool {
          side effect: the stored plan is exactly the items sent, and nothing \
          else advances a status. This is model-owned state: when your own \
          judgement of its top-level status changes, publish the updated full \
-         plan. Sub-agent plans are local and never change yours.\n\n\
-         Arguments: optional `explanation` (a note stored with this update) and \
-         `plan` (the ordered items). Each item has `step` (text), `status` \
-         (`pending`, `in_progress`, or `completed`) and an optional stable `id`. \
-         The list must contain at least one item. At most one item may be \
-         `in_progress`; more than one is an error and the previous plan is left \
-         unchanged. Each call replaces the whole list.\n\n\
+         plan. Sub-agent plans are local and never change yours. Each call \
+         replaces the whole list; at most one item may be `in_progress`.\n\n\
          `pending` is not done. `in_progress` is the current item. `completed` \
-         is done. The tool does not check those claims.\n\n\
-         Give every step a stable `id` (for example `stage-1`) and keep the id \
-         when you rename or split the step. A user pause boundary is declared \
-         against a step id, so it follows the stage rather than its wording."
+         is done. The tool does not check those claims."
     }
 
     fn input_schema(&self) -> serde_json::Value {

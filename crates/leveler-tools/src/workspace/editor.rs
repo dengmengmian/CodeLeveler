@@ -953,6 +953,10 @@ fn descriptor_relative_replace(
     let target_metadata = target.metadata()?;
     validate_descriptor_resource(&target_metadata, authorization)?;
     let target_permissions = target_metadata.permissions();
+    let approved_owner = {
+        use std::os::unix::fs::MetadataExt as _;
+        (target_metadata.uid(), target_metadata.gid())
+    };
     let mut current = String::new();
     target.read_to_string(&mut current)?;
     if current != expected {
@@ -984,52 +988,218 @@ fn descriptor_relative_replace(
     let receipt_metadata = temp.metadata()?;
     let staged_identity = metadata_identity(&receipt_metadata);
 
-    if authorization.is_none() {
-        // Ordinary cooperative CAS commit: verify-then-rename under the
-        // advisory target lock, with no resource binding to preserve.
-        if let Err(error) = renameat(&directory, temp_name, &directory, &file_name) {
-            let _ = unlinkat(&directory, temp_name, AtFlags::empty());
-            return Err(error.into());
+    // ONE atomic exchange both publishes the staged content and detaches the
+    // entry the name held at that instant; the decision is then made from the
+    // object that was actually displaced. No name is re-resolved between
+    // proving identity and causing the effect, so a same-inode content or mode
+    // change that landed after the read is detected and rolled back instead of
+    // being silently overwritten.
+    //
+    // Residual boundary: POSIX offers no conditional rename. Between the
+    // exchange and a rollback exchange, a writer that targets the name modifies
+    // the staged object and can lose that write when the rollback restores the
+    // displaced object. That window is the verification duration and exists
+    // only on the stale path; the committed path has no such ambiguity.
+    run_commit_barrier();
+    if let Err(error) = renameat_with(
+        &directory,
+        temp_name,
+        &directory,
+        &file_name,
+        RenameFlags::EXCHANGE,
+    ) {
+        if exchange_unsupported(error) {
+            // The filesystem cannot exchange atomically. Revalidate the name
+            // and the already-open object as late as possible, then rename.
+            // The remaining recheck-to-rename window is this filesystem's
+            // documented capability boundary.
+            let content_matches = {
+                use std::io::Seek;
+                target.seek(std::io::SeekFrom::Start(0)).and_then(|_| {
+                    let mut current = String::new();
+                    match target.read_to_string(&mut current) {
+                        Ok(_) => Ok(current == expected),
+                        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                })
+            }
+            .unwrap_or(false);
+            let metadata_matches = target
+                .metadata()
+                .map(|metadata| {
+                    use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
+                    metadata_identity(&metadata) == approved_identity
+                        && (metadata.uid(), metadata.gid()) == approved_owner
+                        && metadata.permissions().mode() == target_permissions.mode()
+                })
+                .unwrap_or(false);
+            if !content_matches
+                || !metadata_matches
+                || current_identity(&directory, &file_name) != Some(approved_identity)
+            {
+                let _ = unlinkat(&directory, temp_name, AtFlags::empty());
+                return Ok(None);
+            }
+            if let Err(error) = renameat(&directory, temp_name, &directory, &file_name) {
+                let _ = unlinkat(&directory, temp_name, AtFlags::empty());
+                return Err(error.into());
+            }
+            return Ok(Some((target_permissions, receipt_metadata)));
         }
-        return Ok(Some((target_permissions, receipt_metadata)));
+        let _ = unlinkat(&directory, temp_name, AtFlags::empty());
+        return Err(error.into());
     }
 
-    // Object-bound commit. ONE atomic exchange both publishes the staged
-    // content and detaches the previous entry, and the decision is then made
-    // from the object that was actually displaced. No name is re-resolved
-    // between proving identity and causing the effect, so a substitution can
-    // only be observed, never silently committed.
-    run_commit_barrier();
-    renameat_with(
+    let displaced = match verify_displaced_object(
         &directory,
         temp_name,
-        &directory,
-        &file_name,
-        RenameFlags::EXCHANGE,
-    )?;
-    if current_identity(&directory, temp_name) == Some(approved_identity) {
-        // The approved object left the name; unlinking it is exactly the
-        // authorized effect.
-        unlinkat(&directory, temp_name, AtFlags::empty())?;
-        return Ok(Some((target_permissions, receipt_metadata)));
+        approved_identity,
+        approved_owner,
+        &target_permissions,
+        expected,
+    ) {
+        Ok(displaced) => displaced,
+        Err(error) => {
+            // The verification could not read the displaced object. It is
+            // still the external object the name held; restore it before
+            // reporting the observation failure.
+            restore_displaced(
+                &directory,
+                temp_name,
+                file_name.as_os_str(),
+                staged_identity,
+            )?;
+            return Err(error);
+        }
+    };
+    match displaced {
+        DisplacedObject::Approved => {
+            // The approved object left the name; unlinking it is exactly the
+            // authorized effect.
+            unlinkat(&directory, temp_name, AtFlags::empty())?;
+            Ok(Some((target_permissions, receipt_metadata)))
+        }
+        displaced => {
+            // The entry no longer names the approved bytes. Restore it and
+            // remove only our own staged content; an object we did not stage
+            // and verify is never unlinked.
+            restore_displaced(
+                &directory,
+                temp_name,
+                file_name.as_os_str(),
+                staged_identity,
+            )?;
+            match displaced {
+                DisplacedObject::Substituted => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "directory entry changed during commit; resource binding refused",
+                )),
+                _ => Ok(None),
+            }
+        }
     }
-    // The entry no longer named the approved object. Restore it and remove
-    // only our own staged content; an object we did not stage and verify is
-    // never unlinked.
-    let _ = renameat_with(
-        &directory,
+}
+
+/// Exchange the displaced object back into the name and remove only our staged
+/// content. Never unlinks an object this commit did not stage.
+#[cfg(unix)]
+fn restore_displaced(
+    directory: &impl std::os::fd::AsFd,
+    temp_name: &str,
+    file_name: &std::ffi::OsStr,
+    staged_identity: (u64, u64),
+) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, RenameFlags, renameat_with, unlinkat};
+    if let Err(error) = renameat_with(
+        directory,
         temp_name,
-        &directory,
-        &file_name,
+        directory,
+        file_name,
         RenameFlags::EXCHANGE,
-    );
-    if current_identity(&directory, temp_name) == Some(staged_identity) {
-        let _ = unlinkat(&directory, temp_name, AtFlags::empty());
+    ) {
+        return Err(std::io::Error::other(format!(
+            "commit race detected but the displaced object could not be restored: \
+             {error}; staged content remains at {temp_name}"
+        )));
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        "directory entry changed during commit; resource binding refused",
-    ))
+    if current_identity(directory, temp_name) == Some(staged_identity) {
+        let _ = unlinkat(directory, temp_name, AtFlags::empty());
+    }
+    Ok(())
+}
+
+/// What the atomic exchange actually displaced.
+#[cfg(unix)]
+enum DisplacedObject {
+    /// The object this commit read: same identity, bytes and access mode.
+    Approved,
+    /// The approved object was modified after the commit read it.
+    Changed,
+    /// The name no longer resolved to the approved object.
+    Substituted,
+}
+
+/// Verify the displaced object after the atomic exchange.
+///
+/// This is the commit decision: it runs on the object that left the name, so a
+/// same-inode write or chmod between the pre-read and the exchange cannot be
+/// mistaken for the approved version.
+#[cfg(unix)]
+fn verify_displaced_object(
+    directory: &impl std::os::fd::AsFd,
+    name: &str,
+    approved_identity: (u64, u64),
+    approved_owner: (u32, u32),
+    approved_permissions: &std::fs::Permissions,
+    expected: &str,
+) -> std::io::Result<DisplacedObject> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
+    let Ok(fd) = rustix::fs::openat(
+        directory,
+        name,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    ) else {
+        return Ok(DisplacedObject::Substituted);
+    };
+    let mut file = std::fs::File::from(fd);
+    let metadata = file.metadata()?;
+    if metadata_identity(&metadata) != approved_identity {
+        return Ok(DisplacedObject::Substituted);
+    }
+    if (metadata.uid(), metadata.gid()) != approved_owner
+        || metadata.permissions().mode() != approved_permissions.mode()
+    {
+        return Ok(DisplacedObject::Changed);
+    }
+    let mut current = String::new();
+    match file.read_to_string(&mut current) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Ok(DisplacedObject::Changed);
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(if current == expected {
+        DisplacedObject::Approved
+    } else {
+        DisplacedObject::Changed
+    })
+}
+
+/// Whether the filesystem rejected the atomic exchange itself, rather than the
+/// requested effect. Only then may recovery fall back to a recheck+rename.
+#[cfg(unix)]
+fn exchange_unsupported(error: rustix::io::Errno) -> bool {
+    matches!(
+        error,
+        rustix::io::Errno::NOSYS | rustix::io::Errno::INVAL | rustix::io::Errno::NOTSUP
+    )
 }
 
 #[cfg(unix)]
@@ -1369,6 +1539,135 @@ mod tests {
             !parent.join(".config.json.tmp").exists(),
             "staged content must be cleaned up"
         );
+    }
+
+    /// An ordinary (ungranted) write must not overwrite content that landed
+    /// after the last read. The commit decides from the object the atomic
+    /// exchange actually displaced, not from a pre-rename recheck.
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_replace_refuses_content_written_at_the_commit_boundary() {
+        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let raced = target.clone();
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+            std::fs::write(&raced, "external\n").unwrap();
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+        );
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "race window not exercised"
+        );
+        assert!(
+            matches!(result, Ok(None)),
+            "the write must report staleness instead of committing: {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        assert!(!parent.join(".file.txt.tmp").exists());
+    }
+
+    /// A granted write must detect a same-inode content change, not only a
+    /// substituted inode. The displaced object is the authority.
+    #[cfg(unix)]
+    #[test]
+    fn granted_replace_refuses_content_changed_on_the_same_object() {
+        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("config.json");
+        std::fs::write(&target, "approved\n").unwrap();
+        let frozen = leveler_execution::resolve_filesystem_resource(&target).unwrap();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let raced = target.clone();
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+            std::fs::write(&raced, "external\n").unwrap();
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            std::path::Path::new("config.json"),
+            ".config.json.tmp",
+            "approved\n",
+            "replacement\n",
+            Some((&target, &frozen)),
+            false,
+        );
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "race window not exercised"
+        );
+        assert!(
+            matches!(result, Ok(None)),
+            "a same-inode content change must report staleness: {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external\n");
+        assert!(!parent.join(".config.json.tmp").exists());
+    }
+
+    /// A permission change that lands at the commit boundary is an external
+    /// change too: the replace must not restore the old mode over it.
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_replace_refuses_a_mode_change_at_the_commit_boundary() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = OBJECT_BINDING_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let target = parent.join("file.txt");
+        std::fs::write(&target, "approved\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let workspace = leveler_execution::Workspace::new(&parent).unwrap();
+        let raced = target.clone();
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        *COMMIT_BARRIER.lock().unwrap() = Some(Box::new(move || {
+            std::fs::set_permissions(&raced, std::fs::Permissions::from_mode(0o444)).unwrap();
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+
+        let result = descriptor_relative_replace(
+            &workspace.root_fd(),
+            std::path::Path::new("file.txt"),
+            ".file.txt.tmp",
+            "approved\n",
+            "replacement\n",
+            None,
+            false,
+        );
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "race window not exercised"
+        );
+        assert!(
+            matches!(result, Ok(None)),
+            "the write must report staleness instead of committing: {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "approved\n");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o444,
+            "the external mode must survive"
+        );
+        assert!(!parent.join(".file.txt.tmp").exists());
     }
 
     /// The unracy path still publishes atomically, verifies content, and leaves

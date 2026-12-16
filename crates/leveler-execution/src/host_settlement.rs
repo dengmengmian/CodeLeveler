@@ -26,6 +26,13 @@ const JOURNAL_VERSION: u32 = 1;
 const LOCK_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
 const LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
 
+/// Attached to a settlement whose exit was proven by recovery rather than
+/// observed by the host. Shared with the host-record gate so both paths state
+/// the same fact.
+pub const LOST_EXIT_NOTE: &str = "The owning execution host was lost before this task's exit \
+                                    was observed; this change set was computed during recovery and \
+                                    may include later edits";
+
 /// Semantic inputs belong to the runtime, including session and writer identity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemanticTask {
@@ -39,11 +46,37 @@ pub struct SemanticTask {
     pub write_scope: WriteScope,
     pub baseline: Option<MutationBaseline>,
     pub settlement: Option<BackgroundSettlement>,
+    /// True when recovery created this record from the Execution Host archive
+    /// because the original admission was absent.
+    ///
+    /// The write scope is the archived one, but without a baseline the change
+    /// set cannot be established. Such a reservation protects the workspace
+    /// regardless of which session asks to write: an unknown workload may
+    /// still be mutating the same files.
+    #[serde(default)]
+    pub recovered: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct SettlementJournal {
     root: PathBuf,
+}
+
+/// Ownership facts the Execution Host retained for a task whose semantic
+/// admission is absent from the journal.
+///
+/// The host archive and the runtime's state directory have independent
+/// lifetimes. A state root can be recreated while the independent host keeps
+/// serving its archive, so "no admission file" does not prove the task never
+/// ran. What is lost is the mutation baseline, not the exit fact; recovery
+/// records the ownership the host still carries and states that the change set
+/// is unknown.
+#[derive(Debug, Clone)]
+pub struct RecoveredAdmission {
+    pub owner: String,
+    pub writer: String,
+    pub origin: BackgroundTaskOrigin,
+    pub write_scope: WriteScope,
 }
 
 impl SettlementJournal {
@@ -121,6 +154,7 @@ impl SettlementJournal {
             write_scope,
             baseline,
             settlement: None,
+            recovered: false,
         };
         if self.path(task_id).exists() {
             let existing = self.read(task_id)?;
@@ -144,12 +178,20 @@ impl SettlementJournal {
     pub fn read(&self, task_id: &str) -> Result<SemanticTask, String> {
         let bytes = std::fs::read(self.path(task_id))
             .map_err(|e| format!("read semantic admission {task_id}: {e}"))?;
-        let record: SemanticTask = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("invalid semantic admission {task_id}: {e}"))?;
-        if record.version != JOURNAL_VERSION || record.task_id != task_id {
-            return Err(format!("incompatible semantic admission {task_id}"));
+        parse_record(task_id, &bytes)
+    }
+
+    /// Distinguish "the journal has no record" from "the record is unreadable".
+    ///
+    /// Recovery needs that difference: absence can be repaired from the host's
+    /// archive, while a corrupt record must keep its reservation and be
+    /// reported. `read` intentionally keeps the OS error for diagnostics.
+    fn read_if_present(&self, task_id: &str) -> Result<Option<SemanticTask>, String> {
+        match std::fs::read(self.path(task_id)) {
+            Ok(bytes) => parse_record(task_id, &bytes).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("read semantic admission {task_id}: {error}")),
         }
-        Ok(record)
     }
 
     /// Includes tasks whose process has exited but whose settlement is pending.
@@ -188,14 +230,54 @@ impl SettlementJournal {
     /// change set is kept, but it was not observed at process exit: the note says
     /// so, and a reader must not mistake it for an exit-time observation.
     pub async fn reconcile_lost(&self, task_id: &str) -> Result<BackgroundSettlement, String> {
-        self.settle(
-            task_id,
-            Some(
-                "The owning execution host was lost before this task's exit was observed; this \
-                 change set was computed during recovery and may include later edits",
-            ),
-        )
-        .await
+        self.settle(task_id, Some(LOST_EXIT_NOTE)).await
+    }
+
+    /// Restore the write reservation a missing admission should have carried.
+    ///
+    /// A live task (or one whose process may still exist) must keep protecting
+    /// its namespace even when its admission was lost. This creates the record
+    /// without a baseline and without a settlement, so the namespace stays
+    /// reserved until a proven exit. An existing record is authoritative and is
+    /// left untouched.
+    pub fn admit_recovered(
+        &self,
+        task_id: &str,
+        recovered: &RecoveredAdmission,
+    ) -> Result<(), String> {
+        let _lock = self.lock(task_id)?;
+        if self.read_if_present(task_id)?.is_some() {
+            return Ok(());
+        }
+        self.commit(&SemanticTask {
+            version: JOURNAL_VERSION,
+            task_id: task_id.into(),
+            owner: recovered.owner.clone(),
+            writer: recovered.writer.clone(),
+            origin: recovered.origin.clone(),
+            write_scope: recovered.write_scope.clone(),
+            baseline: None,
+            settlement: None,
+            recovered: true,
+        })
+    }
+
+    /// Settle a proven exit whose admission may be absent.
+    ///
+    /// An admission present in the journal is settled exactly as before. When
+    /// the host archive proves the exit but the journal has no record for the
+    /// task, recovery writes a compatibility record from the host's ownership
+    /// facts and settles it with the change set explicitly unknown. It never
+    /// invents a baseline, an empty observed change set, or a new task identity.
+    /// A record that exists but cannot be parsed stays an error: that is
+    /// corruption, not absence, and its reservation must stay protected.
+    pub async fn reconcile_recovered(
+        &self,
+        task_id: &str,
+        recovered: &RecoveredAdmission,
+        loss_note: Option<&str>,
+    ) -> Result<BackgroundSettlement, String> {
+        self.settle_inner(task_id, loss_note, Some(recovered)).await
     }
 
     async fn settle(
@@ -203,8 +285,38 @@ impl SettlementJournal {
         task_id: &str,
         loss_note: Option<&str>,
     ) -> Result<BackgroundSettlement, String> {
+        self.settle_inner(task_id, loss_note, None).await
+    }
+
+    async fn settle_inner(
+        &self,
+        task_id: &str,
+        loss_note: Option<&str>,
+        recovered: Option<&RecoveredAdmission>,
+    ) -> Result<BackgroundSettlement, String> {
         let _lock = self.lock(task_id)?;
-        let mut record = self.read(task_id)?;
+        let existing = self.read_if_present(task_id)?;
+        let recovered_admission = existing.as_ref().is_none_or(|record| record.recovered);
+        let mut record = match (existing, recovered) {
+            (Some(record), _) => record,
+            (None, Some(recovered)) => SemanticTask {
+                version: JOURNAL_VERSION,
+                task_id: task_id.into(),
+                owner: recovered.owner.clone(),
+                writer: recovered.writer.clone(),
+                origin: recovered.origin.clone(),
+                write_scope: recovered.write_scope.clone(),
+                baseline: None,
+                settlement: None,
+                recovered: true,
+            },
+            (None, None) => {
+                return Err(format!(
+                    "semantic admission {task_id} is missing and no recovered ownership was \
+                     supplied"
+                ));
+            }
+        };
         if let Some(settlement) = record.settlement {
             return Ok(settlement);
         }
@@ -223,6 +335,24 @@ impl SettlementJournal {
                 note: loss_note.map(str::to_string),
                 snapshot: (!matches!(baseline.write_scope, WriteScope::ScopedWorkspace { .. }))
                     .then(|| baseline.snapshot.clone()),
+            },
+            None if recovered_admission => BackgroundSettlement {
+                modified: Vec::new(),
+                violation: None,
+                note: Some(loss_note.map_or_else(
+                    || {
+                        "The Execution Host proved this task's exit, but no semantic admission \
+                         record existed; the workspace change set is unknown"
+                            .to_string()
+                    },
+                    |note| {
+                        format!(
+                            "{note}; no semantic admission record existed, so file changes are \
+                             unknown"
+                        )
+                    },
+                )),
+                snapshot: None,
             },
             None => BackgroundSettlement {
                 modified: Vec::new(),
@@ -314,6 +444,15 @@ impl SettlementJournal {
 
 fn key(task_id: &str) -> String {
     format!("{:x}", Sha256::digest(task_id.as_bytes()))
+}
+
+fn parse_record(task_id: &str, bytes: &[u8]) -> Result<SemanticTask, String> {
+    let record: SemanticTask = serde_json::from_slice(bytes)
+        .map_err(|e| format!("invalid semantic admission {task_id}: {e}"))?;
+    if record.version != JOURNAL_VERSION || record.task_id != task_id {
+        return Err(format!("incompatible semantic admission {task_id}"));
+    }
+    Ok(record)
 }
 
 fn sync_directory(path: &Path) -> Result<(), String> {

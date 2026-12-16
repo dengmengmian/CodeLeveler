@@ -54,6 +54,10 @@ pub(crate) struct TurnContext {
     /// once, uncached, on the first request. Trading cached prefix for a round
     /// trip is the right direction here; the reverse is not.
     pub(crate) repo_map: Option<String>,
+    /// Whether this turn's surface exposes the Goal controls named in the
+    /// batch guidance. Chat turns do not, and naming tools the request does
+    /// not carry would invite a call the runtime must reject.
+    pub(crate) goal_controls: bool,
 }
 
 /// Name the language of a user request, so the prompt can state it outright.
@@ -156,6 +160,26 @@ impl PromptBuilder {
         let agents = BASE_PROMPT.find("## Sub-agents").expect("agents section");
         let plan = BASE_PROMPT.find("## Plan").expect("plan section");
         let base = format!("{}{}", &BASE_PROMPT[..asking], &BASE_PROMPT[plan..]);
+        let goal_controls = self
+            .turn_context
+            .as_ref()
+            .is_none_or(|context| context.goal_controls);
+        let base = if goal_controls {
+            base
+        } else {
+            base.replace(
+                "- Harness controls (`update_plan`, `update_goal`, `declare_scope`, \
+                 `declare_intent`, `get_goal_scope`) are ordinary calls in that order. Put \
+                 declarations before the work they introduce; `update_goal` completion goes \
+                 after the work it reports, because the runtime reads the workspace and \
+                 recorded commands when that call runs. A control call sent alone spends a \
+                 whole round on its own.",
+                "- Harness controls exposed in this turn's tool table (for example \
+                 `update_plan`) are ordinary calls in that order. Put declarations before \
+                 the work they introduce; a control call sent alone spends a whole round on \
+                 its own.",
+            )
+        };
         let mut segments = vec![PromptSegment::control(
             "base",
             PromptSource::BasePrompt,
@@ -474,6 +498,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: user_language("把这个仓库改造成生产级工具库"),
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 
@@ -511,6 +536,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: None,
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 
@@ -539,6 +565,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: None,
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
         assert!(!disabled.contains("Co-Authored-By: CodeLeveler"));
@@ -560,6 +587,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: None,
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 
@@ -584,6 +612,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: None,
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 
@@ -950,6 +979,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn chat_prompt_does_not_name_goal_controls_it_cannot_call() {
+        let chat = PromptBuilder::new()
+            .turn_context(context(PermissionProfile::Assisted, true))
+            .build();
+        assert!(
+            !chat.contains("update_goal") && !chat.contains("declare_scope"),
+            "a Chat surface must not name Goal controls it does not carry: {chat}"
+        );
+        assert!(chat.contains("update_plan"));
+        let mut goal_context = context(PermissionProfile::Assisted, true);
+        goal_context.goal_controls = true;
+        let goal = PromptBuilder::new().turn_context(goal_context).build();
+        assert!(
+            goal.contains("update_goal") && goal.contains("declare_scope"),
+            "a Goal surface still states its controls: {goal}"
+        );
+    }
+
     fn context(mode: PermissionProfile, network_allowed: bool) -> TurnContext {
         TurnContext {
             model: leveler_model::ModelRef::new("mock", "m"),
@@ -968,6 +1016,7 @@ mod tests {
             rule_diagnostics: Vec::new(),
             user_language: None,
             repo_map: None,
+            goal_controls: false,
         }
     }
 
@@ -1208,6 +1257,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: None,
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 
@@ -1238,6 +1288,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: user_language("把这个仓库改造成生产级的 Go 工具库"),
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 
@@ -1267,6 +1318,7 @@ mod tests {
                 rule_diagnostics: Vec::new(),
                 user_language: user_language("make this repo production ready"),
                 repo_map: None,
+                goal_controls: false,
             })
             .build();
 

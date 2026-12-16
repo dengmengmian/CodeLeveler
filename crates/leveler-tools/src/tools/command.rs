@@ -22,8 +22,7 @@ use leveler_execution::{BackgroundTaskLifetime, RiskLevel};
 use super::command_execution::CommandExecution;
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
-/// Cleanup boundary for a background command. This is the model-facing enum;
-/// [`BackgroundTaskLifetime`] is the execution-layer value.
+/// When a background process stops.
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BackgroundLifetimeInput {
@@ -47,8 +46,7 @@ impl From<BackgroundLifetimeInput> for BackgroundTaskLifetime {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// The complete command line. Pass one string, e.g. "go test ./..." or
-    /// "git status --short && cargo test". This is the only required field.
+    /// The complete command line. This is the only required field.
     command: String,
     /// Working directory relative to the workspace root. Defaults to ".".
     #[serde(default)]
@@ -135,9 +133,7 @@ impl Tool for CommandTool {
          `bash -c` explicitly when a line needs it). The result starts with \
          `exit: N`; a pipeline's exit code is the last command's. Temporary \
          files are writable in the workspace, in `$TMPDIR`, and under /tmp. \
-         `cwd` defaults to the workspace root. Set `background: true` for a \
-         server or watcher; get_task / wait_task / kill_task manage it. \
-         `timeout_seconds` is the execution deadline."
+         `cwd` defaults to the workspace root."
     }
 
     fn input_schema(&self) -> serde_json::Value {

@@ -59,6 +59,19 @@ fn reconciliation_in_progress(error: &str) -> bool {
     error.contains("semantic reconciliation busy")
 }
 
+/// Whether recovery now has proof that an archived workload is over.
+///
+/// A terminal status alone is not proof. An `Unknown` record whose host is gone
+/// keeps the presence it recorded; a fresh read-only probe may upgrade that
+/// answer to `Gone`, but nothing weaker. The status stays `Unknown`: what is
+/// proven is that no process is left, not how it exited.
+fn exit_is_proven(task: &crate::execution_host::HostedTask) -> bool {
+    task.settlement_proven()
+        || (task.snapshot.status == BackgroundTaskStatus::Unknown
+            && task.loss.is_some()
+            && task.observed_process_presence() == crate::execution_host::ProcessPresence::Gone)
+}
+
 const MAX_CONCURRENT: usize = 4;
 const MAX_LOG_BYTES: usize = 256 * 1024;
 /// Completed task records kept for later `get`/`wait` calls. Pruning happens
@@ -563,6 +576,43 @@ struct RuntimeBootBinding {
 /// This is a free function rather than a method so the runtime's hosted monitor
 /// can apply the same gate without retaining the registry (and its KillOnDrop)
 /// for the life of a remote monitor.
+/// Settle a task whose host record proves the exit, using the ownership facts
+/// the record still carries.
+///
+/// The archive can outlive the journal (a recreated state root, or a task
+/// admitted by an older build). A proven exit still authorizes settling, but
+/// only with the change set stated as unknown — never a fabricated empty
+/// baseline. A corrupt record remains an error and keeps its reservation.
+async fn settle_proven_hosted_task(
+    config: &crate::execution_host::ExecutionHostConfig,
+    task: &crate::execution_host::HostedTask,
+) -> Result<BackgroundSettlement, String> {
+    let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())?;
+    let loss_note = task
+        .loss
+        .as_ref()
+        .map(|_| crate::host_settlement::LOST_EXIT_NOTE);
+    journal
+        .reconcile_recovered(&task.snapshot.id, &recovered_admission(task), loss_note)
+        .await
+}
+
+/// The ownership facts an archived task still carries, in the form recovery
+/// uses when the semantic journal has no record for it.
+fn recovered_admission(
+    task: &crate::execution_host::HostedTask,
+) -> crate::host_settlement::RecoveredAdmission {
+    crate::host_settlement::RecoveredAdmission {
+        owner: task.snapshot.owner_scope.clone().unwrap_or_default(),
+        writer: task.writer_scope.clone(),
+        origin: BackgroundTaskOrigin {
+            call_id: task.snapshot.origin_call_id.clone(),
+            goal_id: task.snapshot.goal_id.clone(),
+        },
+        write_scope: task.write_scope.clone(),
+    }
+}
+
 async fn settle_proven_hosted_record(
     config: &crate::execution_host::ExecutionHostConfig,
     task_id: &str,
@@ -574,13 +624,7 @@ async fn settle_proven_hosted_record(
     if !record.settlement_proven() {
         return Ok(None);
     }
-    let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())?;
-    let settlement = if record.loss.is_some() {
-        journal.reconcile_lost(task_id).await?
-    } else {
-        journal.reconcile(task_id).await?
-    };
-    Ok(Some(settlement))
+    Ok(Some(settle_proven_hosted_task(config, record).await?))
 }
 
 impl Default for BackgroundTaskRegistry {
@@ -914,9 +958,9 @@ impl BackgroundTaskRegistry {
             self.reconcile_absent_host(config).await?;
             return Ok(probe.recovery);
         };
-        let journal = self.journal()?;
         let tasks = client.list().await?;
         let owner_lost = self.converge_owner_loss(&client, &tasks).await?;
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())?;
         for task in tasks {
             if task.is_live() {
                 // A task whose admitting generation is gone is not this
@@ -926,22 +970,44 @@ impl BackgroundTaskRegistry {
                 if task.owner_loss.is_some() || owner_lost.contains(&task.snapshot.id) {
                     continue;
                 }
+                // A live workload must protect its namespace even when its
+                // admission was lost. The recovered record carries no
+                // baseline; only a proven exit settles it.
+                if let Err(error) =
+                    journal.admit_recovered(&task.snapshot.id, &recovered_admission(&task))
+                {
+                    tracing::warn!(
+                        task = %task.snapshot.id,
+                        %error,
+                        "could not restore the live task's write reservation; write ownership stays fail-closed"
+                    );
+                }
                 self.monitor_hosted(task.snapshot)?;
                 continue;
             }
-            if !task.settlement_proven() {
+            if !exit_is_proven(&task) {
+                // `Unknown` is not proof: the process may still exist. Keep
+                // the reservation (creating it when the admission is gone)
+                // and never signal, adopt or replay the workload.
+                if let Err(error) =
+                    journal.admit_recovered(&task.snapshot.id, &recovered_admission(&task))
+                {
+                    tracing::warn!(
+                        task = %task.snapshot.id,
+                        %error,
+                        "could not restore the unresolved task's write reservation; write ownership stays fail-closed"
+                    );
+                }
                 tracing::warn!(
                     task = %task.snapshot.id,
                     "this task has no proven exit (and its process may still exist); write reservation retained"
                 );
                 continue;
             }
-            let settled = if task.loss.is_some() {
-                journal.reconcile_lost(&task.snapshot.id).await
-            } else {
-                journal.reconcile(&task.snapshot.id).await
-            };
-            match settled {
+            // One unreadable historical record must not close the runtime. The
+            // record's reservation is retained (and write paths fail closed on
+            // it), so continuing is safe; the failure is reported here.
+            match settle_proven_hosted_task(config, &task).await {
                 Ok(_) => {}
                 Err(error) if reconciliation_in_progress(&error) => {
                     tracing::debug!(
@@ -951,17 +1017,29 @@ impl BackgroundTaskRegistry {
                     );
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        task = %task.snapshot.id,
+                        %error,
+                        "hosted task settlement is unresolved; write reservation retained"
+                    );
+                    continue;
+                }
             }
-            client
-                .acknowledge(
-                    &task.snapshot.id,
-                    task.snapshot
-                        .owner_scope
-                        .as_deref()
-                        .ok_or("missing hosted owner")?,
-                )
-                .await?;
+            let Some(owner) = task.snapshot.owner_scope.as_deref() else {
+                tracing::warn!(
+                    task = %task.snapshot.id,
+                    "the settled record has no owner; it stays in the host archive"
+                );
+                continue;
+            };
+            if let Err(error) = client.acknowledge(&task.snapshot.id, owner).await {
+                tracing::warn!(
+                    task = %task.snapshot.id,
+                    %error,
+                    "the settled record could not be acknowledged; the next pass retries"
+                );
+            }
         }
         Ok(None)
     }
@@ -984,11 +1062,69 @@ impl BackgroundTaskRegistry {
         config: &crate::execution_host::ExecutionHostConfig,
     ) -> Result<(), String> {
         let journal = self.journal()?;
-        let pending = journal.pending()?;
+        let records = match crate::execution_host::HostRecords::read(&config.state_dir) {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the Execution Host archive is unreadable; write reservations retained"
+                );
+                return Ok(());
+            }
+        };
+        // The archive can outlive the journal. Apply the same matrix here that
+        // the live-host path applies: settle a proven exit with the change set
+        // unknown, and restore the reservation for a workload that may still
+        // exist. Neither decision may depend on an admission file that can be
+        // gone.
+        for task in records.tasks() {
+            if exit_is_proven(task) {
+                match settle_proven_hosted_task(config, task).await {
+                    Ok(_) => {}
+                    Err(error) if reconciliation_in_progress(&error) => {
+                        tracing::debug!(
+                            task = %task.snapshot.id,
+                            %error,
+                            "another owner is committing this settlement"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            task = %task.snapshot.id,
+                            %error,
+                            "hosted task settlement is unresolved; write reservation retained"
+                        );
+                    }
+                }
+                continue;
+            }
+            if let Err(error) =
+                journal.admit_recovered(&task.snapshot.id, &recovered_admission(task))
+            {
+                tracing::warn!(
+                    task = %task.snapshot.id,
+                    %error,
+                    "could not restore the unresolved task's write reservation; write ownership stays fail-closed"
+                );
+            }
+        }
+        let pending = match journal.pending() {
+            Ok(pending) => pending,
+            Err(error) => {
+                // An unreadable journal cannot authorize releasing anything.
+                // Write paths already fail closed on it, so the runtime can
+                // still start and report the diagnostic instead of refusing
+                // every session forever.
+                tracing::warn!(
+                    %error,
+                    "the semantic journal is unreadable; write reservations stay fail-closed"
+                );
+                return Ok(());
+            }
+        };
         if pending.is_empty() {
             return Ok(());
         }
-        let records = crate::execution_host::HostRecords::read(&config.state_dir)?;
         for record in &pending {
             match records.task(&record.task_id) {
                 None if records.has_active_intent(&record.task_id) => {
@@ -1157,23 +1293,27 @@ impl BackgroundTaskRegistry {
                         continue;
                     }
                     if task.settlement_proven() {
-                        let journal = self.journal()?;
-                        let settled = if task.loss.is_some() {
-                            journal.reconcile_lost(&task.snapshot.id).await
-                        } else {
-                            journal.reconcile(&task.snapshot.id).await
-                        };
-                        match settled {
+                        // A projection must stay answerable: an unreadable
+                        // historical record keeps its reservation but does not
+                        // fail the whole snapshot.
+                        match settle_proven_hosted_task(config, &task).await {
                             Ok(_) => {
-                                client
-                                    .acknowledge(
-                                        &task.snapshot.id,
-                                        task.snapshot
-                                            .owner_scope
-                                            .as_deref()
-                                            .ok_or("missing hosted owner")?,
-                                    )
-                                    .await?;
+                                if let Some(owner) = task.snapshot.owner_scope.as_deref() {
+                                    if let Err(error) =
+                                        client.acknowledge(&task.snapshot.id, owner).await
+                                    {
+                                        tracing::warn!(
+                                            task = %task.snapshot.id,
+                                            %error,
+                                            "the settled record could not be acknowledged; the next read retries"
+                                        );
+                                    }
+                                } else {
+                                    tracing::warn!(
+                                        task = %task.snapshot.id,
+                                        "the settled record has no owner; it stays in the host archive"
+                                    );
+                                }
                             }
                             Err(error) if reconciliation_in_progress(&error) => {
                                 tracing::debug!(
@@ -1182,7 +1322,13 @@ impl BackgroundTaskRegistry {
                                     "another owner is committing this settlement; reading the fact without acknowledging it"
                                 );
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                tracing::warn!(
+                                    task = %task.snapshot.id,
+                                    %error,
+                                    "hosted task settlement is unresolved; write reservation retained"
+                                );
+                            }
                         }
                     }
                     if task.snapshot.ready.is_none() {
@@ -1193,13 +1339,25 @@ impl BackgroundTaskRegistry {
             } else {
                 // Retained reservations are scoped to the session that admitted
                 // them and never idle proof for this runtime: an unrelated
-                // session must still be able to open its own state.
-                for record in self.journal()?.pending()? {
-                    tracing::warn!(
-                        task = %record.task_id,
-                        owner = %record.owner,
-                        "write reservation retained after Execution Host loss"
-                    );
+                // session must still be able to open its own state. An
+                // unreadable journal is reported, not fatal; write ownership
+                // still fails closed on it.
+                match self.journal().and_then(|journal| journal.pending()) {
+                    Ok(pending) => {
+                        for record in pending {
+                            tracing::warn!(
+                                task = %record.task_id,
+                                owner = %record.owner,
+                                "write reservation retained after Execution Host loss"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "the semantic journal is unreadable; write reservations stay fail-closed"
+                        );
+                    }
                 }
             }
         }
@@ -2914,7 +3072,12 @@ impl BackgroundTaskRegistry {
                     tasks
                         .into_iter()
                         .filter(|t| {
-                            t.owner == owner
+                            // A recovered reservation has no baseline: its
+                            // change set is unknown, so it protects the
+                            // workspace regardless of which session asks to
+                            // write. A normal reservation stays scoped to the
+                            // session that admitted it.
+                            (t.owner == owner || t.recovered)
                                 && paths
                                     .iter()
                                     .any(|p| scope_overlaps(&t.write_scope, &config.repo_root, p))
@@ -2962,7 +3125,10 @@ impl BackgroundTaskRegistry {
                 Ok(tasks) => {
                     for task in tasks
                         .into_iter()
-                        .filter(|t| t.owner == owner && t.writer != writer)
+                        // A recovered reservation's change set is unknown; its
+                        // scope is foreign to every writer, including one from
+                        // another session.
+                        .filter(|t| (t.owner == owner && t.writer != writer) || t.recovered)
                     {
                         match task.write_scope {
                             crate::WriteScope::None => {}
@@ -6848,6 +7014,365 @@ mod unified_runner_tests {
         assert_eq!(
             task.loss.as_ref().map(|loss| loss.process),
             Some(crate::execution_host::ProcessPresence::Gone)
+        );
+    }
+
+    /// A historical task can outlive the semantic journal: the archive is the
+    /// host's own file, while admissions live in the runtime's state dir. When
+    /// that dir is recreated (or the task predates it), the exit fact survives
+    /// but the baseline does not. Startup must record that uncertainty instead
+    /// of failing every turn on the missing file.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconcile_settles_a_proven_task_whose_admission_is_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: dir.path().join("host"),
+            repo_root: repo.clone(),
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(&config.state_dir).unwrap();
+        secure_test_state_dir(&config);
+        let mut archive: Vec<serde_json::Value> =
+            serde_json::from_slice(&task_archive("host-legacy", "Exited", &repo)).unwrap();
+        archive.extend(
+            serde_json::from_slice::<Vec<serde_json::Value>>(&lossy_task_archive(
+                "host-lost-legacy",
+                "Unknown",
+                &repo,
+                "Gone",
+                4242,
+            ))
+            .unwrap(),
+        );
+        std::fs::write(
+            config.state_dir.join("tasks.json"),
+            serde_json::to_vec(&archive).unwrap(),
+        )
+        .unwrap();
+        // No `journal.prepare`: this is the production residue.
+        let server = tokio::spawn(crate::execution_host::serve(config.clone()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if crate::execution_host::ExecutionHostClient::connect(config.clone())
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-process host must answer");
+
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())
+            .expect("journal");
+        let registry = host_registry().with_execution_host(config.clone());
+        registry
+            .reconcile_hosted()
+            .await
+            .expect("a missing historical admission must not block recovery");
+
+        let record = journal.read("host-legacy").expect("compatibility record");
+        let settlement = record
+            .settlement
+            .clone()
+            .expect("the proven exit is settled");
+        assert!(
+            settlement
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("no semantic admission")),
+            "the missing baseline must be stated, not fabricated: {settlement:?}"
+        );
+        assert!(
+            settlement.modified.is_empty(),
+            "there is no observed change set: {settlement:?}"
+        );
+        // A recovery-proven exit takes the same path and additionally says the
+        // exit was not observed at process exit.
+        let lost = journal.read("host-lost-legacy").expect("lost record");
+        let lost_settlement = lost.settlement.expect("the gone process is settled");
+        let lost_note = lost_settlement.note.as_deref().unwrap_or_default();
+        assert!(lost_note.contains("lost"), "{lost_note}");
+        assert!(lost_note.contains("no semantic admission"), "{lost_note}");
+        // A second startup reads the same settlement instead of diffing again
+        // and must stay quiet; the acknowledged archive record is retained by
+        // the host until its bounded retention evicts it.
+        registry
+            .reconcile_hosted()
+            .await
+            .expect("a repeated recovery is idempotent");
+        let again = journal.read("host-legacy").unwrap();
+        assert_eq!(
+            serde_json::to_value(&again.settlement).unwrap(),
+            serde_json::to_value(&record.settlement).unwrap()
+        );
+        server.abort();
+    }
+
+    /// Two runtimes may boot against the same host state. The semantic owner
+    /// lock selects one settlement; the other reads the committed result. No
+    /// task is settled twice and neither boot fails.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_recoveries_commit_one_settlement() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: dir.path().join("host"),
+            repo_root: repo.clone(),
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(&config.state_dir).unwrap();
+        secure_test_state_dir(&config);
+        std::fs::write(
+            config.state_dir.join("tasks.json"),
+            task_archive("host-legacy", "Exited", &repo),
+        )
+        .unwrap();
+        let server = tokio::spawn(crate::execution_host::serve(config.clone()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if crate::execution_host::ExecutionHostClient::connect(config.clone())
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-process host must answer");
+
+        let first = host_registry().with_execution_host(config.clone());
+        let second = host_registry().with_execution_host(config.clone());
+        let (first, second) = tokio::join!(first.reconcile_hosted(), second.reconcile_hosted());
+        first.expect("the first boot must settle or observe the settlement");
+        second.expect("the second boot must settle or observe the settlement");
+
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())
+            .expect("journal");
+        let record = journal.read("host-legacy").expect("compatibility record");
+        assert!(record.settlement.is_some(), "the exit is settled once");
+        let files = std::fs::read_dir(config.semantic_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .count();
+        assert_eq!(files, 1, "one durable record, not one per runtime");
+        server.abort();
+    }
+
+    /// A corrupt journal entry proves nothing and must keep its reservation,
+    /// but it must not close the runtime or the session projection. Write
+    /// ownership stays fail-closed through `write_conflicts`.
+    #[tokio::test]
+    async fn reconcile_reports_a_corrupt_journal_without_blocking_startup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: dir.path().join("host"),
+            repo_root: repo,
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(&config.state_dir).unwrap();
+        secure_test_state_dir(&config);
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())
+            .expect("journal");
+        journal
+            .prepare("host-corrupt", "owner", "parent", None)
+            .await
+            .expect("admission");
+        let record = std::fs::read_dir(config.semantic_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().and_then(|s| s.to_str()) == Some("json"))
+            .expect("admission file");
+        std::fs::write(&record, b"{not json").unwrap();
+
+        let registry = host_registry().with_execution_host(config.clone());
+        registry
+            .reconcile_hosted()
+            .await
+            .expect("a corrupt entry must not close the runtime");
+        let conflicts = registry
+            .write_conflicts("owner", &["src/lib.rs".into()])
+            .await;
+        assert!(
+            conflicts
+                .iter()
+                .any(|conflict| conflict.contains("write ownership unavailable")),
+            "write ownership must fail closed: {conflicts:?}"
+        );
+    }
+
+    /// A live workload whose admission was lost still owns its namespace. The
+    /// recovered reservation blocks overlapping writes for its session and is
+    /// settled only after a proven exit.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_task_without_an_admission_keeps_its_write_reservation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: dir.path().join("host"),
+            repo_root: repo.clone(),
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        let server = tokio::spawn(crate::execution_host::serve(config.clone()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if crate::execution_host::ExecutionHostClient::connect(config.clone())
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("in-process host must answer");
+        let client = crate::execution_host::ExecutionHostClient::connect(config.clone())
+            .await
+            .expect("host client");
+        // Spawn directly through the host, as a runtime without the semantic
+        // journal would have: the archive has the fact, the journal does not.
+        let request = ProcessRequest::new("sleep", vec!["30".into()], repo.clone());
+        let (_, task) = crate::execution_host::ExecutionHostClient::spawn_recovering(
+            config.clone(),
+            "host-0123456789abcdef0123456789abcdef",
+            request,
+            "owner",
+            "parent",
+            BackgroundTaskLifetime::Runtime,
+            BackgroundTaskOrigin::default(),
+            None,
+        )
+        .await
+        .expect("host admits the process");
+        assert!(task.status.is_active());
+
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())
+            .expect("journal");
+        let registry = host_registry().with_execution_host(config.clone());
+        registry
+            .reconcile_hosted()
+            .await
+            .expect("a live unadmitted task must not block recovery");
+        let pending = journal.pending().expect("pending reservations");
+        assert_eq!(pending.len(), 1, "the live task must be protected");
+        assert_eq!(pending[0].task_id, "host-0123456789abcdef0123456789abcdef");
+        assert!(pending[0].baseline.is_none(), "no baseline is invented");
+        assert!(
+            registry
+                .write_conflicts("owner", &["src/lib.rs".into()])
+                .await
+                .iter()
+                .any(|conflict| conflict == "host-0123456789abcdef0123456789abcdef"),
+            "the owning session must be blocked from overlapping writes"
+        );
+        assert!(
+            registry
+                .write_conflicts("another-session", &["src/lib.rs".into()])
+                .await
+                .iter()
+                .any(|conflict| conflict == "host-0123456789abcdef0123456789abcdef"),
+            "a recovered reservation has no known change set and protects the workspace"
+        );
+
+        client
+            .kill_owned("host-0123456789abcdef0123456789abcdef", "owner")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if journal
+                    .read("host-0123456789abcdef0123456789abcdef")
+                    .ok()
+                    .and_then(|record| record.settlement)
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the proven exit must settle");
+        let settled = journal
+            .read("host-0123456789abcdef0123456789abcdef")
+            .unwrap()
+            .settlement
+            .expect("settlement");
+        assert!(
+            settled
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("no semantic admission")),
+            "the recovered reservation keeps its provenance when it settles: {settled:?}"
+        );
+        assert!(journal.pending().unwrap().is_empty());
+        server.abort();
+    }
+
+    /// A stale `Unknown/Present` record is not a permanent unknown: recovery
+    /// re-observes the OS evidence, and only proof of absence settles it. The
+    /// status stays `Unknown` because no exit code was ever observed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reconcile_reproves_a_stale_unknown_record_and_settles_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: dir.path().join("host"),
+            repo_root: repo.clone(),
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(&config.state_dir).unwrap();
+        secure_test_state_dir(&config);
+        std::fs::write(
+            config.state_dir.join("tasks.json"),
+            lossy_task_archive(
+                "host-stale",
+                "Unknown",
+                &repo,
+                "Present",
+                exited_group_leader(),
+            ),
+        )
+        .unwrap();
+        let registry = host_registry().with_execution_host(config.clone());
+        registry
+            .reconcile_hosted()
+            .await
+            .expect("a proven-gone stale record must not block recovery");
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())
+            .expect("journal");
+        let record = journal.read("host-stale").expect("settled record");
+        let note = record
+            .settlement
+            .expect("the gone process is settled")
+            .note
+            .unwrap_or_default();
+        assert!(note.contains("lost"), "{note}");
+        assert!(note.contains("no semantic admission"), "{note}");
+        assert!(journal.pending().unwrap().is_empty());
+        let records = crate::execution_host::HostRecords::read(&config.state_dir).unwrap();
+        assert_eq!(
+            records.task("host-stale").unwrap().snapshot.status,
+            BackgroundTaskStatus::Unknown,
+            "the recovery does not invent an exit code"
         );
     }
 
