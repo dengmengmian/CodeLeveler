@@ -240,6 +240,44 @@ pub fn replace_private_file(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// Create a staged private file opened with DELETE access for an in-place
+/// transactional replacement. The directory entry is created with the
+/// owner-only DACL atomically and stays closed to every other opener (share 0)
+/// until the caller renames it by handle.
+#[cfg(windows)]
+pub fn create_private_file_for_replace(path: &Path) -> io::Result<std::fs::File> {
+    windows::create_private_file_for_replace(path)
+}
+
+/// Rename an open file to a sibling name inside the held directory handle.
+/// See `windows::rename_handle_within` for the exact sharing and no-overwrite
+/// contract.
+#[cfg(windows)]
+pub fn rename_file_by_handle(
+    parent_dir: std::os::windows::io::RawHandle,
+    file: std::os::windows::io::RawHandle,
+    new_name: &std::ffi::OsStr,
+    replace: bool,
+) -> io::Result<()> {
+    windows::rename_handle_within(parent_dir, file, new_name, replace)
+}
+
+/// Delete the open file by handle when it closes (readonly-tolerant).
+#[cfg(windows)]
+pub fn delete_file_by_handle(file: std::os::windows::io::RawHandle) -> io::Result<()> {
+    windows::delete_file_handle(file)
+}
+
+/// Copy the source file's DACL and inheritance-protection state to the
+/// destination file through their open handles.
+#[cfg(windows)]
+pub fn copy_file_dacl(
+    source: std::os::windows::io::RawHandle,
+    destination: std::os::windows::io::RawHandle,
+) -> io::Result<()> {
+    windows::copy_handle_dacl(source, destination)
+}
+
 /// Read a process's creation time as its stable start token.
 ///
 /// `ERROR_INVALID_PARAMETER` means no process with that id exists;

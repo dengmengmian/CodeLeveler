@@ -1,5 +1,6 @@
 import {
   connectionDetails, connectionProblem, connectionUsable, runtimeOf, startupRecoveryProblem,
+  snapshotFailureRetryable,
 } from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
 
@@ -115,6 +116,12 @@ let connectionState = { state: 'connecting' };
 // request/response that can be older than events already streamed to this
 // page; an older snapshot must never replace newer state.
 let lastEventSeq = -1;
+// True while the view is known to be stale and a snapshot reconciliation is
+// in flight (transport lag, stream resync timeout, or a failed read-only
+// refresh). The status line never presents stale Running as current state.
+let stateSyncing = false;
+let snapshotRetryTimer = null;
+let snapshotRetryDelay = 1000;
 let pendingCreation = null;
 let runStartedAt = null;
 let runClockTimer = null;
@@ -502,12 +509,53 @@ function uploadPending() {
 }
 function stashDraft() { const key = draftKey(); const value = $('message').value; drafts.set(key, value); saveDrafts(); queueDraftScan(key, value); }
 
+function resetSyncState() {
+  if (snapshotRetryTimer) { clearTimeout(snapshotRetryTimer); snapshotRetryTimer = null; }
+  stateSyncing = false;
+}
+function setStateSyncing(on) {
+  if (stateSyncing === on) return;
+  stateSyncing = on;
+  if (on) snapshotRetryDelay = 1000;
+  controls();
+  if (current) renderHeader();
+  scheduleConversation();
+}
+function isSnapshotRetryableError(error) {
+  return snapshotFailureRetryable(error?.message ?? error);
+}
+function scheduleSnapshotRetry(sessionId) {
+  setStateSyncing(true);
+  if (snapshotRetryTimer) return;
+  const attempt = async () => {
+    snapshotRetryTimer = null;
+    if (!current || current.session.id !== sessionId) return;
+    try {
+      const historyLoaded = await refreshSnapshot();
+      if (openingTask || current?.session?.id !== sessionId) return;
+      refreshRunTelemetry();
+      if (!historyLoaded) await loadHistory();
+      await refreshTasks();
+      setStateSyncing(false);
+    } catch (error) {
+      if (isSnapshotRetryableError(error)) {
+        snapshotRetryTimer = setTimeout(attempt, snapshotRetryDelay);
+        snapshotRetryDelay = Math.min(snapshotRetryDelay * 2, 5000);
+      } else {
+        setStateSyncing(false);
+        showError(error.message);
+      }
+    }
+  };
+  snapshotRetryTimer = setTimeout(attempt, snapshotRetryDelay);
+}
+
 function controls() {
   const uploads = uploadPending();
   const hasContent = $('message').value.trim() !== '' || attachments().some(item => item.status === 'ready');
   const running = ['running', 'waiting_user'].includes(current?.status);
   const offline = !connectionUsable(connectionState);
-  const frozen = loading || !!uncertain || uploads || offline;
+  const frozen = loading || !!uncertain || uploads || offline || stateSyncing;
   $('send').disabled = composerSubmitting || frozen || !hasContent;
   const sendStatus = $('composer-send-status');
   const sendStatusText = composerSubmitting ? '正在发送…' : '';
@@ -523,9 +571,9 @@ function controls() {
   $('workspace-picker').disabled = frozen;
   $('new-session').disabled = loading || uploads || offline;
   $('leading-new').disabled = $('new-session').disabled;
-  $('stop').hidden = !running;
+  $('stop').hidden = !running || stateSyncing;
   $('stop').disabled = loading;
-  $('send').hidden = running && !hasContent;
+  $('send').hidden = (running && !hasContent) || stateSyncing;
   for (const button of document.querySelectorAll('#workspace-list .session-row, #workspace-list .group-new, .pane-tab, .add-tab')) {
     button.disabled = loading || !!uncertain || uploads;
   }
@@ -538,8 +586,9 @@ function controls() {
     button.disabled = loading || !!uncertain;
   }
   $('conversation-status').textContent = openingTask || (loading && !composerSubmitting) ? '连接 Runtime…'
-    : current ? (current.approvals.length || current.clarifications.length || (current.definitionTrust?.length ?? 0)
-      ? '等待你处理' : current.activity || LABELS[current.status] || current.status) : '';
+    : current ? (stateSyncing ? '正在同步状态…'
+      : current.approvals.length || current.clarifications.length || (current.definitionTrust?.length ?? 0)
+        ? '等待你处理' : current.activity || LABELS[current.status] || current.status) : '';
   refreshCommandMenu();
 }
 
@@ -4004,7 +4053,7 @@ function renderConversation() {
   }
   const maxTokens = maxTokensNode(); if (maxTokens) nodes.push(maxTokens);
   const goal = currentGoalStatus();
-  const running = current.status === 'running' && !goal;
+  const running = current.status === 'running' && !goal && !stateSyncing;
   let runningRow = null;
   if (running) {
     runStartedAt ??= Date.now();
@@ -7242,6 +7291,7 @@ async function createTask() {
   pendingCreation = null;
   history = [];
   uncertain = null;
+  resetSyncState();
   currentSource = result.source_id ?? null;
   current = attachExtras(projectSnapshot(result.session), result.session);
   resetScheduleProjection();
@@ -7312,6 +7362,7 @@ async function openTask(task) {
     history = embeddedHistory(result.session) ?? [];
     selection = null;
     uncertain = null;
+    resetSyncState();
     pendingSubmit = false;
     if (task.primary_workspace) foldedGroups.delete(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
@@ -7458,6 +7509,7 @@ async function refreshSnapshot() {
   current.diffQuery = diffQuery;
   if (!snapshot.diff) current.diffError = diffError;
   reconcileUserShellTabs();
+  setStateSyncing(false);
   render();
   return receivedHistory !== null;
 }
@@ -15071,6 +15123,12 @@ function consumeSettingsEvent(frame) {
 }
 
 api.onEvent(frame => {
+  if (frame.event === 'session_syncing') {
+    if (!current?.session?.id || frame.session_id === current.session.id) {
+      setStateSyncing(true);
+    }
+    return;
+  }
   if (consumeMcpEvent(frame)) return;
   if (consumeScheduleEvent(frame)) return;
   if (consumeSkillEvent(frame)) return;
@@ -15081,6 +15139,7 @@ api.onEvent(frame => {
   if (frame.event === 'restored') {
     // The Main process reopened the confirmed session after a bridge loss.
     // Apply the fresh snapshot; history stays authoritative and is reloaded.
+    setStateSyncing(false);
     const result = frame.data ?? {};
     const session = result.session;
     if (!session?.id) return;
@@ -15144,7 +15203,8 @@ api.onEvent(frame => {
   }
   if (frame.session_id !== current?.session.id) return;
   if (frame.event === 'snapshot') {
-    if (staleSequence(frame.data.last_sequence)) return;
+    if (staleSequence(frame.data.last_sequence)) { setStateSyncing(false); return; }
+    setStateSyncing(false);
     startupRecovery = frame.data.startup_recovery ?? null;
     lastEventSeq = Math.max(lastEventSeq, frame.data.last_sequence ?? 0);
     const prior = current;
@@ -15248,6 +15308,7 @@ api.onEvent(frame => {
     return;
   }
   if (event.type === 'session_opened') {
+    setStateSyncing(false);
     if (staleSequence(event.session.last_sequence)) return;
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
     const previousModel = current?.session?.model ?? null;
@@ -15281,7 +15342,8 @@ api.onEvent(frame => {
     return;
   }
   if (event.type === 'session_updated') {
-    if (staleSequence(event.session.last_sequence)) return;
+    if (staleSequence(event.session.last_sequence)) { setStateSyncing(false); return; }
+    setStateSyncing(false);
     lastEventSeq = Math.max(lastEventSeq, event.session.last_sequence ?? 0);
     const planBefore = current.plan;
     const modelBefore = current?.session?.model ?? null;
@@ -15450,7 +15512,10 @@ api.onEvent(frame => {
     // same logical turn in a fresh window. This is NOT a completion — no
     // receipt is painted — and the snapshot is re-read so the Goal bar shows
     // the runtime's own projection rather than a window-local guess.
-    refreshSnapshot().catch(error => showError(error.message));
+    refreshSnapshot().catch(error => {
+      if (isSnapshotRetryableError(error)) scheduleSnapshotRetry(current.session.id);
+      else showError(error.message);
+    });
   }
   if (terminalEvents.has(event.type) && current?.session?.repository) {
     // The turn may have created, changed or removed files. Reload the file
@@ -15524,7 +15589,10 @@ api.onEvent(frame => {
       refreshRunTelemetry();
       if (!historyLoaded) await loadHistory();
       await refreshTasks();
-    })().catch(error => showError(error.message));
+    })().catch(error => {
+      if (isSnapshotRetryableError(error)) scheduleSnapshotRetry(sessionId);
+      else showError(error.message);
+    });
   }
   if (terminalEvents.has(event.type) && rightbarOpen) renderRightbar();
   if (event.type === 'turn_failed') {

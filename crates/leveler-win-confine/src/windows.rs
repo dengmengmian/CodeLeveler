@@ -7,27 +7,36 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    RtlNtStatusToDosError,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    SetNamedSecurityInfoW,
+    ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SE_FILE_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx, AddMandatoryAce, CONTAINER_INHERIT_ACE,
-    GetAce, GetLengthSid, InitializeAcl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
-    OBJECT_INHERIT_ACE, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
-    SYSTEM_MANDATORY_LABEL_ACE, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-    TOKEN_INFORMATION_CLASS,
+    DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetSecurityDescriptorControl, InitializeAcl,
+    InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SYSTEM_MANDATORY_LABEL_ACE,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_INFORMATION_CLASS,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileBasicInfo, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+    FileBasicInfo, FileDispositionInfoEx, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
     GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    OPEN_EXISTING, ReplaceFileW,
+    OPEN_EXISTING, ReplaceFileW, SetFileInformationByHandle,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 
 use crate::{FileObjectIdentity, IntegrityLabel};
@@ -919,6 +928,18 @@ pub(crate) fn secure_private_file(path: &Path) -> io::Result<()> {
 /// The file is opened with no sharing while the caller writes, and the handle
 /// is returned for the caller to write, flush and close before any rename.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
+    create_private_file_with_access(path, GENERIC_READ | GENERIC_WRITE)
+}
+
+/// Create a privately protected staged file for a transactional replacement.
+/// DELETE access lets the caller rename the open object by handle without
+/// reopening it by path; the file still denies every other opener (share 0)
+/// until the commit finishes.
+pub(crate) fn create_private_file_for_replace(path: &Path) -> io::Result<std::fs::File> {
+    create_private_file_with_access(path, GENERIC_READ | GENERIC_WRITE | DELETE)
+}
+
+fn create_private_file_with_access(path: &Path, access: u32) -> io::Result<std::fs::File> {
     use std::os::windows::io::FromRawHandle;
 
     let mut acl_storage = vec![0u8; owner_only_acl_size()?];
@@ -961,7 +982,7 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
     let raw = unsafe {
         CreateFileW(
             path_w.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            access,
             0,
             &attributes,
             CREATE_NEW,
@@ -983,6 +1004,156 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
     let file = unsafe { std::fs::File::from_raw_handle(raw as std::os::windows::io::RawHandle) };
     std::mem::forget(handle);
     Ok(file)
+}
+
+/// Rename an already-open file to `new_name` inside the directory `parent`
+/// without re-resolving the path. `NtSetInformationFile(FileRenameInformation)`
+/// with `RootDirectory` is the documented NT relative rename: the kernel
+/// resolves the destination against the held directory handle, so no ancestor
+/// rename or junction swap can redirect it.
+///
+/// `replace = false` makes an existing destination fail with `AlreadyExists`
+/// rather than overwriting it. The file handle needs `DELETE` access; neither
+/// the source nor the destination directory needs delete sharing for the
+/// caller's own handle-based operation.
+pub(crate) fn rename_handle_within(
+    parent: RawHandle,
+    file: RawHandle,
+    new_name: &OsStr,
+    replace: bool,
+) -> io::Result<()> {
+    let name: Vec<u16> = new_name.encode_wide().collect();
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|unit| *unit == b'/' as u16 || *unit == b'\\' as u16 || *unit == 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rename destination must be one path component",
+        ));
+    }
+    let header = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let total = header + name.len() * 2 + 2;
+    // u64 storage guarantees the alignment the structure requires.
+    let mut aligned = vec![0u64; total.div_ceil(8)];
+    let bytes = aligned.as_mut_ptr().cast::<u8>();
+    let info = bytes.cast::<FILE_RENAME_INFORMATION>();
+    // SAFETY: `aligned` owns enough zeroed, aligned storage for the fixed
+    // header plus the encoded name (and a terminating NUL not in the length).
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = u8::from(replace);
+        (*info).RootDirectory = parent;
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            name.len(),
+        );
+    }
+    // SAFETY: zeroed IO_STATUS_BLOCK is a valid out-parameter.
+    let mut iosb: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is live, the buffer is valid for its whole length and
+    // FileRenameInformation expects FILE_RENAME_INFORMATION.
+    let status = unsafe {
+        NtSetInformationFile(
+            file,
+            &mut iosb,
+            bytes.cast(),
+            total as u32,
+            FileRenameInformation,
+        )
+    };
+    if status < 0 {
+        // SAFETY: pure status translation, no pointer input.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(())
+}
+
+/// Mark an open file for deletion (POSIX semantics: the name is detached
+/// immediately; the object disappears when the last handle closes). Requires
+/// DELETE access on the handle; the readonly attribute is ignored so a
+/// replaced readonly original can be cleaned up by the same handle.
+pub(crate) fn delete_file_handle(file: RawHandle) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    // SAFETY: `file` is a live handle and `info` is the structure the class
+    // expects for FileDispositionInfoEx.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file,
+            FileDispositionInfoEx,
+            (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copy the source object's DACL (including its inheritance-protection state)
+/// onto the destination object through their open handles. The reader handle
+/// needs READ_CONTROL (included in GENERIC_READ); the writer handle needs
+/// WRITE_DAC. A null source DACL is left alone rather than widening anything.
+pub(crate) fn copy_handle_dacl(source: RawHandle, destination: RawHandle) -> io::Result<()> {
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: both handles are live; out-parameters are local storage.
+    let status = unsafe {
+        GetSecurityInfo(
+            source,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32_error("read file DACL", status));
+    }
+    let _descriptor = OwnedSecurityDescriptor(descriptor);
+    if dacl.is_null() {
+        return Ok(());
+    }
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    // SAFETY: the descriptor is live for the duration of this function.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let information = DACL_SECURITY_INFORMATION
+        | if control & SE_DACL_PROTECTED != 0 {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+    // SAFETY: `dacl` points into the live descriptor; the destination handle
+    // is live and writable with WRITE_DAC.
+    let status = unsafe {
+        SetSecurityInfo(
+            destination,
+            SE_FILE_OBJECT,
+            information,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32_error("apply file DACL", status));
+    }
+    Ok(())
 }
 
 /// Rename `source` over `target` (or into a vacant name) with the source's

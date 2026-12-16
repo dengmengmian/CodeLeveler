@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   connectionDetails, connectionProblem, connectionUsable, failureKindLabel, runtimeOf,
-  startupRecoveryProblem,
+  startupRecoveryProblem, snapshotFailureRetryable,
 } from '../src/connection-state.mjs';
 
 test('a connected bridge with no proven runtime is usable but not called ready',()=>{
@@ -88,4 +88,11 @@ test('startup recovery failures and lost host tasks are surfaced, not silent',()
   assert.equal(lost.tone,'warning');
   assert.match(lost.text,/7 个后台任务控制权丢失/);
   assert.match(lost.text,/2 个启动意图未决/);
+});
+
+test('only a bounded snapshot liveness timeout is retryable',()=>{
+  assert.equal(snapshotFailureRetryable('outcome unknown: local runtime did not answer snapshot within 30000ms'),true);
+  assert.equal(snapshotFailureRetryable('request timed out'),true);
+  assert.equal(snapshotFailureRetryable('snapshot store unavailable'),false);
+  assert.equal(snapshotFailureRetryable('runtime error: protocol mismatch'),false);
 });

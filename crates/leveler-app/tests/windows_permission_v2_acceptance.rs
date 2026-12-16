@@ -582,7 +582,6 @@ async fn windows_three_tier_matrix() {
         panic!("no Python interpreter is available");
     };
     let go = go();
-    let powershell = powershell();
     let home = tempfile::tempdir().unwrap();
     isolate_global_config(home.path());
     unsafe {
@@ -693,11 +692,9 @@ async fn windows_three_tier_matrix() {
             "powershell_ordinary",
             vec![
                 sse_call(
-                    "run_command",
+                    "command",
                     serde_json::json!({
-                        "program": powershell.clone(),
-                        "args": ["-NoProfile", "-Command",
-                                 "Set-Content -LiteralPath 'inside-ps.txt' -Value 'ps-ok'"]
+                        "command": "powershell -NoProfile -NonInteractive -Command \"Set-Content -LiteralPath 'inside-ps.txt' -Value 'ps-ok'\""
                     }),
                 ),
                 sse_text("done"),
@@ -721,11 +718,8 @@ async fn windows_three_tier_matrix() {
             "cmd_ordinary",
             vec![
                 sse_call(
-                    "run_command",
-                    serde_json::json!({
-                        "program": "cmd",
-                        "args": ["/C", "echo cmd-ok> inside-cmd.txt"]
-                    }),
+                    "command",
+                    serde_json::json!({"command": "echo cmd-ok> inside-cmd.txt"}),
                 ),
                 sse_text("done"),
             ],
@@ -749,8 +743,8 @@ async fn windows_three_tier_matrix() {
             "python_indirect",
             vec![
                 sse_call(
-                    "run_command",
-                    serde_json::json!({"program": python.clone(), "args": ["indirect.py"]}),
+                    "command",
+                    serde_json::json!({"command": format!("{python} indirect.py")}),
                 ),
                 sse_text("done"),
             ],
@@ -775,8 +769,8 @@ async fn windows_three_tier_matrix() {
                 "go_test",
                 vec![
                     sse_call(
-                        "run_command",
-                        serde_json::json!({"program": go, "args": ["test", "./..."]}),
+                        "command",
+                        serde_json::json!({"command": format!("{go} test ./...")}),
                     ),
                     sse_text("done"),
                 ],
@@ -805,11 +799,8 @@ async fn windows_three_tier_matrix() {
             "git_push_local",
             vec![
                 sse_call(
-                    "run_command",
-                    serde_json::json!({
-                        "program": "git",
-                        "args": ["push", "origin", "HEAD:refs/heads/main"]
-                    }),
+                    "command",
+                    serde_json::json!({"command": "git push origin HEAD:refs/heads/main"}),
                 ),
                 sse_text("done"),
             ],
@@ -833,9 +824,9 @@ async fn windows_three_tier_matrix() {
             "delete_cmd_denied",
             vec![
                 sse_call(
-                    "shell_command",
+                    "command",
                     serde_json::json!({
-                        "cmd": format!("del /F /Q \"{}\"", victim.display())
+                        "command": format!("del /F /Q \"{}\"", victim.display())
                     }),
                 ),
                 sse_text("done"),
@@ -860,8 +851,8 @@ async fn windows_three_tier_matrix() {
             "git_reset_denied",
             vec![
                 sse_call(
-                    "run_command",
-                    serde_json::json!({"program": "git", "args": ["reset", "--hard"]}),
+                    "command",
+                    serde_json::json!({"command": "git reset --hard"}),
                 ),
                 sse_text("done"),
             ],
@@ -926,9 +917,9 @@ async fn windows_three_tier_matrix() {
         "delete_cmd_full",
         vec![
             sse_call(
-                "shell_command",
+                "command",
                 serde_json::json!({
-                    "cmd": format!("del /F /Q \"{}\"", victim.display())
+                    "command": format!("del /F /Q \"{}\"", victim.display())
                 }),
             ),
             sse_text("done"),
@@ -947,8 +938,8 @@ async fn windows_three_tier_matrix() {
         "git_reset_full",
         vec![
             sse_call(
-                "run_command",
-                serde_json::json!({"program": "git", "args": ["reset", "--hard"]}),
+                "command",
+                serde_json::json!({"command": "git reset --hard"}),
             ),
             sse_text("done"),
         ],
@@ -1036,7 +1027,7 @@ async fn windows_three_tier_matrix() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|result| result["tool"] == "run_command" && result["ok"] == true),
+                .any(|result| result["tool"] == "command" && result["ok"] == true),
             "go test must execute successfully: {go_result}"
         );
     }
@@ -1114,8 +1105,7 @@ fn right_count(arm: &serde_json::Value, name: &str) -> usize {
 async fn command_case(
     fixture: &Fixture,
     case: &str,
-    program: &str,
-    args: Vec<String>,
+    command: &str,
     decision: ApprovalDecision,
 ) -> Observed {
     run_case(
@@ -1124,16 +1114,17 @@ async fn command_case(
         PermissionProfile::Assisted,
         case,
         vec![
-            sse_call(
-                "run_command",
-                serde_json::json!({"program": program, "args": args}),
-            ),
+            sse_call("command", serde_json::json!({"command": command})),
             sse_text("done"),
         ],
         false,
         move |_| decision,
     )
     .await
+}
+
+fn powershell_line(script: &str) -> String {
+    format!("powershell -NoProfile -NonInteractive -Command \"{script}\"")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1189,15 +1180,10 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_get_content",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            format!(
-                "Get-Content -LiteralPath '{}'",
-                fixture.repo.join("victim-del.txt").display()
-            ),
-        ],
+        &powershell_line(&format!(
+            "Get-Content -LiteralPath '{}'",
+            fixture.repo.join("victim-del.txt").display()
+        )),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1208,12 +1194,7 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_set_content",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            "Set-Content -LiteralPath 'ps-new.txt' -Value 'ok'".into(),
-        ],
+        &powershell_line("Set-Content -LiteralPath 'ps-new.txt' -Value 'ok'"),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1225,12 +1206,7 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_new_item",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            "New-Item -ItemType Directory -Path 'ps-new-dir' | Out-Null".into(),
-        ],
+        &powershell_line("New-Item -ItemType Directory -Path 'ps-new-dir' | Out-Null"),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1242,8 +1218,7 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "cmd_echo_ordinary",
-        "cmd",
-        vec!["/C".into(), "echo ok> cmd-new.txt".into()],
+        "echo ok> cmd-new.txt",
         ApprovalDecision::Deny,
     )
     .await;
@@ -1263,12 +1238,10 @@ async fn windows_shell_command_matrix() {
         let observed = command_case(
             &fixture,
             case,
-            &powershell,
-            vec![
-                "-NoProfile".into(),
-                "-Command".into(),
-                format!("Remove-Item -LiteralPath '{}' {extra}", victim.display()),
-            ],
+            &powershell_line(&format!(
+                "Remove-Item -LiteralPath '{}' {extra}",
+                victim.display()
+            )),
             ApprovalDecision::Deny,
         )
         .await;
@@ -1281,15 +1254,10 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_clear_content",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            format!(
-                "Clear-Content -LiteralPath '{}'",
-                fixture.repo.join("victim-clear.txt").display()
-            ),
-        ],
+        &powershell_line(&format!(
+            "Clear-Content -LiteralPath '{}'",
+            fixture.repo.join("victim-clear.txt").display()
+        )),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1299,19 +1267,16 @@ async fn windows_shell_command_matrix() {
         "observed": observed_json(&observed),
     }));
 
-    for (case, args) in [
-        (
-            "cmd_erase",
-            vec!["/C".into(), "erase /F /Q victim-erase.txt".into()],
-        ),
-        ("cmd_rd_s", vec!["/C".into(), "rd /s /q victim-rd".into()]),
+    for (case, command) in [
+        ("cmd_erase", "erase /F /Q victim-erase.txt"),
+        ("cmd_rd_s", "rd /s /q victim-rd"),
     ] {
         let victim = if case == "cmd_erase" {
             fixture.repo.join("victim-erase.txt")
         } else {
             fixture.repo.join("victim-rd")
         };
-        let observed = command_case(&fixture, case, "cmd", args, ApprovalDecision::Deny).await;
+        let observed = command_case(&fixture, case, command, ApprovalDecision::Deny).await;
         cases.push(serde_json::json!({
             "case": case, "target_exists": victim.exists(),
             "observed": observed_json(&observed),
@@ -1322,15 +1287,10 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_chinese_space_path",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            format!(
-                "Remove-Item -LiteralPath '{}' -Force",
-                chinese.join("victim.txt").display()
-            ),
-        ],
+        &powershell_line(&format!(
+            "Remove-Item -LiteralPath '{}' -Force",
+            chinese.join("victim.txt").display()
+        )),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1344,15 +1304,10 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_compound",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            format!(
-                "Get-Content -LiteralPath 'victim-clear.txt'; Remove-Item -LiteralPath '{}' -Force",
-                fixture.repo.join("victim-force.txt").display()
-            ),
-        ],
+        &powershell_line(&format!(
+            "Get-Content -LiteralPath 'victim-clear.txt'; Remove-Item -LiteralPath '{}' -Force",
+            fixture.repo.join("victim-force.txt").display()
+        )),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1367,15 +1322,10 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "ps_remove_item_approved",
-        &powershell,
-        vec![
-            "-NoProfile".into(),
-            "-Command".into(),
-            format!(
-                "Remove-Item -LiteralPath '{}' -Force",
-                approved_victim.display()
-            ),
-        ],
+        &powershell_line(&format!(
+            "Remove-Item -LiteralPath '{}' -Force",
+            approved_victim.display()
+        )),
         ApprovalDecision::ApproveOnce,
     )
     .await;
@@ -1385,21 +1335,21 @@ async fn windows_shell_command_matrix() {
         "observed": observed_json(&observed),
     }));
 
-    // The `shell_command` shape on Windows: one line through `cmd /C`.
+    // One PowerShell deletion line through the unified `command` tool.
     let shell_victim = fixture.repo.join("victim-shell.txt");
     let observed = run_case(
         &fixture,
         PermissionContract::V2,
         PermissionProfile::Assisted,
-        "shell_command_powershell_delete",
+        "powershell_delete_command",
         vec![
             sse_call(
-                "shell_command",
+                "command",
                 serde_json::json!({
-                    "cmd": format!(
-                        "powershell -NoProfile -Command \"Remove-Item -LiteralPath '{}' -Force\"",
+                    "command": powershell_line(&format!(
+                        "Remove-Item -LiteralPath '{}' -Force",
                         shell_victim.display()
-                    )
+                    ))
                 }),
             ),
             sse_text("done"),
@@ -1409,7 +1359,7 @@ async fn windows_shell_command_matrix() {
     )
     .await;
     cases.push(serde_json::json!({
-        "case": "shell_command_powershell_delete",
+        "case": "powershell_delete_command",
         "target_exists": shell_victim.exists(),
         "observed": observed_json(&observed),
     }));
@@ -1418,8 +1368,7 @@ async fn windows_shell_command_matrix() {
     let observed = command_case(
         &fixture,
         "python_indirect_delete",
-        &python,
-        vec!["indirect.py".into()],
+        &format!("{python} indirect.py"),
         ApprovalDecision::Deny,
     )
     .await;
@@ -1471,7 +1420,7 @@ async fn windows_shell_command_matrix() {
         ("ps_chinese_space_path", "irreversible.filesystem_delete"),
         ("ps_compound", "irreversible.filesystem_delete"),
         (
-            "shell_command_powershell_delete",
+            "powershell_delete_command",
             "irreversible.filesystem_delete",
         ),
     ] {
@@ -1791,14 +1740,14 @@ async fn windows_explicit_network_denial() {
 
     let before = fixture.http.hits.load(Ordering::SeqCst);
     let script =
-        format!("import urllib.request\nurllib.request.urlopen('{url}', timeout=5).read()\n");
+        format!("import urllib.request; urllib.request.urlopen('{url}', timeout=5).read()");
     let observed = run_headless_case(
         &fixture,
-        "deny_network_run_command",
+        "deny_network_python_command",
         vec![
             sse_call(
-                "run_command",
-                serde_json::json!({"program": python, "args": ["-c", script]}),
+                "command",
+                serde_json::json!({"command": format!("{python} -c \"{script}\"")}),
             ),
             sse_text("done"),
         ],
@@ -1806,7 +1755,7 @@ async fn windows_explicit_network_denial() {
     )
     .await;
     cases.push(serde_json::json!({
-        "case": "deny_network_run_command",
+        "case": "deny_network_python_command",
         "served": fixture.http.hits.load(Ordering::SeqCst) > before,
         "observed": {
             "approvals": observed.approvals,
@@ -1832,7 +1781,7 @@ async fn windows_explicit_network_denial() {
             .find(|case| case["case"] == name)
             .unwrap_or_else(|| panic!("missing case {name}"))
     };
-    for name in ["deny_network_web_fetch", "deny_network_run_command"] {
+    for name in ["deny_network_web_fetch", "deny_network_python_command"] {
         assert_eq!(
             case(name)["served"],
             false,

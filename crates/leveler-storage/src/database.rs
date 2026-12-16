@@ -262,21 +262,59 @@ mod tests {
     /// is retried from this classification.
     #[test]
     fn a_storage_failure_names_its_operation_and_separates_environment_faults() {
-        let io = StorageError::during(
-            "append event",
-            sqlx::Error::Io(std::io::Error::from_raw_os_error(28)),
+        // Platform disk-full codes: ENOSPC on Unix, ERROR_DISK_FULL on Windows.
+        // The assertion uses the OS error's own identity and rendered text,
+        // never a hardcoded English strerror from another platform.
+        #[cfg(windows)]
+        const DISK_FULL: i32 = 112;
+        #[cfg(not(windows))]
+        const DISK_FULL: i32 = 28;
+        let platform_io = std::io::Error::from_raw_os_error(DISK_FULL);
+        let platform_text = platform_io.to_string();
+        let io = StorageError::during("append event", sqlx::Error::Io(platform_io));
+        let rendered = io.to_string();
+        assert!(
+            rendered.starts_with("database error during append event: "),
+            "the durable operation must be named: {rendered}"
         );
-        assert_eq!(
-            io.to_string(),
-            "database error during append event: error communicating with database: No space left on device (os error 28)"
+        assert!(
+            rendered.contains(&platform_text),
+            "the platform I/O failure text must be preserved ({platform_text:?}): {rendered}"
         );
+        match &io {
+            StorageError::During { operation, source } => {
+                assert_eq!(*operation, "append event");
+                match source {
+                    sqlx::Error::Io(inner) => {
+                        assert_eq!(inner.raw_os_error(), Some(DISK_FULL));
+                    }
+                    other => panic!("expected the I/O source to be preserved: {other:?}"),
+                }
+            }
+            other => panic!("expected the named during error: {other:?}"),
+        }
         assert!(io.is_transient_environment());
+
+        // Another I/O failure kind is also an environment fault, preserving
+        // its typed error kind rather than relying on text.
+        let timed_out = StorageError::Sqlx(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out",
+        )));
+        assert!(timed_out.is_transient_environment());
 
         let named = StorageError::Sqlx(sqlx::Error::RowNotFound).with_operation("finish turn");
         assert!(named.to_string().contains("during finish turn"));
         assert!(!named.is_transient_environment());
 
         assert!(!StorageError::InvalidData("corrupt row".into()).is_transient_environment());
+        assert!(
+            !StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "short read"
+            ))
+            .is_transient_environment()
+        );
     }
 
     #[tokio::test]

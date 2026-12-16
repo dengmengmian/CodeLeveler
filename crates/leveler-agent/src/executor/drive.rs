@@ -8292,14 +8292,26 @@ impl AgentHarness for Drive<'_> {
                                         &self.pending_commands,
                                         item,
                                     ) {
-                                        Some(format!(
-                                            "effect `{effect_id}` has an earlier execution that is \
-                                             still running or has no observed result (`{}`) — \
-                                             nothing was executed. Wait for it with wait_task or \
-                                             check get_goal_scope before retrying; do not start a \
-                                             one-time action twice.",
-                                            started.label
-                                        ))
+                                        Some(if started.outcome_unknown {
+                                            format!(
+                                                "effect `{effect_id}` has an earlier execution \
+                                                 (`{}`) interrupted by a runtime crash; its \
+                                                 outcome is unknown and it was not replayed — \
+                                                 nothing was executed. Do not repeat a one-time \
+                                                 action. Establish the actual state or report \
+                                                 blocked naming the unknown outcome.",
+                                                started.label
+                                            )
+                                        } else {
+                                            format!(
+                                                "effect `{effect_id}` has an earlier execution that is \
+                                                 still running or has no observed result (`{}`) — \
+                                                 nothing was executed. Wait for it with wait_task or \
+                                                 check get_goal_scope before retrying; do not start a \
+                                                 one-time action twice.",
+                                                started.label
+                                            )
+                                        })
                                     } else {
                                         scope_gate::effect_matching_run(
                                             &self.verification_runs,
@@ -9059,6 +9071,7 @@ impl AgentHarness for Drive<'_> {
                             task_id: command_facts.started_task.clone(),
                             call_id: Some(call.id.as_str().to_string()),
                             started_mutation_ops: execution_versions.map(|(start, _)| start),
+                            outcome_unknown: false,
                             check_start,
                         });
                     if self.pending_commands.len() > MAX_PENDING_COMMANDS

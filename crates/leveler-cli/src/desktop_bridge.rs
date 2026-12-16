@@ -996,6 +996,36 @@ fn secret_scan_payload(content: &str) -> Value {
     })
 }
 
+/// Read the authoritative session snapshot, retrying only the liveness
+/// timeout of this read-only request. A slow runtime did not fail and its
+/// work did not stop; the client keeps retrying until the runtime answers, so
+/// a lagged stream converges on its own without restarting anything.
+async fn snapshot_with_retry(
+    client: &leveler_local_transport::LocalSocketRuntimeClient,
+    session: &SessionId,
+) -> Result<leveler_client_protocol::UiSessionSnapshot, leveler_client_protocol::ClientError> {
+    let mut delay = std::time::Duration::from_millis(250);
+    let mut reported = false;
+    loop {
+        match client.snapshot_detailed(session).await {
+            Ok(snapshot) => return Ok(snapshot),
+            Err(leveler_local_transport::SnapshotError::Timeout { timeout_ms }) => {
+                if !reported {
+                    tracing::warn!(
+                        session = %session,
+                        timeout_ms,
+                        "local runtime snapshot read timed out; retrying as a read-only request"
+                    );
+                    reported = true;
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(5));
+            }
+            Err(leveler_local_transport::SnapshotError::Failed(error)) => return Err(error),
+        }
+    }
+}
+
 struct Bridge {
     home: leveler_core::LevelerHome,
     config_dir: Option<PathBuf>,
@@ -1163,15 +1193,35 @@ impl Bridge {
                             }
                             leveler_client_protocol::RuntimeEvent::SessionResyncFailed {
                                 error,
-                            } => json!({"event":"connection", "runtime": {
-                                "state": "restore_failed",
-                                "message": error,
-                            }, "session_id": session}),
+                                retryable,
+                            } => {
+                                if *retryable {
+                                    // The runtime missed the read bound; the
+                                    // transport keeps retrying and the UI says
+                                    // the state is syncing, not failed.
+                                    json!({"event":"session_syncing", "session_id": session, "data": {
+                                        "error": error,
+                                    }})
+                                } else {
+                                    json!({"event":"connection", "runtime": {
+                                        "state": "restore_failed",
+                                        "message": error,
+                                    }, "session_id": session})
+                                }
+                            }
                             _ => json!({"event":"runtime", "session_id":session, "data":event}),
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        match client.snapshot(&session).await {
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        // Events were dropped in-process. The view is stale
+                        // immediately: say so, then retry the read-only
+                        // snapshot until canonical state is recovered.
+                        let _ = output.send(json!({
+                            "event":"session_syncing",
+                            "session_id": session,
+                            "data": {"error": format!("event stream lagged ({skipped} events); resynchronizing authoritative state")},
+                        })).await;
+                        match snapshot_with_retry(&client, &session).await {
                             Ok(snapshot) => {
                                 json!({"event":"snapshot", "session_id":session, "data":snapshot})
                             }
@@ -3542,5 +3592,218 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
         let (state, failure) = ensure_failure_report(&spawn);
         assert_eq!(state, "unavailable");
         assert_eq!(failure["kind"], "runtime_unavailable");
+    }
+
+    #[cfg(any(unix, windows))]
+    struct SlowSnapshotRuntime {
+        events:
+            std::sync::Mutex<tokio::sync::broadcast::Sender<leveler_client_protocol::RuntimeEvent>>,
+        snapshot: std::sync::Mutex<leveler_client_protocol::UiSessionSnapshot>,
+        delayed: std::sync::atomic::AtomicUsize,
+        delay_ms: std::sync::atomic::AtomicU64,
+        calls: std::sync::atomic::AtomicUsize,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(any(unix, windows))]
+    impl SlowSnapshotRuntime {
+        fn new() -> Self {
+            let (events, _) = tokio::sync::broadcast::channel(64);
+            Self {
+                events: std::sync::Mutex::new(events),
+                snapshot: std::sync::Mutex::new(leveler_client_protocol::UiSessionSnapshot {
+                    history: None,
+                    id: leveler_client_protocol::SessionId::new("s1"),
+                    repository: Some("/repo".to_string()),
+                    task_status: None,
+                    task_terminal: None,
+                    goal: "snapshot timeout".to_string(),
+                    title: None,
+                    model: Some(leveler_model::ModelRef::new("mock", "m")),
+                    mode: leveler_client_protocol::PermissionProfile::Assisted,
+                    permission_contract: leveler_client_protocol::PermissionContract::V2,
+                    branch: None,
+                    status: "running".to_string(),
+                    finalization_stage: None,
+                    messages: Vec::new(),
+                    pending_interactions: Vec::new(),
+                    available_models: vec![leveler_model::ModelRef::new("mock", "m")],
+                    vision: false,
+                    last_sequence: None,
+                    latest_turn_ordinal: None,
+                    active_tools: Vec::new(),
+                    interrupted_tool_calls: Vec::new(),
+                    active_background_tasks: Vec::new(),
+                    background_tasks: Vec::new(),
+                    plan: None,
+                    diff: None,
+                    checkpoints: Vec::new(),
+                    recaps: Vec::new(),
+                    user_shells: Vec::new(),
+                    completion_report: None,
+                    thinking: None,
+                    work_profile: None,
+                    collaboration: None,
+                    execution_task: None,
+                    children: Vec::new(),
+                    foreign_origin: None,
+                    startup_recovery: None,
+                }),
+                delayed: std::sync::atomic::AtomicUsize::new(0),
+                delay_ms: std::sync::atomic::AtomicU64::new(0),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                fail: std::sync::atomic::AtomicBool::new(false),
+            }
+        }
+
+        fn delay_next(&self, count: usize, delay_ms: u64) {
+            self.delayed
+                .store(count, std::sync::atomic::Ordering::SeqCst);
+            self.delay_ms
+                .store(delay_ms, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[async_trait::async_trait]
+    impl leveler_client_protocol::InteractiveRuntimeClient for SlowSnapshotRuntime {
+        async fn send(
+            &self,
+            _command: leveler_client_protocol::ClientCommand,
+        ) -> Result<(), leveler_client_protocol::ClientError> {
+            Ok(())
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<leveler_client_protocol::RuntimeEvent> {
+            self.events.lock().unwrap().subscribe()
+        }
+
+        async fn snapshot(
+            &self,
+            _session_id: &leveler_client_protocol::SessionId,
+        ) -> Result<leveler_client_protocol::UiSessionSnapshot, leveler_client_protocol::ClientError>
+        {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(leveler_client_protocol::ClientError::Runtime(
+                    "snapshot store unavailable".into(),
+                ));
+            }
+            let delayed = self
+                .delayed
+                .fetch_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |remaining| remaining.checked_sub(1),
+                )
+                .is_ok();
+            if delayed {
+                let delay = self.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            Ok(self.snapshot.lock().unwrap().clone())
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[async_trait::async_trait]
+    impl leveler_local_transport::LocalRuntimeService for SlowSnapshotRuntime {
+        async fn create_session(
+            &self,
+            _request: leveler_local_transport::CreateSessionRequest,
+        ) -> Result<leveler_local_transport::SessionBootstrap, leveler_client_protocol::ClientError>
+        {
+            Err(leveler_client_protocol::ClientError::Runtime(
+                "not used in this test".into(),
+            ))
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    #[ignore = "child helper for deterministic IPC timeout injection"]
+    fn child_snapshot_with_retry_under_timeout() {
+        if std::env::var("LEVELER_CLI_SNAPSHOT_CHILD").ok().as_deref() != Some("1") {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("runtime.sock");
+            let mock = std::sync::Arc::new(SlowSnapshotRuntime::new());
+            let server = leveler_local_transport::LocalSocketServer::bind(&path, mock.clone())
+                .await
+                .unwrap();
+            let shutdown = tokio_util::sync::CancellationToken::new();
+            let serve = tokio::spawn(server.serve(shutdown.clone()));
+            let client = leveler_local_transport::LocalSocketRuntimeClient::connect(&path)
+                .await
+                .unwrap();
+            mock.snapshot.lock().unwrap().status = "completed".to_string();
+            mock.delay_next(2, 1400);
+            let started = std::time::Instant::now();
+            let snapshot = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                snapshot_with_retry(&client, &leveler_client_protocol::SessionId::new("s1")),
+            )
+            .await
+            .expect("retry loop must finish")
+            .expect("snapshot must converge");
+            assert_eq!(snapshot.status, "completed");
+            assert!(
+                started.elapsed() >= std::time::Duration::from_secs(2),
+                "the bounded timeouts must have elapsed before convergence: {:?}",
+                started.elapsed()
+            );
+            assert!(
+                mock.calls.load(std::sync::atomic::Ordering::SeqCst) >= 3,
+                "two timed-out reads plus the successful read"
+            );
+            mock.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+            let before = mock.calls.load(std::sync::atomic::Ordering::SeqCst);
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                snapshot_with_retry(&client, &leveler_client_protocol::SessionId::new("s1")),
+            )
+            .await
+            .expect("a definitive failure returns promptly")
+            .expect_err("a definitive failure is not retried");
+            assert!(error.to_string().contains("snapshot store unavailable"));
+            assert_eq!(
+                mock.calls.load(std::sync::atomic::Ordering::SeqCst),
+                before + 1,
+                "definitive failures are not retried"
+            );
+            drop(client);
+            shutdown.cancel();
+            let _ = serve.await;
+        });
+    }
+
+    #[test]
+    fn snapshot_retry_recovers_from_a_bounded_timeout_without_replaying() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "desktop_bridge::tests::child_snapshot_with_retry_under_timeout",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("LEVELER_IPC_REQUEST_TIMEOUT_SECS", "1")
+            .env("LEVELER_CLI_SNAPSHOT_CHILD", "1")
+            .output()
+            .expect("spawn timeout child");
+        assert!(
+            output.status.success(),
+            "snapshot retry child failed; stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
