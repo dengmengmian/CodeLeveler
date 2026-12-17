@@ -77,9 +77,9 @@ try {
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
   // Request approval is the mode that makes the approval path observable.
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '需批准' }).first().waitFor({ timeout: 20000 });
-  await page.locator('.menu .menu-item').filter({ hasText: '需批准' }).first().click();
-  await page.waitForFunction(() => document.querySelector('#permission-picker')?.textContent.includes('需批准'), null, { timeout: 20000 });
+  await page.locator('.menu .menu-item').filter({ hasText: '请求批准' }).first().waitFor({ timeout: 20000 });
+  await page.locator('.menu .menu-item').filter({ hasText: '请求批准' }).first().click();
+  await page.waitForFunction(() => document.querySelector('#permission-picker')?.textContent.includes('请求批准'), null, { timeout: 20000 });
   evidence.permissionMode = await page.locator('#permission-picker').innerText();
   await page.locator('#message').fill([
     '请使用工具实际完成下面的工作，不要只在回答里描述：',

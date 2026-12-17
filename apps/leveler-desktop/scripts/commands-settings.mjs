@@ -194,7 +194,7 @@ try {
   await page.locator('.font-expander').first().click();
   await page.locator('input[aria-label="文本字体"]').fill('Menlo, monospace');
   await page.locator('input[aria-label="文本字体"]').press('Enter');
-  await chooseMenu('权限', '完全权限');
+  await chooseMenu('权限', '完全访问');
   await chooseMenu('网页链接默认打开方式', '默认浏览器');
   await chooseMenu('繁忙时的发送行为', '插话发送');
   await chooseMenu('性能与用量', '简洁');

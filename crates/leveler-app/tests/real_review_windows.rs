@@ -1,9 +1,11 @@
 //! Real-model fixed-commit review on Windows.
 //!
 //! Ignored by default because it spends real tokens and needs the configured
-//! gateway. It drives the production in-process runtime with the real
-//! provider; the reviewer's only object source is `git_history`, which on
-//! Windows reads the local object database without starting `git`.
+//! provider. It drives the production in-process runtime with the real
+//! provider: the runtime materializes the reviewed commit into an isolated
+//! snapshot, and the reviewer investigates that snapshot through the current
+//! `read` and read-only `command` tools (the retired `git_history` tool is
+//! never offered). The live repository must stay byte-identical.
 //!
 //! ```text
 //! LEVELER_HOME=C:\path\to\home cargo test -p leveler-app \
@@ -44,7 +46,7 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real API: spends real model tokens and needs the configured provider"]
-async fn a_real_reviewer_reads_a_fixed_commit_through_the_local_object_reader() {
+async fn a_real_reviewer_reads_a_fixed_commit_through_the_isolated_snapshot() {
     let home =
         std::env::var_os("LEVELER_HOME").expect("LEVELER_HOME must point at a configured home");
     unsafe {
@@ -65,14 +67,12 @@ async fn a_real_reviewer_reads_a_fixed_commit_through_the_local_object_reader() 
     git(repo.path(), &["add", "."]);
     git(repo.path(), &["commit", "-qm", "introduce billing read"]);
     let reviewed = git(repo.path(), &["rev-parse", "HEAD"]);
-    std::fs::write(
-        repo.path().join("src/billing.rs"),
-        "pub fn load(owner: &str, document_id: &str) -> String {\n    \
+    let fixed_source = "pub fn load(owner: &str, document_id: &str) -> String {\n    \
          // FIX (later commit): the caller must present the owner\n    \
-         format!(\"document:{owner}:{document_id}\")\n}\n",
-    )
-    .unwrap();
+         format!(\"document:{owner}:{document_id}\")\n}\n";
+    std::fs::write(repo.path().join("src/billing.rs"), fixed_source).unwrap();
     git(repo.path(), &["commit", "-qam", "fix: require owner"]);
+    let head_before = git(repo.path(), &["rev-parse", "HEAD"]);
 
     let layout = Layout::from_parts(
         repo.path().to_path_buf(),
@@ -130,10 +130,74 @@ async fn a_real_reviewer_reads_a_fixed_commit_through_the_local_object_reader() 
         .await
         .unwrap()
         .expect("the review row is durable");
-    let activity = stored.activity_json.clone();
     assert!(
-        activity.contains("git_history"),
-        "the reviewer must have used the revision-scoped tool: {activity}"
+        summary
+            .counts
+            .p0
+            .saturating_add(summary.counts.p1)
+            .saturating_add(summary.counts.p2)
+            .saturating_add(summary.counts.p3)
+            >= 1,
+        "the review must report at least one finding: {:?}",
+        summary.counts
+    );
+    assert!(
+        !summary.modified_source,
+        "a review must never modify the reviewed source"
+    );
+    let report = stored.report.as_str();
+    assert!(!report.trim().is_empty(), "the report must not be empty");
+    let report_lower = report.to_lowercase();
+    assert!(
+        report_lower.contains("owner")
+            || report_lower.contains("tenant")
+            || report.contains("租户"),
+        "the real reviewer must report the missing owner/tenant check: {report}"
+    );
+    let activity = stored.activity_json.clone();
+    let records: Vec<serde_json::Value> =
+        serde_json::from_str(&activity).expect("durable activity is a JSON array");
+    let tools: Vec<&str> = records
+        .iter()
+        .filter_map(|record| record["tool"].as_str())
+        .collect();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| *tool == "read" || *tool == "command"),
+        "the real reviewer must investigate with the current read/command tools: {tools:?}"
+    );
+    for retired in ["git_history", "git_status", "git_diff", "grep", "ls"] {
+        assert!(
+            !tools.contains(&retired),
+            "retired tool `{retired}` must never be used: {tools:?}"
+        );
+    }
+    for mutating in ["write", "edit", "apply_patch", "delete_file", "move_file"] {
+        assert!(
+            !tools.contains(&mutating),
+            "read-only reviewer must not invoke `{mutating}`: {tools:?}"
+        );
+    }
+    // The live repository stays untouched: same HEAD, same tracked bytes, no
+    // tracked modification from the review's isolated snapshot.
+    assert_eq!(
+        git(repo.path(), &["rev-parse", "HEAD"]),
+        head_before,
+        "a review must not move the live HEAD"
+    );
+    let tracked_status = git(
+        repo.path(),
+        &["status", "--porcelain", "--untracked-files=no"],
+    );
+    assert!(
+        tracked_status.is_empty(),
+        "the review must not modify tracked worktree files: {tracked_status}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("src/billing.rs")).unwrap(),
+        fixed_source,
+        "the live worktree content must stay byte-identical"
     );
     let evidence = std::env::var_os("LEVELER_REVIEW_EVIDENCE")
         .map(std::path::PathBuf::from)

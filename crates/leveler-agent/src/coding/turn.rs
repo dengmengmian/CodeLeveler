@@ -865,6 +865,7 @@ async fn collect_goal_verification(
                             task_id: None,
                             call_id: Some(call_id),
                             started_mutation_ops: Some(started_mutation_ops),
+                            outcome_unknown: false,
                             check_start: Some(RegisteredCheckStart {
                                 fingerprint,
                                 registrations,
@@ -902,7 +903,36 @@ async fn collect_goal_verification(
                 // only for compatibility with older histories; replaying it
                 // would turn an Unknown outcome into failed evidence.
                 if leveler_engine::is_user_acknowledged_crash_marker(&preview, is_error) {
-                    calls.remove(&call_id);
+                    // The marker closes control flow, not the question of what
+                    // the call did. A command bound to a one-time effect may
+                    // already have taken effect: keep it as an unknown-outcome
+                    // start so the goal gate refuses both a retry and a
+                    // success claim for that effect after the crash.
+                    if let Some((name, arguments, _)) = calls.remove(&call_id)
+                        && let Some(bound) = arguments
+                            .get("effect_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                        && let Some(identity) =
+                            crate::executor::goal_verification::command_identity(&name, &arguments)
+                    {
+                        let window = windows.get(&call_id).copied();
+                        pending.insert(
+                            call_id.clone(),
+                            PendingCommand {
+                                bound_effect: Some(bound),
+                                label: identity.label,
+                                argv: Some(identity.argv),
+                                shell: Some(name == "command"),
+                                cwd: identity.cwd,
+                                task_id: None,
+                                call_id: Some(call_id.clone()),
+                                started_mutation_ops: window.map(|(start, _)| start),
+                                outcome_unknown: true,
+                                check_start: None,
+                            },
+                        );
+                    }
                     continue;
                 }
                 let Some((name, arguments, model_step)) = calls.remove(&call_id) else {
@@ -969,6 +999,7 @@ async fn collect_goal_verification(
                                 .get(&call_id)
                                 .map(|(start, _)| *start)
                                 .or(existing_started),
+                            outcome_unknown: false,
                             check_start,
                         },
                     );

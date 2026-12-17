@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   connectionDetails, connectionProblem, connectionUsable, failureKindLabel, runtimeOf,
-  startupRecoveryProblem,
+  startupRecoveryProblem, snapshotFailureRetryable, deliveryUncertainRetryable,
+  deliveryProbeDelayMs, confirmUncertainDelivery, envelopeHasReceiptScope,
 } from '../src/connection-state.mjs';
 
 test('a connected bridge with no proven runtime is usable but not called ready',()=>{
@@ -88,4 +89,108 @@ test('startup recovery failures and lost host tasks are surfaced, not silent',()
   assert.equal(lost.tone,'warning');
   assert.match(lost.text,/7 个后台任务控制权丢失/);
   assert.match(lost.text,/2 个启动意图未决/);
+});
+
+test('only a bounded snapshot liveness timeout is retryable',()=>{
+  assert.equal(snapshotFailureRetryable('outcome unknown: local runtime did not answer snapshot within 30000ms'),true);
+  assert.equal(snapshotFailureRetryable('request timed out'),true);
+  assert.equal(snapshotFailureRetryable('snapshot store unavailable'),false);
+  assert.equal(snapshotFailureRetryable('runtime error: protocol mismatch'),false);
+});
+
+test('only an unknown outcome is confirmed by a same-command receipt probe',()=>{
+  assert.equal(deliveryUncertainRetryable('outcome_unknown'),true);
+  assert.equal(deliveryUncertainRetryable('transport'),true);
+  assert.equal(deliveryUncertainRetryable('not_sent'),false);
+  assert.equal(deliveryUncertainRetryable('unresolvable'),false);
+  assert.equal(deliveryUncertainRetryable('rejected'),false);
+  assert.equal(deliveryUncertainRetryable('conflict'),false);
+  assert.equal(deliveryProbeDelayMs(0),500);
+  assert.equal(deliveryProbeDelayMs(1),1000);
+  assert.equal(deliveryProbeDelayMs(99),5000);
+  assert.equal(deliveryProbeDelayMs(-3),500);
+});
+
+test('an uncertain delivery converges by probing the same envelope', async () => {
+  const envelope = { command_id: 'cmd-1', session_id: 's1', command: { type: 'run_review', session_id: 's1' } };
+  assert.equal(envelopeHasReceiptScope(envelope), true);
+  assert.equal(envelopeHasReceiptScope({ command_id: 'c', session_id: 's1', command: { type: 'run_review', session_id: 's2' } }), false);
+  assert.equal(envelopeHasReceiptScope({ command_id: 'c', command: { type: 'run_review' } }), false);
+  const seen = [];
+  const results = [
+    { ok: false, error: { kind: 'outcome_unknown', message: 'still dispatching' } },
+    { ok: true },
+  ];
+  let uncertain = true;
+  const result = await confirmUncertainDelivery(envelope, {
+    wait: async () => {},
+    isUncertain: () => uncertain,
+    deliver: async target => { seen.push(target); return results.shift(); },
+  });
+  assert.deepEqual(result, { ok: true });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], envelope, 'the receipt probe must reuse the exact same envelope object/id');
+  assert.equal(seen[1], envelope);
+  assert.equal(seen[0].command_id, 'cmd-1');
+});
+
+test('a cleared gate is an honest unknown and never a confirmed success', async () => {
+  const envelope = { command_id: 'cmd-2', session_id: 's1', command: { type: 'run_review', session_id: 's1' } };
+  let calls = 0;
+  const result = await confirmUncertainDelivery(envelope, {
+    wait: async () => {},
+    isUncertain: () => false,
+    deliver: async () => { calls += 1; return { ok: true }; },
+  });
+  assert.equal(calls, 0, 'a gate cleared by a session switch must not probe another session');
+  assert.equal(result.ok, false);
+  assert.equal(result.error.kind, 'outcome_unknown');
+});
+
+test('a definite refusal ends probing; transient kinds stay unknown within the bound', async () => {
+  const envelope = { command_id: 'cmd-3', session_id: 's1', command: { type: 'run_review', session_id: 's1' } };
+  let calls = 0;
+  const refused = await confirmUncertainDelivery(envelope, {
+    wait: async () => {},
+    isUncertain: () => true,
+    deliver: async () => { calls += 1; return { ok: false, error: { kind: 'unresolvable', message: 'abandoned' } }; },
+  });
+  assert.equal(calls, 1);
+  assert.equal(refused.error.kind, 'unresolvable');
+
+  calls = 0;
+  const kinds = ['not_sent', 'outcome_unknown', 'transport', 'outcome_unknown', 'outcome_unknown'];
+  const remaining = await confirmUncertainDelivery(envelope, {
+    wait: async () => {},
+    isUncertain: () => true,
+    deliver: async () => {
+      calls += 1;
+      return { ok: false, error: { kind: kinds.shift(), message: 'no answer' } };
+    },
+  });
+  assert.equal(calls, 5, 'probing is bounded');
+  assert.equal(remaining.ok, false);
+  assert.equal(remaining.error.kind, 'outcome_unknown');
+});
+
+test('a rejected IPC probe with a timeout message stays unknown; a definite one throws', async () => {
+  const envelope = { command_id: 'cmd-4', session_id: 's1', command: { type: 'run_review', session_id: 's1' } };
+  let calls = 0;
+  const unknown = await confirmUncertainDelivery(envelope, {
+    wait: async () => {},
+    isUncertain: () => true,
+    attempts: 2,
+    deliver: async () => { calls += 1; throw new Error('local runtime did not answer deliver within 30000ms'); },
+  });
+  assert.equal(calls, 2);
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.kind, 'outcome_unknown');
+  await assert.rejects(
+    confirmUncertainDelivery(envelope, {
+      wait: async () => {},
+      isUncertain: () => true,
+      deliver: async () => { throw new Error('main process rejected the envelope'); },
+    }),
+    /rejected the envelope/,
+  );
 });

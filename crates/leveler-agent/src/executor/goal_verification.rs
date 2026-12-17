@@ -342,6 +342,11 @@ pub struct PendingCommand {
     /// result is the end of this execution's window; the value is not copied
     /// from the result-observation moment.
     pub started_mutation_ops: Option<u64>,
+    /// The start was closed by a crash-window acknowledgement, not by a tool
+    /// terminal. The call may already have taken effect: its outcome is
+    /// unknown (neither running nor failed), and a one-time effect bound to it
+    /// must neither be repeated nor reported as done.
+    pub outcome_unknown: bool,
     pub check_start: Option<RegisteredCheckStart>,
 }
 
@@ -2220,6 +2225,7 @@ mod tests {
             task_id: Some("bg-1".into()),
             call_id: Some("call-1".into()),
             started_mutation_ops: Some(3),
+            outcome_unknown: false,
             check_start: None,
         }];
         let mut recorded = HashSet::new();
@@ -2365,6 +2371,7 @@ mod tests {
             task_id: Some("background".into()),
             call_id: Some("pending".into()),
             started_mutation_ops: Some(4),
+            outcome_unknown: false,
             check_start: pass.check_start.clone(),
         };
         pending.check_start.as_mut().unwrap().order = 2;
@@ -2862,6 +2869,7 @@ mod tests {
             task_id: Some(task_id.to_string()),
             call_id: Some(call_id.to_string()),
             started_mutation_ops: Some(0),
+            outcome_unknown: false,
             check_start: None,
         }
     }
@@ -3199,6 +3207,7 @@ mod tests {
             task_id: Some("bg-1".to_string()),
             call_id: None,
             started_mutation_ops: Some(0),
+            outcome_unknown: false,
             check_start: None,
         }];
         let decision = decide(
@@ -3237,6 +3246,7 @@ mod tests {
             task_id: Some("bg-quoted".to_string()),
             call_id: None,
             started_mutation_ops: Some(0),
+            outcome_unknown: false,
             check_start: None,
         }];
         let VerificationDecision::Refuse(message) = decide(
@@ -3269,6 +3279,7 @@ mod tests {
             task_id: Some("host-42".to_string()),
             call_id: Some("call-start".to_string()),
             started_mutation_ops: Some(0),
+            outcome_unknown: false,
             check_start: None,
         }];
         let decision = decide(

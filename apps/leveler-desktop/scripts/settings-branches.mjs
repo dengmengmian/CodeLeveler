@@ -52,7 +52,7 @@ try {
   assert.equal((await page.evaluate(() => window.desktop.browserState())).selectedId, tabId);
   evidence.model_switch = (await page.evaluate(id => window.desktop.snapshot(id), sessionId)).model;
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '需批准' }).first().click();
+  await page.locator('.menu .menu-item').filter({ hasText: '请求批准' }).first().click();
   await page.waitForFunction(async id => (await window.desktop.snapshot(id)).mode === 'request_approval', sessionId);
   assert.equal(await page.locator('#message').inputValue(), 'DRAFT_SURVIVES_SWITCHES');
   assert.equal((await page.evaluate(() => window.desktop.browserState())).selectedId, tabId);

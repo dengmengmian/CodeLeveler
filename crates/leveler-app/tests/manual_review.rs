@@ -248,6 +248,9 @@ async fn harness(
     let tmp = tempfile::tempdir().unwrap();
     // The workspace the review reads.
     git(tmp.path(), &["init", "-q"]);
+    // The fixture compares committed bytes; the host's system gitconfig may
+    // request CRLF checkout conversion.
+    git(tmp.path(), &["config", "core.autocrlf", "false"]);
     git(tmp.path(), &["config", "user.email", "t@t"]);
     git(tmp.path(), &["config", "user.name", "t"]);
     std::fs::create_dir_all(tmp.path().join("src")).unwrap();

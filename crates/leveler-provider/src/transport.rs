@@ -468,6 +468,9 @@ mod tests {
             // loaded CI runner must not turn that refusal into a connect
             // timeout, which is a different structured kind.
             .connect_timeout(Duration::from_secs(30))
+            // The test targets a closed local port; an inherited proxy
+            // variable must not turn the refusal into a proxy error.
+            .no_proxy()
             .build()
             .expect("client");
         let err = client

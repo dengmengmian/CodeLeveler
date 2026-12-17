@@ -407,7 +407,7 @@ try {
   await submit('R3B_FULL_WARMUP');
   await waitReply('R3B_FULL_WARMUP_DONE');
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '完全权限' }).click();
+  await page.locator('.menu .menu-item').filter({ hasText: '完全访问' }).click();
   await page.waitForFunction(async () => (await window.desktop.snapshot(document.querySelector('.session-row[aria-selected="true"]').dataset.sessionId)).mode === 'full_access');
   before = await userCount();
   await submit('/r3b-full R3B_FULL_TASK');
@@ -429,7 +429,7 @@ try {
   // untrusted package, deny it, and prove the body never reached the model.
   await skill(workspaceB, 'r3b-model', 'R3b model fixture', 'R3B_MODEL_BODY');
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '工作区内修改' }).click();
+  await page.locator('.menu .menu-item').filter({ hasText: '替我审批' }).click();
   before = await userCount();
   await submit('R3B_MODEL_LOAD');
   await waitUserAdded(before);

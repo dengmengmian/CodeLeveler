@@ -76,9 +76,10 @@ pub(crate) fn spawn_orphan_guard(pgid: i32) -> Result<OrphanGuard, String> {
 
 #[cfg(not(unix))]
 pub(crate) fn spawn_orphan_guard(_pgid: i32) -> Result<OrphanGuard, String> {
-    // Windows has no PTY support and no equivalent guard in this change. The
-    // foreground execution keeps its existing behavior; this is recorded as a
-    // platform gap rather than silently claimed.
+    // The Windows pseudo-console session owns a kill-on-close Job Object
+    // binding the child and every descendant: closing the last handle (normal
+    // exit, cancellation, or Runtime death) terminates the tree, so no
+    // separate guard process is needed.
     Ok(OrphanGuard { _unsupported: () })
 }
 

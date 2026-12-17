@@ -286,9 +286,9 @@ test('the compact list line does not repeat the action body', () => {
 });
 
 test('editor vocabulary is static and never echoes wire codes', () => {
-  assert.equal(modeLabel('full_access'), '完全权限');
-  assert.equal(modeLabel('assisted'), '工作区内修改');
-  assert.equal(modeLabel('request_approval'), '需批准');
+  assert.equal(modeLabel('full_access'), '完全访问');
+  assert.equal(modeLabel('assisted'), '替我审批');
+  assert.equal(modeLabel('request_approval'), '请求批准');
   assert.equal(policyLabel('continue'), '继续同一会话');
   assert.equal(policyLabel('fresh'), '每次新会话');
   assert.equal(overlapLabel('skip-if-running'), '跳过重叠运行');

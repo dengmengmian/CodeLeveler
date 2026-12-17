@@ -100,7 +100,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.message.assistant .markdown')?.textContent.includes('BG_SEED_OK'));
   await page.locator('#permission-picker').click();
   await page.waitForSelector('.menu .menu-item');
-  await page.locator('.menu .menu-item').filter({ hasText: '完全权限' }).click();
+  await page.locator('.menu .menu-item').filter({ hasText: '完全访问' }).click();
   await page.waitForFunction(async id => (await window.desktop.snapshot(id)).mode === 'full_access', await page.locator('.session-row[aria-selected="true"]').getAttribute('data-session-id'));
   await send('BG_COMPLETE');
   await waitBgExit(true);

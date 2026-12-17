@@ -2352,6 +2352,11 @@
               "description": "The load/snapshot failure, unformatted. Presentation owns wording.",
               "type": "string"
             },
+            "retryable": {
+              "description": "True when the resync was a slow-runtime timeout that the client keeps retrying automatically. The current view is not confirmed yet; the next `SessionOpened` is the authoritative recovery proof. Older peers omit it and decode as a terminal failure.",
+              "default": false,
+              "type": "boolean"
+            },
             "type": {
               "type": "string",
               "enum": [

@@ -2374,9 +2374,257 @@ impl CommandRunner {
         })
     }
 
-    /// Non-Unix hosts have no PTY substrate; interactive execution is refused
-    /// instead of silently running without a terminal.
-    #[cfg(not(unix))]
+    /// Run an interactive process on a real Windows pseudo-console (ConPTY).
+    #[cfg(windows)]
+    pub async fn run_pty_streaming(
+        &self,
+        request: ProcessRequest,
+        cancellation: CancellationToken,
+        chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+        input: tokio::sync::mpsc::Receiver<PtyInput>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        self.run_pty_streaming_guarded(request, cancellation, chunks, input, None)
+            .await
+    }
+
+    /// [`Self::run_pty_streaming`] with the post-spawn guard contract. On
+    /// Windows the session's kill-on-close Job Object makes the guard a
+    /// notification hook; the job itself is the crash backstop.
+    #[cfg(windows)]
+    pub async fn run_pty_streaming_guarded(
+        &self,
+        request: ProcessRequest,
+        cancellation: CancellationToken,
+        chunks: tokio::sync::mpsc::Sender<Vec<u8>>,
+        mut input: tokio::sync::mpsc::Receiver<PtyInput>,
+        guard: Option<Box<dyn FnOnce(ProcessIdentity) -> Result<(), String> + Send>>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        use leveler_win_confine::conpty::{ConPtySession, ConPtySpawn};
+        let Some(size) = request.pty else {
+            return Err(ProcessError::SandboxPolicy(
+                "interactive execution requires PTY dimensions".into(),
+            ));
+        };
+        let normalized;
+        let request = if request.unrestricted_execution {
+            normalized = {
+                let mut request = request.clone();
+                request.deny_network = false;
+                request.network_scope = crate::NetworkScope::Internet;
+                request.write_scope = WriteScope::Unrestricted;
+                request
+            };
+            &normalized
+        } else {
+            &request
+        };
+        // The ConPTY path has no confinement seat: it is the person's own
+        // terminal. Refuse anything that would need an OS boundary instead of
+        // running it without one.
+        if request.write_scope.confines()
+            || request.read_scope.is_confined()
+            || request.agent_execution
+        {
+            return Err(ProcessError::SandboxPolicy(
+                "Unsupported: confined interactive PTY execution on Windows".into(),
+            ));
+        }
+        let network_scope = request.effective_network_scope();
+        if request.deny_network
+            || !matches!(
+                network_scope,
+                crate::NetworkScope::Internet | crate::NetworkScope::Any
+            )
+        {
+            return Err(ProcessError::SandboxPolicy(
+                "UnsupportedNetworkScope: interactive PTY execution on Windows cannot enforce \
+                 a network restriction"
+                    .into(),
+            ));
+        }
+        let started = std::time::Instant::now();
+        let spec = ConPtySpawn {
+            program: request.program.clone(),
+            args: request.args.clone(),
+            cwd: child_working_directory(&request.cwd),
+            env: child_environment(request, &self.environment),
+            cols: size.cols,
+            rows: size.rows,
+        };
+        let session = tokio::task::spawn_blocking(move || ConPtySession::spawn(&spec))
+            .await
+            .map_err(|error| ProcessError::Io {
+                program: request.program.clone(),
+                source: std::io::Error::other(format!("PTY spawn task failed: {error}")),
+            })?
+            .map_err(|source| ProcessError::Spawn {
+                program: request.program.clone(),
+                source,
+            })?;
+        let mut cleanup = ConPtyCleanup(Some(session.clone()));
+        if let Some(guard) = guard
+            && let Err(message) = guard(ProcessIdentity { pid: session.pid() })
+        {
+            session.terminate_tree();
+            return Err(ProcessError::SandboxPolicy(message));
+        }
+
+        // The reader owns a session reference; terminal bytes are forwarded
+        // exactly as the console produced them. A client that stops observing
+        // does not stop the child.
+        let mut reader = {
+            let session = session.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut forward = true;
+                let mut bytes = [0u8; 8192];
+                loop {
+                    match session.read(&mut bytes) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if forward && chunks.blocking_send(bytes[..n].to_vec()).is_err() {
+                                forward = false;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        let (pty_tx, pty_rx) = std::sync::mpsc::channel::<PtyInput>();
+        let mut writer = {
+            let session = session.clone();
+            tokio::task::spawn_blocking(move || {
+                while let Ok(command) = pty_rx.recv() {
+                    match command {
+                        PtyInput::Write(bytes) => {
+                            if session.write_input(&bytes).is_err() {
+                                break;
+                            }
+                        }
+                        PtyInput::Resize(size) => {
+                            let _ = session.resize(size.cols, size.rows);
+                        }
+                    }
+                }
+            })
+        };
+        let (wait_tx, mut wait_rx) = tokio::sync::oneshot::channel();
+        let wait_task = {
+            let session = session.clone();
+            tokio::task::spawn_blocking(move || {
+                let result = session.wait();
+                let _ = wait_tx.send(result);
+            })
+        };
+
+        let deadline = tokio::time::Instant::from_std(started + request.timeout);
+        let timeout = tokio::time::sleep_until(deadline);
+        tokio::pin!(timeout);
+        let mut input_open = true;
+        let first = loop {
+            tokio::select! {
+                biased;
+                status = &mut wait_rx => break WindowsPtyFirst::Exited(status.unwrap_or_else(|_| {
+                    Err(std::io::Error::other("PTY waiter ended without an exit status"))
+                })),
+                _ = cancellation.cancelled() => break WindowsPtyFirst::Cancelled,
+                _ = &mut timeout => break WindowsPtyFirst::TimedOut,
+                next = input.recv(), if input_open => match next {
+                    Some(PtyInput::Write(bytes)) => {
+                        let _ = pty_tx.send(PtyInput::Write(bytes));
+                    }
+                    Some(PtyInput::Resize(size)) => {
+                        let _ = pty_tx.send(PtyInput::Resize(size));
+                    }
+                    None => input_open = false,
+                },
+            }
+        };
+        drop(pty_tx);
+        drop(input);
+
+        let mut timed_out = false;
+        let exit_code: Option<i32> = match first {
+            WindowsPtyFirst::Exited(Ok(code)) => Some(code as i32),
+            WindowsPtyFirst::Exited(Err(source)) => {
+                session.terminate_tree();
+                close_conpty(&session).await;
+                let _ = tokio::time::timeout(PIPE_DRAIN_GRACE, &mut reader).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), wait_task).await;
+                return Err(ProcessError::Io {
+                    program: request.program.clone(),
+                    source,
+                });
+            }
+            WindowsPtyFirst::Cancelled => {
+                session.terminate_tree();
+                let exited = tokio::time::timeout(POST_KILL_WAIT, &mut wait_rx).await;
+                let direct_gone = matches!(exited, Ok(Ok(Ok(_))));
+                close_conpty(&session).await;
+                let _ = tokio::time::timeout(PIPE_DRAIN_GRACE, &mut reader).await;
+                let tree_gone = wait_tree_gone(&session, POST_KILL_WAIT).await;
+                return Err(if direct_gone && tree_gone {
+                    ProcessError::Cancelled
+                } else {
+                    ProcessError::CancelUnconfirmed
+                });
+            }
+            WindowsPtyFirst::TimedOut => {
+                timed_out = true;
+                session.terminate_tree();
+                let exited = tokio::time::timeout(POST_KILL_WAIT, &mut wait_rx).await;
+                match exited {
+                    Ok(Ok(Ok(code))) => Some(code as i32),
+                    _ => {
+                        close_conpty(&session).await;
+                        return Err(ProcessError::Io {
+                            program: request.program.clone(),
+                            source: std::io::Error::other("process did not exit after termination"),
+                        });
+                    }
+                }
+            }
+        };
+        // Flush the console's buffered output, let the reader drain it, then
+        // terminate anything still attached to the job (detached descendants).
+        close_conpty(&session).await;
+        if tokio::time::timeout(PIPE_DRAIN_GRACE, &mut reader)
+            .await
+            .is_err()
+        {
+            reader.abort();
+        }
+        session.terminate_tree();
+        if !wait_tree_gone(&session, POST_KILL_WAIT).await {
+            return Err(ProcessError::Io {
+                program: request.program.clone(),
+                source: std::io::Error::other(
+                    "terminal session termination could not be confirmed",
+                ),
+            });
+        }
+        if tokio::time::timeout(Duration::from_secs(1), &mut writer)
+            .await
+            .is_err()
+        {
+            writer.abort();
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(1), wait_task).await;
+        cleanup.0 = None;
+        Ok(ProcessOutput {
+            exit_code,
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out,
+            truncated: false,
+            dropped_bytes: 0,
+            live_dropped_bytes: 0,
+        })
+    }
+
+    /// Non-Unix, non-Windows hosts have no PTY substrate; interactive
+    /// execution is refused instead of silently running without a terminal.
+    #[cfg(all(not(unix), not(windows)))]
     pub async fn run_pty_streaming(
         &self,
         _request: ProcessRequest,
@@ -2389,7 +2637,7 @@ impl CommandRunner {
         ))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(all(not(unix), not(windows)))]
     pub async fn run_pty_streaming_guarded(
         &self,
         _request: ProcessRequest,
@@ -2469,8 +2717,11 @@ impl CommandRunner {
                 })??;
         }
         let intent = request.filesystem_intent();
-        if let Err(err) = crate::windows_sandbox::assert_intent_spawn_allowed(&intent, deny_network)
-        {
+        if let Err(err) = crate::windows_sandbox::assert_intent_spawn_allowed(
+            &intent,
+            deny_network,
+            request.read_scope.is_confined(),
+        ) {
             return Err(ProcessError::SandboxPolicy(err.to_string()));
         }
         if let Err(err) = crate::windows_sandbox::assert_read_scope_spawn_allowed(
@@ -2627,7 +2878,21 @@ impl CommandRunner {
                 })
                 .unwrap_or_default();
             extra.extend(request.sandbox_write_roots.iter().cloned());
-            confined_read_roots_for(&task_roots, &git_roots, &extra, &self.environment)
+            #[cfg(windows)]
+            {
+                // The Windows AppContainer grants the reviewed object and the
+                // scratch/cache roots (as --write-root), not host toolchains.
+                let _ = &extra;
+                read_allowlist::confined_object_read_roots(
+                    &task_roots,
+                    &git_roots,
+                    &self.environment,
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                confined_read_roots_for(&task_roots, &git_roots, &extra, &self.environment)
+            }
         } else {
             Vec::new()
         };
@@ -3593,6 +3858,59 @@ pub(crate) fn set_parent_death_signal(_cmd: &mut Command) {}
 /// output is already buffered, so this only needs to cover reading it out.
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
+#[cfg(windows)]
+enum WindowsPtyFirst {
+    Exited(std::io::Result<u32>),
+    Cancelled,
+    TimedOut,
+}
+
+/// Close the pseudo-console off the async worker: `ClosePseudoConsole` blocks
+/// until the reader has drained buffered output.
+/// Cleanup for a Windows pseudo-console run when its future is dropped before
+/// the normal termination path (a cancelled/aborted task). Killing the job and
+/// closing the console unblocks the reader and writer blocking tasks so the
+/// child tree cannot outlive the future.
+#[cfg(windows)]
+struct ConPtyCleanup(Option<std::sync::Arc<leveler_win_confine::conpty::ConPtySession>>);
+
+#[cfg(windows)]
+impl Drop for ConPtyCleanup {
+    fn drop(&mut self) {
+        if let Some(session) = self.0.take() {
+            session.terminate_tree();
+            let _ = std::thread::Builder::new()
+                .name("leveler-pty-close".into())
+                .spawn(move || session.close_console());
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn close_conpty(session: &std::sync::Arc<leveler_win_confine::conpty::ConPtySession>) {
+    let session = session.clone();
+    let close = tokio::task::spawn_blocking(move || session.close_console());
+    let _ = tokio::time::timeout(Duration::from_secs(2), close).await;
+}
+
+/// Whether every process in the session's Job Object has exited, polled until
+/// `deadline`.
+#[cfg(windows)]
+async fn wait_tree_gone(
+    session: &std::sync::Arc<leveler_win_confine::conpty::ConPtySession>,
+    deadline: Duration,
+) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        match session.active_processes() {
+            Ok(0) => return true,
+            Ok(_) if started.elapsed() >= deadline => return false,
+            Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            Err(_) => return false,
+        }
+    }
+}
+
 /// SIGKILL anything left in the child's process group. The child has already
 /// exited; this only reaps detached grandchildren (`cmd &`) so a foreground run
 /// leaves nothing behind. A no-op (`ESRCH`) when the group is already empty.
@@ -3673,6 +3991,86 @@ fn apply_arguments(cmd: &mut Command, program: &str, args: &[String]) {
     cmd.args(args);
 }
 
+/// Set one variable in a child environment, replacing an existing entry by name
+/// (case-insensitively on Windows, exactly on Unix, matching `Command::env`).
+fn set_child_env(
+    vars: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    name: std::ffi::OsString,
+    value: std::ffi::OsString,
+) {
+    let matches = |key: &std::ffi::OsString| {
+        #[cfg(windows)]
+        {
+            key.to_string_lossy()
+                .eq_ignore_ascii_case(&name.to_string_lossy())
+        }
+        #[cfg(not(windows))]
+        {
+            key == &name
+        }
+    };
+    if let Some(existing) = vars.iter_mut().find(|(key, _)| matches(key)) {
+        existing.1 = value;
+    } else {
+        vars.push((name, value));
+    }
+}
+
+/// The complete child environment from the immutable snapshot and the
+/// request's deny/allow and host-authority policy. Single source shared by the
+/// pipe spawn path and the Windows pseudo-console launch.
+fn child_environment(
+    request: &ProcessRequest,
+    environment: &leveler_core::EnvSnapshot,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
+    // Never inherit the live parent environment. Besides making execution
+    // deterministic, this prevents a credential created after the application
+    // snapshot from bypassing the scrub policy. Rebuild the child environment
+    // solely from the immutable snapshot and apply deny/allow policy there.
+    for (name, value) in environment.vars_os() {
+        let name_text = name.to_string_lossy();
+        let explicitly_denied = request.deny_env.iter().any(|denied| denied == &name_text);
+        let credential = is_credential_env_name(&name_text) || explicitly_denied;
+        let explicitly_allowed = request
+            .allow_env
+            .iter()
+            .any(|allowed| allowed == &name_text);
+        if request.unrestricted_execution || !credential || explicitly_allowed {
+            vars.push((name.clone(), value.clone()));
+        }
+    }
+    // Prefer plain tool output for the transcript and the model; color is
+    // useless in captured buffers and leaks as `[32m` if half-stripped.
+    for (name, value) in [
+        ("NO_COLOR", "1"),
+        ("FORCE_COLOR", "0"),
+        ("CLICOLOR", "0"),
+        ("CLICOLOR_FORCE", "0"),
+        // Pin the terminal type to `dumb` as well: tools that probe `tput colors`
+        // (shunit2 and friends) key color off TERM, not NO_COLOR, and then emit
+        // ANSI even into a redirected file the agent later greps. A `dumb` term
+        // makes `tput colors` report no color at the source.
+        ("TERM", "dumb"),
+    ] {
+        set_child_env(
+            &mut vars,
+            std::ffi::OsString::from(name),
+            std::ffi::OsString::from(value),
+        );
+    }
+    // Host-authority overrides win over the snapshot: they pin configuration
+    // the host resolved and approved (for example a frozen Git config root).
+    for (name, value) in &request.authority_env {
+        set_child_env(
+            &mut vars,
+            std::ffi::OsString::from(name),
+            std::ffi::OsString::from(value),
+        );
+    }
+    vars
+}
+
 fn apply_common_command_env(
     cmd: &mut Command,
     request: &ProcessRequest,
@@ -3686,38 +4084,8 @@ fn apply_common_command_env(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    // Never inherit the live parent environment. Besides making execution
-    // deterministic, this prevents a credential created after the application
-    // snapshot from bypassing the scrub policy. Rebuild the child environment
-    // solely from the immutable snapshot and apply deny/allow policy there.
     cmd.env_clear();
-    for (name, value) in environment.vars_os() {
-        let name_text = name.to_string_lossy();
-        let explicitly_denied = request.deny_env.iter().any(|denied| denied == &name_text);
-        let credential = is_credential_env_name(&name_text) || explicitly_denied;
-        let explicitly_allowed = request
-            .allow_env
-            .iter()
-            .any(|allowed| allowed == &name_text);
-        if request.unrestricted_execution || !credential || explicitly_allowed {
-            cmd.env(name, value);
-        }
-    }
-    // Prefer plain tool output for the transcript and the model; color is
-    // useless in captured buffers and leaks as `[32m` if half-stripped.
-    cmd.env("NO_COLOR", "1");
-    cmd.env("FORCE_COLOR", "0");
-    cmd.env("CLICOLOR", "0");
-    cmd.env("CLICOLOR_FORCE", "0");
-    // Pin the terminal type to `dumb` as well: tools that probe `tput colors`
-    // (shunit2 and friends) key color off TERM, not NO_COLOR, and then emit
-    // ANSI even into a redirected file the agent later greps. A `dumb` term
-    // makes `tput colors` report no color at the source.
-    cmd.env("TERM", "dumb");
-    // Host-authority overrides win over the snapshot: they pin configuration
-    // the host resolved and approved (for example a frozen Git config root).
-    for (name, value) in &request.authority_env {
+    for (name, value) in child_environment(request, environment) {
         cmd.env(name, value);
     }
 }
@@ -3848,6 +4216,7 @@ async fn read_capped(
 /// derived from workspace pointers, so they are not host-named task objects:
 /// they go through the same broad/credential filter as the other derived
 /// sources instead of widening the task grant.
+#[cfg_attr(windows, allow(dead_code))]
 fn confined_read_roots_for(
     task_roots: &[PathBuf],
     git_roots: &[PathBuf],
@@ -9097,7 +9466,7 @@ mod managed_runner_tests {
         }
         let result = runner.await.unwrap().expect("interactive PTY run");
         let text = String::from_utf8_lossy(&output);
-        assert!(text.contains("Name: "), "{text:?}");
+        assert!(text.contains("Name:"), "{text:?}");
         assert!(text.contains("got:hello"), "{text:?}");
         assert_eq!(result.exit_code, Some(3));
         assert!(
@@ -9490,5 +9859,160 @@ mod managed_runner_tests {
             Err(other) => panic!("unexpected error: {other:?}"),
             Ok(_) => panic!("a read-confined command without a known home must be refused"),
         }
+    }
+}
+
+/// Windows pseudo-console (ConPTY) tests: real terminal semantics, resize,
+/// input forwarding, exit status and whole-tree cancellation.
+#[cfg(all(test, windows))]
+mod windows_pty_tests {
+    use super::*;
+
+    fn ws() -> tempfile::TempDir {
+        tempfile::tempdir().expect("workspace")
+    }
+
+    fn system_root() -> std::path::PathBuf {
+        std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+    }
+
+    fn windows_runner() -> CommandRunner {
+        CommandRunner::with_environment(std::sync::Arc::new(leveler_core::EnvSnapshot::new(
+            std::env::vars_os(),
+            std::env::current_dir().unwrap_or_default(),
+            std::env::temp_dir(),
+        )))
+    }
+
+    fn powershell(script: &str, dir: &std::path::Path) -> ProcessRequest {
+        let program = system_root().join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let mut req = ProcessRequest::new(
+            program.display().to_string(),
+            vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                script.into(),
+            ],
+            dir.to_path_buf(),
+        );
+        req.unrestricted_execution = true;
+        req.pty = Some(PtySize { cols: 80, rows: 24 });
+        req
+    }
+
+    async fn drain(mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+        let mut output = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            output.extend(chunk);
+        }
+        output
+    }
+
+    #[tokio::test]
+    async fn pty_streaming_forwards_input_and_reports_the_exit_code() {
+        let dir = ws();
+        let req = powershell(
+            "Write-Host -NoNewline 'Name:'; $line = [Console]::In.ReadLine(); Write-Output ('got:' + $line); exit 4",
+            dir.path(),
+        );
+        let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel(16);
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel(4);
+        let runner = tokio::spawn(async move {
+            windows_runner()
+                .run_pty_streaming(req, CancellationToken::new(), chunks_tx, input_rx)
+                .await
+        });
+        let reader = tokio::spawn(drain(chunks_rx));
+        input_tx
+            .send(PtyInput::Write(b"hello\r".to_vec()))
+            .await
+            .unwrap();
+        drop(input_tx);
+        let result = tokio::time::timeout(Duration::from_secs(30), runner)
+            .await
+            .expect("PTY exit deadline")
+            .unwrap()
+            .expect("interactive PTY run");
+        let output = reader.await.unwrap();
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("Name:"), "{text:?}");
+        assert!(text.contains("got:hello"), "{text:?}");
+        assert_eq!(result.exit_code, Some(4));
+        assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    }
+
+    #[tokio::test]
+    async fn pty_streaming_resizes_the_child_terminal() {
+        let dir = ws();
+        let req = powershell(
+            "$line = [Console]::In.ReadLine(); $s = $Host.UI.RawUI.WindowSize; Write-Output ('size:' + $s.Width + 'x' + $s.Height); exit 0",
+            dir.path(),
+        );
+        let (chunks_tx, chunks_rx) = tokio::sync::mpsc::channel(16);
+        let (input_tx, input_rx) = tokio::sync::mpsc::channel(4);
+        let runner = tokio::spawn(async move {
+            windows_runner()
+                .run_pty_streaming(req, CancellationToken::new(), chunks_tx, input_rx)
+                .await
+        });
+        let reader = tokio::spawn(drain(chunks_rx));
+        input_tx
+            .send(PtyInput::Resize(PtySize { cols: 91, rows: 37 }))
+            .await
+            .unwrap();
+        input_tx
+            .send(PtyInput::Write(b"\r".to_vec()))
+            .await
+            .unwrap();
+        drop(input_tx);
+        let result = tokio::time::timeout(Duration::from_secs(30), runner)
+            .await
+            .expect("resize deadline")
+            .unwrap()
+            .expect("interactive PTY run");
+        let output = reader.await.unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("size:91x37"), "{text:?}");
+    }
+
+    #[tokio::test]
+    async fn pty_streaming_cancel_terminates_the_terminal_session() {
+        let dir = ws();
+        let ping = system_root().join(r"System32\ping.exe");
+        let script = format!(
+            "{} -n 30 127.0.0.1 > nul & {} -n 30 127.0.0.1 > nul",
+            ping.display(),
+            ping.display()
+        );
+        let mut req = ProcessRequest::new(
+            system_root()
+                .join(r"System32\cmd.exe")
+                .display()
+                .to_string(),
+            vec!["/C".into(), script],
+            dir.path().to_path_buf(),
+        );
+        req.unrestricted_execution = true;
+        req.pty = Some(PtySize { cols: 80, rows: 24 });
+        let (chunks_tx, _chunks_rx) = tokio::sync::mpsc::channel(16);
+        let (_input_tx, input_rx) = tokio::sync::mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        let runner = tokio::spawn(async move {
+            windows_runner()
+                .run_pty_streaming(req, token, chunks_tx, input_rx)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(10), runner)
+            .await
+            .expect("cancel deadline")
+            .unwrap();
+        assert!(matches!(result, Err(ProcessError::Cancelled)), "{result:?}");
     }
 }

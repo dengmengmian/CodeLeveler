@@ -411,6 +411,12 @@ pub enum RuntimeEvent {
     SessionResyncFailed {
         /// The load/snapshot failure, unformatted. Presentation owns wording.
         error: String,
+        /// True when the resync was a slow-runtime timeout that the client
+        /// keeps retrying automatically. The current view is not confirmed
+        /// yet; the next `SessionOpened` is the authoritative recovery proof.
+        /// Older peers omit it and decode as a terminal failure.
+        #[serde(default)]
+        retryable: bool,
     },
     /// The client's own link state changed. Emitted by the transport (or by a
     /// host that performed a handshake), never by the runtime; it carries only

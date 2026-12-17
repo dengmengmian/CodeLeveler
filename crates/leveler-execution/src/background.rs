@@ -6295,10 +6295,13 @@ mod tests {
         let ws = tempfile::tempdir().expect("ws");
         let (program, args) = leveler_test_support::echo_command("sandboxed-bg");
         let mut req = ProcessRequest::new(program, args, ws.path().to_path_buf());
-        // Ask for a network deny only where the host can actually enforce one.
-        // Windows cannot outside AppContainer, and a request for one there is
-        // refused rather than run open — asserted in `windows_sandbox`.
-        req.deny_network = crate::windows_sandbox::probe_sandbox_capabilities().network_deny;
+        // Ask for a network deny only where this spawn can actually enforce
+        // one: the Unix wrappers carry it for any scope, while Windows only
+        // enforces it on the AppContainer read-confined path. This request is
+        // not read-confined, so a Windows deny would be refused rather than
+        // run open (asserted in `windows_sandbox`).
+        req.deny_network =
+            !cfg!(windows) && crate::windows_sandbox::probe_sandbox_capabilities().network_deny;
         req.write_scope = crate::WriteScope::Workspace {
             root: ws.path().to_path_buf(),
         };

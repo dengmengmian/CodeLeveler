@@ -35,6 +35,17 @@ async fn run(ctx: ToolContext, line: &str) -> leveler_tools::ToolOutput {
         .expect("the tool contract itself is valid")
 }
 
+/// Read one file through the platform shell: Windows has no `cat` on a
+/// standard PATH, and its Git-Bash MSYS copy cannot start under the
+/// AppContainer token.
+fn read_file_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("type \"{path}\"")
+    } else {
+        format!("cat {path}")
+    }
+}
+
 fn git(root: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(args)
@@ -340,7 +351,11 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     let ctx = context_with_home(&repo, PermissionProfile::FullAccess, &home);
 
     // Authorized: the task root and the Git metadata inside it.
-    let allowed = run(ctx.clone(), "cat a.rs && git log --oneline -1").await;
+    let allowed = run(
+        ctx.clone(),
+        &format!("{} && git log --oneline -1", read_file_command("a.rs")),
+    )
+    .await;
     assert!(!allowed.is_error, "{allowed:?}");
     assert!(allowed.content.contains("fn a()"), "{allowed:?}");
     assert!(allowed.content.contains("base"), "{allowed:?}");
@@ -348,14 +363,22 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     // Unauthorized absolute path.
     let absolute = run(
         ctx.clone(),
-        &format!("cat {}", parent.path().join("secret.txt").display()),
+        &read_file_command(&parent.path().join("secret.txt").display().to_string()),
     )
     .await;
     assert!(absolute.is_error, "{absolute:?}");
     assert!(!absolute.content.contains("OUTSIDE-SECRET"), "{absolute:?}");
 
     // Relative escape from the workspace.
-    let relative = run(ctx.clone(), "cat ../secret.txt").await;
+    let relative = run(
+        ctx.clone(),
+        &read_file_command(if cfg!(windows) {
+            "..\\secret.txt"
+        } else {
+            "../secret.txt"
+        }),
+    )
+    .await;
     assert!(relative.is_error, "{relative:?}");
     assert!(!relative.content.contains("OUTSIDE-SECRET"), "{relative:?}");
 
@@ -368,6 +391,9 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     }
 
     // A nested shell changes nothing: the same kernel rule applies.
+    #[cfg(windows)]
+    let nested = run(ctx.clone(), "cmd /C \"type ..\\secret.txt\"").await;
+    #[cfg(not(windows))]
     let nested = run(ctx.clone(), "sh -c 'cat ../secret.txt'").await;
     assert!(nested.is_error, "{nested:?}");
     assert!(!nested.content.contains("OUTSIDE-SECRET"), "{nested:?}");
@@ -375,14 +401,14 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     // Credential stores in the user's home stay unreadable even under Full.
     let ssh = run(
         ctx.clone(),
-        &format!("cat {}", home.join(".ssh/id_test").display()),
+        &read_file_command(&home.join(".ssh").join("id_test").display().to_string()),
     )
     .await;
     assert!(ssh.is_error, "{ssh:?}");
     assert!(!ssh.content.contains("SSH-PRIVATE-KEY"), "{ssh:?}");
     let aws = run(
         ctx,
-        &format!("cat {}", home.join(".aws/credentials").display()),
+        &read_file_command(&home.join(".aws").join("credentials").display().to_string()),
     )
     .await;
     assert!(aws.is_error, "{aws:?}");
@@ -423,7 +449,7 @@ async fn a_read_only_command_cannot_read_credentials_through_a_toolchain_parent(
             "GCLOUD-SECRET-TOKEN",
         ),
     ] {
-        let out = run(ctx.clone(), &format!("cat {}", path.display())).await;
+        let out = run(ctx.clone(), &read_file_command(&path.display().to_string())).await;
         assert!(out.is_error, "{} must be denied: {out:?}", path.display());
         assert!(
             !out.content.contains(token),
@@ -433,7 +459,7 @@ async fn a_read_only_command_cannot_read_credentials_through_a_toolchain_parent(
     }
 
     // The task root is still readable; the fix narrows only the host roots.
-    let allowed = run(ctx, "cat a.rs").await;
+    let allowed = run(ctx, &read_file_command("a.rs")).await;
     assert!(!allowed.is_error, "{allowed:?}");
     assert!(allowed.content.contains("fn a()"), "{allowed:?}");
 }
@@ -463,7 +489,7 @@ async fn a_read_only_command_cannot_read_inline_credentials_from_global_git_conf
         (home.join(".gitconfig"), "GITCONFIG-SECRET-TOKEN"),
         (home.join(".config/git/config"), "XDG-GIT-SECRET-TOKEN"),
     ] {
-        let out = run(ctx.clone(), &format!("cat {}", path.display())).await;
+        let out = run(ctx.clone(), &read_file_command(&path.display().to_string())).await;
         assert!(out.is_error, "{} must be denied: {out:?}", path.display());
         assert!(
             !out.content.contains(token),
@@ -505,7 +531,7 @@ async fn the_read_fence_belongs_to_the_read_only_role() {
     );
     let broad = run(
         ordinary,
-        &format!("cat {}", parent.path().join("secret.txt").display()),
+        &read_file_command(&parent.path().join("secret.txt").display().to_string()),
     )
     .await;
     assert!(!broad.is_error, "{broad:?}");
@@ -515,7 +541,7 @@ async fn the_read_fence_belongs_to_the_read_only_role() {
     let capped = context(&repo, PermissionProfile::FullAccess);
     let confined = run(
         capped,
-        &format!("cat {}", parent.path().join("secret.txt").display()),
+        &read_file_command(&parent.path().join("secret.txt").display().to_string()),
     )
     .await;
     assert!(confined.is_error, "{confined:?}");
@@ -585,13 +611,17 @@ async fn a_read_only_command_on_a_review_snapshot_sees_only_that_object() {
     std::fs::remove_file(objects.join("objects/info/alternates")).unwrap();
 
     let ctx = context(&tree, PermissionProfile::FullAccess);
-    let snapshot = run(ctx.clone(), "cat a.rs").await;
+    let snapshot = run(ctx.clone(), &read_file_command("a.rs")).await;
     assert!(!snapshot.is_error, "{snapshot:?}");
     assert!(snapshot.content.contains("fn a() {}"), "{snapshot:?}");
     assert!(!snapshot.content.contains("LIVE"), "{snapshot:?}");
 
     let live_path = repo.path().join("a.rs");
-    let live_read = run(ctx.clone(), &format!("cat {}", live_path.display())).await;
+    let live_read = run(
+        ctx.clone(),
+        &read_file_command(&live_path.display().to_string()),
+    )
+    .await;
     assert!(
         live_read.is_error,
         "the live worktree must be denied: {live_read:?}"
@@ -625,4 +655,124 @@ async fn a_read_only_command_cannot_read_host_preferences() {
         preferences.is_error,
         "host preferences must be outside the read allowlist: {preferences:?}"
     );
+}
+
+/// Locate Git for Windows' MSYS userland (`usr/bin/ls.exe` + `msys-2.0.dll`)
+/// from the `git` executable on PATH. The read-confined AppContainer stops
+/// MSYS processes during DLL initialization; the test drives the real runtime
+/// with the real fixture instead of a synthetic exit code.
+#[cfg(windows)]
+fn msys_usr_bin() -> std::path::PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for directory in std::env::split_paths(&path) {
+        let git = directory.join("git.exe");
+        if !git.is_file() {
+            continue;
+        }
+        for ancestor in git.ancestors().skip(1).take(5) {
+            let usr_bin = ancestor.join("usr").join("bin");
+            if usr_bin.join("ls.exe").is_file() && usr_bin.join("msys-2.0.dll").is_file() {
+                return usr_bin;
+            }
+        }
+    }
+    panic!("Git for Windows MSYS userland is required for this Windows test");
+}
+
+#[cfg(windows)]
+fn context_with_msys_path(root: &Path) -> (ToolContext, tempfile::TempDir) {
+    let usr_bin = msys_usr_bin();
+    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let joined =
+        std::env::join_paths(std::iter::once(usr_bin).chain(std::env::split_paths(&existing)))
+            .unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let home = parent.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            !name.eq_ignore_ascii_case("HOME") && !name.eq_ignore_ascii_case("PATH")
+        })
+        .collect();
+    vars.push(("HOME".into(), home.into_os_string()));
+    vars.push(("PATH".into(), joined));
+    let environment = Arc::new(leveler_core::EnvSnapshot::new(
+        vars,
+        std::env::current_dir().unwrap_or_default(),
+        std::env::temp_dir(),
+    ));
+    let ctx = ToolContext::with_environment(
+        Workspace::new(root).unwrap(),
+        PermissionProfile::FullAccess,
+        environment,
+    )
+    .with_role_read_only(true);
+    (ctx, parent)
+}
+
+/// R-29: the real read-confined AppContainer reports raw exit statuses and
+/// actionable diagnostics for its known platform limits, keeps native Git
+/// reads and negative queries accurate, and still refuses writes.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_read_only_appcontainer_diagnoses_its_platform_limits_without_loosening_bounds() {
+    let repo = repo();
+    std::fs::write(repo.path().join("b.rs"), "fn b() {}\n").unwrap();
+    let (ctx, _home) = context_with_msys_path(repo.path());
+
+    // MSYS `ls` stops at DLL initialization with empty stderr here.
+    let ls = run(ctx.clone(), "ls -la").await;
+    assert!(ls.is_error, "{ls:?}");
+    assert_eq!(ls.metadata["exit_code"], -1_073_741_502, "{ls:?}");
+    assert!(ls.content.contains("exit: -1073741502"), "{ls:?}");
+    assert!(ls.content.contains("0xC0000142"), "{ls:?}");
+    assert!(ls.content.contains("STATUS_DLL_INIT_FAILED"), "{ls:?}");
+    assert!(ls.content.contains("MSYS/Git Bash"), "{ls:?}");
+    assert!(ls.content.contains("not loosened"), "{ls:?}");
+    assert!(ls.content.contains("read tool"), "{ls:?}");
+    assert!(
+        !ls.content.contains("0xC0000022"),
+        "the inner NTSTATUS is not the process exit status: {ls:?}"
+    );
+
+    // cmd's `dir` is denied by the AppContainer even though the root is readable.
+    let dir = run(ctx.clone(), "dir /s /b").await;
+    assert!(dir.is_error, "{dir:?}");
+    assert_eq!(dir.metadata["exit_code"], 1, "{dir:?}");
+    assert!(dir.content.contains("cmd's `dir`"), "{dir:?}");
+    assert!(dir.content.contains("Get-ChildItem"), "{dir:?}");
+    assert!(dir.content.contains("git ls-files"), "{dir:?}");
+    assert!(dir.content.contains("not loosened"), "{dir:?}");
+
+    // Native Git reads remain the positive path.
+    let log = run(ctx.clone(), "git log --oneline -1").await;
+    assert!(!log.is_error, "{log:?}");
+    assert!(log.content.contains("base"), "{log:?}");
+    let show = run(ctx.clone(), "git show HEAD:a.rs").await;
+    assert!(!show.is_error, "{show:?}");
+    assert!(show.content.contains("fn a() {}"), "{show:?}");
+    let grep = run(ctx.clone(), "git grep -n \"fn a\"").await;
+    assert!(!grep.is_error, "{grep:?}");
+    assert!(grep.content.contains("a.rs"), "{grep:?}");
+
+    // `git grep` exit 1 with no output is a legitimate negative query.
+    let no_match = run(ctx.clone(), "git grep -n absent_token_7fa").await;
+    assert_eq!(no_match.metadata["exit_code"], 1, "{no_match:?}");
+    assert!(no_match.content.contains("exit: 1"), "{no_match:?}");
+    assert!(
+        !no_match.content.contains("STATUS_DLL_INIT_FAILED"),
+        "{no_match:?}"
+    );
+    assert!(!no_match.content.contains("cmd's `dir`"), "{no_match:?}");
+    assert!(!no_match.content.contains("MSYS"), "{no_match:?}");
+
+    // Zero-write ceiling is intact.
+    let write = run(ctx, "echo x > created.txt").await;
+    assert!(write.is_error, "{write:?}");
+    assert!(
+        !repo.path().join("created.txt").exists(),
+        "the AppContainer seat must not write the workspace"
+    );
+    assert!(repo.path().join("a.rs").is_file());
 }

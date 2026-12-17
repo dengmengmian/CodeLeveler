@@ -7,27 +7,36 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_RENAME_INFORMATION, FileRenameInformation, NtSetInformationFile,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    RtlNtStatusToDosError,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    SetNamedSecurityInfoW,
+    ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SE_FILE_OBJECT, SetNamedSecurityInfoW, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx, AddMandatoryAce, CONTAINER_INHERIT_ACE,
-    GetAce, GetLengthSid, InitializeAcl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION,
-    OBJECT_INHERIT_ACE, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
-    SYSTEM_MANDATORY_LABEL_ACE, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-    TOKEN_INFORMATION_CLASS,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
+    InitializeAcl, InitializeSecurityDescriptor, LABEL_SECURITY_INFORMATION, OBJECT_INHERIT_ACE,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SYSTEM_MANDATORY_LABEL_ACE,
+    SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_INFORMATION_CLASS,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    CREATE_NEW, CreateFileW, DELETE, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileBasicInfo, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+    FileBasicInfo, FileDispositionInfoEx, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
     GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    OPEN_EXISTING,
+    OPEN_EXISTING, ReplaceFileW, SetFileInformationByHandle,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 
 use crate::{FileObjectIdentity, IntegrityLabel};
@@ -919,6 +928,18 @@ pub(crate) fn secure_private_file(path: &Path) -> io::Result<()> {
 /// The file is opened with no sharing while the caller writes, and the handle
 /// is returned for the caller to write, flush and close before any rename.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
+    create_private_file_with_access(path, GENERIC_READ | GENERIC_WRITE)
+}
+
+/// Create a privately protected staged file for a transactional replacement.
+/// DELETE access lets the caller rename the open object by handle without
+/// reopening it by path; the file still denies every other opener (share 0)
+/// until the commit finishes.
+pub(crate) fn create_private_file_for_replace(path: &Path) -> io::Result<std::fs::File> {
+    create_private_file_with_access(path, GENERIC_READ | GENERIC_WRITE | DELETE)
+}
+
+fn create_private_file_with_access(path: &Path, access: u32) -> io::Result<std::fs::File> {
     use std::os::windows::io::FromRawHandle;
 
     let mut acl_storage = vec![0u8; owner_only_acl_size()?];
@@ -961,7 +982,7 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
     let raw = unsafe {
         CreateFileW(
             path_w.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
+            access,
             0,
             &attributes,
             CREATE_NEW,
@@ -985,6 +1006,156 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Rename an already-open file to `new_name` inside the directory `parent`
+/// without re-resolving the path. `NtSetInformationFile(FileRenameInformation)`
+/// with `RootDirectory` is the documented NT relative rename: the kernel
+/// resolves the destination against the held directory handle, so no ancestor
+/// rename or junction swap can redirect it.
+///
+/// `replace = false` makes an existing destination fail with `AlreadyExists`
+/// rather than overwriting it. The file handle needs `DELETE` access; neither
+/// the source nor the destination directory needs delete sharing for the
+/// caller's own handle-based operation.
+pub(crate) fn rename_handle_within(
+    parent: RawHandle,
+    file: RawHandle,
+    new_name: &OsStr,
+    replace: bool,
+) -> io::Result<()> {
+    let name: Vec<u16> = new_name.encode_wide().collect();
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|unit| *unit == b'/' as u16 || *unit == b'\\' as u16 || *unit == 0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "rename destination must be one path component",
+        ));
+    }
+    let header = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let total = header + name.len() * 2 + 2;
+    // u64 storage guarantees the alignment the structure requires.
+    let mut aligned = vec![0u64; total.div_ceil(8)];
+    let bytes = aligned.as_mut_ptr().cast::<u8>();
+    let info = bytes.cast::<FILE_RENAME_INFORMATION>();
+    // SAFETY: `aligned` owns enough zeroed, aligned storage for the fixed
+    // header plus the encoded name (and a terminating NUL not in the length).
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = u8::from(replace);
+        (*info).RootDirectory = parent;
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            name.len(),
+        );
+    }
+    // SAFETY: zeroed IO_STATUS_BLOCK is a valid out-parameter.
+    let mut iosb: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is live, the buffer is valid for its whole length and
+    // FileRenameInformation expects FILE_RENAME_INFORMATION.
+    let status = unsafe {
+        NtSetInformationFile(
+            file,
+            &mut iosb,
+            bytes.cast(),
+            total as u32,
+            FileRenameInformation,
+        )
+    };
+    if status < 0 {
+        // SAFETY: pure status translation, no pointer input.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(())
+}
+
+/// Mark an open file for deletion (POSIX semantics: the name is detached
+/// immediately; the object disappears when the last handle closes). Requires
+/// DELETE access on the handle; the readonly attribute is ignored so a
+/// replaced readonly original can be cleaned up by the same handle.
+pub(crate) fn delete_file_handle(file: RawHandle) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    // SAFETY: `file` is a live handle and `info` is the structure the class
+    // expects for FileDispositionInfoEx.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file,
+            FileDispositionInfoEx,
+            (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copy the source object's DACL (including its inheritance-protection state)
+/// onto the destination object through their open handles. The reader handle
+/// needs READ_CONTROL (included in GENERIC_READ); the writer handle needs
+/// WRITE_DAC. A null source DACL is left alone rather than widening anything.
+pub(crate) fn copy_handle_dacl(source: RawHandle, destination: RawHandle) -> io::Result<()> {
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: both handles are live; out-parameters are local storage.
+    let status = unsafe {
+        GetSecurityInfo(
+            source,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32_error("read file DACL", status));
+    }
+    let _descriptor = OwnedSecurityDescriptor(descriptor);
+    if dacl.is_null() {
+        return Ok(());
+    }
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    // SAFETY: the descriptor is live for the duration of this function.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let information = DACL_SECURITY_INFORMATION
+        | if control & SE_DACL_PROTECTED != 0 {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+    // SAFETY: `dacl` points into the live descriptor; the destination handle
+    // is live and writable with WRITE_DAC.
+    let status = unsafe {
+        SetSecurityInfo(
+            destination,
+            SE_FILE_OBJECT,
+            information,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32_error("apply file DACL", status));
+    }
+    Ok(())
+}
+
 /// Rename `source` over `target` (or into a vacant name) with the source's
 /// security descriptor intact.
 ///
@@ -1006,6 +1177,323 @@ pub(crate) fn move_file(source: &Path, target: &Path, replace: bool) -> io::Resu
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Commit `source` over an existing `target`, preserving the target's
+/// security descriptor.
+///
+/// `MoveFileExW(REPLACE_EXISTING)` fails with `ERROR_ACCESS_DENIED` while
+/// another handle keeps the target open — even one that allows delete sharing.
+/// The secret write path holds a deny-write verification handle across the
+/// commit so a concurrent writer cannot slip in, so it cannot use a move.
+/// `ReplaceFileW` replaces the contents in place, which works with that
+/// handle and keeps the target's already-private DACL.
+pub(crate) fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+    let target_w = wide(target);
+    let source_w = wide(source);
+    // SAFETY: both path buffers are NUL-terminated and live for the call; the
+    // optional backup name and reserved parameters are null.
+    let ok = unsafe {
+        ReplaceFileW(
+            target_w.as_ptr(),
+            source_w.as_ptr(),
+            null(),
+            0,
+            null(),
+            null(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Access mask matching `icacls RX`: read and execute.
+const APP_CONTAINER_READ_EXECUTE: u32 = 0x0012_00A9;
+/// Access mask matching `icacls M`: read, write, execute and delete.
+const APP_CONTAINER_MODIFY: u32 = 0x0013_01BF;
+/// `INHERITED_ACE` ACE flag (an ACE copied from a parent container).
+const INHERITED_ACE_FLAG: u8 = 0x10;
+
+/// Build a DACL byte image from raw ACE bytes (already in canonical order).
+fn build_dacl_bytes(aces: &[Vec<u8>]) -> io::Result<Vec<u8>> {
+    let size: usize = 8 + aces.iter().map(Vec::len).sum::<usize>();
+    if size > u16::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the resulting access control list would be {size} bytes (limit 65535)"),
+        ));
+    }
+    let mut out = vec![0u8; size];
+    out[0] = ACL_REVISION as u8;
+    out[2..4].copy_from_slice(&(size as u16).to_ne_bytes());
+    out[4..6].copy_from_slice(&(aces.len() as u16).to_ne_bytes());
+    let mut offset = 8usize;
+    for ace in aces {
+        out[offset..offset + ace.len()].copy_from_slice(ace);
+        offset += ace.len();
+    }
+    Ok(out)
+}
+
+/// Replace the DACL of `path` with `dacl_bytes`, preserving whether the DACL
+/// is protected from inheritance. The file system propagates inheritable ACE
+/// changes through existing children as part of the write.
+fn apply_dacl_bytes(
+    path: &Path,
+    path_w: &mut [u16],
+    dacl_bytes: &[u8],
+    descriptor: PSECURITY_DESCRIPTOR,
+) -> io::Result<()> {
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    // SAFETY: `descriptor` is a live security descriptor.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let information = DACL_SECURITY_INFORMATION
+        | if control & SE_DACL_PROTECTED != 0 {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+    // SAFETY: `path_w` is NUL-terminated; `dacl_bytes` begins with a complete
+    // ACL header and lives for the call.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            path_w.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            information,
+            null_mut(),
+            null_mut(),
+            dacl_bytes.as_ptr().cast::<ACL>(),
+            null(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32_error(
+            &format!("set DACL on {}", path.display()),
+            status,
+        ));
+    }
+    Ok(())
+}
+
+struct DaclSnapshot {
+    aces: Vec<(Vec<u8>, u8)>,
+    descriptor: PSECURITY_DESCRIPTOR,
+    _guard: OwnedSecurityDescriptor,
+}
+
+fn read_dacl_aces(path: &Path) -> io::Result<DaclSnapshot> {
+    let path_w = wide(path);
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `path_w` is NUL-terminated; out-parameters are local storage;
+    // `descriptor` owns the returned allocation, released on drop.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            path_w.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(win32_error(
+            &format!("read DACL of {}", path.display()),
+            status,
+        ));
+    }
+    let guard = OwnedSecurityDescriptor(descriptor);
+    let mut aces = Vec::new();
+    if !dacl.is_null() {
+        // SAFETY: `dacl` points into the live descriptor.
+        let count = unsafe { (*dacl).AceCount } as u32;
+        for index in 0..count {
+            let mut ace: *mut std::ffi::c_void = null_mut();
+            // SAFETY: `index` is below AceCount for this live ACL.
+            if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+                continue;
+            }
+            // SAFETY: the ACE header starts at `ace` and its AceSize covers the
+            // whole ACE inside the same descriptor allocation.
+            let header = unsafe { *(ace as *const ACE_HEADER) };
+            if header.AceSize < 4 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("malformed ACE in the DACL of {}", path.display()),
+                ));
+            }
+            // SAFETY: the slice is bounded by the ACE's own recorded size.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(ace as *const u8, header.AceSize as usize) }
+                    .to_vec();
+            aces.push((bytes, header.AceType));
+        }
+    }
+    Ok(DaclSnapshot {
+        aces,
+        descriptor,
+        _guard: guard,
+    })
+}
+
+/// Add a read/execute (or modify) ACE for `sid_text` to `path` without
+/// removing any existing ACE. On a directory the ACE is inheritable, and the
+/// write propagates it to existing children. On a plain file the ACE carries
+/// no inheritance flags.
+pub(crate) fn grant_sid_access(path: &Path, sid_text: &str, modify: bool) -> io::Result<()> {
+    let sid = OwnedSid::parse(sid_text)?;
+    let snapshot = read_dacl_aces(path)?;
+    let is_dir = std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
+    let inheritance = if is_dir {
+        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+    } else {
+        0
+    };
+    let mask = if modify {
+        APP_CONTAINER_MODIFY
+    } else {
+        APP_CONTAINER_READ_EXECUTE
+    };
+    let mut already = false;
+    let mut ordered: Vec<Vec<u8>> = Vec::with_capacity(snapshot.aces.len() + 1);
+    let mut inserted = false;
+    let make_ace = || -> io::Result<Vec<u8>> {
+        let sid_len = unsafe { GetLengthSid(sid.0) } as usize;
+        let ace_size = 8 + sid_len;
+        let mut ace = vec![0u8; ace_size];
+        ace[0] = ACCESS_ALLOWED_ACE_TYPE;
+        ace[1] = inheritance as u8;
+        ace[2..4].copy_from_slice(&(ace_size as u16).to_ne_bytes());
+        ace[4..8].copy_from_slice(&mask.to_ne_bytes());
+        // SAFETY: `sid.0` is a live SID of `sid_len` bytes and `ace` has room
+        // for the SID starting at offset 8.
+        unsafe {
+            std::ptr::copy_nonoverlapping(sid.0.cast::<u8>(), ace.as_mut_ptr().add(8), sid_len);
+        }
+        Ok(ace)
+    };
+    for (bytes, ace_type) in &snapshot.aces {
+        let flags = bytes.get(1).copied().unwrap_or(0);
+        let inherited = flags & INHERITED_ACE_FLAG != 0;
+        if !inherited && !inserted && *ace_type == ACCESS_ALLOWED_ACE_TYPE && bytes.len() >= 8 {
+            // SAFETY: bytes has at least the ACE header plus the mask; the SID
+            // starts at offset 8 and stays inside this ACE.
+            let ace_sid = unsafe { bytes.as_ptr().add(8).cast_mut().cast::<std::ffi::c_void>() };
+            // SAFETY: both SIDs are live.
+            if unsafe { EqualSid(ace_sid, sid.0) } != 0 {
+                let existing = u32::from_ne_bytes(bytes[4..8].try_into().unwrap());
+                if existing & mask == mask {
+                    already = true;
+                }
+            }
+        }
+        if inherited && !inserted {
+            ordered.push(make_ace()?);
+            inserted = true;
+        }
+        ordered.push(bytes.clone());
+    }
+    if already {
+        return Ok(());
+    }
+    if !inserted {
+        ordered.push(make_ace()?);
+    }
+    let dacl_bytes = build_dacl_bytes(&ordered)?;
+    let mut path_w = wide(path);
+    apply_dacl_bytes(path, &mut path_w, &dacl_bytes, snapshot.descriptor)
+}
+
+/// Remove every allow/deny ACE for `sid_text` from `path`'s DACL. Used both to
+/// undo a grant and to repair a grant a killed launcher left behind. A path
+/// that no longer exists is already clean.
+pub(crate) fn revoke_sid_access(path: &Path, sid_text: &str) -> io::Result<()> {
+    let sid = OwnedSid::parse(sid_text)?;
+    let snapshot = match read_dacl_aces(path) {
+        Ok(value) => value,
+        Err(error) if matches!(error.raw_os_error(), Some(2) | Some(3)) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut kept: Vec<Vec<u8>> = Vec::with_capacity(snapshot.aces.len());
+    let mut removed = false;
+    for (bytes, ace_type) in &snapshot.aces {
+        let is_sid_ace = matches!(*ace_type, 0x00 | 0x01) && bytes.len() >= 8;
+        if is_sid_ace {
+            // SAFETY: the ACE has an 8-byte header and its SID starts at offset 8.
+            let ace_sid = unsafe { bytes.as_ptr().add(8).cast_mut().cast::<std::ffi::c_void>() };
+            // SAFETY: both SIDs are live.
+            if unsafe { EqualSid(ace_sid, sid.0) } != 0 {
+                removed = true;
+                continue;
+            }
+        }
+        kept.push(bytes.clone());
+    }
+    if !removed {
+        return Ok(());
+    }
+    let dacl_bytes = build_dacl_bytes(&kept)?;
+    let mut path_w = wide(path);
+    apply_dacl_bytes(path, &mut path_w, &dacl_bytes, snapshot.descriptor)
+}
+
+/// Whether `path`'s DACL contains any allow/deny ACE for `sid_text`.
+#[cfg(test)]
+pub(crate) fn acl_contains_sid(path: &Path, sid_text: &str) -> io::Result<bool> {
+    let sid = OwnedSid::parse(sid_text)?;
+    let snapshot = read_dacl_aces(path)?;
+    Ok(snapshot.aces.iter().any(|(bytes, ace_type)| {
+        matches!(*ace_type, 0x00 | 0x01) && bytes.len() >= 8 && {
+            // SAFETY: the ACE has an 8-byte header and its SID at offset 8.
+            let ace_sid = unsafe { bytes.as_ptr().add(8).cast_mut().cast::<std::ffi::c_void>() };
+            // SAFETY: both SIDs are live.
+            (unsafe { EqualSid(ace_sid, sid.0) }) != 0
+        }
+    }))
+}
+
+/// Try to take a non-blocking exclusive lock on `file` for a one-byte range.
+/// Returns `Ok(false)` when another process or handle holds it.
+pub(crate) fn try_lock_file_exclusive(file: &std::fs::File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+    // SAFETY: a zeroed OVERLAPPED is the documented initial value for an
+    // asynchronous-range request anchored at offset 0.
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is a live handle and `overlapped` is a valid writable
+    // structure for the duration of the call.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if locked != 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    // ERROR_LOCK_VIOLATION (33) means a live holder has the range locked.
+    if error.raw_os_error() == Some(33) || error.kind() == io::ErrorKind::WouldBlock {
+        Ok(false)
+    } else {
+        Err(error)
+    }
 }
 
 /// Open `pid` and read its creation time. `ERROR_INVALID_PARAMETER` means no
@@ -1262,6 +1750,65 @@ fn open_guard(path: &Path) -> io::Result<PathGuard> {
     Ok(PathGuard {
         _handle: OwnedHandle(handle),
     })
+}
+
+/// Build the NUL-terminated UTF-16 command line for `command` (program first).
+/// MSVC argv quoting matches `std::process::Command`; `cmd.exe`'s own tail is
+/// emitted verbatim (see [`crate::cmd_tail_start`]).
+pub(crate) fn build_command_line(command: &[OsString]) -> Vec<u16> {
+    let lossy: Vec<String> = command
+        .get(1..)
+        .unwrap_or_default()
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let program = command
+        .first()
+        .map(|program| program.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tail = crate::cmd_tail_start(&program, &lossy).map(|index| index + 1);
+
+    let mut line: Vec<u16> = Vec::new();
+    for (index, argument) in command.iter().enumerate() {
+        if index > 0 {
+            line.push(u16::from(b' '));
+        }
+        if tail.is_some_and(|tail| index >= tail) {
+            line.extend(argument.encode_wide());
+        } else {
+            append_argument(&mut line, argument, index == 0);
+        }
+    }
+    line.push(0);
+    line
+}
+
+fn append_argument(line: &mut Vec<u16>, argument: &OsStr, force_quotes: bool) {
+    let units: Vec<u16> = argument.encode_wide().collect();
+    let quote = force_quotes
+        || units.is_empty()
+        || units
+            .iter()
+            .any(|unit| *unit == u16::from(b' ') || *unit == u16::from(b'\t'));
+    if quote {
+        line.push(u16::from(b'"'));
+    }
+    let mut backslashes = 0usize;
+    for unit in units {
+        if unit == u16::from(b'\\') {
+            backslashes += 1;
+        } else {
+            if unit == u16::from(b'"') {
+                line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        line.push(unit);
+    }
+    if quote {
+        line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes));
+        line.push(u16::from(b'"'));
+    }
 }
 
 /// Open a delete-sharing fence on one file or directory.

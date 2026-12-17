@@ -79,7 +79,7 @@ export function togglePinnedIds(pinnedIds,id){
  return seen.has(id)?current.filter(item=>item!==id):[id,...current];
 }
 /** @param {string|undefined} mode @returns {string} */
-export function permissionLabel(mode){const labels=/** @type {Record<string,string>} */ ({full_access:'完全权限',assisted:'工作区内修改',request_approval:'需批准'});return labels[mode??'']??'权限由 Runtime 决定';}
+export function permissionLabel(mode){const labels=/** @type {Record<string,string>} */ ({full_access:'完全访问',assisted:'替我审批',request_approval:'请求批准'});return labels[mode??'']??'权限由 Runtime 决定';}
 // ── Product collaboration axis ───────────────────────────────────────────
 // `chat | plan | goal` is a durable session fact owned by the Runtime. These
 // helpers only name it and build the one typed command that changes it.

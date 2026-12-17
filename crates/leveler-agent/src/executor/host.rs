@@ -6501,11 +6501,21 @@ mod authorize_tests {
                 admitted.resolved.write
             );
         };
+        // The whole workspace is the reserved namespace. Unix spells it
+        // `<root>/.`; Windows' path normalization collapses the trailing `.`
+        // to the canonical root, so accept either spelling of the same root.
+        let workspace = leveler_execution::Workspace::new(dir.path()).unwrap();
         assert!(
-            excluded
-                .iter()
-                .any(|path| path.to_string_lossy().ends_with("/.")),
-            "the whole reserved workspace stays excluded: {excluded:?}"
+            excluded.iter().any(|path| {
+                let raw = path.to_string_lossy();
+                let trimmed = raw
+                    .strip_suffix("/.")
+                    .or_else(|| raw.strip_suffix(r"\."))
+                    .unwrap_or(&raw);
+                std::path::Path::new(trimmed) == workspace.root()
+            }),
+            "the whole reserved workspace stays excluded: {excluded:?} (root {})",
+            workspace.root().display()
         );
     }
 

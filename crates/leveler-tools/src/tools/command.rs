@@ -393,9 +393,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ws = leveler_execution::Workspace::new(&dir).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let line = if cfg!(windows) {
+            "echo alpha & echo b | findstr b"
+        } else {
+            "printf 'a\\nb\\n' | tail -1"
+        };
         let out = tool()
             .execute(
-                serde_json::json!({"command": "printf 'a\\nb\\n' | tail -1"}),
+                serde_json::json!({ "command": line }),
                 ctx,
                 CancellationToken::new(),
             )
@@ -536,16 +541,25 @@ mod tests {
         let ws = leveler_execution::Workspace::new(&dir).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::FullAccess)
             .with_role_read_only(true);
+        let line = if cfg!(windows) {
+            "start /B ping -n 30 127.0.0.1"
+        } else {
+            "sleep 30 &"
+        };
         let out = tool()
             .execute(
-                serde_json::json!({"command": "sleep 30 &"}),
+                serde_json::json!({ "command": line }),
                 ctx,
                 CancellationToken::new(),
             )
             .await
             .unwrap();
         assert!(out.is_error, "{out:?}");
-        assert!(out.content.to_lowercase().contains("background"), "{out:?}");
+        let content = out.content.to_lowercase();
+        assert!(
+            content.contains("background") || content.contains("detach"),
+            "the refusal must name the detached foreground shell: {out:?}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -558,10 +572,17 @@ mod tests {
         std::fs::create_dir_all(dir.join("子 目录")).unwrap();
         let ws = leveler_execution::Workspace::new(&dir).unwrap();
         let ctx = ToolContext::new(ws, leveler_execution::PermissionProfile::Assisted);
+        let line = if cfg!(windows) {
+            // PowerShell writes the exact UTF-8 bytes without a BOM; cmd's
+            // echo would use the console code page.
+            "powershell -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllBytes((Join-Path (Get-Location) '文件.txt'), [Text.Encoding]::UTF8.GetBytes('你好'))\""
+        } else {
+            "printf '你好' > '文件.txt'"
+        };
         let out = tool()
             .execute(
                 serde_json::json!({
-                    "command": "printf '你好' > '文件.txt'",
+                    "command": line,
                     "cwd": "子 目录",
                     "reason": "create the unicode fixture",
                 }),

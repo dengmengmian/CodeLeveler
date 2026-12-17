@@ -425,6 +425,33 @@ pub(crate) fn confined_read_roots(
     extra_roots: &[PathBuf],
     environment: &leveler_core::EnvSnapshot,
 ) -> Vec<PathBuf> {
+    collect_confined_roots(task_roots, extra_roots, environment, true)
+}
+
+/// The task-object roots for the Windows AppContainer backend: the reviewed
+/// object and its Git metadata only.
+///
+/// The Windows read-confined seat cannot inherit the Unix host-root list by
+/// granting recursive ACLs: those trees hold tens of thousands of files,
+/// granting them per command is slow, and a killed command would leak an ACE
+/// over the user's toolchains. System tools (PowerShell, cmd, native Git)
+/// are already readable through the default package DACL; user-profile
+/// toolchains are outside the Windows read-confined seat's scope.
+#[cfg(windows)]
+pub(crate) fn confined_object_read_roots(
+    task_roots: &[PathBuf],
+    git_roots: &[PathBuf],
+    environment: &leveler_core::EnvSnapshot,
+) -> Vec<PathBuf> {
+    collect_confined_roots(task_roots, git_roots, environment, false)
+}
+
+fn collect_confined_roots(
+    task_roots: &[PathBuf],
+    extra_roots: &[PathBuf],
+    environment: &leveler_core::EnvSnapshot,
+    include_host_roots: bool,
+) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let push = |roots: &mut Vec<PathBuf>, path: PathBuf| {
         if !path.as_os_str().is_empty() && !roots.contains(&path) {
@@ -436,11 +463,18 @@ pub(crate) fn confined_read_roots(
     // environment spelling. An unusable home grants no derived root below.
     let home = resolved_home(environment);
     let task_count = task_roots.len();
+    let host_roots: Vec<PathBuf> = if include_host_roots {
+        platform_read_roots()
+            .into_iter()
+            .chain(toolchain_read_roots(environment))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (index, root) in task_roots
         .iter()
         .chain(extra_roots.iter())
-        .chain(platform_read_roots().iter())
-        .chain(toolchain_read_roots(environment).iter())
+        .chain(host_roots.iter())
         .enumerate()
     {
         // A path that does not exist cannot be read anyway; keeping it would
@@ -580,23 +614,38 @@ mod tests {
     /// non-program directory, and a symlink whose target is broad are refused.
     #[test]
     fn a_path_entry_must_be_a_program_directory() {
-        let home = Path::new("/home/u");
-        let roots = toolchain_read_roots(&env_with_path(
-            home,
-            "/usr/bin:/bin:/home/u:/:/home/u/.local/share:/home/u/.local/bin",
-        ));
-        for denied in ["/home/u", "/", "/home/u/.local/share"] {
+        let dir = tempfile::tempdir().expect("fixture");
+        let home = dir.path().join("home");
+        let home_bin = home.join(".local/bin");
+        let share = home.join(".local/share");
+        let tools_bin = dir.path().join("tools/bin");
+        let plain = dir.path().join("tools");
+        for path in [&home, &home_bin, &share, &tools_bin, &plain] {
+            std::fs::create_dir_all(path).expect("fixture dir");
+        }
+        let path = std::env::join_paths([
+            home.as_path(),
+            Path::new("/"),
+            share.as_path(),
+            tools_bin.as_path(),
+            home_bin.as_path(),
+            plain.as_path(),
+        ])
+        .expect("PATH list");
+        let roots = toolchain_read_roots(&env_with_path(&home, &path.to_string_lossy()));
+        for denied in [&home, &share, &plain] {
             assert!(
-                !roots.iter().any(|root| root == Path::new(denied)),
-                "{denied} must not be granted through PATH: {roots:?}"
+                !roots.iter().any(|root| root == denied),
+                "{} must not be granted through PATH: {roots:?}",
+                denied.display()
             );
         }
         assert!(
-            roots
-                .iter()
-                .any(|root| root == Path::new("/home/u/.local/bin"))
+            !roots.iter().any(|root| root == Path::new("/")),
+            "the filesystem root must not be granted through PATH: {roots:?}"
         );
-        assert!(roots.iter().any(|root| root == Path::new("/usr/bin")));
+        assert!(roots.iter().any(|root| root == &home_bin), "{roots:?}");
+        assert!(roots.iter().any(|root| root == &tools_bin), "{roots:?}");
     }
 
     /// pyenv/asdf/mise expose their tools through a `shims` directory.
@@ -818,9 +867,20 @@ mod tests {
 
     #[test]
     fn a_relative_path_entry_is_not_a_boundary() {
-        let home = Path::new("/home/u");
-        let roots = toolchain_read_roots(&env(home, Vec::new()));
+        let dir = tempfile::tempdir().expect("fixture");
+        let home = dir.path().join("home");
+        let bin = dir.path().join("tools/bin");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let path =
+            std::env::join_paths([Path::new("relative/bin"), bin.as_path()]).expect("PATH list");
+        let roots = toolchain_read_roots(&env_with_path(&home, &path.to_string_lossy()));
         assert!(roots.iter().all(|root| root.is_absolute()), "{roots:?}");
+        assert!(
+            !roots.iter().any(|root| root.ends_with("relative/bin")),
+            "a relative PATH entry must not become a root: {roots:?}"
+        );
+        assert!(roots.iter().any(|root| root == &bin), "{roots:?}");
     }
 
     #[test]

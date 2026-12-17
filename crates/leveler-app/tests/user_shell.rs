@@ -1920,8 +1920,13 @@ async fn interactive_user_shell_streams_raw_terminal_output_without_persisting_i
     h.client
         .send(ClientCommand::RunInteractiveShell {
             session_id: h.session_id.clone(),
-            command: "printf 'Name: '; IFS= read -r line; printf 'got:%s' \"$line\"; exit 4"
-                .to_string(),
+            command: if cfg!(windows) {
+                r#"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Write-Host -NoNewline 'Name:'; $line = [Console]::In.ReadLine(); Write-Output ('got:' + $line); exit 4""#
+                    .to_string()
+            } else {
+                "printf 'Name: '; IFS= read -r line; printf 'got:%s' \"$line\"; exit 4"
+                    .to_string()
+            },
             cols: 80,
             rows: 24,
         })
@@ -1938,12 +1943,17 @@ async fn interactive_user_shell_streams_raw_terminal_output_without_persisting_i
             break execution_id;
         }
     };
+    let line: &[u8] = if cfg!(windows) {
+        b"hello\r"
+    } else {
+        b"hello\n"
+    };
     h.client
         .send(ClientCommand::UserShellInput {
             session_id: h.session_id.clone(),
             execution_id: execution_id.clone(),
             input: UserShellPtyInput::Write {
-                data_base64: base64::engine::general_purpose::STANDARD.encode(b"hello\n"),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(line),
             },
         })
         .await
@@ -1973,7 +1983,7 @@ async fn interactive_user_shell_streams_raw_terminal_output_without_persisting_i
         }
     };
     let text = String::from_utf8_lossy(&terminal);
-    assert!(text.contains("Name: "), "{text:?}");
+    assert!(text.contains("Name:"), "{text:?}");
     assert!(text.contains("got:hello"), "{text:?}");
     assert!(
         matches!(
@@ -2032,7 +2042,13 @@ async fn interactive_user_shell_cancels_through_the_runtime() {
     h.client
         .send(ClientCommand::RunInteractiveShell {
             session_id: h.session_id.clone(),
-            command: "sleep 30".to_string(),
+            command: if cfg!(windows) {
+                // Resolve through %SystemRoot% even when the test harness PATH
+                // is POSIX-shaped under Git Bash.
+                r"%SystemRoot%\System32\ping.exe -n 30 127.0.0.1".to_string()
+            } else {
+                "sleep 30".to_string()
+            },
             cols: 80,
             rows: 24,
         })

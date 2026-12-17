@@ -1234,12 +1234,29 @@ fn assemble_again(
 
 /// Drop the application and wait until its cancelled capture worker released
 /// the durable job it was holding.
-fn stop_runtime(app: Arc<Application>, client: Arc<InProcessRuntimeClient>) {
+async fn stop_runtime(app: Arc<Application>, client: Arc<InProcessRuntimeClient>) {
     drop(client);
-    let app = Arc::try_unwrap(app)
-        .ok()
-        .expect("the test owns the only application handle");
-    drop(app);
+    // A runtime task finishing the settled turn can still hold an Application
+    // clone for a short moment under load; wait for that handle to drop so the
+    // simulated restart actually observes the application gone.
+    let mut app = app;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match Arc::try_unwrap(app) {
+            Ok(app) => {
+                drop(app);
+                return;
+            }
+            Err(shared) => {
+                app = shared;
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the test owns the only application handle"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1272,7 +1289,7 @@ async fn a_restarted_runtime_resumes_the_capture_cursor_without_recapturing() {
         models,
         ..
     } = harness;
-    stop_runtime(app, client);
+    stop_runtime(app, client).await;
     servers[0].clear().await;
     servers[0].push(text_response("answer after restart")).await;
     servers[0]
@@ -1362,7 +1379,7 @@ async fn a_capture_interrupted_by_restart_is_recovered_from_its_durable_job() {
         models,
         ..
     } = harness;
-    stop_runtime(app, client);
+    stop_runtime(app, client).await;
     // Wait until the cancelled worker released its lease; otherwise the new
     // runtime sees a live lease and legitimately waits for it to expire.
     let storage = MemoryStorage::for_workspace(root.path(), &root.path().join("memory"));

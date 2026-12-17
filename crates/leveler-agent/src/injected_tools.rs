@@ -92,8 +92,37 @@ pub(crate) fn unprovable_effect_target(
                 ));
             }
         }
+        // Windows has no executable bit. The equivalent of the Unix mode is
+        // the set of file types the OS launches directly by name: a plain
+        // `.md`/`.txt` file is not an action here either, and accepting it as
+        // an `effect` target would only dead-end at the completion gate.
+        #[cfg(windows)]
+        {
+            if !is_directly_executable_on_windows(&path) {
+                return Some(effect_target_refusal(
+                    target,
+                    "a file that is not executable",
+                ));
+            }
+        }
     }
     None
+}
+
+/// Whether Windows launches `path` directly by name (the executable file
+/// types in PATHEXT that run as their own process). Scripts that need an
+/// interpreter are cited as a command line (`powershell -File x.ps1`), which
+/// the single-word check above already leaves to the command contract.
+#[cfg(windows)]
+fn is_directly_executable_on_windows(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "exe" | "com" | "bat" | "cmd"
+            )
+        })
 }
 
 fn effect_target_refusal(target: &str, what: &str) -> String {
@@ -3446,6 +3475,31 @@ mod effect_target_tests {
         assert!(refusal.contains("not an executable action"), "{refusal}");
         assert!(refusal.contains("artifact"), "{refusal}");
         assert!(refusal.contains("sh report.md"), "{refusal}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_plain_file_is_refused_and_a_windows_executable_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["report.md", "notes.txt", "data.json"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+            let refusal = unprovable_effect_target(name, dir.path())
+                .unwrap_or_else(|| panic!("{name} must be refused"));
+            assert!(refusal.contains("not an executable action"), "{refusal}");
+        }
+        for name in ["tool.exe", "run.cmd", "setup.BAT", "legacy.com"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+            assert_eq!(
+                unprovable_effect_target(name, dir.path()),
+                None,
+                "{name} is a directly executable Windows action"
+            );
+            assert_eq!(
+                unprovable_effect_target(&format!("cmd /C {name}"), dir.path()),
+                None,
+                "a command line is left alone"
+            );
+        }
     }
 
     #[test]
