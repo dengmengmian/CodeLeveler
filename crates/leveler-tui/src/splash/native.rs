@@ -8,7 +8,9 @@ use ratatui_image::protocol::{StatefulProtocol, StatefulProtocolType};
 use crate::input_guard::DeviceReplyFilter;
 use crate::input_guard::StartupInput;
 
-const PNG: &[u8] = include_bytes!("../../../../assets/brand/codeleveler-mascot.png");
+// The welcome art is the bare indent brand mark in CodeLeveler Blue on a
+// transparent ground. The type keeps its historical name.
+const PNG: &[u8] = include_bytes!("../../../../assets/brand/codeleveler-tui-mark.png");
 
 pub(crate) struct NativeMascot {
     picker: Picker,
@@ -637,7 +639,7 @@ mod tests {
         let image = NativeMascot::new(ProtocolType::Iterm2, (10, 20)).unwrap();
         let (width, height) = image.aspect();
         assert!(width <= 512 && height <= 512);
-        let original = 1312.0 / 1199.0;
+        let original = 470.0 / 410.0;
         let working = f64::from(width) / f64::from(height);
         assert!((original - working).abs() < 0.01);
         assert_eq!(image.source.to_rgba8().get_pixel(0, 0)[3], 0);
