@@ -160,8 +160,8 @@ try {
   assert.ok(narrow.card.width < 576, `the composer must be in its narrow container mode: ${narrow.card.width}`);
   assert.equal(narrow.permissionLabel.display, 'none', 'narrow composer collapses the permission mode to its icon');
   assert.ok(narrow.permission.width <= 48, `permission trigger must be icon-only: ${narrow.permission.width}`);
-  assert.match(await page.getAttribute('#permission-picker', 'data-tooltip'), /工作区内修改/, 'the collapsed permission trigger keeps its mode in the tooltip');
-  assert.match(await page.getAttribute('#permission-picker', 'aria-label'), /工作区内修改/, 'the collapsed permission trigger keeps its mode in the accessible name');
+  assert.match(await page.getAttribute('#permission-picker', 'data-tooltip'), /替我审批/, 'the collapsed permission trigger keeps its mode in the tooltip');
+  assert.match(await page.getAttribute('#permission-picker', 'aria-label'), /替我审批/, 'the collapsed permission trigger keeps its mode in the accessible name');
   assert.ok(narrow.model.width <= 132.5, `model trigger must enter its compact width: ${narrow.model.width}`);
   assert.ok(narrow.modelLabel.scrollWidth > narrow.modelLabel.clientWidth, 'a long model name must truncate, not wrap');
   assert.equal(await page.getAttribute('#model-picker', 'aria-label'), `选择模型，当前：${longModel}`, 'the full selection stays in the accessible name');

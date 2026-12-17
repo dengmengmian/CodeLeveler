@@ -288,7 +288,7 @@ try {
   }, previous);
   await rememberSession();
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '完全权限' }).click();
+  await page.locator('.menu .menu-item').filter({ hasText: '完全访问' }).click();
   await page.waitForFunction(async () => (await window.desktop.snapshot(document.querySelector('.session-row[aria-selected="true"]').dataset.sessionId)).mode === 'full_access');
   before = await userCount();
   await submit(`/${names.full} 按技能步骤执行。`);

@@ -84,7 +84,7 @@ try {
   // Full access keeps this fixture about the card, not about an approval the
   // schedule tool would otherwise need for a workspace write risk.
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '完全权限' }).click();
+  await page.locator('.menu .menu-item').filter({ hasText: '完全访问' }).click();
   await page.waitForFunction(async () => {
     const row = document.querySelector('.session-row[aria-selected="true"]');
     if (!row) return false;

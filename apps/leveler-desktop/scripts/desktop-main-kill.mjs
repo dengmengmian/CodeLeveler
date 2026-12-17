@@ -98,7 +98,7 @@ try {
   // session adopts it, so the shell tool has no approval pause in the window.
   await page.waitForFunction(() => !document.querySelector('#permission-picker')?.disabled);
   await page.locator('#permission-picker').click();
-  await page.locator('.menu .menu-item').filter({ hasText: '完全权限' }).first().click();
+  await page.locator('.menu .menu-item').filter({ hasText: '完全访问' }).first().click();
   await page.locator('#message').fill('运行恢复任务');
   await page.locator('#send').click();
   await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'));

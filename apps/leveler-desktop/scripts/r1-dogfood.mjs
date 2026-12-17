@@ -102,7 +102,7 @@ const switchToAssisted = async () => {
   await noTakeover();
   await page.locator('#permission-picker').click();
   await page.waitForSelector('.menu');
-  const item = page.locator('.menu .menu-item').filter({ hasText: '工作区内修改' }).first();
+  const item = page.locator('.menu .menu-item').filter({ hasText: '替我审批' }).first();
   await item.click();
   await page.waitForFunction(async () => {
     const row = document.querySelector('.session-row[aria-selected="true"]');

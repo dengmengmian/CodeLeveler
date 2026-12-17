@@ -401,7 +401,7 @@ export function attentionLabel(view) {
 }
 
 export function modeLabel(mode) {
-  return { full_access: '完全权限', assisted: '工作区内修改', request_approval: '需批准' }[mode] ?? mode ?? '—';
+  return { full_access: '完全访问', assisted: '替我审批', request_approval: '请求批准' }[mode] ?? mode ?? '—';
 }
 
 export function policyLabel(policy) {

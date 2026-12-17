@@ -93,9 +93,9 @@ const TAB_ICON = {
   review: 'review', 'tool-output': 'terminal',
 };
 const PERMISSION_MODES = [
-  ['full_access', '完全权限'],
-  ['assisted', '工作区内修改'],
-  ['request_approval', '需批准'],
+  ['full_access', '完全访问'],
+  ['assisted', '替我审批'],
+  ['request_approval', '请求批准'],
 ];
 
 let tasks = [];
@@ -2378,10 +2378,10 @@ function renderComposerMeta() {
   const permission = $('permission-picker');
   permission.replaceChildren(
     iconNode(mode === 'full_access' ? 'shieldCheck' : 'shield', { size: 14 }),
-    el('span', 'trigger-label', mode ? permissionLabel(mode) : '工作区内修改'),
+    el('span', 'trigger-label', mode ? permissionLabel(mode) : '替我审批'),
     iconNode('chevronDown', { size: 12, className: 'trigger-chevron' }),
   );
-  const permissionText = mode ? permissionLabel(mode) : '工作区内修改';
+  const permissionText = mode ? permissionLabel(mode) : '替我审批';
   permission.dataset.tooltip = `访问模式：${permissionText}（仅影响 Agent，用户终端按系统用户权限运行）`;
   permission.setAttribute('aria-label', `访问模式，当前：${permissionText}`);
   // The execution mode is a Runtime fact for an existing session. Before one
@@ -14316,7 +14316,7 @@ function openScheduleEditor(source = null) {
   advanced.append(el('summary', undefined, '高级设置'));
   const advancedBody = el('div', 'schedule-editor-grid');
   const mode = scheduleSelect(
-    [['assisted', '工作区内修改'], ['request_approval', '需批准'], ['full_access', '完全权限']],
+    [['assisted', '替我审批'], ['request_approval', '请求批准'], ['full_access', '完全访问']],
     source?.mode ?? 'assisted',
   );
   const model = scheduleInput('text', source?.model ?? '');

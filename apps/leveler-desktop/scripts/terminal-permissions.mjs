@@ -24,7 +24,7 @@ const evidence = {
 };
 let app, page;
 const modes = ['assisted', 'request_approval', 'full_access'];
-const labels = { request_approval: '需批准', assisted: '工作区内修改', full_access: '完全权限' };
+const labels = { request_approval: '请求批准', assisted: '替我审批', full_access: '完全访问' };
 const terminalRows = () => page.locator('.terminal-view .xterm-rows').innerText();
 const helper = () => page.locator('.terminal-view .xterm-helper-textarea');
 async function line(text) {
@@ -96,7 +96,7 @@ try {
   await page.reload();
   await page.locator(`.session-row[data-session-id="${id}"]`).click();
   await page.locator('#header-right-toggle:visible, #floating-right-toggle:visible').click();
-  // Default session is Assisted ("工作区内修改"), the mode that used to confine
+  // Default session is Assisted ("替我审批"), the mode that used to confine
   // the user terminal to the workspace.
   let terminalId = await newTerminal();
   const firstRows = await probe('assisted');
