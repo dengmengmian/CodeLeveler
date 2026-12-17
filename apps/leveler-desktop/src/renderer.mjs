@@ -15871,7 +15871,7 @@ function installTransientScrollbars() {
   const timers = new WeakMap();
   document.addEventListener('scroll', event => {
     const target = event.target;
-    if (!(target instanceof Element)) return;
+    if (!(target instanceof window.Element)) return;
     target.classList.add('is-scrolling');
     clearTimeout(timers.get(target));
     timers.set(target, setTimeout(() => target.classList.remove('is-scrolling'), 900));
