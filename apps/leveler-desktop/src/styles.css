@@ -4358,3 +4358,32 @@ body.sidebar-collapsed .view-tabs { left: calc(50% - 70px); }
 *::-webkit-scrollbar-thumb:hover, .is-scrolling::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
 .workspace-list, .attachment-chips, .command-options { scrollbar-color: transparent transparent; }
 .workspace-list.is-scrolling, .attachment-chips.is-scrolling, .command-options.is-scrolling { scrollbar-color: var(--scrollbar) transparent; }
+
+/* follow-up fixes ------------------------------------------------------- */
+
+/* the shared running-mark rule set position: relative; the sidebar dot must
+   stay out of flow, in the gutter before the title */
+.session-status-dot[data-status="running"] { position: absolute; }
+
+/* read card gutter fits the widest real line number */
+.tool-read-number { width: calc(var(--read-number-digits, 2) * 1ch + 4px); }
+
+/* hierarchy: answer (primary) > narration (secondary) > steps (tertiary).
+   Label and summary share one colour, as the presentation contract pins. */
+.tool-summary, .execution-summary { color: var(--text-tertiary); font-size: 13px; }
+.tool-summary:hover, .execution-summary:hover,
+details[open] > .tool-summary, details[open] > .execution-summary { color: var(--text-secondary); }
+.tool-target { color: inherit; opacity: .85; }
+
+/* a long running command truncates instead of running off the sheet */
+.running-content { max-width: 100%; min-width: 0; }
+.running-text { min-width: 0; }
+
+/* user messages render Markdown; keep the bubble compact */
+.message.user .bubble.markdown { white-space: normal; }
+.message.user .bubble.markdown p { margin: 0 0 8px; line-height: inherit; }
+.message.user .bubble.markdown :is(h1, h2, h3, h4, h5, h6) { margin: 12px 0 6px; font-size: 14px; line-height: 22px; font-weight: 600; }
+.message.user .bubble.markdown :is(ul, ol) { margin: 0 0 8px; }
+.message.user .bubble.markdown li { margin: 2px 0; }
+.message.user .bubble.markdown pre { margin: 8px 0; }
+.tool-read-line { padding-left: 12px; }

@@ -76,3 +76,12 @@ test('encoded file traversal and absolute paths are not clickable references',()
  const root=render('[escape](%2e%2e/secret.ts) [absolute](%2fetc/secret.ts) [windows](src%5c..%5csecret.ts) [null](src/a%00.ts)');
  assert.equal(tags(root,'span').filter(n=>n.attributes.class?.includes('markdown-link')).length,0);
 });
+test('breaks option keeps typed single newlines as line breaks for user messages',()=>{
+ const text='first line\nsecond line\n\n## Heading\n\n- item';
+ const plain=new Node('div');renderMarkdown(plain,text);
+ const user=new Node('div');renderMarkdown(user,text,{breaks:true});
+ assert.equal(tags(plain,'br').length,0);
+ assert.equal(tags(user,'br').length,1);
+ assert.equal(tags(user,'h2')[0].textContent,'Heading');
+ assert.equal(tags(user,'li')[0].textContent,'item');
+});
