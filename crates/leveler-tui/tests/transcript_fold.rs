@@ -1240,19 +1240,25 @@ fn completed_reasoning_retains_duration_without_a_header() {
 }
 
 #[test]
-fn waiting_for_the_first_reasoning_delta_keeps_the_processing_row() {
+fn processing_switches_to_thinking_on_the_same_row() {
     let mut s = opened();
     reduce(
         &mut s,
         Action::Runtime(RuntimeEvent::AssistantAttemptReset { message_id: None }),
     );
     reasoning_start(&mut s);
-    assert!(text(&s).contains("◆ 处理中…"));
+    let processing_row = lines(&s)
+        .iter()
+        .position(|line| line.starts_with("◆ 处理中…"))
+        .expect("the processing header");
     assert!(thoughts(&s).is_empty());
     reasoning(&mut s, "核对调用路径。");
-    let rendered = text(&s);
-    assert!(rendered.contains("◆ 思考中…"), "{rendered}");
-    assert!(!rendered.contains("处理中…"), "{rendered}");
+    let rendered = lines(&s);
+    let thinking_row = rendered
+        .iter()
+        .position(|line| line.starts_with("◆ 思考中…"));
+    assert_eq!(thinking_row, Some(processing_row), "{rendered:?}");
+    assert!(!rendered.iter().any(|line| line.contains("处理中…")));
     assert!(s.transcript.is_thinking());
 }
 

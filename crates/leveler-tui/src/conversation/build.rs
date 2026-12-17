@@ -575,6 +575,11 @@ fn build_conversation(
     }
 
     if let Some(secs) = state.model_processing_secs() {
+        // Use the same gap as the Thought that can replace this header.
+        if !out.is_empty() {
+            out.push(Line::from(""));
+            copy.push(crate::selection::PlainRow::default());
+        }
         out.push(crate::render::transcript_lines::model_processing_line(
             theme, width, t, secs,
         ));
