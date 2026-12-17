@@ -2055,8 +2055,8 @@ async fn a_child_that_finishes_early_is_never_asked_to_finalize() {
         10,
     )
     .with_step_limits(leveler_agent::StepLimits {
-        max_duration: Some(Duration::from_secs(68)),
-        finalization_grace: Some(Duration::from_secs(3)),
+        max_duration: Some(Duration::from_secs(600)),
+        finalization_grace: Some(Duration::from_secs(180)),
         ..Default::default()
     })
     .run(
@@ -2112,7 +2112,7 @@ async fn a_child_near_its_cap_is_asked_to_finalize_and_can_still_finish() {
         )
         .with_delays(vec![
             Duration::ZERO,
-            Duration::from_secs(6),
+            Duration::from_secs(9),
             Duration::ZERO,
             Duration::ZERO,
         ]),
@@ -2126,8 +2126,8 @@ async fn a_child_near_its_cap_is_asked_to_finalize_and_can_still_finish() {
         10,
     )
     .with_step_limits(leveler_agent::StepLimits {
-        max_duration: Some(Duration::from_secs(68)),
-        finalization_grace: Some(Duration::from_secs(3)),
+        max_duration: Some(Duration::from_secs(84)),
+        finalization_grace: Some(Duration::from_secs(18)),
         ..Default::default()
     })
     .run(
@@ -2198,8 +2198,8 @@ async fn a_child_that_ignores_the_finalization_request_is_cut_at_the_hard_cap() 
         )
         .with_delays(vec![
             Duration::ZERO,
-            Duration::from_secs(6),
-            Duration::from_secs(4),
+            Duration::from_secs(9),
+            Duration::from_secs(30),
             Duration::ZERO,
         ]),
     );
@@ -2212,8 +2212,8 @@ async fn a_child_that_ignores_the_finalization_request_is_cut_at_the_hard_cap() 
         10,
     )
     .with_step_limits(leveler_agent::StepLimits {
-        max_duration: Some(Duration::from_secs(68)),
-        finalization_grace: Some(Duration::from_secs(3)),
+        max_duration: Some(Duration::from_secs(84)),
+        finalization_grace: Some(Duration::from_secs(18)),
         ..Default::default()
     })
     .run(

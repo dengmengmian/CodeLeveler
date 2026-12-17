@@ -441,17 +441,19 @@ async fn auto_delivered_background_result_is_citable_without_a_rerun() {
     // `ping`, whose exit under the runner's confined background path is not
     // part of any contract, while this gate only accepts a run that exited 0.
     let (program, args) = leveler_test_support::echo_command("background-check");
-    let citation = format!("{} {} → 退出码 0", program, args.join(" "));
+    // The recorded command is the quoted single-line rendering; cite it
+    // exactly as the tool recorded it (and as the refusal guidance shows it).
+    let command = leveler_test_support::command_line(&program, &args);
+    let citation = format!("{command} → 退出码 0");
     // The mock waits for the real task exit before its next response, so the
     // auto-delivery admission — not a sleep in the test — decides when the
     // result becomes citable.
     let h = harness_waiting_for_background(vec![
         tool_call(
             "bg-auto",
-            "run_command",
+            "command",
             serde_json::json!({
-                "program": program,
-                "args": args,
+                "command": command,
                 "background": true
             }),
         ),

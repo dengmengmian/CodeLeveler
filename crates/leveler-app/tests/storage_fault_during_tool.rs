@@ -119,8 +119,10 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
         "a_storage_failure_during_a_real_tool_recovers_without_replaying_it",
         Duration::from_secs(180),
         || async {
-            let side = tempfile::NamedTempFile::new().unwrap();
-            let side_path = side.path().to_path_buf();
+            // A fresh path not held open by this process: Windows denies a
+            // second writer to a file another handle keeps without sharing.
+            let _side_dir = tempfile::tempdir().unwrap();
+            let side_path = _side_dir.path().join("side.txt");
             // Keep the path private to this process and independent of the
             // workspace: the command is the tool's real side effect.
             let side_arg = side_path.to_string_lossy().to_string();
@@ -128,18 +130,35 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
             let release_path = side_path.with_extension("release");
             let _ = std::fs::remove_file(&gate_path);
             let _ = std::fs::remove_file(&release_path);
+            let side_arg = if cfg!(windows) {
+                side_arg.replace('\\', "/")
+            } else {
+                side_arg
+            };
+            let gate_arg = gate_path.display().to_string();
+            let release_arg = release_path.display().to_string();
+            let line = if cfg!(windows) {
+                let side = side_path.display().to_string();
+                let gate = gate_arg.clone();
+                let release = release_arg.clone();
+                // Resolve through %SystemRoot%: the test harness PATH may be
+                // POSIX-shaped when the suite runs from Git Bash.
+                let powershell = r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe";
+                format!(
+                    "{powershell} -NoProfile -NonInteractive -Command \"Add-Content -LiteralPath '{side}' -Value 'once'; Set-Content -LiteralPath '{gate}' -Value ''; while (-not (Test-Path -LiteralPath '{release}')) {{ Start-Sleep -Milliseconds 20 }}\""
+                )
+            } else {
+                format!(
+                    "echo once >> {side_arg}; : > {}; while [ ! -e {} ]; do sleep 0.02; done",
+                    gate_path.display(),
+                    release_path.display()
+                )
+            };
             let server = MockServer::start(vec![
                 tool_call_response(
                     "call-locked",
-                    "run_command",
-                    serde_json::json!({
-                        "program": "sh",
-                        "args": ["-c", format!(
-                            "echo once >> {side_arg}; : > {}; while [ ! -e {} ]; do sleep 0.02; done",
-                            gate_path.display(),
-                            release_path.display()
-                        )],
-                    }),
+                    "command",
+                    serde_json::json!({ "command": line }),
                 ),
                 text_response("recovered answer"),
             ])

@@ -833,6 +833,17 @@ async fn a_later_step_may_be_completed_while_an_earlier_one_is_still_open() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A search command the platform shell actually provides: Git-for-Windows'
+/// MSYS `grep` cannot initialise under the Windows restricted token, so the
+/// test exercises the loop guard with the native `findstr` there.
+fn search_command(pattern: &str, file: &str) -> String {
+    if cfg!(windows) {
+        format!("findstr /n \"{pattern}\" {}", file.replace('/', "\\"))
+    } else {
+        format!("grep -n '{pattern}' {file}")
+    }
+}
+
 fn assistant_tool_call(id: &str, name: &str, args: serde_json::Value) -> ModelResponse {
     ModelResponse {
         request_id: RequestId::generate(),
@@ -1912,27 +1923,27 @@ async fn a_long_chain_of_distinct_searches_is_never_refused() {
         assistant_tool_call(
             "c1",
             "command",
-            serde_json::json!({"command": "grep -n old src/lib.rs"}),
+            serde_json::json!({"command": search_command("old", "src/lib.rs")}),
         ),
         assistant_tool_call(
             "c2",
             "command",
-            serde_json::json!({"command": "grep -n fn src/lib.rs"}),
+            serde_json::json!({"command": search_command("fn", "src/lib.rs")}),
         ),
         assistant_tool_call(
             "c3",
             "command",
-            serde_json::json!({"command": "grep -n pub src/lib.rs"}),
+            serde_json::json!({"command": search_command("pub", "src/lib.rs")}),
         ),
         assistant_tool_call(
             "c4",
             "command",
-            serde_json::json!({"command": "grep -n other src/other.rs"}),
+            serde_json::json!({"command": search_command("other", "src/other.rs")}),
         ),
         assistant_tool_call(
             "c5",
             "command",
-            serde_json::json!({"command": "grep -n '}' src/lib.rs"}),
+            serde_json::json!({"command": search_command("}", "src/lib.rs")}),
         ),
         assistant_text("done"),
     ]));
@@ -2003,7 +2014,7 @@ async fn an_identical_repeat_is_not_refused() {
             assistant_tool_call(
                 &format!("c{i}"),
                 "command",
-                serde_json::json!({"command": "grep -n old src/lib.rs"}),
+                serde_json::json!({"command": search_command("old", "src/lib.rs")}),
             )
         })
         .collect();

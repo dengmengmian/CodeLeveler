@@ -35,6 +35,17 @@ async fn run(ctx: ToolContext, line: &str) -> leveler_tools::ToolOutput {
         .expect("the tool contract itself is valid")
 }
 
+/// Read one file through the platform shell: Windows has no `cat` on a
+/// standard PATH, and its Git-Bash MSYS copy cannot start under the
+/// AppContainer token.
+fn read_file_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("type \"{path}\"")
+    } else {
+        format!("cat {path}")
+    }
+}
+
 fn git(root: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(args)
@@ -340,7 +351,11 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     let ctx = context_with_home(&repo, PermissionProfile::FullAccess, &home);
 
     // Authorized: the task root and the Git metadata inside it.
-    let allowed = run(ctx.clone(), "cat a.rs && git log --oneline -1").await;
+    let allowed = run(
+        ctx.clone(),
+        &format!("{} && git log --oneline -1", read_file_command("a.rs")),
+    )
+    .await;
     assert!(!allowed.is_error, "{allowed:?}");
     assert!(allowed.content.contains("fn a()"), "{allowed:?}");
     assert!(allowed.content.contains("base"), "{allowed:?}");
@@ -348,14 +363,22 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     // Unauthorized absolute path.
     let absolute = run(
         ctx.clone(),
-        &format!("cat {}", parent.path().join("secret.txt").display()),
+        &read_file_command(&parent.path().join("secret.txt").display().to_string()),
     )
     .await;
     assert!(absolute.is_error, "{absolute:?}");
     assert!(!absolute.content.contains("OUTSIDE-SECRET"), "{absolute:?}");
 
     // Relative escape from the workspace.
-    let relative = run(ctx.clone(), "cat ../secret.txt").await;
+    let relative = run(
+        ctx.clone(),
+        &read_file_command(if cfg!(windows) {
+            "..\\secret.txt"
+        } else {
+            "../secret.txt"
+        }),
+    )
+    .await;
     assert!(relative.is_error, "{relative:?}");
     assert!(!relative.content.contains("OUTSIDE-SECRET"), "{relative:?}");
 
@@ -368,6 +391,9 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     }
 
     // A nested shell changes nothing: the same kernel rule applies.
+    #[cfg(windows)]
+    let nested = run(ctx.clone(), "cmd /C \"type ..\\secret.txt\"").await;
+    #[cfg(not(windows))]
     let nested = run(ctx.clone(), "sh -c 'cat ../secret.txt'").await;
     assert!(nested.is_error, "{nested:?}");
     assert!(!nested.content.contains("OUTSIDE-SECRET"), "{nested:?}");
@@ -375,14 +401,14 @@ async fn a_read_only_command_cannot_read_outside_its_workspace() {
     // Credential stores in the user's home stay unreadable even under Full.
     let ssh = run(
         ctx.clone(),
-        &format!("cat {}", home.join(".ssh/id_test").display()),
+        &read_file_command(&home.join(".ssh").join("id_test").display().to_string()),
     )
     .await;
     assert!(ssh.is_error, "{ssh:?}");
     assert!(!ssh.content.contains("SSH-PRIVATE-KEY"), "{ssh:?}");
     let aws = run(
         ctx,
-        &format!("cat {}", home.join(".aws/credentials").display()),
+        &read_file_command(&home.join(".aws").join("credentials").display().to_string()),
     )
     .await;
     assert!(aws.is_error, "{aws:?}");
@@ -423,7 +449,7 @@ async fn a_read_only_command_cannot_read_credentials_through_a_toolchain_parent(
             "GCLOUD-SECRET-TOKEN",
         ),
     ] {
-        let out = run(ctx.clone(), &format!("cat {}", path.display())).await;
+        let out = run(ctx.clone(), &read_file_command(&path.display().to_string())).await;
         assert!(out.is_error, "{} must be denied: {out:?}", path.display());
         assert!(
             !out.content.contains(token),
@@ -433,7 +459,7 @@ async fn a_read_only_command_cannot_read_credentials_through_a_toolchain_parent(
     }
 
     // The task root is still readable; the fix narrows only the host roots.
-    let allowed = run(ctx, "cat a.rs").await;
+    let allowed = run(ctx, &read_file_command("a.rs")).await;
     assert!(!allowed.is_error, "{allowed:?}");
     assert!(allowed.content.contains("fn a()"), "{allowed:?}");
 }
@@ -463,7 +489,7 @@ async fn a_read_only_command_cannot_read_inline_credentials_from_global_git_conf
         (home.join(".gitconfig"), "GITCONFIG-SECRET-TOKEN"),
         (home.join(".config/git/config"), "XDG-GIT-SECRET-TOKEN"),
     ] {
-        let out = run(ctx.clone(), &format!("cat {}", path.display())).await;
+        let out = run(ctx.clone(), &read_file_command(&path.display().to_string())).await;
         assert!(out.is_error, "{} must be denied: {out:?}", path.display());
         assert!(
             !out.content.contains(token),
@@ -505,7 +531,7 @@ async fn the_read_fence_belongs_to_the_read_only_role() {
     );
     let broad = run(
         ordinary,
-        &format!("cat {}", parent.path().join("secret.txt").display()),
+        &read_file_command(&parent.path().join("secret.txt").display().to_string()),
     )
     .await;
     assert!(!broad.is_error, "{broad:?}");
@@ -515,7 +541,7 @@ async fn the_read_fence_belongs_to_the_read_only_role() {
     let capped = context(&repo, PermissionProfile::FullAccess);
     let confined = run(
         capped,
-        &format!("cat {}", parent.path().join("secret.txt").display()),
+        &read_file_command(&parent.path().join("secret.txt").display().to_string()),
     )
     .await;
     assert!(confined.is_error, "{confined:?}");
@@ -585,13 +611,17 @@ async fn a_read_only_command_on_a_review_snapshot_sees_only_that_object() {
     std::fs::remove_file(objects.join("objects/info/alternates")).unwrap();
 
     let ctx = context(&tree, PermissionProfile::FullAccess);
-    let snapshot = run(ctx.clone(), "cat a.rs").await;
+    let snapshot = run(ctx.clone(), &read_file_command("a.rs")).await;
     assert!(!snapshot.is_error, "{snapshot:?}");
     assert!(snapshot.content.contains("fn a() {}"), "{snapshot:?}");
     assert!(!snapshot.content.contains("LIVE"), "{snapshot:?}");
 
     let live_path = repo.path().join("a.rs");
-    let live_read = run(ctx.clone(), &format!("cat {}", live_path.display())).await;
+    let live_read = run(
+        ctx.clone(),
+        &read_file_command(&live_path.display().to_string()),
+    )
+    .await;
     assert!(
         live_read.is_error,
         "the live worktree must be denied: {live_read:?}"

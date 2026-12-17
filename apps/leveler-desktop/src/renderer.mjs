@@ -1,6 +1,7 @@
 import {
   connectionDetails, connectionProblem, connectionUsable, runtimeOf, startupRecoveryProblem,
-  snapshotFailureRetryable,
+  snapshotFailureRetryable, deliveryUncertainRetryable, confirmUncertainDelivery,
+  envelopeHasReceiptScope,
 } from './connection-state.mjs';
 import { DesktopTerminals } from './terminal.mjs';
 
@@ -110,6 +111,7 @@ let loading = false;
 let busy = 0;
 let opening = 0;
 let uncertain = null;
+let deliveryConfirming = null;
 // Connection is transport truth from Main, never inferred from task status.
 let connectionState = { state: 'connecting' };
 // Highest durable sequence already applied. A reconnect snapshot is a
@@ -5815,12 +5817,15 @@ function renderInteractions() {
   const host = $('takeover');
   const cards = [];
   if (uncertain) {
+    const confirming = deliveryConfirming === uncertain.command_id;
     const card = el('div', 'interaction-card retry-card');
-    card.append(el('h3', undefined, '发送结果未知'));
-    card.append(el('p', undefined, 'Runtime 可能已经接收此操作。重试将复用同一 command_id，避免重复执行。'));
+    card.append(el('h3', undefined, confirming ? '正在确认发送结果' : '发送结果未知'));
+    card.append(el('p', undefined, confirming
+      ? 'Runtime 可能已经接收此操作；正在用同一 command_id 向 Runtime 核对回执，不会重复执行。'
+      : 'Runtime 可能已经接收此操作。重试将复用同一 command_id，避免重复执行。'));
     const actions = el('div', 'interaction-actions');
-    const retry = el('button', 'button primary', '重试原操作');
-    retry.disabled = loading;
+    const retry = el('button', 'button primary', confirming ? '正在确认…' : '重试原操作');
+    retry.disabled = loading || confirming;
     retry.addEventListener('click', () => action(async () => { await deliver(uncertain.command, uncertain); await refreshSnapshot(); }));
     actions.append(retry);
     card.append(actions);
@@ -7530,20 +7535,50 @@ function reloadHistory() {
 }
 
 async function deliver(command, envelope = commandEnvelope(current.session.id, command, current.session.last_sequence ?? 0)) {
-  const result = await api.deliver(envelope);
+  let result = await api.deliver(envelope);
+  let confirmedAfterTimeout = false;
   if (!result.ok) {
     if (result.error.message.includes('version conflict')) await refreshMetadata();
     // A read-only query that loses its answer has no effect to be uncertain
     // about. Freezing every command behind it would disable the composer after
     // a mere history refresh, so only mutating commands hold the gate.
     const readOnly = /^(query_|get_|list_)/.test(String(command.type));
-    if (!readOnly && ['outcome_unknown', 'transport'].includes(result.error.kind)) {
+    const uncertainOutcome = deliveryUncertainRetryable(result.error.kind);
+    if (!readOnly && uncertainOutcome && envelopeHasReceiptScope(envelope)) {
       uncertain = envelope;
+      deliveryConfirming = envelope.command_id;
       renderInteractions();
+      try {
+        result = await confirmUncertainDelivery(envelope, {
+          deliver: target => api.deliver(target),
+          isUncertain: () => uncertain?.command_id === envelope.command_id,
+        });
+      } finally {
+        if (deliveryConfirming === envelope.command_id) deliveryConfirming = null;
+      }
+      confirmedAfterTimeout = result.ok;
     }
-    throw new Error(result.error.message);
+    if (!result.ok) {
+      const stillUnknown = deliveryUncertainRetryable(result.error.kind);
+      if (stillUnknown) {
+        uncertain = envelope;
+      } else if (uncertain?.command_id === envelope.command_id) {
+        // A definite refusal (unresolvable, conflict or runtime error) is not
+        // a success and not a pending gate. Release the freeze and let the
+        // Runtime snapshot show what actually happened.
+        uncertain = null;
+        if (current?.session?.id === envelope.session_id) {
+          void refreshSnapshot().catch(() => {});
+        }
+      }
+      renderInteractions();
+      throw new Error(result.error.message);
+    }
   }
   if (uncertain?.command_id === envelope.command_id) uncertain = null;
+  if (confirmedAfterTimeout && current?.session?.id === envelope.session_id) {
+    try { await refreshSnapshot(); } catch { /* the caller still has the confirmed result */ }
+  }
   if (command.type === 'submit_message' && command.session_id === current?.session.id) {
     if ($('message').value.trim() === command.content) {
       $('message').value = '';
@@ -15360,6 +15395,11 @@ api.onEvent(frame => {
     renderComposerDocks();
     renderContextMeter();
     renderSidebar();
+    // The runtime's status changed on this event: a turn can be Running before
+    // its first streaming frame arrives. controls() owns the Stop/Send
+    // visibility, so it must refresh from the same event that changed the
+    // status instead of waiting for the next full render.
+    controls();
     // The status the runtime settles after a turn arrives here, not on the
     // terminal event. Refresh the running row and plan with the new status.
     if (current.plan !== planBefore && visiblePlanDetail()) renderRightbar();

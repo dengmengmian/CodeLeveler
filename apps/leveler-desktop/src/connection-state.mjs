@@ -20,6 +20,79 @@ export function snapshotFailureRetryable(message) {
   return /did not answer snapshot|timed out|outcome unknown/i.test(String(message ?? ''));
 }
 
+/**
+ * Whether a failed delivery carries an unknown outcome that can be confirmed
+ * against the Runtime's durable command receipt. The renderer re-delivers the
+ * SAME envelope (same command_id) as a receipt probe: the Runtime deduplicates
+ * by command_id, so the command is never executed twice.
+ */
+export function deliveryUncertainRetryable(kind) {
+  return kind === 'outcome_unknown' || kind === 'transport';
+}
+
+/** Bounded receipt-probe backoff: fast first probe, then settle at 5 s. */
+export function deliveryProbeDelayMs(attempt) {
+  const delays = [500, 1000, 2000, 4000, 5000];
+  const index = Math.min(Math.max(0, Number.isFinite(attempt) ? Math.trunc(attempt) : 0), delays.length - 1);
+  return delays[index];
+}
+
+export const DELIVERY_CONFIRM_ATTEMPTS = 5;
+
+/**
+ * Whether the envelope names one session for both the envelope and the
+ * command inside it. The Runtime receipts every command under the envelope's
+ * session, so a mismatched envelope is never probed.
+ */
+export function envelopeHasReceiptScope(envelope) {
+  const target = envelope?.command?.session_id;
+  return Boolean(envelope?.session_id && target && target === envelope.session_id);
+}
+
+/**
+ * Re-deliver the SAME envelope until the Runtime's durable receipt answers.
+ * The Runtime deduplicates by command_id, so this is a receipt probe, not a
+ * replay: the command runs at most once. Returns the confirmed result, a
+ * definite refusal, or an honest remaining unknown after the bounded probes.
+ * Dependencies are injected so the recovery contract can be tested without a
+ * DOM or IPC bridge.
+ */
+export async function confirmUncertainDelivery(envelope, {
+  deliver,
+  isUncertain,
+  wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  attempts = DELIVERY_CONFIRM_ATTEMPTS,
+  delay = deliveryProbeDelayMs,
+}) {
+  let last = { ok: false, error: { kind: 'outcome_unknown', message: '发送结果未确认' } };
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    await wait(delay(attempt));
+    if (!isUncertain()) {
+      // The gate was cleared by something else (for example a session switch):
+      // that is not proof of this command's outcome, so never report success.
+      return { ok: false, error: { kind: 'outcome_unknown', message: '发送结果未确认；请刷新查看 Runtime 当前状态' } };
+    }
+    let result;
+    try {
+      result = await deliver(envelope);
+    } catch (error) {
+      // An IPC envelope that rejected before reaching the bridge says nothing
+      // about the original delivery either; other failures are definite.
+      const message = String(error?.message ?? error);
+      if (!/timed out|outcome unknown|did not answer|reconnecting|not sent/i.test(message)) throw error;
+      last = { ok: false, error: { kind: 'outcome_unknown', message } };
+      continue;
+    }
+    if (result.ok) return result;
+    last = result;
+    const kind = result.error?.kind;
+    // 'not_sent' here means this probe never left the bridge; the original
+    // delivery is still unknown, so keep probing within the bound.
+    if (!deliveryUncertainRetryable(kind) && kind !== 'not_sent') return result;
+  }
+  return last;
+}
+
 export function runtimeOf(frame) {
   return frame && typeof frame.runtime === 'object' && frame.runtime ? frame.runtime : { state: 'unverified' };
 }

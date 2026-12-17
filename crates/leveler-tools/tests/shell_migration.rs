@@ -28,6 +28,25 @@ async fn command(ctx: &ToolContext, line: &str) -> leveler_tools::ToolOutput {
         .unwrap_or_else(|error| panic!("command failed: {error}"))
 }
 
+/// The platform shell's delete/move commands. The tests check command-driven
+/// mutation auditing, not POSIX utilities; Windows has no `rm`/`mv` on a
+/// standard PATH and its Git-Bash MSYS copies cannot run in the sandbox.
+fn delete_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("del {path}")
+    } else {
+        format!("rm {path}")
+    }
+}
+
+fn move_command(from: &str, to: &str) -> String {
+    if cfg!(windows) {
+        format!("move /Y {from} {to}")
+    } else {
+        format!("mv {from} {to}")
+    }
+}
+
 fn scratch_repo() -> tempfile::TempDir {
     let repo = tempfile::Builder::new()
         .prefix("leveler-shell-migration-")
@@ -36,6 +55,9 @@ fn scratch_repo() -> tempfile::TempDir {
     leveler_test_support::git::run(repo.path(), &["init", "-q"]);
     leveler_test_support::git::run(repo.path(), &["config", "user.email", "test@example.com"]);
     leveler_test_support::git::run(repo.path(), &["config", "user.name", "Test"]);
+    // Snapshot restore checks out through Git; isolate the fixture from a host
+    // `core.autocrlf=true` setting so the original bytes round-trip.
+    leveler_test_support::git::run(repo.path(), &["config", "core.autocrlf", "false"]);
     repo
 }
 
@@ -48,7 +70,7 @@ async fn command_deletion_is_audited_and_restorable_from_the_workspace_snapshot(
     std::fs::write(repo.path().join("doomed.txt"), "precious\n").unwrap();
     let ctx = context(repo.path(), PermissionProfile::Assisted);
 
-    let out = command(&ctx, "rm doomed.txt").await;
+    let out = command(&ctx, &delete_command("doomed.txt")).await;
     assert!(!out.is_error, "{out:?}");
     assert!(!repo.path().join("doomed.txt").exists());
 
@@ -83,7 +105,7 @@ async fn command_move_is_audited_and_restorable_from_the_workspace_snapshot() {
     std::fs::write(repo.path().join("from.txt"), "content\n").unwrap();
     let ctx = context(repo.path(), PermissionProfile::Assisted);
 
-    let out = command(&ctx, "mv from.txt to.txt").await;
+    let out = command(&ctx, &move_command("from.txt", "to.txt")).await;
     assert!(!out.is_error, "{out:?}");
     assert!(!repo.path().join("from.txt").exists());
     assert_eq!(
@@ -130,7 +152,7 @@ async fn a_non_git_workspace_reports_that_a_command_mutation_cannot_be_rolled_ba
     std::fs::write(dir.path().join("doomed.txt"), "content\n").unwrap();
     let ctx = context(dir.path(), PermissionProfile::Assisted);
 
-    let out = command(&ctx, "rm doomed.txt").await;
+    let out = command(&ctx, &delete_command("doomed.txt")).await;
     assert!(!out.is_error, "{out:?}");
     assert!(!dir.path().join("doomed.txt").exists());
     assert!(
@@ -180,7 +202,7 @@ async fn command_move_can_overwrite_an_existing_destination() {
     std::fs::write(repo.path().join("target.txt"), "old content\n").unwrap();
     let ctx = context(repo.path(), PermissionProfile::Assisted);
 
-    let out = command(&ctx, "mv source.txt target.txt").await;
+    let out = command(&ctx, &move_command("source.txt", "target.txt")).await;
     assert!(!out.is_error, "{out:?}");
     assert!(!repo.path().join("source.txt").exists());
     assert_eq!(
@@ -214,7 +236,7 @@ async fn command_deletion_ignores_a_prior_read_that_went_stale() {
     )
     .unwrap();
 
-    let out = command(&ctx, "rm doomed.txt").await;
+    let out = command(&ctx, &delete_command("doomed.txt")).await;
     assert!(!out.is_error, "{out:?}");
     assert!(
         !repo.path().join("doomed.txt").exists(),

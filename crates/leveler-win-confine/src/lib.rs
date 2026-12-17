@@ -24,6 +24,8 @@ use std::path::Path;
 #[cfg(windows)]
 pub mod appcontainer;
 #[cfg(windows)]
+pub mod conpty;
+#[cfg(windows)]
 mod windows;
 
 /// S-1-16-4096 — the Low mandatory level.
@@ -372,6 +374,17 @@ pub fn cmd_tail_start(program: &str, args: &[String]) -> Option<usize> {
         .iter()
         .position(|arg| arg.eq_ignore_ascii_case("/C") || arg.eq_ignore_ascii_case("/K"))?;
     (switch + 1 < args.len()).then_some(switch + 1)
+}
+
+/// Build the NUL-terminated UTF-16 command line for `command` (program first).
+///
+/// Uses MSVC argv quoting for every argument except `cmd.exe`'s own tail,
+/// which [`cmd_tail_start`] identifies and which is emitted verbatim. Shared by
+/// the confinement launchers and the pseudo-console spawner so every Windows
+/// launch agrees on quoting.
+#[cfg(windows)]
+pub fn command_line(command: &[std::ffi::OsString]) -> Vec<u16> {
+    windows::build_command_line(command)
 }
 
 /// Whether this build can launch a Low-integrity child at all.

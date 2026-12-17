@@ -2995,6 +2995,12 @@ impl ReviewObjectWorktree {
                 .arg(format!("core.hooksPath={}", hooks.display()))
                 .arg("-c")
                 .arg("core.fsmonitor=false")
+                // The reviewed tree must contain the committed blob bytes, not
+                // a host line-ending conversion: a system `core.autocrlf=true`
+                // would otherwise hand the reviewer CRLF content that differs
+                // from the object under review.
+                .arg("-c")
+                .arg("core.autocrlf=false")
                 .args(["worktree", "add", "--detach", "--quiet"])
                 .arg(&tree)
                 .arg(rev)
@@ -4657,6 +4663,9 @@ mod tests {
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q"]);
+        // The fixture asserts committed bytes; the host's system gitconfig may
+        // request CRLF checkout conversion.
+        git(dir.path(), &["config", "core.autocrlf", "false"]);
         git(dir.path(), &["config", "user.email", "t@t"]);
         git(dir.path(), &["config", "user.name", "t"]);
         std::fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();

@@ -39,6 +39,35 @@ fn filesystem_write_refused(stderr: &str) -> bool {
     .any(|needle| stderr.contains(needle))
 }
 
+/// Detect the fatal startup refusal an MSYS/Cygwin runtime prints when a
+/// restricted Windows token cannot create its shared named objects
+/// (`\BaseNamedObjects\msys-2.0S5-...`: 0xC0000022). Returns the runtime name
+/// so the result can tell the model the sandbox was not loosened and name
+/// native alternatives.
+fn msys_runtime_refusal(stderr: &str) -> Option<&'static str> {
+    if !stderr.contains("NtCreateDirectoryObject")
+        || !(stderr.contains("msys-2.0") || stderr.contains("cygwin1"))
+    {
+        return None;
+    }
+    if stderr.contains("msys-2.0") || stderr.contains(r"\BaseNamedObjects\msys-") {
+        Some("MSYS/Git Bash")
+    } else {
+        Some("Cygwin")
+    }
+}
+
+fn msys_sandbox_note(runtime: &str) -> String {
+    format!(
+        "\n[execution policy] {runtime} tools (grep, rm, mv, printf, tail, sh, cat, ...) cannot start \
+         in this restricted Windows sandbox: Windows denies the named objects the runtime creates \
+         in \\BaseNamedObjects. The sandbox is not loosened for this command. Use native Windows \
+         tools instead: PowerShell (Select-String, Get-Content, Remove-Item, Move-Item, \
+         Write-Output), cmd built-ins (findstr, type, del, move), or Git's native subcommands \
+         (git status, git diff, git log, git show, git grep).\n"
+    )
+}
+
 /// The command runtime both command tools are constructed with.
 ///
 /// Holds the two long-lived services a command needs and nothing else: where
@@ -507,6 +536,9 @@ impl CommandExecution {
         };
 
         let sandboxed = request.write_scope.confines();
+        // The read-confined AppContainer is also a restricted Windows sandbox
+        // even though a read-only role's write scope is `None` (not confined).
+        let restricted_sandbox = sandboxed || request.read_scope.is_confined();
         // The handoff is a transfer of this driver, not a second liveness check.
         // A timeout at or under the threshold kills on the original path, and a
         // staged Git credential never leaves this call.
@@ -723,6 +755,12 @@ impl CommandExecution {
             {
                 body.push_str(crate::recoverable::scoped_write_denied());
             }
+        }
+        if restricted_sandbox
+            && !output.success()
+            && let Some(runtime) = msys_runtime_refusal(&output.stderr)
+        {
+            body.push_str(&msys_sandbox_note(runtime));
         }
         if let Some(note) = snapshot_note {
             body.push_str(&note);
@@ -1994,6 +2032,39 @@ mod foreground_handoff_tests {
                 handoff: true,
                 budget: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             }
+        );
+    }
+}
+
+#[cfg(test)]
+mod msys_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn recognises_the_msys_restricted_token_failure_and_names_alternatives() {
+        let stderr = r"      0 [main] printf (14692) C:\Program Files\Git\usr\bin\printf.exe: \
+                      *** fatal error - NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-1888ae32e00d56aa): 0xC0000022\n";
+        assert_eq!(msys_runtime_refusal(stderr), Some("MSYS/Git Bash"));
+        let note = msys_sandbox_note("MSYS/Git Bash");
+        assert!(note.contains("not loosened"), "{note}");
+        assert!(note.contains("PowerShell"), "{note}");
+        assert!(note.contains("findstr"), "{note}");
+        assert!(note.contains("git grep"), "{note}");
+    }
+
+    #[test]
+    fn ignores_ordinary_command_failures_and_other_access_denials() {
+        assert_eq!(msys_runtime_refusal(""), None);
+        assert_eq!(
+            msys_runtime_refusal("'git' is not recognized as an internal or external command"),
+            None
+        );
+        assert_eq!(msys_runtime_refusal("Access is denied."), None);
+        // A diagnostic from a tool that merely mentions the namespace is not
+        // the runtime's own fatal object-creation path.
+        assert_eq!(
+            msys_runtime_refusal(r"error reading \BaseNamedObjects\msys-2.0"),
+            None
         );
     }
 }

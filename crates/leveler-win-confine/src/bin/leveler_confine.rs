@@ -45,6 +45,7 @@ mod windows_main {
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
 
+    use leveler_win_confine::command_line;
     use windows_sys::Win32::Foundation::{
         HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
     };
@@ -90,9 +91,12 @@ mod windows_main {
             WaitForSingleObject,
         };
 
-        use leveler_win_confine::appcontainer::{AppContainerProfile, grant_root, revoke_root};
+        use leveler_win_confine::appcontainer::{
+            AppContainerProfile, GrantSession, grant_root, recover_stale_grants, revoke_root,
+        };
+        use leveler_win_confine::command_line;
 
-        use super::{LAUNCH_FAILED, build_command_line, resolve_executable, wide};
+        use super::{LAUNCH_FAILED, resolve_executable, wide};
 
         /// `SE_GROUP_ENABLED`.
         const SE_GROUP_ENABLED: u32 = 0x0000_0004;
@@ -141,6 +145,16 @@ mod windows_main {
                 ));
             };
 
+            // A previous launcher killed mid-command may have left ACL grants
+            // behind. Revoke them before minting a new SID; a live launcher's
+            // journal is locked and skipped. Fail closed when the records
+            // cannot be read or repaired.
+            if let Err(error) = recover_stale_grants() {
+                fail(&format!(
+                    "cannot recover stale AppContainer grants: {error}"
+                ));
+            }
+
             let profile = match AppContainerProfile::create(!deny_network) {
                 Ok(profile) => profile,
                 Err(error) => fail(&format!("cannot create an AppContainer profile: {error}")),
@@ -149,25 +163,62 @@ mod windows_main {
             if sid.is_empty() {
                 fail("cannot render the AppContainer SID");
             }
-            let mut grants: Vec<PathBuf> = Vec::new();
-            let mut grant = |paths: &[PathBuf]| -> Result<(), String> {
-                for root in paths {
-                    if !needs_acl(root) || grants.contains(root) {
-                        continue;
-                    }
-                    grant_root(root, &sid, write_roots.contains(root)).map_err(|error| {
-                        format!(
-                            "cannot grant the AppContainer access to {}: {error}",
-                            root.display()
-                        )
-                    })?;
-                    grants.push(root.clone());
+            // Classify roots before granting: a path named as both read and
+            // write is granted modify access once, and paths already readable
+            // through the default package DACL need no ACE at all.
+            let mut plan: Vec<(PathBuf, bool)> = Vec::new();
+            for root in &read_roots {
+                if !needs_acl(root) {
+                    continue;
                 }
-                Ok(())
+                if !plan.iter().any(|(existing, _)| existing == root) {
+                    plan.push((root.clone(), false));
+                }
+            }
+            for root in &write_roots {
+                if !needs_acl(root) {
+                    continue;
+                }
+                match plan.iter_mut().find(|(existing, _)| existing == root) {
+                    Some(slot) => slot.1 = true,
+                    None => plan.push((root.clone(), true)),
+                }
+            }
+            // Write the durable grant record BEFORE the first ACE exists: a
+            // kill after this point leaves enough evidence to revoke the SID,
+            // and the live lock keeps recovery from racing this process.
+            let session = if plan.is_empty() {
+                None
+            } else {
+                match GrantSession::begin(profile.name(), &sid, &plan) {
+                    Ok(session) => Some(session),
+                    Err(error) => {
+                        drop(profile);
+                        fail(&format!(
+                            "cannot record the AppContainer grant journal: {error}"
+                        ));
+                    }
+                }
             };
-            if let Err(error) = grant(&read_roots).and_then(|()| grant(&write_roots)) {
-                revoke(&grants, &sid);
-                fail(&error);
+            let rollback = |granted: &[PathBuf], session: Option<GrantSession>| {
+                for root in granted.iter().rev() {
+                    let _ = revoke_root(root, &sid);
+                }
+                if let Some(session) = session {
+                    session.discard();
+                }
+            };
+            let mut granted: Vec<PathBuf> = Vec::new();
+            for (root, modify) in &plan {
+                if let Err(error) = grant_root(root, &sid, *modify) {
+                    rollback(&granted, session);
+                    drop(profile);
+                    fail(&format!(
+                        "cannot grant the AppContainer access to {}: {error}",
+                        root.display()
+                    ));
+                }
+                granted.push(root.clone());
             }
 
             let mut capability_entries: Vec<SID_AND_ATTRIBUTES> = profile
@@ -198,7 +249,8 @@ mod windows_main {
             // SAFETY: the first call only asks for the required buffer size.
             unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut attribute_size) };
             if attribute_size == 0 {
-                revoke(&grants, &sid);
+                rollback(&granted, session);
+                drop(profile);
                 fail("cannot size the AppContainer process attribute list");
             }
             let words = attribute_size.div_ceil(std::mem::size_of::<u128>());
@@ -209,7 +261,8 @@ mod windows_main {
             if unsafe { InitializeProcThreadAttributeList(attributes, 1, 0, &mut attribute_size) }
                 == 0
             {
-                revoke(&grants, &sid);
+                rollback(&granted, session);
+                drop(profile);
                 fail(&format!(
                     "cannot initialize the AppContainer process attribute list: {}",
                     std::io::Error::last_os_error()
@@ -231,14 +284,15 @@ mod windows_main {
             {
                 // SAFETY: the list was initialized above.
                 unsafe { DeleteProcThreadAttributeList(attributes) };
-                revoke(&grants, &sid);
+                rollback(&granted, session);
+                drop(profile);
                 fail(&format!(
                     "cannot attach the AppContainer capabilities: {}",
                     std::io::Error::last_os_error()
                 ));
             }
 
-            let mut command_line = build_command_line(command);
+            let mut command_line = command_line(command);
             let executable_w = wide(executable.as_os_str());
             let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
@@ -269,7 +323,8 @@ mod windows_main {
             // SAFETY: the list was initialized above and is no longer needed.
             unsafe { DeleteProcThreadAttributeList(attributes) };
             if spawned == 0 {
-                revoke(&grants, &sid);
+                rollback(&granted, session);
+                drop(profile);
                 fail(&format!(
                     "cannot launch `{}` under the AppContainer: {}",
                     executable.display(),
@@ -286,16 +341,26 @@ mod windows_main {
                 CloseHandle(info.hThread);
                 CloseHandle(info.hProcess);
             }
-            revoke(&grants, &sid);
+            let mut revoked_all = true;
+            for root in granted.iter().rev() {
+                if let Err(error) = revoke_root(root, &sid) {
+                    revoked_all = false;
+                    eprintln!(
+                        "leveler-confine: could not revoke the AppContainer grant on {}: {error}",
+                        root.display()
+                    );
+                }
+            }
+            match session {
+                // Every ACE is gone: remove the durable record.
+                Some(session) if revoked_all => session.finish(),
+                // A revoke failed: leave the journal for the next recovery.
+                Some(session) => drop(session),
+                None => {}
+            }
             drop(profile);
             // SAFETY: terminating this process is always sound.
             unsafe { windows_sys::Win32::System::Threading::ExitProcess(code) }
-        }
-
-        fn revoke(grants: &[PathBuf], sid: &str) {
-            for path in grants.iter().rev() {
-                let _ = revoke_root(path, sid);
-            }
         }
 
         /// System and Program Files trees already grant the package SID read
@@ -376,7 +441,7 @@ mod windows_main {
             Err(message) => fail(&message),
         };
 
-        let mut command_line = build_command_line(command);
+        let mut command_line = command_line(command);
         let executable_w = wide(executable.as_os_str());
 
         let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
@@ -575,61 +640,5 @@ mod windows_main {
             }
         }
         None
-    }
-
-    /// MSVC argv quoting — the same rules `std::process::Command` applies, so a
-    /// confined command line is byte-identical to the unconfined one. The one
-    /// departure is `cmd.exe`'s own tail, which
-    /// [`leveler_win_confine::cmd_tail_start`] identifies and which is emitted
-    /// exactly as the caller wrote it.
-    fn build_command_line(command: &[OsString]) -> Vec<u16> {
-        let lossy: Vec<String> = command[1..]
-            .iter()
-            .map(|argument| argument.to_string_lossy().into_owned())
-            .collect();
-        let tail = leveler_win_confine::cmd_tail_start(&command[0].to_string_lossy(), &lossy)
-            .map(|index| index + 1);
-
-        let mut line: Vec<u16> = Vec::new();
-        for (index, argument) in command.iter().enumerate() {
-            if index > 0 {
-                line.push(u16::from(b' '));
-            }
-            if tail.is_some_and(|tail| index >= tail) {
-                line.extend(argument.encode_wide());
-            } else {
-                append_argument(&mut line, argument, index == 0);
-            }
-        }
-        line.push(0);
-        line
-    }
-
-    fn append_argument(line: &mut Vec<u16>, argument: &OsStr, force_quotes: bool) {
-        let units: Vec<u16> = argument.encode_wide().collect();
-        let quote = force_quotes
-            || units.is_empty()
-            || units
-                .iter()
-                .any(|unit| *unit == u16::from(b' ') || *unit == u16::from(b'\t'));
-        if quote {
-            line.push(u16::from(b'"'));
-        }
-        let mut backslashes = 0usize;
-        for unit in units {
-            if unit == u16::from(b'\\') {
-                backslashes += 1;
-            } else {
-                if unit == u16::from(b'"') {
-                    line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes + 1));
-                }
-                backslashes = 0;
-            }
-            line.push(unit);
-        }
-        if quote {
-            line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes));
-            line.push(u16::from(b'"'));
-        }
     }
 }

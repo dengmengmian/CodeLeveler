@@ -8773,6 +8773,46 @@ fn busy_state() -> AppState {
     s
 }
 
+/// R-15: the stop gesture is available from the moment the submit is accepted,
+/// before the runtime has emitted its first frame of the turn. Submitting marks
+/// the client Busy optimistically, so Esc immediately sends a structured
+/// interrupt (never free-form text) and the submitted input stays tracked as a
+/// pending submission for promotion/restore.
+#[test]
+fn esc_is_available_before_the_first_runtime_frame() {
+    let mut s = state();
+    typed(&mut s, "first turn message");
+    let submitted = reduce(&mut s, key(KeyCode::Enter));
+    assert!(
+        matches!(
+            submitted.as_slice(),
+            [Effect::Submit {
+                command: ClientCommand::SubmitMessage { content, .. },
+                ..
+            }] if content == "first turn message"
+        ),
+        "{submitted:?}"
+    );
+    assert_eq!(
+        s.status,
+        RuntimeStatus::Busy,
+        "submit marks the turn busy immediately"
+    );
+    assert_eq!(s.pending_submissions.len(), 1);
+
+    let interrupted = reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(
+        interrupted,
+        vec![Effect::Send(ClientCommand::InterruptCurrentTurn {
+            session_id: SessionId::new("s1"),
+            start_next: true,
+        })],
+        "Esc before any runtime event must send the structured interrupt with next-turn promotion"
+    );
+    assert!(s.cancel_armed);
+    assert!(s.turn_cancel_requested);
+}
+
 #[test]
 fn esc_interrupts_the_running_turn() {
     let mut s = busy_state();

@@ -786,6 +786,8 @@ fn record_of(recovery: &Recovery) -> &Path {
 /// Off Windows there are no integrity labels to put back and this does
 /// nothing.
 pub fn recover_stale_write_roots(environment: &leveler_core::EnvSnapshot) -> io::Result<()> {
+    #[cfg(windows)]
+    leveler_win_confine::appcontainer::recover_stale_grants()?;
     recover_records(&records_dir(environment))
 }
 

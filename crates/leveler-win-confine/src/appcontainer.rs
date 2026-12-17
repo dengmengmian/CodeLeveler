@@ -28,7 +28,8 @@
 //! the execution layer fails closed instead of running an unconfined command.
 
 use std::ffi::OsStr;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write as _};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -173,6 +174,12 @@ impl AppContainerProfile {
         unsafe { LocalFree(text.cast()) };
         value
     }
+
+    /// The profile's generated name, used to delete a profile left behind by a
+    /// crashed launcher.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Drop for AppContainerProfile {
@@ -191,54 +198,352 @@ impl Drop for AppContainerProfile {
     }
 }
 
-/// Give the package SID access to one root. `write` selects modify (the
-/// command's private scratch/cache) instead of read/execute (the reviewed
-/// object). Recursive because a Windows DACL grant does not rewrite existing
-/// children; `/C` continues past individual failures and `/Q` keeps output
-/// quiet.
+/// Give the package SID read/execute (or modify) access to one root. The ACE
+/// is inheritable on directories, so Windows propagates it through the
+/// existing tree; no per-file walk is needed and a protected child stays
+/// denied (fail-closed) instead of being rewritten. Paths are passed to the
+/// security API verbatim, so long and Unicode paths are preserved.
 pub fn grant_root(path: &Path, sid: &str, write: bool) -> io::Result<()> {
-    let access = if write { "M" } else { "RX" };
-    icacls(
-        path,
-        &[
-            "/grant",
-            &format!("*{sid}:(OI)(CI){access}"),
-            "/T",
-            "/C",
-            "/Q",
-        ],
+    crate::windows::grant_sid_access(path, sid, write)
+}
+
+/// Remove every allow/deny ACE for this package SID from `path`. The removal
+/// propagates into inherited copies, so a single directory write cleans the
+/// whole subtree it granted.
+pub fn revoke_root(path: &Path, sid: &str) -> io::Result<()> {
+    crate::windows::revoke_sid_access(path, sid)
+}
+
+/// Delete a profile by name (recovery of one a crashed launcher left behind).
+fn delete_profile_by_name(name: &str) {
+    let wide_name = wide(OsStr::new(name));
+    // SAFETY: the name is NUL-terminated; deleting a missing profile is a
+    // harmless failure ignored by the caller.
+    unsafe {
+        DeleteAppContainerProfile(wide_name.as_ptr());
+    }
+}
+
+const JOURNAL_MAGIC: &str = "leveler-appcontainer-grant 1";
+/// Override for tests and isolated installations.
+const JOURNAL_DIR_ENV: &str = "LEVELER_APPCONTAINER_GRANT_DIR";
+
+fn journal_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os(JOURNAL_DIR_ENV).filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(|local| {
+            PathBuf::from(local)
+                .join("CodeLeveler")
+                .join("appcontainer-grants")
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no LOCALAPPDATA is available for the AppContainer grant journal",
+            )
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GrantRecord {
+    profile: String,
+    sid: String,
+    /// Each granted root and whether it was granted modify (write) access.
+    roots: Vec<(PathBuf, bool)>,
+}
+
+fn encode_record(record: &GrantRecord) -> String {
+    let mut out = String::from(JOURNAL_MAGIC);
+    out.push('\n');
+    out.push_str("profile ");
+    out.push_str(&record.profile);
+    out.push('\n');
+    out.push_str("sid ");
+    out.push_str(&record.sid);
+    out.push('\n');
+    for (root, modify) in &record.roots {
+        out.push_str("root ");
+        out.push(if *modify { 'w' } else { 'r' });
+        out.push(' ');
+        out.push_str(&root.display().to_string());
+        out.push('\n');
+    }
+    out
+}
+
+fn decode_record(text: &str) -> Option<GrantRecord> {
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != JOURNAL_MAGIC {
+        return None;
+    }
+    let profile = lines.next()?.strip_prefix("profile ")?.trim_end();
+    if profile.is_empty() {
+        return None;
+    }
+    let sid = lines.next()?.strip_prefix("sid ")?.trim_end();
+    if !sid.starts_with("S-1-") {
+        return None;
+    }
+    let mut roots = Vec::new();
+    for line in lines {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        let rest = line.strip_prefix("root ")?;
+        let (mode, path) = rest.split_once(' ')?;
+        let modify = match mode {
+            "r" => false,
+            "w" => true,
+            _ => return None,
+        };
+        if path.is_empty() {
+            return None;
+        }
+        roots.push((PathBuf::from(path), modify));
+    }
+    if roots.is_empty() {
+        return None;
+    }
+    Some(GrantRecord {
+        profile: profile.to_string(),
+        sid: sid.to_string(),
+        roots,
+    })
+}
+
+/// The durable record of one launcher's AppContainer ACL grants.
+///
+/// Written (atomically, before the first ACE is added) so a launcher that is
+/// killed mid-command leaves enough evidence for the next launcher or runtime
+/// startup to revoke its SID. The live launcher holds an exclusive lock on the
+/// companion `.lock` file for its whole lifetime; recovery skips locked
+/// records so it can never revoke a concurrently running command's grants.
+struct GrantJournal {
+    grant_path: PathBuf,
+    lock_path: PathBuf,
+    lock: Option<File>,
+    finished: bool,
+}
+
+impl GrantJournal {
+    fn begin(dir: &Path, record: &GrantRecord) -> io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let stem = record.profile.replace(['/', '\\', ':'], "_");
+        let grant_path = dir.join(format!("{stem}.grant"));
+        let lock_path = dir.join(format!("{stem}.lock"));
+        let lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        if !crate::windows::try_lock_file_exclusive(&lock)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "AppContainer grant journal {} is locked by a live launcher",
+                    lock_path.display()
+                ),
+            ));
+        }
+        let temp = dir.join(format!("{stem}.grant.tmp"));
+        let _ = std::fs::remove_file(&temp);
+        let write = (|| -> io::Result<()> {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)?;
+            file.write_all(encode_record(record).as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&temp, &grant_path)
+        })();
+        if let Err(error) = write {
+            let _ = std::fs::remove_file(&temp);
+            let _ = std::fs::remove_file(&lock_path);
+            return Err(error);
+        }
+        Ok(Self {
+            grant_path,
+            lock_path,
+            lock: Some(lock),
+            finished: false,
+        })
+    }
+
+    /// The grants are revoked: remove the durable record, then release and
+    /// remove the liveness lock.
+    fn finish(mut self) {
+        let _ = std::fs::remove_file(&self.grant_path);
+        self.finished = true;
+        drop(self.lock.take());
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+
+    /// Rollback completed (no grants remain): discard the record quietly.
+    fn discard(self) {
+        let _ = std::fs::remove_file(&self.grant_path);
+        let mut this = self;
+        this.finished = true;
+        drop(this.lock.take());
+        let _ = std::fs::remove_file(&this.lock_path);
+    }
+}
+
+impl Drop for GrantJournal {
+    fn drop(&mut self) {
+        // A journal that was not finished stays on disk on purpose: it is the
+        // evidence a later recovery pass uses to revoke whatever does remain.
+        let _ = self.finished;
+    }
+}
+
+fn unreadable_journals(paths: &[PathBuf]) -> io::Error {
+    let names: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "cannot read {} AppContainer grant journal(s), so the ACL grants they describe cannot \
+             be revoked and confined read execution is refused. Inspect and remove them once the \
+             recorded roots are known to be clean: {}",
+            names.len(),
+            names.join(", ")
+        ),
     )
 }
 
-/// Remove exactly this package SID's ACEs. Other commands' grants and the
-/// user's own ACLs are untouched.
-pub fn revoke_root(path: &Path, sid: &str) -> io::Result<()> {
-    icacls(path, &["/remove:g", &format!("*{sid}"), "/T", "/C", "/Q"])
+/// One launcher's live grant record. Created before the first ACE is added;
+/// `finish` removes the record after every grant is revoked, while dropping it
+/// without finishing (or a process kill) leaves the record for recovery.
+pub struct GrantSession {
+    journal: GrantJournal,
 }
 
-fn icacls(path: &Path, args: &[&str]) -> io::Result<()> {
-    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let program = PathBuf::from(system_root).join("System32/icacls.exe");
-    let output = std::process::Command::new(&program)
-        .arg(path)
-        .args(args)
-        .output()
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("cannot run {}: {error}", program.display()),
-            )
-        })?;
-    if output.status.success() {
-        return Ok(());
+impl GrantSession {
+    pub fn begin(profile: &str, sid: &str, roots: &[(PathBuf, bool)]) -> io::Result<Self> {
+        let dir = journal_dir()?;
+        let record = GrantRecord {
+            profile: profile.to_string(),
+            sid: sid.to_string(),
+            roots: roots.to_vec(),
+        };
+        Ok(Self {
+            journal: GrantJournal::begin(&dir, &record)?,
+        })
     }
-    Err(io::Error::other(format!(
-        "icacls {} {:?} failed with {}: {}",
-        path.display(),
-        args,
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    )))
+
+    /// Every granted root has been revoked: delete the durable record.
+    pub fn finish(self) {
+        self.journal.finish();
+    }
+
+    /// No grant remains (a grant failed and was rolled back): discard quietly.
+    pub fn discard(self) {
+        self.journal.discard();
+    }
+}
+
+/// Revoke the grants recorded in every stale journal under `dir`, then delete
+/// the record and the profile it names. A journal whose lock is held belongs
+/// to a live launcher and is skipped. Idempotent; a missing directory is not
+/// an error. A corrupt journal fails closed with its path in the message.
+fn recover_stale_grants_in(dir: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut grants: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "grant") {
+            grants.push(path);
+        }
+    }
+    grants.sort();
+    let mut failures: Vec<String> = Vec::new();
+    let mut unreadable: Vec<PathBuf> = Vec::new();
+    for grant_path in grants {
+        let lock_path = grant_path.with_extension("lock");
+        let lock = match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+        {
+            Ok(file) => file,
+            Err(error) => {
+                failures.push(format!("{}: {error}", grant_path.display()));
+                continue;
+            }
+        };
+        match crate::windows::try_lock_file_exclusive(&lock) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                failures.push(format!("{}: {error}", grant_path.display()));
+                continue;
+            }
+        }
+        let text = match std::fs::read_to_string(&grant_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                drop(lock);
+                let _ = std::fs::remove_file(&lock_path);
+                continue;
+            }
+            Err(_) => {
+                unreadable.push(grant_path.clone());
+                continue;
+            }
+        };
+        let Some(record) = decode_record(&text) else {
+            unreadable.push(grant_path.clone());
+            continue;
+        };
+        let mut revoked_all = true;
+        for (root, _modify) in &record.roots {
+            if let Err(error) = revoke_root(root, &record.sid) {
+                failures.push(format!("{}: {error}", root.display()));
+                revoked_all = false;
+            }
+        }
+        if revoked_all {
+            delete_profile_by_name(&record.profile);
+            let _ = std::fs::remove_file(&grant_path);
+            drop(lock);
+            let _ = std::fs::remove_file(&lock_path);
+        }
+    }
+    if !unreadable.is_empty() {
+        return Err(unreadable_journals(&unreadable));
+    }
+    if !failures.is_empty() {
+        return Err(io::Error::other(format!(
+            "could not revoke {} stale AppContainer grant root(s); their journals are kept for \
+             the next attempt: {}",
+            failures.len(),
+            failures.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// Revoke every stale AppContainer grant this installation left behind (a
+/// launcher killed mid-command). Called from the launcher before it grants a
+/// new SID and from runtime startup, so a leaked ACE never outlives the next
+/// confined read or application start.
+pub fn recover_stale_grants() -> io::Result<()> {
+    let dir = journal_dir()?;
+    recover_stale_grants_in(&dir)
 }
 
 /// Whether the documented AppContainer launch attribute list can be created.
@@ -290,5 +595,151 @@ mod tests {
         let profile = super::AppContainerProfile::create(false).expect("create a profile");
         assert!(!profile.sid().is_null());
         assert!(profile.capabilities().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+
+    const TEST_SID: &str = "S-1-15-2-1111111-2222222-3333333-4444444-5555555-6666666-7777777";
+
+    fn has(path: &Path) -> bool {
+        crate::windows::acl_contains_sid(path, TEST_SID).unwrap()
+    }
+
+    #[test]
+    fn a_grant_reaches_existing_children_and_a_revoke_removes_it() {
+        let root = tempfile::tempdir().unwrap();
+        let sub = root.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("a.txt");
+        std::fs::write(&file, "hi").unwrap();
+
+        grant_root(root.path(), TEST_SID, false).expect("grant");
+        assert!(has(root.path()), "root must carry the explicit ACE");
+        assert!(has(&sub), "an existing subdirectory must inherit the ACE");
+        assert!(has(&file), "an existing file must inherit the ACE");
+
+        revoke_root(root.path(), TEST_SID).expect("revoke");
+        assert!(!has(root.path()), "root ACE must be gone");
+        assert!(!has(&sub), "inherited directory ACE must be gone");
+        assert!(!has(&file), "inherited file ACE must be gone");
+        revoke_root(root.path(), TEST_SID).expect("revoke is idempotent");
+    }
+
+    #[test]
+    fn a_grant_on_a_single_file_does_not_fail_on_inheritance_flags() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("one.txt");
+        std::fs::write(&file, "x").unwrap();
+        grant_root(&file, TEST_SID, true).expect("grant file");
+        assert!(has(&file));
+        revoke_root(&file, TEST_SID).expect("revoke file");
+        assert!(!has(&file));
+    }
+
+    #[test]
+    fn a_journal_round_trips_and_rejects_corruption() {
+        let record = GrantRecord {
+            profile: "Leveler.Review.1.2".to_string(),
+            sid: TEST_SID.to_string(),
+            roots: vec![
+                (PathBuf::from(r"C:\work\repo"), false),
+                (PathBuf::from(r"C:\work\out"), true),
+            ],
+        };
+        let encoded = encode_record(&record);
+        assert_eq!(decode_record(&encoded), Some(record));
+        for bad in [
+            "",
+            "leveler-appcontainer-grant 99\nprofile p\nsid S-1-15-2-1\nroot r C:\\x\n",
+            "leveler-appcontainer-grant 1\nprofile p\nsid S-1-15-2-1\n",
+            "leveler-appcontainer-grant 1\nprofile p\nsid nope\nroot r C:\\x\n",
+            "leveler-appcontainer-grant 1\nprofile p\nsid S-1-15-2-1\nroot x C:\\x\n",
+            "leveler-appcontainer-grant 1\nprofile p\nsid S-1-15-2-1\nroot r \n",
+        ] {
+            assert_eq!(decode_record(bad), None, "{bad:?}");
+        }
+    }
+
+    fn write_stale_journal(dir: &Path, profile: &str, roots: &[(PathBuf, bool)]) -> PathBuf {
+        let record = GrantRecord {
+            profile: profile.to_string(),
+            sid: TEST_SID.to_string(),
+            roots: roots.to_vec(),
+        };
+        let path = dir.join(format!("{profile}.grant"));
+        std::fs::write(&path, encode_record(&record)).unwrap();
+        path
+    }
+
+    #[test]
+    fn recovery_revokes_a_stale_grant_and_skips_a_live_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let sub = root.path().join("child");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("f.txt");
+        std::fs::write(&file, "x").unwrap();
+        grant_root(root.path(), TEST_SID, false).expect("grant");
+
+        // A live launcher holds the lock file: recovery must leave both its
+        // grant and its journal alone.
+        let grant_path = write_stale_journal(
+            dir.path(),
+            "Leveler.Review.live",
+            &[(root.path().to_path_buf(), false)],
+        );
+        let lock_path = grant_path.with_extension("lock");
+        let live_lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        assert!(crate::windows::try_lock_file_exclusive(&live_lock).unwrap());
+        recover_stale_grants_in(dir.path()).expect("recovery with a live journal");
+        assert!(has(&file), "a live launcher's grant must not be revoked");
+        assert!(grant_path.exists(), "a live journal must be kept");
+        drop(live_lock);
+
+        // The launcher died: the lock is free, so recovery revokes the grant
+        // and removes the record.
+        recover_stale_grants_in(dir.path()).expect("recovery of a stale grant");
+        assert!(!has(root.path()));
+        assert!(!has(&sub));
+        assert!(!has(&file), "inherited ACEs must be revoked too");
+        assert!(!grant_path.exists());
+        recover_stale_grants_in(dir.path()).expect("recovery is idempotent");
+    }
+
+    #[test]
+    fn a_corrupt_journal_fails_closed_and_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.grant");
+        std::fs::write(&path, "garbage").unwrap();
+        let error = recover_stale_grants_in(dir.path()).expect_err("must refuse");
+        assert!(error.to_string().contains("broken.grant"), "{error}");
+        assert!(path.exists(), "the corrupt record stays for inspection");
+    }
+
+    #[test]
+    fn a_finished_journal_removes_its_record_and_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = GrantRecord {
+            profile: "Leveler.Review.journal".to_string(),
+            sid: TEST_SID.to_string(),
+            roots: vec![(PathBuf::from(r"C:\work\repo"), false)],
+        };
+        let journal = GrantJournal::begin(dir.path(), &record).expect("journal");
+        let grant_path = journal.grant_path.clone();
+        let lock_path = journal.lock_path.clone();
+        assert!(grant_path.is_file());
+        assert!(lock_path.is_file());
+        journal.finish();
+        assert!(!grant_path.exists());
+        assert!(!lock_path.exists());
     }
 }
