@@ -57,15 +57,350 @@ fn msys_runtime_refusal(stderr: &str) -> Option<&'static str> {
     }
 }
 
-fn msys_sandbox_note(runtime: &str) -> String {
+/// NTSTATUS values that can arrive as a Windows process exit code. Rust's
+/// `ExitStatus::code()` reports the signed `i32` form (`0xC0000142` arrives as
+/// `-1073741502`); the unsigned spelling is the same 32 bits. The MSYS runtime
+/// prints the *inner* NTSTATUS (`0xC0000022`) from `NtCreateDirectoryObject`
+/// in its stderr, which is a different fact from the process exit status.
+const WINDOWS_STATUS_ACCESS_DENIED: u32 = 0xC000_0022;
+const WINDOWS_STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
+const WINDOWS_STATUS_DLL_INIT_FAILED: u32 = 0xC000_0142;
+
+fn windows_status_name(code: i32) -> Option<&'static str> {
+    match code as u32 {
+        WINDOWS_STATUS_ACCESS_DENIED => Some("STATUS_ACCESS_DENIED"),
+        WINDOWS_STATUS_DLL_NOT_FOUND => Some("STATUS_DLL_NOT_FOUND"),
+        WINDOWS_STATUS_DLL_INIT_FAILED => Some("STATUS_DLL_INIT_FAILED"),
+        _ => None,
+    }
+}
+
+/// Render an exit code with its exact unsigned hex spelling, naming the
+/// NTSTATUS when it is one this layer explains. Never guesses a cause.
+fn windows_status_description(code: i32) -> String {
+    let unsigned = code as u32;
+    match windows_status_name(code) {
+        Some(name) => format!("{code} (0x{unsigned:08X} {name})"),
+        None => format!("{code} (0x{unsigned:08X})"),
+    }
+}
+
+fn reports_ntstatus(stderr: &str, status: u32) -> bool {
+    stderr
+        .to_ascii_lowercase()
+        .contains(&format!("0x{status:08x}"))
+}
+
+fn msys_sandbox_note(
+    runtime: &str,
+    exit_code: Option<i32>,
+    runtime_reports_access_denied: bool,
+) -> String {
+    let mut evidence = String::new();
+    if runtime_reports_access_denied {
+        evidence.push_str(&format!(
+            " (the runtime reports NTSTATUS 0x{runtime_status:08X} STATUS_ACCESS_DENIED from \
+             NtCreateDirectoryObject)",
+            runtime_status = WINDOWS_STATUS_ACCESS_DENIED
+        ));
+    }
+    if let Some(code) = exit_code {
+        evidence.push_str(&format!(
+            "; the process exit status was {}",
+            windows_status_description(code)
+        ));
+    }
     format!(
         "\n[execution policy] {runtime} tools (grep, rm, mv, printf, tail, sh, cat, ...) cannot start \
          in this restricted Windows sandbox: Windows denies the named objects the runtime creates \
-         in \\BaseNamedObjects. The sandbox is not loosened for this command. Use native Windows \
-         tools instead: PowerShell (Select-String, Get-Content, Remove-Item, Move-Item, \
-         Write-Output), cmd built-ins (findstr, type, del, move), or Git's native subcommands \
-         (git status, git diff, git log, git show, git grep).\n"
+         in \\BaseNamedObjects{evidence}. The sandbox is not loosened for this command. Use the read \
+         tool or native Windows tools instead: PowerShell (Select-String, Get-Content, Remove-Item, \
+         Move-Item, Write-Output), cmd built-ins (findstr, type, del, move), or native Git \
+         subcommands (git status, git diff, git log, git show, git ls-files, git grep).\n"
     )
+}
+
+/// The program stem of a Windows command name (`cmd.exe` -> `cmd`).
+#[cfg(windows)]
+fn program_stem(program: &str) -> &str {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    if base.len() > 4 && base[base.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &base[..base.len() - 4]
+    } else {
+        base
+    }
+}
+
+/// The script a platform shell wrapper (`cmd /C`, `sh -c`) runs, when the
+/// invocation is one.
+#[cfg(windows)]
+fn shell_script<'a>(program: &str, args: &'a [String]) -> Option<&'a str> {
+    let stem = program_stem(program);
+    if stem.eq_ignore_ascii_case("cmd") {
+        return match args.first().map(String::as_str) {
+            Some(flag) if flag.eq_ignore_ascii_case("/c") || flag.eq_ignore_ascii_case("/k") => {
+                args.get(1).map(String::as_str)
+            }
+            _ => None,
+        };
+    }
+    for shell in ["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash"] {
+        if stem.eq_ignore_ascii_case(shell) {
+            return match args.first().map(String::as_str) {
+                Some(flag) if flag == "-c" || flag.eq_ignore_ascii_case("/c") => {
+                    args.get(1).map(String::as_str)
+                }
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// Program names a command line would invoke, used only to choose a failure
+/// diagnostic. A shell wrapper is parsed; an unparseable line yields no names
+/// rather than a guess, and a direct program is its own name.
+#[cfg(windows)]
+fn command_program_names(program: &str, args: &[String]) -> Vec<String> {
+    match shell_script(program, args) {
+        Some(script) => leveler_execution::literal_program_names(script).unwrap_or_default(),
+        None => vec![program_stem(program).to_string()],
+    }
+}
+
+/// Resolve one command word against the immutable environment snapshot, the
+/// same PATH/PATHEXT lookup `cmd` performs for a bare name.
+#[cfg(windows)]
+fn resolve_program(
+    environment: &leveler_core::EnvSnapshot,
+    program: &str,
+) -> Option<std::path::PathBuf> {
+    let program = program.trim_matches('"');
+    if program.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(program);
+    if program.contains('/') || program.contains('\\') {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    let path_var = environment.var_os_case_insensitive("PATH")?;
+    let has_extension = path.extension().is_some();
+    let mut extensions: Vec<String> = environment
+        .var_os_case_insensitive("PATHEXT")
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .split(';')
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if extensions.is_empty() {
+        extensions = vec![
+            ".COM".to_string(),
+            ".EXE".to_string(),
+            ".BAT".to_string(),
+            ".CMD".to_string(),
+        ];
+    }
+    for directory in std::env::split_paths(&path_var) {
+        let directory =
+            std::path::PathBuf::from(directory.as_os_str().to_string_lossy().trim_matches('"'));
+        if directory.as_os_str().is_empty() {
+            continue;
+        }
+        if has_extension {
+            let candidate = directory.join(program);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            continue;
+        }
+        for extension in &extensions {
+            let candidate = directory.join(format!("{program}{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn resolved_programs(
+    environment: &leveler_core::EnvSnapshot,
+    names: &[String],
+) -> Vec<(String, std::path::PathBuf)> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut resolved = Vec::new();
+    for name in names {
+        let key = program_stem(name).to_ascii_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        if let Some(path) = resolve_program(environment, name) {
+            resolved.push((name.clone(), path));
+        }
+    }
+    resolved
+}
+
+/// Which MSYS/Cygwin runtime an executable uses, proven by a sibling runtime
+/// DLL rather than guessed from its name.
+#[cfg(windows)]
+fn msys_runtime_kind(executable: &std::path::Path) -> Option<&'static str> {
+    let directory = executable.parent()?;
+    if directory.join("msys-2.0.dll").is_file() {
+        Some("MSYS/Git Bash")
+    } else if directory.join("cygwin1.dll").is_file() {
+        Some("Cygwin")
+    } else {
+        None
+    }
+}
+
+/// The localized system text for a Win32 error code, without Rust's
+/// ` (os error N)` suffix. `cmd` prints this text for `dir` denials.
+#[cfg(windows)]
+fn windows_error_message(code: u32) -> String {
+    let text = std::io::Error::from_raw_os_error(code as i32).to_string();
+    let suffix = format!(" (os error {code})");
+    text.strip_suffix(&suffix).unwrap_or(&text).to_string()
+}
+
+#[cfg(windows)]
+fn normalized_windows_message(text: &str) -> String {
+    text.trim()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '。' | '!' | '！'))
+        .trim()
+        .to_lowercase()
+}
+
+/// Whether `stderr` is the localized `ERROR_ACCESS_DENIED` message. Comparing
+/// against the OS-formatted text keeps this language-independent.
+#[cfg(windows)]
+fn stderr_is_access_denied(stderr: &str) -> bool {
+    let expected = normalized_windows_message(&windows_error_message(5));
+    !expected.is_empty()
+        && stderr
+            .lines()
+            .any(|line| normalized_windows_message(line) == expected)
+}
+
+#[cfg(windows)]
+fn appcontainer_msys_dll_init_note(
+    exit_code: i32,
+    msys: &[(String, std::path::PathBuf, &'static str)],
+) -> String {
+    let status = windows_status_description(exit_code);
+    let names = msys
+        .iter()
+        .map(|(name, path, runtime)| format!("`{name}` ({}, {runtime})", path.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "\n[execution policy] The command names {names}. This is an MSYS/Cygwin runtime program, \
+         and it cannot start in this read-confined Windows AppContainer: the process exited with \
+         status {status} before producing stderr output. The sandbox is not loosened. Use the read \
+         tool or native Windows tools instead: PowerShell (Get-Content; Get-ChildItem with an \
+         absolute path), cmd built-ins (type, findstr, for), or native Git (git status, git diff, \
+         git log, git show, git ls-files, git grep).\n"
+    )
+}
+
+#[cfg(windows)]
+fn appcontainer_dll_init_note(exit_code: i32) -> String {
+    let status = windows_status_description(exit_code);
+    format!(
+        "\n[execution policy] The process exited with status {status} before producing output. In \
+         a read-confined Windows AppContainer, MSYS/Git Bash programs commonly stop here when \
+         their runtime cannot create its named objects; other programs can also fail DLL \
+         initialization. The sandbox is not loosened. If the command ran an MSYS/Git Bash tool \
+         (ls, find, grep, cat, sh, ...), use the read tool or native Windows tools instead: \
+         PowerShell, cmd built-ins (type, findstr, for), or native Git (git status, git diff, \
+         git log, git show, git ls-files, git grep).\n"
+    )
+}
+
+#[cfg(windows)]
+fn appcontainer_dll_not_found_note(
+    exit_code: i32,
+    resolved: &[(String, std::path::PathBuf)],
+) -> String {
+    let status = windows_status_description(exit_code);
+    let target = if resolved.is_empty() {
+        String::new()
+    } else {
+        let names = resolved
+            .iter()
+            .map(|(name, path)| format!("`{name}` ({})", path.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" The command resolves to {names}.")
+    };
+    format!(
+        "\n[execution policy] A required DLL could not be loaded: the process exited with status \
+         {status} before producing stderr output.{target} In this read-confined Windows \
+         AppContainer only the reviewed object, its Git metadata and writable scratch roots are \
+         readable; user-profile toolchains and their DLLs (for example Python under \
+         %LOCALAPPDATA% or Cargo under ~/.rustup) are outside that scope. User-profile \
+         toolchains remain available in ordinary non-read-only execution. The sandbox is not \
+         loosened. Use the read tool, PowerShell, cmd built-ins, or native Git for this seat.\n"
+    )
+}
+
+#[cfg(windows)]
+fn appcontainer_cmd_dir_note() -> String {
+    "\n[execution policy] cmd's `dir` cannot enumerate directories inside the read-confined \
+     Windows AppContainer and reports access denied (exit 1); the granted read roots themselves \
+     are readable. The sandbox is not loosened. Use PowerShell `Get-ChildItem -LiteralPath \
+     <absolute path>`, cmd `for %f in (*)`, native Git (`git ls-files`, `git ls-tree -r \
+     --name-only HEAD`), or the read tool instead.\n"
+        .to_string()
+}
+
+/// Explain a read-confined Windows AppContainer failure when the evidence is
+/// strong enough to be specific. Every branch preserves the raw exit status
+/// and output, and none weakens the sandbox or rewrites the command.
+#[cfg(windows)]
+fn appcontainer_failure_note(
+    programs: &[String],
+    output: &ProcessOutput,
+    environment: &leveler_core::EnvSnapshot,
+) -> Option<String> {
+    let exit_code = output.exit_code?;
+    if programs
+        .iter()
+        .any(|name| program_stem(name).eq_ignore_ascii_case("dir"))
+        && stderr_is_access_denied(&output.stderr)
+        && output.stdout.trim().is_empty()
+    {
+        return Some(appcontainer_cmd_dir_note());
+    }
+    if output.stderr.trim().is_empty() && output.stdout.trim().is_empty() {
+        if exit_code == WINDOWS_STATUS_DLL_INIT_FAILED as i32 {
+            let resolved = resolved_programs(environment, programs);
+            let msys: Vec<(String, std::path::PathBuf, &'static str)> = resolved
+                .into_iter()
+                .filter_map(|(name, path)| {
+                    msys_runtime_kind(&path).map(|runtime| (name, path, runtime))
+                })
+                .collect();
+            return Some(if msys.is_empty() {
+                appcontainer_dll_init_note(exit_code)
+            } else {
+                appcontainer_msys_dll_init_note(exit_code, &msys)
+            });
+        }
+        if exit_code == WINDOWS_STATUS_DLL_NOT_FOUND as i32 {
+            let resolved = resolved_programs(environment, programs);
+            return Some(appcontainer_dll_not_found_note(exit_code, &resolved));
+        }
+    }
+    None
 }
 
 /// The command runtime both command tools are constructed with.
@@ -539,6 +874,16 @@ impl CommandExecution {
         // The read-confined AppContainer is also a restricted Windows sandbox
         // even though a read-only role's write scope is `None` (not confined).
         let restricted_sandbox = sandboxed || request.read_scope.is_confined();
+        // The programs this line names are only consulted to choose a
+        // Windows AppContainer failure note after the process exits.
+        #[cfg(windows)]
+        let read_confined = request.read_scope.is_confined();
+        #[cfg(windows)]
+        let diagnostic_programs = if read_confined {
+            command_program_names(&request.program, &request.args)
+        } else {
+            Vec::new()
+        };
         // The handoff is a transfer of this driver, not a second liveness check.
         // A timeout at or under the threshold kills on the original path, and a
         // staged Git credential never leaves this call.
@@ -756,11 +1101,30 @@ impl CommandExecution {
                 body.push_str(crate::recoverable::scoped_write_denied());
             }
         }
+        let msys_stderr = if restricted_sandbox && !output.success() {
+            msys_runtime_refusal(&output.stderr)
+        } else {
+            None
+        };
+        if let Some(runtime) = msys_stderr {
+            body.push_str(&msys_sandbox_note(
+                runtime,
+                output.exit_code,
+                reports_ntstatus(&output.stderr, WINDOWS_STATUS_ACCESS_DENIED),
+            ));
+        }
+        #[cfg(windows)]
         if restricted_sandbox
+            && read_confined
             && !output.success()
-            && let Some(runtime) = msys_runtime_refusal(&output.stderr)
+            && msys_stderr.is_none()
+            && let Some(note) = appcontainer_failure_note(
+                &diagnostic_programs,
+                &output,
+                &context.execution.environment,
+            )
         {
-            body.push_str(&msys_sandbox_note(runtime));
+            body.push_str(&note);
         }
         if let Some(note) = snapshot_note {
             body.push_str(&note);
@@ -2045,11 +2409,50 @@ mod msys_diagnostic_tests {
         let stderr = r"      0 [main] printf (14692) C:\Program Files\Git\usr\bin\printf.exe: \
                       *** fatal error - NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-1888ae32e00d56aa): 0xC0000022\n";
         assert_eq!(msys_runtime_refusal(stderr), Some("MSYS/Git Bash"));
-        let note = msys_sandbox_note("MSYS/Git Bash");
+        let note = msys_sandbox_note(
+            "MSYS/Git Bash",
+            Some(WINDOWS_STATUS_DLL_INIT_FAILED as i32),
+            reports_ntstatus(stderr, WINDOWS_STATUS_ACCESS_DENIED),
+        );
         assert!(note.contains("not loosened"), "{note}");
+        assert!(note.contains("read tool"), "{note}");
         assert!(note.contains("PowerShell"), "{note}");
         assert!(note.contains("findstr"), "{note}");
         assert!(note.contains("git grep"), "{note}");
+        // The inner NTSTATUS and the process exit status are both reported as
+        // what they are, with their exact bit patterns.
+        assert!(
+            note.contains("NTSTATUS 0xC0000022 STATUS_ACCESS_DENIED"),
+            "{note}"
+        );
+        assert!(
+            note.contains("-1073741502 (0xC0000142 STATUS_DLL_INIT_FAILED)"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn signed_and_unsigned_status_spellings_are_the_same_bits_and_never_conflated() {
+        let dll_init_failed = WINDOWS_STATUS_DLL_INIT_FAILED as i32;
+        let access_denied = WINDOWS_STATUS_ACCESS_DENIED as i32;
+        assert_eq!(dll_init_failed, -1_073_741_502);
+        assert_eq!(WINDOWS_STATUS_DLL_INIT_FAILED, 3_221_225_794);
+        assert_eq!(access_denied, -1_073_741_790);
+        assert_eq!(WINDOWS_STATUS_ACCESS_DENIED, 3_221_225_506);
+        assert_ne!(dll_init_failed, access_denied);
+        assert_eq!(
+            windows_status_description(dll_init_failed),
+            "-1073741502 (0xC0000142 STATUS_DLL_INIT_FAILED)"
+        );
+        assert_eq!(
+            windows_status_description(access_denied),
+            "-1073741790 (0xC0000022 STATUS_ACCESS_DENIED)"
+        );
+        assert_eq!(
+            windows_status_description(WINDOWS_STATUS_DLL_NOT_FOUND as i32),
+            "-1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)"
+        );
+        assert!(!windows_status_description(dll_init_failed).contains("0xC0000022"));
     }
 
     #[test]
@@ -2065,6 +2468,206 @@ mod msys_diagnostic_tests {
         assert_eq!(
             msys_runtime_refusal(r"error reading \BaseNamedObjects\msys-2.0"),
             None
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_appcontainer_diagnostic_tests {
+    use super::*;
+
+    fn snapshot(paths: &[&std::path::Path]) -> leveler_core::EnvSnapshot {
+        let joined = std::env::join_paths(paths.iter().copied()).unwrap();
+        let vars = vec![
+            (std::ffi::OsString::from("PATH"), joined),
+            (
+                std::ffi::OsString::from("PATHEXT"),
+                std::ffi::OsString::from(".COM;.EXE;.BAT;.CMD"),
+            ),
+        ];
+        leveler_core::EnvSnapshot::new(vars, std::env::temp_dir(), std::env::temp_dir())
+    }
+
+    fn output(exit_code: Option<i32>, stdout: &str, stderr: &str) -> ProcessOutput {
+        ProcessOutput {
+            exit_code,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            timed_out: false,
+            truncated: false,
+            dropped_bytes: 0,
+            live_dropped_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn resolves_command_programs_from_the_environment_path() {
+        let root = tempfile::tempdir().unwrap();
+        let msys = root.path().join("msys");
+        let plain = root.path().join("plain");
+        std::fs::create_dir_all(&msys).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(msys.join("ls.exe"), b"").unwrap();
+        std::fs::write(msys.join("msys-2.0.dll"), b"").unwrap();
+        std::fs::write(plain.join("git.exe"), b"").unwrap();
+        let environment = snapshot(&[&msys, &plain]);
+
+        let names = command_program_names(
+            "cmd",
+            &[
+                "/C".to_string(),
+                "ls -la && git log --oneline -5 && git status --short".to_string(),
+            ],
+        );
+        assert_eq!(names.first().map(String::as_str), Some("ls"), "{names:?}");
+        assert!(names.iter().any(|name| name == "git"), "{names:?}");
+        let resolved = resolved_programs(&environment, &names);
+        let msys_hits: Vec<_> = resolved
+            .iter()
+            .filter_map(|(name, path)| msys_runtime_kind(path).map(|kind| (name.as_str(), kind)))
+            .collect();
+        assert_eq!(msys_hits, vec![("ls", "MSYS/Git Bash")]);
+
+        // A direct program (no shell wrapper) is its own name.
+        assert_eq!(
+            command_program_names(r"C:\Program Files\Git\usr\bin\ls.exe", &[]),
+            vec!["ls".to_string()]
+        );
+    }
+
+    #[test]
+    fn explains_an_msys_dll_init_failure_with_empty_stderr() {
+        let root = tempfile::tempdir().unwrap();
+        let msys = root.path().join("msys");
+        std::fs::create_dir_all(&msys).unwrap();
+        std::fs::write(msys.join("ls.exe"), b"").unwrap();
+        std::fs::write(msys.join("msys-2.0.dll"), b"").unwrap();
+        let environment = snapshot(&[&msys]);
+
+        let note = appcontainer_failure_note(
+            &["ls".to_string()],
+            &output(Some(WINDOWS_STATUS_DLL_INIT_FAILED as i32), "", ""),
+            &environment,
+        )
+        .expect("the detected MSYS runtime earns a note");
+        assert!(note.to_ascii_lowercase().contains("ls.exe"), "{note}");
+        assert!(note.contains("MSYS/Git Bash"), "{note}");
+        assert!(
+            note.contains("-1073741502 (0xC0000142 STATUS_DLL_INIT_FAILED)"),
+            "{note}"
+        );
+        assert!(note.contains("not loosened"), "{note}");
+        assert!(note.contains("read tool"), "{note}");
+        assert!(note.contains("git ls-files"), "{note}");
+        assert!(!note.contains("0xC0000022"), "{note}");
+    }
+
+    #[test]
+    fn reports_the_raw_status_honestly_when_the_program_cannot_be_identified() {
+        let root = tempfile::tempdir().unwrap();
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let environment = snapshot(&[&empty]);
+
+        let note = appcontainer_failure_note(
+            &["mystery".to_string()],
+            &output(Some(WINDOWS_STATUS_DLL_INIT_FAILED as i32), "", ""),
+            &environment,
+        )
+        .expect("a DLL-init status still earns a raw-status note");
+        assert!(
+            note.contains("-1073741502 (0xC0000142 STATUS_DLL_INIT_FAILED)"),
+            "{note}"
+        );
+        assert!(
+            note.contains("other programs can also fail DLL initialization"),
+            "{note}"
+        );
+        assert!(note.contains("not loosened"), "{note}");
+        assert!(!note.contains("mystery"), "{note}");
+    }
+
+    #[test]
+    fn explains_a_user_profile_dll_failure_as_an_appcontainer_scope_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("python.exe"), b"").unwrap();
+        let environment = snapshot(&[&profile]);
+
+        let note = appcontainer_failure_note(
+            &["python".to_string()],
+            &output(Some(WINDOWS_STATUS_DLL_NOT_FOUND as i32), "", ""),
+            &environment,
+        )
+        .expect("DLL-not-found earns a scope note");
+        assert!(
+            note.contains("-1073741515 (0xC0000135 STATUS_DLL_NOT_FOUND)"),
+            "{note}"
+        );
+        assert!(note.to_ascii_lowercase().contains("python.exe"), "{note}");
+        assert!(note.contains("user-profile toolchains"), "{note}");
+        assert!(note.contains("not loosened"), "{note}");
+    }
+
+    #[test]
+    fn explains_the_localized_cmd_dir_denial_but_not_other_failures() {
+        let access_denied = format!("{}\r\n", windows_error_message(5));
+        assert!(stderr_is_access_denied(&access_denied));
+        let note = appcontainer_failure_note(
+            &["dir".to_string()],
+            &output(Some(1), "", &access_denied),
+            &snapshot(&[]),
+        )
+        .expect("cmd dir access denial is a known AppContainer limit");
+        assert!(note.contains("cmd's `dir`"), "{note}");
+        assert!(note.contains("Get-ChildItem"), "{note}");
+        assert!(note.contains("git ls-files"), "{note}");
+        assert!(note.contains("not loosened"), "{note}");
+
+        // A missing target is the command's own error, not the platform limit.
+        let not_found = format!("{}\r\n", windows_error_message(2));
+        assert!(!stderr_is_access_denied(&not_found));
+        assert!(
+            appcontainer_failure_note(
+                &["dir".to_string()],
+                &output(Some(1), "", &not_found),
+                &snapshot(&[]),
+            )
+            .is_none()
+        );
+        // Access denied from another program is not re-labelled as cmd dir.
+        assert!(
+            appcontainer_failure_note(
+                &["type".to_string()],
+                &output(Some(1), "", &access_denied),
+                &snapshot(&[]),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_negative_query_exit_one_gets_no_failure_note() {
+        let access_denied_free = output(Some(1), "", "");
+        assert!(
+            appcontainer_failure_note(&["git".to_string()], &access_denied_free, &snapshot(&[]),)
+                .is_none(),
+            "git grep exit 1 with no output is a no-match result, not a sandbox fault"
+        );
+        // A non-empty stderr with the DLL-init status is left to the existing
+        // stderr-driven MSYS note instead of being duplicated.
+        assert!(
+            appcontainer_failure_note(
+                &["ls".to_string()],
+                &output(
+                    Some(WINDOWS_STATUS_DLL_INIT_FAILED as i32),
+                    "",
+                    "fatal error"
+                ),
+                &snapshot(&[]),
+            )
+            .is_none()
         );
     }
 }
