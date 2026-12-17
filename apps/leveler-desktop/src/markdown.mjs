@@ -26,7 +26,7 @@ function fileDestination(href){
  return decoded;
 }
 /** Render safe Markdown through a DOM allowlist. Navigation is an explicit caller callback.
- * @param {HTMLElement} container @param {string} text @param {{onLink?:(url:string)=>void,filePaths?:Set<string>}} [options] */
+ * @param {HTMLElement} container @param {string} text @param {{onLink?:(url:string)=>void,filePaths?:Set<string>,breaks?:boolean}} [options] */
 export function renderMarkdown(container,text,options={}){
  const document=container.ownerDocument;
  function node(tag){return document.createElement(tag);}
@@ -85,6 +85,6 @@ export function renderMarkdown(container,text,options={}){
   parent.append(element);
  }
  const fragment=document.createDocumentFragment();
- children(fragment,marked.lexer(String(text??''),{gfm:true,breaks:false}));
+ children(fragment,marked.lexer(String(text??''),{gfm:true,breaks:options.breaks===true}));
  container.replaceChildren(fragment);
 }

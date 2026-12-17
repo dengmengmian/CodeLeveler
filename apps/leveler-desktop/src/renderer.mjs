@@ -2773,7 +2773,9 @@ function userMessageNode(existing, message) {
   const source = span ? `${message.text}\0${span.token}\0${span.enabled}` : message.text;
   if (renderedSources.get(bubble) !== source) {
     renderedSources.set(bubble, source);
-    if (!span) bubble.textContent = message.text;
+    bubble.classList.toggle('markdown', !span);
+    // Typed line breaks are kept: a user's single newline is a line break.
+    if (!span) renderMarkdown(bubble, message.text, { onLink: openMessageLink, breaks: true });
     else {
       bubble.replaceChildren();
       if (span.before) bubble.append(span.before);
@@ -3329,6 +3331,8 @@ function renderToolDetails(row, id) {
     const openFile = toolFileButton(tool);
     if (openFile) head.append(openFile);
     const pre = el('pre', 'tool-read-pre');
+    // Size the gutter to the widest real line number (a read can start at line 2745).
+    pre.style.setProperty('--read-number-digits', String(Math.max(2, ...lines.map(([number]) => number.length))));
     for (const [number, text] of lines) {
       const node = el('span', 'tool-read-line');
       node.append(el('span', 'tool-read-number', number), el('span', 'tool-read-text', text));
