@@ -524,12 +524,13 @@ fn renders_failed_tool_inline_and_tools_screen() {
             message_id: MessageId::new("close-group"),
         }),
     );
-    // A failed call stays inside its receipt: the closed header reports the
-    // failure and its count, and the failed target appears only when asked for.
+    // A failed call stays inside its receipt: the closed summary states the
+    // group's lifecycle without a failure count, and the failed target appears
+    // only when asked for.
     let conv = render_at(100, 24, &mut state);
     assert!(
-        conv.contains('✗'),
-        "the closed receipt must report the failure: {conv}"
+        conv.contains("执行了 1 个命令") && !conv.contains('✗') && !conv.contains("失败"),
+        "the closed receipt states the lifecycle, not the failure: {conv}"
     );
     assert!(
         !conv.contains("cargo test"),
@@ -554,8 +555,8 @@ fn renders_failed_tool_inline_and_tools_screen() {
     );
     let opened = render_at(100, 24, &mut state);
     assert!(
-        opened.contains("cargo test"),
-        "the opened receipt must name the command that failed: {opened}"
+        opened.contains("cargo test") && opened.contains('✗'),
+        "the opened receipt must name the command that failed and mark it: {opened}"
     );
     assert!(
         opened.contains("compiler error"),

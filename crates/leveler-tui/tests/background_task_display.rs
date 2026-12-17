@@ -536,8 +536,24 @@ fn a_failed_wait_task_outcome_is_visible_task_failure() {
     );
     let frame = rendered(&mut s, 100, 30);
     assert!(
-        frame.contains("失败"),
-        "failed task stays user-facing:\n{frame}"
+        frame.contains("完成 1 项操作") && !frame.contains("个失败") && !frame.contains('✗'),
+        "the summary states the lifecycle, not the failed outcome:\n{frame}"
+    );
+    reduce(
+        &mut s,
+        Action::Key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('o'),
+            crossterm::event::KeyModifiers::CONTROL,
+        )),
+    );
+    let opened = rendered(&mut s, 100, 30);
+    assert!(
+        opened.contains("等待后台任务") && opened.contains('✗'),
+        "failed task stays user-facing in its own row:\n{opened}"
+    );
+    assert!(
+        opened.contains("task_outcome: failed"),
+        "the structured failure outcome stays readable:\n{opened}"
     );
 }
 

@@ -333,9 +333,10 @@ pub(crate) fn render_group_rows(
     // unit — or an exploration receipt, which is itself a summary row — paints
     // its own head, so a second disclosure above it would be two parents for
     // one stretch. Every other group is a STAGE, and its parent row states the
-    // aggregate — how many, whether any failed, and the whole stretch's
-    // duration — including when everything succeeded: the rows below are then
-    // children of a stated outcome instead of orphans.
+    // aggregate — how many and the whole stretch's duration (plus any network
+    // permission gap) — including when everything succeeded: the rows below are
+    // then children of a stated outcome instead of orphans. Individual tool
+    // failures live on those child rows, never as a failure count here.
     //
     // Ownership is STRUCTURAL, not historical: the parent row exists from the
     // moment the stage does, and `open` only decides its CONTENT (running verb
@@ -963,8 +964,10 @@ pub(crate) fn process_fold_receipt_line(
     process_receipt_line(members, theme, width, t, now_elapsed_secs)
 }
 
-/// Counts only visible tool calls. Failed calls remain in their kind bucket,
-/// with a separate attention suffix; expanding restores their real targets.
+/// Counts only visible tool calls. Failed calls remain in their kind bucket;
+/// the summary speaks for the group's lifecycle, so a tool failure is never a
+/// separate attention suffix here. Expanding restores the real member rows,
+/// each with its own status and reason.
 fn process_receipt_line(
     members: &[&ToolCallBlock],
     theme: &Theme,
@@ -984,7 +987,8 @@ fn process_receipt_line(
     let work = members
         .iter()
         .filter(|c| {
-            disclosure_class(&c.name) == DisclosureClass::Work && c.status == ToolStatus::Ok
+            disclosure_class(&c.name) == DisclosureClass::Work
+                && matches!(c.status, ToolStatus::Ok | ToolStatus::Failed)
         })
         .count();
     if work > 0 {
@@ -1015,26 +1019,6 @@ fn process_receipt_line(
         parts.insert(0, t.command_stopping.to_string());
     }
     let mut attention = Vec::new();
-    let failed = members
-        .iter()
-        .filter(|c| {
-            if needs_network_permission(c) {
-                return false;
-            }
-            if started_in_background(c) {
-                matches!(detached_outcome(c), DetachedOutcome::Failed { .. })
-                    || c.status == ToolStatus::Failed
-            } else {
-                c.status == ToolStatus::Failed && !needs_network_permission(c)
-            }
-        })
-        .count();
-    if failed > 0 {
-        attention.push(Span::styled(
-            format!(" · ✗ {}", t.batch_failed.replace("{}", &failed.to_string())),
-            Style::default().fg(theme.status.error),
-        ));
-    }
     let permission = members
         .iter()
         .filter(|c| c.status == ToolStatus::Failed && needs_network_permission(c))
@@ -1445,8 +1429,10 @@ pub(crate) fn is_edit_call(c: &ToolCallBlock) -> bool {
 }
 /// Adapter: an Agent ToolGroup's visible calls → the shared disclosure
 /// presentation. All tool-specific judgement happens here (semantic label,
-/// which failure names itself, when a duration is authoritative); the
-/// renderer in `presentation::disclosure` sees only the finished model.
+/// permission gaps, when a duration is authoritative); the renderer in
+/// `presentation::disclosure` sees only the finished model. Tool failures are
+/// never a summary concern here: the summary states the group's lifecycle and
+/// each member row keeps its own outcome.
 ///
 /// `running` is the group's own truth, not the members' momentary statuses: a
 /// stage whose calls have all settled while the model streams the next one is
@@ -1463,8 +1449,6 @@ fn disclosure_presentation(
         // be a verdict the burst has not earned yet.
         return crate::presentation::disclosure::DisclosurePresentation {
             label: disclosure_running_label(visible, t),
-            failed: 0,
-            failed_suffix: None,
             needs_permission_suffix: None,
             ok_suffix: None,
             expanded,
@@ -1474,16 +1458,12 @@ fn disclosure_presentation(
         };
     }
     // A command that ran without the network it needed lacks a permission;
-    // it is counted apart from the failures.
+    // it is counted apart from ordinary tool failures. A tool failure itself
+    // stays on its member row: the summary speaks for the group's lifecycle.
     let needs_network = visible
         .iter()
         .filter(|c| c.status == ToolStatus::Failed && needs_network_permission(c))
         .count();
-    let failed = visible
-        .iter()
-        .filter(|c| c.status == ToolStatus::Failed)
-        .count()
-        - needs_network;
     // Only a single call has an authoritative duration (the runtime supplied
     // it). A multi-call stretch derives one — see `group_duration_ms`.
     let duration_ms = match visible {
@@ -1496,10 +1476,7 @@ fn disclosure_presentation(
     // over `⊘ 已停止` contradicts itself in the same breath.
     let all_ok = visible.iter().all(|c| c.status == ToolStatus::Ok);
     crate::presentation::disclosure::DisclosurePresentation {
-        label: disclosure_label(visible, failed, t),
-        failed,
-        failed_suffix: (failed > 0 && visible.len() > 1)
-            .then(|| t.batch_failed.replace("{}", &failed.to_string())),
+        label: disclosure_label(visible, 0, t),
         needs_permission_suffix: (needs_network > 0 && visible.len() > 1).then(|| {
             t.batch_needs_network
                 .replace("{}", &needs_network.to_string())
@@ -1553,7 +1530,9 @@ fn disclosure_running_label(visible: &[&ToolCallBlock], t: &UiText) -> String {
 
 /// The semantic summary for a finished group: what KIND of work it was, in
 /// user language, with correct singular/plural — never a generic "N tools"
-/// when the batch had one shape.
+/// when the batch had one shape. `failed` is for the sub-agent detail summary
+/// (which has no expandable member rows); Conversation group summaries pass 0
+/// so a failed tool never rewrites the group's lifecycle label.
 fn disclosure_label(visible: &[&ToolCallBlock], failed: usize, t: &UiText) -> String {
     use DisclosureClass::*;
     let n = visible.len();
@@ -1728,15 +1707,22 @@ fn tool_head_line(
     }
 }
 
+/// Status dot for a group summary. The summary speaks for the group's
+/// lifecycle, not each tool's outcome: once every call settled (whether ok or
+/// failed) the dot is the finished green, and a failed tool never turns the
+/// summary red — its own detail row carries that. Unknown and cancelled
+/// outcomes keep their existing ink so an uncertain or stopped group is never
+/// painted as a clean finish, and a live call keeps the animated dot.
 fn group_dot_color(calls: &[&ToolCallBlock], theme: &Theme) -> (Color, bool) {
     let live = calls.iter().any(|call| tool_is_executing(call));
     let color = if live {
         theme.status.success
-    } else if calls.iter().any(|call| call.status == ToolStatus::Failed) {
-        theme.status.error
     } else if calls.iter().any(|call| call.status == ToolStatus::Unknown) {
         theme.status.warning
-    } else if calls.iter().all(|call| call.status == ToolStatus::Ok) {
+    } else if calls
+        .iter()
+        .all(|call| matches!(call.status, ToolStatus::Ok | ToolStatus::Failed))
+    {
         theme.status.success
     } else {
         theme.text.muted
@@ -2075,6 +2061,16 @@ fn unit_lines(
             "⚠ ",
             Style::default().fg(theme.status.warning),
         ));
+    }
+    // Colour is never the only signal. A monochrome theme paints no red ink,
+    // so a failed tool row names itself with ✗; guard denials and goal
+    // refusals already carry their own ⚠ marker above.
+    if theme.is_monochrome()
+        && call.status == ToolStatus::Failed
+        && !guard_denial
+        && !crate::tool_cell::is_goal_scope_refusal(call)
+    {
+        head.push(Span::styled("✗ ", Style::default().fg(theme.status.error)));
     }
 
     // The head carries the one-line target inline (text color; `$` highlighted
@@ -2550,29 +2546,16 @@ fn indent_onto_rail(lines: &mut [Line<'static>], rail: &str, theme: &Theme) {
     }
 }
 
-/// What went wrong inside a run, on the row that names it: failures, and
-/// calls that lack a permission rather than having failed on their own. Empty
-/// for a clean run — a run that worked needs no adjective.
+/// What a run still needs to name on its own row: calls that lack a network
+/// permission rather than having failed on their own. Empty for a clean run —
+/// a run that worked needs no adjective — and ordinary failures ride on each
+/// failed child row, never as a count on the run head.
 fn run_attention_suffix(calls: &[&ToolCallBlock], theme: &Theme, t: &UiText) -> Vec<Span<'static>> {
     let needs_network = calls
         .iter()
         .filter(|c| c.status == ToolStatus::Failed && needs_network_permission(c))
         .count();
-    let failed = calls
-        .iter()
-        .filter(|c| c.status == ToolStatus::Failed)
-        .count()
-        - needs_network;
     let mut out = Vec::new();
-    if failed > 0 {
-        out.push(Span::styled(
-            format!(
-                " \u{b7} \u{2717} {}",
-                t.batch_failed.replace("{}", &failed.to_string())
-            ),
-            Style::default().fg(theme.status.warning),
-        ));
-    }
     if needs_network > 0 {
         out.push(Span::styled(
             format!(
@@ -2865,6 +2848,8 @@ fn command_unit_lines(
             Some(("? ", theme.status.warning))
         }
         ToolStatus::Failed if needs_network_permission(call) => Some(("⚠ ", theme.status.warning)),
+        // With no colour the red dot carries no ink: name the failure.
+        ToolStatus::Failed if theme.is_monochrome() => Some(("✗ ", theme.status.error)),
         ToolStatus::Ok if live_background_member(call) => Some(("↗ ", theme.accent.primary)),
         ToolStatus::Ok
             if started_in_background(call)
@@ -4862,6 +4847,71 @@ mod tests {
         );
     }
 
+    /// The group summary dot follows the group's lifecycle, never a tool's
+    /// failure: settled ok/failed mixtures are the finished green, unknown
+    /// keeps warning, cancelled keeps muted, queued stays pending, and an
+    /// executing call keeps the live animated dot.
+    #[test]
+    fn group_summary_dot_follows_lifecycle_not_tool_failures() {
+        let theme = Theme::dark();
+        let ok = call("read", r#"{"path":"a.rs"}"#, ToolStatus::Ok);
+        let failed = call("read", r#"{"path":"b.rs"}"#, ToolStatus::Failed);
+        let cancelled = call("read", r#"{"path":"c.rs"}"#, ToolStatus::Cancelled);
+        let unknown = call("read", r#"{"path":"d.rs"}"#, ToolStatus::Unknown);
+        let mut running = call("read", r#"{"path":"e.rs"}"#, ToolStatus::Running);
+
+        assert_eq!(
+            group_dot_color(&[&ok, &failed], &theme),
+            (theme.status.success, false),
+            "a partial failure is still a finished group"
+        );
+        assert_eq!(
+            group_dot_color(&[&failed], &theme),
+            (theme.status.success, false),
+            "an all-failed group is still a finished group"
+        );
+        assert_eq!(
+            group_dot_color(&[&ok, &unknown], &theme),
+            (theme.status.warning, false),
+            "unknown keeps its own state"
+        );
+        assert_eq!(
+            group_dot_color(&[&ok, &failed, &unknown], &theme),
+            (theme.status.warning, false),
+            "a failure never overrides unknown"
+        );
+        assert_eq!(
+            group_dot_color(&[&ok, &cancelled], &theme),
+            (theme.text.muted, false),
+            "cancelled keeps its own state"
+        );
+        assert_eq!(
+            group_dot_color(&[&ok, &failed, &cancelled], &theme),
+            (theme.text.muted, false),
+            "a failure never overrides cancelled"
+        );
+        assert_eq!(
+            group_dot_color(&[&ok, &running], &theme),
+            (theme.text.muted, false),
+            "an unfinished queued call is not painted as finished"
+        );
+
+        running.timing = Some(crate::transcript::ToolTiming {
+            runtime: leveler_client_protocol::UiToolTiming {
+                clock_id: "turn".into(),
+                started_ms: 0,
+                elapsed_ms: 0,
+                finished: false,
+            },
+            observed_elapsed_secs: Some(0),
+        });
+        assert_eq!(
+            group_dot_color(&[&ok, &failed, &running], &theme),
+            (theme.status.success, true),
+            "an executing call keeps the live dot"
+        );
+    }
+
     /// A finished command recedes on its command line exactly like any other
     /// tool body; the `$` marker and the duration stay quiet chrome.
     #[test]
@@ -5401,9 +5451,8 @@ mod tests {
         );
     }
 
-    /// C: a failure inside a mixed group keeps the header, because "2 failed"
-    /// is the one thing no single row can say — and every child still carries
-    /// its own mark and its own reason.
+    /// C: a mixed group keeps its lifecycle header without a failure count —
+    /// every child still carries its own mark and its own reason.
     #[test]
     fn a_mixed_group_with_failures_keeps_the_count_and_the_reasons() {
         let mut bad_grep = call("grep", r#"{"pattern":"x"}"#, ToolStatus::Failed);
@@ -5417,8 +5466,11 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].contains('2') && lines[0].contains("失败") && lines[0].contains('\u{2717}'),
-            "the aggregate is the header's whole reason to exist: {lines:?}"
+            lines[0].starts_with(TOOL_ANCHOR)
+                && lines[0].contains("检查代码库")
+                && !lines[0].contains("失败")
+                && !lines[0].contains('\u{2717}'),
+            "the summary states the stage, not a failure count: {lines:?}"
         );
         let text = lines.join("\n");
         assert!(
@@ -5426,9 +5478,14 @@ mod tests {
             "every reason survives: {lines:?}"
         );
         assert_eq!(
-            error_dots(&g),
+            text.matches('\u{2717}').count(),
             2,
             "and every failed row keeps its own mark: {lines:?}"
+        );
+        assert_eq!(
+            error_dots(&g),
+            2,
+            "and every failed row keeps its own red dot: {lines:?}"
         );
     }
 
@@ -5643,8 +5700,8 @@ mod tests {
         assert!(!head.contains("目标"), "a spawn is not a goal: {head}");
     }
 
-    /// A failure keeps its count on the parent and its reason under its own
-    /// nested row — the fold never hides why the stage failed.
+    /// A failure keeps its reason under its own nested row — the fold never
+    /// hides why the stage failed, and the summary stays a lifecycle row.
     #[test]
     fn a_failed_stage_nests_its_error_under_the_failed_row() {
         let mut bad = call(
@@ -5660,16 +5717,19 @@ mod tests {
         );
         let lines = render_group_text(&group(vec![good, bad]), 120, Locale::Zh);
         assert!(
-            lines[0].contains('\u{2717}') && lines[0].contains("1 个失败"),
-            "the parent counts the failure: {lines:?}"
+            lines[0].starts_with(TOOL_ANCHOR)
+                && lines[0].contains("执行了 2 个命令")
+                && !lines[0].contains('\u{2717}')
+                && !lines[0].contains("失败"),
+            "the parent counts the commands without a failure suffix: {lines:?}"
         );
         assert!(
             lines[1].starts_with("  ● $ cargo test"),
             "the success is a nested child: {lines:?}"
         );
         assert!(
-            lines[2].starts_with("  ● $ cargo bogus"),
-            "the failure is a nested child: {lines:?}"
+            lines[2].starts_with("  ● ✗ $ cargo bogus"),
+            "the failure is a nested child with its no-colour marker: {lines:?}"
         );
         assert!(
             lines[3].starts_with("    \u{2514} ") && lines[3].contains("no such command"),
@@ -5866,8 +5926,8 @@ mod tests {
         );
     }
 
-    /// Section 12G: a failure changes only the parent's verdict; the rows and
-    /// the reason stay exactly where they were.
+    /// Section 12G: a failure changes only the failed child's own mark; the
+    /// parent summary keeps its lifecycle wording and the rows/reason stay put.
     #[test]
     fn a_failing_stage_keeps_its_layout_and_gains_only_the_verdict() {
         let mut bad = shell(
@@ -5899,14 +5959,22 @@ mod tests {
             "{open:?}"
         );
         assert!(
-            closed[0].contains('\u{2717}')
-                && closed[0].contains("1 个失败")
-                && closed[0].contains("0.4s"),
-            "{closed:?}"
+            closed[0].starts_with(TOOL_ANCHOR)
+                && closed[0].contains("执行了 2 个命令")
+                && closed[0].contains("0.4s")
+                && !closed[0].contains('\u{2717}')
+                && !closed[0].contains("失败"),
+            "the closed summary states the stage, not a failure count: {closed:?}"
         );
         assert!(
             closed.iter().any(|l| l.contains("no such command")),
             "the reason survives the close: {closed:?}"
+        );
+        assert!(
+            closed
+                .iter()
+                .any(|l| l.contains('✗') && l.contains("$ cargo bogus")),
+            "the failed child keeps its own marker: {closed:?}"
         );
     }
 
@@ -6034,10 +6102,8 @@ mod tests {
         assert_eq!(group_duration_ms(&[&a, &b]), None);
     }
 
-    /// The boundary this round draws: a group that already renders a RUN says
-    /// its failures on that run's own head and on each failed row. It gets no
-    /// second, group-wide count on top — that would be the same failures
-    /// counted twice, in two scopes, one row apart.
+    /// A group that renders a RUN states no failure count on its head: each
+    /// failed child row names itself, and the group-wide summary never appears.
     #[test]
     fn a_group_that_holds_a_run_counts_its_failures_where_they_happened() {
         let mut bad_read = call("read", r#"{"path":"missing.rs"}"#, ToolStatus::Failed);
@@ -6051,8 +6117,10 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].starts_with("● 读取文件") && lines[0].contains("失败"),
-            "the run head counts the run's own failures: {lines:?}"
+            lines[0].starts_with("● 读取文件")
+                && !lines[0].contains("失败")
+                && !lines[0].contains('\u{2717}'),
+            "the run head states no failure count: {lines:?}"
         );
         assert!(
             !lines.iter().any(|l| l.contains("检查代码库")),
@@ -6063,24 +6131,41 @@ mod tests {
             text.contains("no such file") && text.contains("invalid regex"),
             "both reasons survive: {lines:?}"
         );
+        assert_eq!(
+            text.matches('\u{2717}').count(),
+            2,
+            "each failed row names itself: {lines:?}"
+        );
     }
 
-    /// D: when everything failed, the group says so and so does every row.
+    /// D: when everything failed, the summary still states the stage and every
+    /// failed row keeps its own failure mark.
     #[test]
     fn an_all_failed_mixed_group_still_reads_as_failed() {
         let mut a = call("read", r#"{"path":"a.rs"}"#, ToolStatus::Failed);
         a.preview = Some("no such file".into());
         let mut b = call("grep", r#"{"pattern":"x"}"#, ToolStatus::Failed);
         b.preview = Some("invalid regex".into());
-        let lines = render_group_text(&group(vec![a, b]), 100, Locale::Zh);
+        let g = group(vec![a, b]);
+        let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].contains('\u{2717}') && lines[0].contains('2'),
-            "{lines:?}"
+            lines[0].starts_with(TOOL_ANCHOR)
+                && lines[0].contains("检查代码库")
+                && !lines[0].contains('\u{2717}')
+                && !lines[0].contains("失败"),
+            "the summary states the stage, not the failures: {lines:?}"
+        );
+        let text = lines.join("\n");
+        assert_eq!(
+            text.matches('\u{2717}').count(),
+            2,
+            "both failed rows keep their own marker: {lines:?}"
         );
         assert!(
-            !lines.iter().any(|l| l.contains('\u{2713}')),
+            !text.contains('\u{2713}'),
             "nothing here succeeded: {lines:?}"
         );
+        assert_eq!(error_dots(&g), 2, "both failed rows keep red dots");
     }
 
     /// E: a mixed group in flight wears its LIVE header stating progress, so
@@ -7708,7 +7793,7 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_with_failures_names_them_on_its_header_and_keeps_each_row() {
+    fn a_batch_with_failures_keeps_the_run_head_clean_and_each_failed_row_marked() {
         let mut calls: Vec<ToolCallBlock> = (0..6)
             .map(|i| parallel_call("read", &format!(r#"{{"path":"f{i}.rs"}}"#)))
             .collect();
@@ -7720,10 +7805,9 @@ mod tests {
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
             lines[0].starts_with(TOOL_ANCHOR)
-                && lines[0].contains('2')
-                && lines[0].contains("失败")
-                && lines[0].contains('✗'),
-            "the run head must name the failures: {:?}",
+                && !lines[0].contains('✗')
+                && !lines[0].contains("失败"),
+            "the run head states no failure count: {:?}",
             lines[0]
         );
         let text = lines.join("\n");
@@ -7733,6 +7817,11 @@ mod tests {
                 "row f{i} missing: {text}"
             );
         }
+        assert_eq!(
+            text.matches('✗').count(),
+            2,
+            "each failed row keeps its own marker: {lines:?}"
+        );
         assert_eq!(
             error_dots(&g),
             2,
@@ -8227,7 +8316,7 @@ mod tests {
             "the command and its failure summary: {lines:?}"
         );
         assert!(
-            lines[0].starts_with(&format!("{TOOL_ANCHOR} $ cargo test")),
+            lines[0].starts_with(&format!("{TOOL_ANCHOR} ✗ $ cargo test")),
             "the row names the failure and the command: {lines:?}"
         );
         assert!(
@@ -8832,7 +8921,10 @@ mod compact_command_tests {
             rows.len() <= 2,
             "one row plus an optional error line: {rows:?}"
         );
-        assert_eq!(rows[0], "● $ cargo test -p leveler-tui · 11.4s · exit 101");
+        assert_eq!(
+            rows[0],
+            "● ✗ $ cargo test -p leveler-tui · 11.4s · exit 101"
+        );
         assert!(!rows.iter().any(|r| r.contains("执行命令")));
     }
 
@@ -8953,7 +9045,7 @@ mod compact_command_tests {
         let rows = rows(c);
         assert_eq!(
             rows,
-            vec!["● $ git grep ZZZ_NOT_FOUND_ZZZ_9f3a · 0.2s · exit 1"],
+            vec!["● ✗ $ git grep ZZZ_NOT_FOUND_ZZZ_9f3a · 0.2s · exit 1"],
             "{rows:?}"
         );
     }
@@ -9010,7 +9102,7 @@ mod compact_command_tests {
                 .to_string(),
         );
         let rows = rows(c);
-        assert_eq!(rows, vec!["● $ false · exit 1"], "{rows:?}");
+        assert_eq!(rows, vec!["● ✗ $ false · exit 1"], "{rows:?}");
     }
 
     /// The runtime writes the limit that fired, and a timeout is stated as one
@@ -9022,7 +9114,7 @@ mod compact_command_tests {
         c.preview =
             Some("[timed out after 120s]\nexit: signal\n--- stdout ---\nstarting\n".to_string());
         let rows = rows(c);
-        assert_eq!(rows, vec!["● $ sleep 300 · 2m 00s · timeout"], "{rows:?}");
+        assert_eq!(rows, vec!["● ✗ $ sleep 300 · 2m 00s · timeout"], "{rows:?}");
     }
 
     /// A successful command is untouched by the filtering, but the note is not
@@ -9112,18 +9204,15 @@ mod compact_command_tests {
             ToolStatus::Ok,
         );
         background.duration_ms = Some(40);
-        for (call, glyph, word) in [
-            (timed, "●", t.result_timeout.trim()),
-            (stopped, "●", t.command_stopped),
-            (unknown, "?", t.command_unknown),
-            (background, "\u{2197}", t.command_backgrounded),
+        for (call, prefix, word) in [
+            (timed, "● ✗ $ ", t.result_timeout.trim()),
+            (stopped, "● $ ", t.command_stopped),
+            (unknown, "? $ ", t.command_unknown),
+            (background, "\u{2197} $ ", t.command_backgrounded),
         ] {
             let rows = rows(call);
             assert_eq!(rows.len(), 1, "{rows:?}");
-            assert!(
-                rows[0].contains(&format!("{glyph} $ ")),
-                "{glyph}: {rows:?}"
-            );
+            assert!(rows[0].contains(prefix), "{prefix}: {rows:?}");
             assert!(rows[0].contains(word), "{word}: {rows:?}");
         }
     }

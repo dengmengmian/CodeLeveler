@@ -2037,13 +2037,11 @@ pub struct UiText {
     pub activity_hint_scroll: &'static str,
     /// Collapsed row for a finished batch: "{} 个工具 · Ctrl+O".
     pub batch_done: &'static str,
-    /// Appended when some of them failed: "{} 个失败".
-    pub batch_failed: &'static str,
     /// Appended when some of them ran without the network they needed.
     pub batch_needs_network: &'static str,
     /// Appended to a finished batch's label when EVERY call in it succeeded:
-    /// "全部成功". The counterpart of `batch_failed`, so the parent row states
-    /// an outcome instead of leaving success to be inferred from the children.
+    /// "全部成功". The parent row states an outcome instead of leaving success
+    /// to be inferred from the children.
     pub batch_all_ok: &'static str,
     /// A finished SAME-TOOL round's head: how many of its calls completed,
     /// e.g. "完成 3 项" / "3 done". `{}` is the count. The head names the tool
@@ -4334,7 +4332,6 @@ static ZH: UiText = UiText {
     disclosure_failed: "命令执行失败",
     disclosure_failed_tool: "操作执行失败",
     batch_done: "{} 个工具",
-    batch_failed: "{} 个失败",
     batch_needs_network: "{} 个需要网络权限",
     batch_all_ok: "全部成功",
     round_done: "完成 {} 项",
@@ -6376,7 +6373,6 @@ static EN: UiText = UiText {
     disclosure_failed: "Shell command failed",
     disclosure_failed_tool: "Operation failed",
     batch_done: "{} tools",
-    batch_failed: "{} failed",
     batch_needs_network: "{} need network permission",
     batch_all_ok: "all ok",
     round_done: "{} done",

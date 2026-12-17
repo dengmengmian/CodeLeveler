@@ -799,7 +799,10 @@ fn tool_group_6_a_failed_member_is_counted_and_reachable() {
     );
     settle_group(&mut s);
     let rendered = text(&s);
-    assert!(rendered.contains("1 个失败"), "{rendered}");
+    assert!(
+        rendered.contains("读取 3 次") && !rendered.contains("个失败") && !rendered.contains('✗'),
+        "the summary states the lifecycle, not the failure: {rendered}"
+    );
     assert!(!rendered.contains("missing.rs"), "{rendered}");
     reduce(
         &mut s,
@@ -811,7 +814,11 @@ fn tool_group_6_a_failed_member_is_counted_and_reachable() {
     let rendered = text(&s);
     assert!(
         rendered.contains("missing.rs") && rendered.contains("no such file"),
-        "{rendered}"
+        "the failed target and its reason stay reachable: {rendered}"
+    );
+    assert!(
+        rendered.contains('✗'),
+        "the failed tool row keeps its no-colour marker: {rendered}"
     );
 }
 
@@ -1344,8 +1351,8 @@ fn single_explore_3_a_failed_list_restores_target_on_disclosure() {
     toggle_fold(&mut s, group);
     let text = text(&s);
     assert!(
-        text.contains("● 列出 backend/internal/modules/sourcing"),
-        "{text}"
+        text.contains("● ✗ 列出 backend/internal/modules/sourcing"),
+        "the failed list keeps its target and its no-colour marker: {text}"
     );
     assert!(!text.contains("完成 1 项"), "{text}");
 }

@@ -86,10 +86,12 @@ fn elapsed_parallel_partial_failure_keeps_running_and_uses_the_span() {
     s.elapsed_secs = 12;
     let head = &receipts(&s, 120)[0];
     assert!(
-        head.contains("正在执行 1 项") && head.contains("1 个失败"),
+        head.contains("正在执行 1 项")
+            && !head.contains("个失败")
+            && !head.contains('✗')
+            && head.ends_with(" · 12s"),
         "{head}"
     );
-    assert!(head.ends_with(" · 12s"), "{head}");
     completed(&mut s, "b", 15_000, 10_000, true);
     s.elapsed_secs = 100;
     assert!(receipts(&s, 120)[0].ends_with(" · 15s"));
@@ -148,18 +150,18 @@ fn elapsed_waiting_for_approval_is_not_execution_and_failure_freezes() {
     s.elapsed_secs = 999;
     let head = &receipts(&s, 120)[0];
     assert!(
-        head.contains("1 个失败") && head.ends_with(" · 18s"),
+        !head.contains("个失败") && !head.contains('✗') && head.ends_with(" · 18s"),
         "{head}"
     );
-    let line = s
-        .conversation_lines(120)
-        .iter()
-        .find(|line| crate::selection::line_to_plain(line).contains("1 个失败"))
-        .unwrap()
-        .clone();
-    assert!(line.spans.iter().any(
-        |span| span.content.contains("1 个失败") && span.style.fg == Some(s.theme.status.error)
-    ));
+    let group = s.transcript.last_tool_group_index().unwrap();
+    assert!(
+        matches!(
+            &s.transcript.items()[group],
+            crate::transcript::TranscriptItem::ToolGroup(g)
+                if g.calls.iter().any(|c| c.status == crate::transcript::ToolStatus::Failed)
+        ),
+        "the failed call stays recorded as failed"
+    );
 }
 
 #[test]
@@ -350,7 +352,10 @@ fn elapsed_resume_preserves_finished_members_of_the_same_execution_group() {
     );
     let head = &receipts(&s, 120)[0];
     assert!(
-        head.contains("2 个命令") && head.contains("1 个失败") && head.ends_with(" · 40s"),
+        head.contains("2 个命令")
+            && !head.contains("个失败")
+            && !head.contains('✗')
+            && head.ends_with(" · 40s"),
         "{head}"
     );
     s.elapsed_secs += 5;
@@ -382,7 +387,7 @@ fn elapsed_confirmed_and_unknown_stops_freeze_using_actual_execution_end() {
 }
 
 #[test]
-fn elapsed_reuses_the_existing_product_format_and_preserves_two_failures() {
+fn elapsed_reuses_the_existing_product_format_and_omits_failure_counts() {
     for (ms, label) in [
         (8000, "8s"),
         (45000, "45s"),
@@ -397,7 +402,10 @@ fn elapsed_reuses_the_existing_product_format_and_preserves_two_failures() {
         completed(&mut s, "b", 1000, ms, false);
         let head = &receipts(&s, 120)[0];
         assert!(
-            head.contains("2 个失败") && head.ends_with(&format!(" · {label}")),
+            head.contains("2 个命令")
+                && !head.contains("个失败")
+                && !head.contains('✗')
+                && head.ends_with(&format!(" · {label}")),
             "{head}"
         );
     }
@@ -420,8 +428,9 @@ fn elapsed_resume_waiting_for_next_dispatch_omits_unknown_current_coordinate() {
         "history":{"entries":entries,"omitted_turns":0},
         "active_tools":[{"id":"b","name":"run_command","arguments":"{}","model_step":1,"elapsed_ms":35000}]}}),
     );
+    let head = &receipts(&s, 120)[0];
     assert!(
-        receipts(&s, 120)[0].ends_with("1 个失败"),
+        head.contains("正在执行 1 项") && head.ends_with("个命令") && !head.ends_with("s"),
         "an old completion cannot locate the resumed pending group's current execution coordinate: {:?}",
         receipts(&s, 120)
     );

@@ -318,7 +318,7 @@ fn terminal_rows_name_how_the_command_ended() {
     start(&mut s, "bad");
     complete(&mut s, "bad", false, 18_200, Some(1), None);
     assert!(
-        row_with(&s, "● $ certbot renew --dry-run · 18.2s · exit 1").is_some(),
+        row_with(&s, "● ✗ $ certbot renew --dry-run · 18.2s · exit 1").is_some(),
         "{:?}",
         plain(&s)
     );

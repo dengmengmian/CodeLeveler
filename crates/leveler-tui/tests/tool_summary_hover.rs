@@ -690,7 +690,7 @@ fn clicking_works_without_mouse_move_events() {
 }
 
 #[test]
-fn failed_and_running_summaries_keep_status_rendering_under_hover() {
+fn failed_and_running_summaries_keep_lifecycle_rendering_under_hover() {
     let theme = Theme::dark();
     let mut s = opened(theme.clone());
     read(&mut s, "r1", "a1.rs", 0);
@@ -704,12 +704,18 @@ fn failed_and_running_summaries_keep_status_rendering_under_hover() {
         .find(|l| l.contains(failed))
         .expect("failed summary");
     assert!(line.ends_with("展开 ▾"), "{line:?}");
-    assert!(line.contains("✗"), "failure stays visible: {line:?}");
+    assert!(
+        !line.contains("✗") && !line.contains("失败"),
+        "the summary states the group's lifecycle, not the tool failure: {line:?}"
+    );
     let row = row_with(&buf, failed);
     let dot = (0..buf.area.width)
         .find_map(|x| buf.cell((x, row)).filter(|c| c.symbol() == "●"))
         .expect("status dot");
-    assert_eq!(dot.fg, theme.status.error, "failed dot keeps error color");
+    assert_eq!(
+        dot.fg, theme.status.success,
+        "a finished group keeps its green dot even when a tool failed"
+    );
 
     // Running summary keeps its live label and dot while hovered.
     let mut r = opened(theme);

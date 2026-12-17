@@ -58,7 +58,8 @@
   "title": "failure attribution",
   "rendered": {
     "contains": [
-      "✗"
+      "执行了 1 个命令",
+      "cargo test failed"
     ],
     "excludes": [
       "[execution policy]",

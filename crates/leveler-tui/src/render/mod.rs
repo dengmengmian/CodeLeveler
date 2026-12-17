@@ -4489,13 +4489,22 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         spawn_call_then(&mut state, false, "Unknown role `explorr`.");
         let collapsed = render_text(&mut state, 100, 30);
-        assert!(collapsed.contains("1 个失败"), "{collapsed}");
+        assert!(
+            collapsed.contains("完成 1 项操作")
+                && !collapsed.contains("个失败")
+                && !collapsed.contains('✗'),
+            "the summary states the operation count, not the tool failure: {collapsed}"
+        );
         let group = state.transcript.last_tool_group_index().unwrap();
         crate::conversation::interaction::toggle_fold(&mut state, group);
         let text = render_text(&mut state, 100, 30);
         assert!(
             text.contains("委托失败"),
             "a spawn that produced no child is a failed delegation: {text}"
+        );
+        assert!(
+            text.contains('✗'),
+            "the no-colour detail row marks the failure: {text}"
         );
     }
 
@@ -5210,17 +5219,20 @@ mod tests {
         // Close the group: only a CLOSED settled batch is history.
         s.transcript.begin_assistant(MessageId::new("m-done"));
 
-        // A finished batch states that it happened and names its failures; the
-        // error text itself is one Ctrl+O away, so a run full of broken calls
-        // stays readable.
+        // A finished group states that it happened without a failure count;
+        // the error text itself is one Ctrl+O away, so a run full of broken
+        // calls stays readable.
         let auto: String = crate::conversation::build::build_conversation_lines(&s, 100)
             .iter()
             .map(line_str)
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            auto.contains("失败"),
-            "a batch that broke must say so: {auto}"
+            auto.contains("读取 1 次")
+                && auto.contains("搜索 1 次")
+                && !auto.contains("个失败")
+                && !auto.contains('✗'),
+            "a finished group states its lifecycle, not the tool failure: {auto}"
         );
         if let Some(TranscriptItem::ToolGroup(group)) = s.transcript.items().last() {
             assert!(!group.expanded(), "failed groups must not auto-expand");

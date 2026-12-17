@@ -24,11 +24,6 @@ use crate::theme::{Ink, Theme};
 pub struct DisclosurePresentation {
     /// Semantic summary ("Ran 1 shell command", "Read 4 files", …).
     pub label: String,
-    /// How many of the folded executions failed (0 = clean).
-    pub failed: usize,
-    /// Extra failure count suffix for multi-execution batches, already
-    /// localized ("2 failed"); shown after the label.
-    pub failed_suffix: Option<String>,
     /// Executions that did not fail on their own but lack a permission
     /// ("2 need network permission"), already localized. Marked ⚠, not ✗.
     pub needs_permission_suffix: Option<String>,
@@ -56,9 +51,11 @@ pub struct DisclosurePresentation {
     pub duration_ms: Option<u64>,
 }
 
-/// The header row: `label · 1.2s`, `✗ label · 2 failed`. A drill-down keeps the
-/// shared `↗` marker (it opens a different surface, not a fold). The whole row
-/// is a click target (hit-tested by the conversation build).
+/// The header row: `label · 1.2s`, `⚠ label · 2 need network permission`.
+/// A drill-down keeps the shared `↗` marker (it opens a different surface, not
+/// a fold). The whole row is a click target (hit-tested by the conversation
+/// build). The summary states the group's lifecycle; individual tool failures
+/// are shown on their own detail rows, never here.
 pub fn header_line(p: &DisclosurePresentation, theme: &Theme, width: usize) -> Line<'static> {
     // An inline disclosure has no leading fold arrow: the status dot painted
     // by the activity stream is the row's anchor. `↗` remains the one marker
@@ -70,8 +67,7 @@ pub fn header_line(p: &DisclosurePresentation, theme: &Theme, width: usize) -> L
             Style::default().fg(theme.text.muted),
         ));
     }
-    let failed = p.failed > 0;
-    let attention = failed || p.needs_permission_suffix.is_some();
+    let attention = p.needs_permission_suffix.is_some();
     let marker_at = spans.len();
     spans.push(Span::styled(
         truncate_display(&p.label, width.saturating_sub(16)),
@@ -83,18 +79,7 @@ pub fn header_line(p: &DisclosurePresentation, theme: &Theme, width: usize) -> L
             theme.text.muted
         }),
     ));
-    if failed {
-        spans.insert(
-            marker_at,
-            Span::styled("✗ ".to_string(), Style::default().fg(theme.status.warning)),
-        );
-        if let Some(suffix) = &p.failed_suffix {
-            spans.push(Span::styled(
-                format!(" · {suffix}"),
-                Style::default().fg(theme.status.warning),
-            ));
-        }
-    } else if attention {
+    if attention {
         spans.insert(
             marker_at,
             Span::styled("⚠ ".to_string(), Style::default().fg(theme.status.warning)),

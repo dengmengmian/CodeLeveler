@@ -413,8 +413,8 @@ fn a_mixed_round_still_reads_as_one_node() {
     );
 }
 
-/// E — a mixed round with a failure counts every operation and still states
-/// the failure; nothing is hidden because one of them failed.
+/// E — a mixed round with a failure counts every operation without a failure
+/// count on the summary; nothing is hidden because one of them failed.
 #[test]
 fn a_mixed_round_with_a_failure_counts_every_operation() {
     let mut s = opened();
@@ -432,8 +432,8 @@ fn a_mixed_round_with_a_failure_counts_every_operation() {
         .find(|l| l.contains("读取 1 次") && l.contains("搜索 1 次") && l.contains("1 个命令"))
         .unwrap_or_else(|| panic!("the mixed round counts every operation: {t:?}"));
     assert!(
-        head.contains("1 个失败"),
-        "the failure still rides the head: {head:?}"
+        !head.contains("1 个失败") && !head.contains('✗') && !head.contains("失败"),
+        "the summary states the lifecycle, not the tool failure: {head:?}"
     );
     assert!(
         !head.contains("多个工具"),
@@ -441,9 +441,16 @@ fn a_mixed_round_with_a_failure_counts_every_operation() {
     );
     assert!(!t.iter().any(|l| l.contains("src/lib.rs")));
     open_latest(&mut s);
+    let opened = lines(&s);
     assert!(
-        lines(&s).iter().any(|l| l.contains("src/lib.rs")),
+        opened.iter().any(|l| l.contains("src/lib.rs")),
         "the failed target is reachable by expanding"
+    );
+    assert!(
+        opened
+            .iter()
+            .any(|l| l.contains('✗') && l.contains("src/lib.rs")),
+        "the failed member row keeps its no-colour marker: {opened:?}"
     );
 }
 
@@ -471,8 +478,9 @@ fn a_running_mixed_round_counts_operations_without_an_outcome() {
     );
 }
 
-/// F — a round with a failure states the failure; a round with a cancelled
-/// call never claims success in its place. `44e3be4` must not regress.
+/// F — a round with a failure states no failure count on its summary; a round
+/// with a cancelled call never claims success in its place. `44e3be4` must not
+/// regress.
 #[test]
 fn a_round_head_states_failures_and_never_claims_a_false_success() {
     let mut s = opened();
@@ -495,26 +503,28 @@ fn a_round_head_states_failures_and_never_claims_a_false_success() {
 
     let t = lines(&s);
     assert_eq!(recorded_rounds(&s), vec![(Some(1), 2), (Some(2), 2)]);
-    let first = t
-        .iter()
-        .find(|l| l.contains("个失败"))
-        .expect("failed process receipt");
     assert!(
-        first.contains("个失败"),
-        "the failed round says so: {first:?}"
+        !t.iter().any(|l| l.contains("个失败")),
+        "no round summary carries a failure count: {t:?}"
+    );
+    let head = t
+        .iter()
+        .find(|l| l.starts_with("● ") && l.contains("4 个命令"))
+        .expect("combined process receipt");
+    assert!(
+        !head.contains('✗') && !head.contains("全部成功"),
+        "a round with a failure is never marked failed or all-ok: {head:?}"
     );
     assert!(
-        !first.contains("全部成功"),
-        "a round with a failure is never all-ok: {first:?}"
+        head.contains("⊘") && head.contains("已停止"),
+        "the cancelled call keeps its own stopped note: {head:?}"
     );
-
-    let second = t
-        .iter()
-        .find(|l| l.contains("⊘") || l.contains("4 个命令"))
-        .expect("cancelled outcome or combined process");
     assert!(
-        !second.contains("全部成功"),
-        "a cancelled call is not a success: {second:?}"
+        s.transcript
+            .tool_calls()
+            .iter()
+            .any(|c| c.status == leveler_tui::transcript::ToolStatus::Failed),
+        "the failed call stays recorded as failed"
     );
 }
 

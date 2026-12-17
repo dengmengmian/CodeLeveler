@@ -2179,7 +2179,10 @@ mod exploration_fold_tests {
         assert_eq!(summaries.len(), 1, "one process receipt: {collapsed:#?}");
         assert!(summaries[0].contains("读取 2 次"), "{collapsed:#?}");
         assert!(summaries[0].contains("1 个命令"), "{collapsed:#?}");
-        assert!(summaries[0].contains("1 个失败"), "{collapsed:#?}");
+        assert!(
+            !summaries[0].contains("个失败") && !summaries[0].contains('✗'),
+            "the summary speaks for the group's lifecycle, not tool failures: {collapsed:#?}"
+        );
         assert!(
             !collapsed.iter().any(|r| r.contains("before.rs")
                 || r.contains("cargo test")
@@ -2250,15 +2253,23 @@ mod exploration_fold_tests {
         narration(&mut s, "One file could not be read.");
         let lines = render(&s);
         assert_eq!(receipts(&lines).len(), 1, "{lines:#?}");
-        assert!(receipts(&lines)[0].contains("1 个失败"), "{lines:#?}");
+        assert!(receipts(&lines)[0].contains("读取 2 次"), "{lines:#?}");
+        assert!(
+            !receipts(&lines)[0].contains("个失败") && !receipts(&lines)[0].contains('✗'),
+            "the failed read is counted without a failure suffix: {lines:#?}"
+        );
         assert!(!lines.iter().any(|r| r.contains("missing.rs")));
         let anchor = first_group_index(&s);
         crate::conversation::interaction::toggle_fold(&mut s, anchor);
         let lines = render(&s);
         assert!(lines.iter().any(|r| r.contains("missing.rs")));
+        let hit = s
+            .command_hit_at(80, position(&lines, "missing.rs"))
+            .expect("the failed member keeps its own click target");
+        s.transcript.toggle_call_at(hit.item, hit.call);
         assert!(
-            s.command_hit_at(80, position(&lines, "missing.rs"))
-                .is_some()
+            render(&s).iter().any(|r| r.contains("alpha")),
+            "the failure reason stays reachable inside the member"
         );
     }
 
@@ -2326,14 +2337,27 @@ mod exploration_fold_tests {
         let lines = render(&s);
         assert_eq!(receipts(&lines).len(), 1, "{lines:#?}");
         assert!(
-            receipts(&lines)[0].contains("1 个失败"),
-            "spawn success cannot hide process failure: {lines:#?}"
+            !receipts(&lines)[0].contains("个失败") && !receipts(&lines)[0].contains('✗'),
+            "the receipt states the group's lifecycle, not a failure count: {lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|r| r.contains("make ci") && r.contains("exit 2")),
+            "spawn success cannot hide the process failure: {lines:#?}"
         );
         s.transcript
             .note_background_exit("bg-2", false, true, None, 34_900);
+        let rows = render(&s);
         assert!(
-            !render(&s).iter().any(|r| r.contains("个失败")),
+            !rows.iter().any(|r| r.contains("个失败")),
             "a stopped process is not a failure"
+        );
+        let anchor = first_group_index(&s);
+        crate::conversation::interaction::toggle_fold(&mut s, anchor);
+        assert!(
+            render(&s).iter().any(|r| r.contains("已停止")),
+            "the stopped outcome is still stated"
         );
     }
 
@@ -2869,7 +2893,11 @@ mod exploration_fold_tests {
         );
         let rows = render(&s);
         assert_eq!(receipts(&rows).len(), 1);
-        assert!(receipts(&rows)[0].contains("1 个失败"));
+        assert!(receipts(&rows)[0].contains("读取 2 次"));
+        assert!(
+            !receipts(&rows)[0].contains("个失败") && !receipts(&rows)[0].contains('✗'),
+            "the failed read is counted without a failure suffix: {rows:#?}"
+        );
         assert!(
             !rows
                 .iter()
