@@ -109,8 +109,7 @@ fn content(lines: usize) -> String {
 /// measured region.
 fn created_diff(lines: usize) -> String {
     let body = content(lines);
-    let hunks = leveler_tools::tools::applied_diff::whole_file_hunks("", &body);
-    leveler_tools::tools::applied_diff::unified_diff(PATH, &hunks).expect("real applied diff")
+    leveler_tools::tools::applied_diff::file_diff(PATH, "", &body).expect("real applied diff")
 }
 
 /// A minimal unified diff (3 lines of context) — the shape a patch tool

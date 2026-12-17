@@ -296,6 +296,7 @@ async fn harness(responses: Vec<ModelResponse>) -> Harness {
         registry: Arc::new(default_registry()),
         tool_context,
         model: ModelRef::new("mock", "m"),
+        model_switch: None,
         commit_co_author: true,
         overrides: None,
 

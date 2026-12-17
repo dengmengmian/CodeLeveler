@@ -49,6 +49,8 @@ fn snapshot(calls: Vec<UiInterruptedToolCall>, last_sequence: Option<i64>) -> Ui
         goal: "g".into(),
         title: None,
         model: None,
+        configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: None,
@@ -325,6 +327,7 @@ fn an_unanswered_resync_settles_the_recover_request() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::OpenSession {
                 session_id: SessionId::new("s1"),
             },
@@ -349,6 +352,7 @@ fn an_uncertain_resync_uses_whatever_evidence_arrived() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::OpenSession {
                 session_id: SessionId::new("s1"),
             },

@@ -305,7 +305,7 @@ impl BackgroundTaskChrome {
 /// it. `retry_at` is the wall-clock instant the next attempt will start, so the
 /// status line can count down to the ACTUAL delay the scheduler is using —
 /// never a second, guessed number.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Reconnecting {
     /// The retry about to happen (1-based).
     pub attempt: u32,
@@ -314,14 +314,59 @@ pub struct Reconnecting {
     pub delay: std::time::Duration,
     /// When the next attempt starts (`now + delay` at event time).
     pub retry_at: std::time::Instant,
+    /// Structured failure that triggered this retry, when the runtime sent
+    /// one. Presentation reads its typed category/code; it is never a second
+    /// error store.
+    pub failure: Option<leveler_client_protocol::UiFailure>,
 }
 
 impl Reconnecting {
     /// Whole seconds until the next attempt starts, saturating at zero.
     pub fn remaining_secs(&self) -> u64 {
-        self.retry_at
-            .saturating_duration_since(std::time::Instant::now())
-            .as_secs()
+        self.remaining_secs_at(std::time::Instant::now())
+    }
+
+    pub fn remaining_secs_at(&self, now: std::time::Instant) -> u64 {
+        self.retry_at.saturating_duration_since(now).as_secs()
+    }
+}
+
+/// Transport-level link state observed from the runtime connection. This is
+/// presentation state only: the transport owns the reconnect policy and the
+/// runtime owns the session lifecycle.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum RuntimeLinkView {
+    #[default]
+    Connected,
+    Reconnecting {
+        attempt: u32,
+        max_attempts: Option<u32>,
+        retry_at: std::time::Instant,
+    },
+    Incompatible {
+        failure: leveler_client_protocol::RuntimeLinkFailure,
+    },
+    Unavailable {
+        failure: leveler_client_protocol::RuntimeLinkFailure,
+    },
+}
+
+impl RuntimeLinkView {
+    pub fn remaining_secs(&self) -> u64 {
+        self.remaining_secs_at(std::time::Instant::now())
+    }
+
+    pub fn remaining_secs_at(&self, now: std::time::Instant) -> u64 {
+        match self {
+            Self::Reconnecting { retry_at, .. } => {
+                retry_at.saturating_duration_since(now).as_secs()
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
     }
 }
 
@@ -524,6 +569,10 @@ pub struct AppState {
     /// Active plan from the current run, if any. Terminal plans move into the
     /// transcript and never remain in this slot.
     pub plan: Option<UiPlan>,
+    /// Transcript item index of the historical plan opened in Plan Detail.
+    /// `None` selects the current/latest plan; the plan data itself stays in
+    /// the transcript item, so this is navigation state only.
+    pub plan_detail_item: Option<usize>,
     /// The report page's loaded review, if any. The durable review row is the
     /// authority; this is only the last response this client received.
     pub review_report: Option<UiReviewReport>,
@@ -720,6 +769,8 @@ pub struct AppState {
     pub pending_hits: Vec<crate::pending_inputs::PendingInputHit>,
 
     pub status: RuntimeStatus,
+    /// Local presentation clock for a runtime model attempt awaiting visible output.
+    pub(crate) model_processing_since: Option<std::time::Duration>,
     /// Mechanical post-response stage reported by the runtime. `Some` means
     /// the model is no longer the dependency even though the turn stays busy.
     pub finalization_stage: Option<leveler_client_protocol::FinalizationStage>,
@@ -737,6 +788,14 @@ pub struct AppState {
     /// model wait and is cleared the moment a fresh attempt starts. Never a
     /// transcript item.
     pub reconnecting: Option<Reconnecting>,
+    /// Transport-level link state from `RuntimeLinkChanged`; cleared when the
+    /// link is re-established (reconnect/snapshot).
+    pub link_status: RuntimeLinkView,
+    /// Structured class of the current `activity` label, when the runtime
+    /// supplied one. Presentation-only priority fact; no second lifecycle.
+    pub activity_kind: Option<leveler_client_protocol::UiActivityKind>,
+    /// Startup/background recovery is still running in the runtime snapshot.
+    pub(crate) startup_recovery_running: bool,
     /// Set when a fresh attempt begins after at least one retry; the brief
     /// "Reconnected" confirmation expires at this instant. Never a transcript
     /// item.
@@ -882,9 +941,6 @@ pub struct AppState {
     /// Repository paths used by `@file` completion.
     pub file_candidates: Vec<String>,
     pub file_index_requested: bool,
-    /// Discovered skills as slash entries: `(name, description)`.
-    /// Refreshed when the repo changes or the user types `/`.
-    pub skill_catalog: Vec<(String, String)>,
     /// Skills addressable through the unified `/` completion, projected from
     /// the same registry the runtime loads. Only available, user-invocable
     /// entries: a refused request is diagnosed from a fresh registry at submit
@@ -909,6 +965,25 @@ pub struct AppState {
     /// header shows and tracks active execution time across interruptions.
     pub active_goal: Option<crate::active_goal::ActiveGoal>,
     pub model_label: String,
+    /// The committed model the session row names — the user's choice, and the
+    /// route the next request or turn uses.
+    pub configured_model: Option<leveler_client_protocol::ModelRef>,
+    /// The model a LIVE turn is sending to. It differs from
+    /// [`Self::configured_model`] only while a committed switch waits for the
+    /// next request boundary; nothing derived from model identity (context
+    /// accounting, vision, thinking) reads a model that is not executing yet.
+    pub executing_model: Option<leveler_client_protocol::ModelRef>,
+    /// A model choice this client sent but the runtime has not confirmed yet.
+    /// Bound to the session and the exact command that carried it, so a late
+    /// receipt, another command's failure, or another session's snapshot
+    /// cannot settle it. The label keeps the runtime's committed value until
+    /// `SessionUpdated` reports the choice (or its rejection rolls it back).
+    pub pending_model: Option<PendingModelSwitch>,
+    /// The runtime's structured live-switch state for the committed model
+    /// selection, when one exists. Clients read THIS for the waiting/rejected
+    /// presentation; they never infer a wait from `configured_model !=
+    /// executing_model` alone.
+    pub model_switch: Option<leveler_client_protocol::UiModelSwitch>,
     /// The session's Thinking Level for the active model, canonical and
     /// user-facing. `None` means the runtime did not report one.
     pub thinking: Option<leveler_client_protocol::UiThinkingState>,
@@ -991,6 +1066,46 @@ pub struct AppState {
     boot: Boot,
 }
 
+/// A model choice this client sent, bound to the exact command and session.
+///
+/// Matching on the model alone let a late snapshot or another command's
+/// failure settle the wrong switch: the executing model could "confirm" a
+/// choice the runtime had not committed, and a rename rejection could erase
+/// an unrelated pending switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingModelSwitch {
+    /// The session the command targeted. Another session's snapshot cannot
+    /// settle this choice.
+    pub session_id: SessionId,
+    /// The envelope id of the command that carried the choice. Only THIS
+    /// command's rejection or unknown outcome may settle the pending state.
+    pub command_id: CommandId,
+    pub model: leveler_client_protocol::ModelRef,
+    /// The settings version this client observed when it issued the command.
+    /// Kept as the diagnostic identity of the view the choice was made
+    /// against; the committed row is still what confirms it.
+    pub observed_version: Option<i64>,
+}
+
+impl AppState {
+    /// Whether a committed switch is waiting to take effect.
+    ///
+    /// Only a RUNNING turn can be waiting: once it ends, the next request —
+    /// in a later turn — simply uses the committed model. While true, the
+    /// executing model (and everything derived from it: context accounting,
+    /// vision, thinking) is the OLD model, and the UI says so.
+    pub fn model_switch_waiting(&self) -> bool {
+        self.status == leveler_client_protocol::RuntimeStatus::Busy
+            && matches!(
+                self.model_switch.as_ref(),
+                Some(leveler_client_protocol::UiModelSwitch {
+                    state: leveler_client_protocol::UiModelSwitchState::Pending,
+                    ..
+                })
+            )
+    }
+}
+
 impl AppState {
     pub fn new(theme: Theme, boot: Boot) -> Self {
         let dark = theme.is_dark();
@@ -1045,6 +1160,7 @@ impl AppState {
             tasks: crate::tasks::TasksState::default(),
             doctor: crate::doctor::DoctorState::default(),
             plan: None,
+            plan_detail_item: None,
             find: crate::find::FindState::default(),
             find_highlight: None,
             history_omitted_turns: 0,
@@ -1117,6 +1233,9 @@ impl AppState {
             activity: None,
             activity_elapsed_secs: None,
             reconnecting: None,
+            link_status: RuntimeLinkView::Connected,
+            activity_kind: None,
+            startup_recovery_running: false,
             reconnected_until: None,
             notification: None,
             startup_recovery_notice: None,
@@ -1178,7 +1297,6 @@ impl AppState {
             slash_popup_dismissed: false,
             file_candidates: Vec::new(),
             file_index_requested: false,
-            skill_catalog: Vec::new(),
             skill_commands: Vec::new(),
             skill_catalog_root: None,
             repository: None,
@@ -1187,6 +1305,10 @@ impl AppState {
             staged_goal: None,
             active_goal: None,
             model_label: "—".to_string(),
+            configured_model: None,
+            model_switch: None,
+            executing_model: None,
+            pending_model: None,
             thinking: boot.thinking.clone(),
             mode_label: "—".to_string(),
             pending_permission: None,
@@ -1203,6 +1325,7 @@ impl AppState {
             terminal_lost: false,
             exit: ExitState::default(),
             tick: 0,
+            model_processing_since: None,
             motion_clock: std::time::Duration::ZERO,
             live_animation: crate::motion::live_animation_enabled(),
             turn_started_at: None,
@@ -1284,6 +1407,12 @@ impl AppState {
             .map(|n| template.replace("{}", &n.to_string()))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    pub(crate) fn model_processing_secs(&self) -> Option<u64> {
+        let started = self.model_processing_since?;
+        (self.is_busy() && self.runtime_connected && !self.turn_cancel_requested)
+            .then(|| self.motion_clock.saturating_sub(started).as_secs())
     }
 
     pub fn is_busy(&self) -> bool {

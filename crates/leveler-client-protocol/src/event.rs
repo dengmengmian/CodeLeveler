@@ -301,12 +301,34 @@ pub enum RuntimeLinkFailureKind {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RuntimeLinkState {
     /// The event stream broke and is being re-established.
-    Reconnecting { attempt: u32, retry_in_ms: u64 },
+    Reconnecting {
+        attempt: u32,
+        retry_in_ms: u64,
+        /// Total attempts the reconnect policy permits, when the transport
+        /// knows it. Additive; older peers omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_attempts: Option<u32>,
+    },
     /// Attaching cannot succeed until a person changes something (a different
     /// protocol incompatible peer, an unadoptable build).
     Incompatible { failure: RuntimeLinkFailure },
     /// The reconnect policy reached its boundary without a usable runtime.
     Unavailable { failure: RuntimeLinkFailure },
+}
+
+/// Structured class of a runtime activity label. Clients use this to choose
+/// status priority and localized wording without inspecting the free-text
+/// label. Additive; older producers omit it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiActivityKind {
+    /// Context compaction is running (summarizing the transcript).
+    Compaction,
+    /// Automatic continuation after a transient failure is recovering work.
+    Recovery,
+    /// Startup/background initialization is still in flight.
+    Initialization,
 }
 
 /// An event flowing from the runtime to clients.
@@ -520,7 +542,13 @@ pub enum RuntimeEvent {
     /// still settling the task before its one authoritative terminal event.
     TurnFinalizing { stage: FinalizationStage },
     /// Coarse progress label from the runtime, shown in the status line.
-    AgentActivity { label: String },
+    AgentActivity {
+        label: String,
+        /// Structured activity class when the runtime knows one. Additive;
+        /// absent on old runtimes and for ordinary activity labels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<UiActivityKind>,
+    },
     /// Heartbeat while a long command tool runs (runtime observability). Lets a
     /// client show "运行 cargo test" with a live elapsed instead of a bare
     /// "等待模型". Structured so TUI/Web/logs can consume it uniformly.
@@ -534,6 +562,10 @@ pub enum RuntimeEvent {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
+        /// Structured failure that triggered the retry. Additive; older
+        /// runtimes omit it and clients fall back to a generic retry line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<crate::failure::UiFailure>,
     },
     /// An owed goal is being continued automatically after a transient
     /// provider failure ended the previous window. Ephemeral status: the
@@ -588,6 +620,13 @@ pub enum RuntimeEvent {
     ToolTimingUpdated {
         id: ToolCallId,
         timing: crate::UiToolTiming,
+    },
+    /// Structured outcome of the background task a tool call observed
+    /// (`wait_task`). Separate from `ToolCallCompleted.ok`, which reports
+    /// whether the tool operation itself succeeded. Absent on legacy events.
+    ToolTaskOutcome {
+        id: ToolCallId,
+        outcome: crate::UiBackgroundTaskState,
     },
     /// A tool call finished. `preview` is the runtime's truncated output;
     /// `duration_ms` is measured client-side.
@@ -1447,6 +1486,8 @@ mod tests {
             goal: "goal".to_string(),
             title: None,
             model: Some(ModelRef::new("openai", "gpt-4o")),
+            configured_model: None,
+            model_switch: None,
             mode: crate::PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: Some("main".to_string()),
@@ -1636,6 +1677,7 @@ mod tests {
                 link: RuntimeLinkState::Reconnecting {
                     attempt: 3,
                     retry_in_ms: 800,
+                    max_attempts: Some(8),
                 },
             },
             "runtime_link_changed",
@@ -1859,8 +1901,84 @@ mod tests {
         roundtrip(
             RuntimeEvent::AgentActivity {
                 label: "thinking".to_string(),
+                kind: None,
             },
             "agent_activity",
+        );
+        roundtrip(
+            RuntimeEvent::AgentActivity {
+                label: "压缩上下文中…".to_string(),
+                kind: Some(crate::UiActivityKind::Compaction),
+            },
+            "agent_activity",
+        );
+        let legacy: RuntimeEvent =
+            serde_json::from_str(r#"{"type":"agent_activity","label":"old"}"#).unwrap();
+        assert_eq!(
+            legacy,
+            RuntimeEvent::AgentActivity {
+                label: "old".into(),
+                kind: None,
+            }
+        );
+    }
+
+    #[test]
+    fn model_retrying_carries_the_structured_failure_and_tolerates_legacy_events() {
+        let failure = crate::UiFailure {
+            category: crate::FailureCategory::RateLimit,
+            source: crate::FailureSource::Provider,
+            provider: Some("deepseek".into()),
+            model: None,
+            provider_code: Some("rate_limit_reached".into()),
+            request_id: None,
+            transport_fault: None,
+            status: Some(429),
+            retries: None,
+            retryability: crate::FailureRetryability::Safe,
+            delivery: crate::FailureDelivery::Responded,
+            summary: "busy".into(),
+            detail: "slow down".into(),
+        };
+        roundtrip(
+            RuntimeEvent::ModelRetrying {
+                attempt: 2,
+                max_attempts: 8,
+                delay_ms: 4_000,
+                failure: Some(failure),
+            },
+            "model_retrying",
+        );
+        let legacy: RuntimeEvent = serde_json::from_str(
+            r#"{"type":"model_retrying","attempt":1,"max_attempts":3,"delay_ms":1000}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy,
+            RuntimeEvent::ModelRetrying {
+                attempt: 1,
+                max_attempts: 3,
+                delay_ms: 1_000,
+                failure: None,
+            }
+        );
+    }
+
+    #[test]
+    fn link_reconnect_tolerates_a_missing_max_attempts() {
+        let legacy: RuntimeEvent = serde_json::from_str(
+            r#"{"type":"runtime_link_changed","link":{"state":"reconnecting","attempt":2,"retry_in_ms":750}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy,
+            RuntimeEvent::RuntimeLinkChanged {
+                link: RuntimeLinkState::Reconnecting {
+                    attempt: 2,
+                    retry_in_ms: 750,
+                    max_attempts: None,
+                }
+            }
         );
     }
 
@@ -2322,6 +2440,7 @@ mod tests {
                     model: None,
                     provider_code: None,
                     request_id: None,
+                    transport_fault: None,
                     status: Some(400),
                     retries: None,
                     retryability: crate::failure::FailureRetryability::Never,

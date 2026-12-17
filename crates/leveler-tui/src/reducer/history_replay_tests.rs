@@ -57,6 +57,8 @@ fn snapshot(messages: Vec<UiMessage>) -> UiSessionSnapshot {
         goal: "g".into(),
         title: None,
         model: None,
+        configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: None,
@@ -435,6 +437,73 @@ fn a_replayed_session_hides_background_wait_polls() {
 }
 
 #[test]
+fn a_wait_task_outcome_survives_history_replay() {
+    use leveler_client_protocol::UiBackgroundTaskState;
+    let mut s = state();
+    let effects = open(&mut s, vec![message(UiRole::User, "等待任务")]);
+    let query_id = history_query(&effects).expect("history query");
+    let entries = vec![
+        entry(
+            10,
+            true,
+            RuntimeEvent::UserMessageAdded {
+                message: message(UiRole::User, "等待任务"),
+            },
+        ),
+        entry(
+            20,
+            false,
+            RuntimeEvent::ToolCallStarted {
+                id: ToolCallId::new("w1"),
+                name: "wait_task".into(),
+                arguments: r#"{"task_id":"bg-1"}"#.into(),
+                parallel: false,
+                model_step: None,
+                answer_effect: None,
+            },
+        ),
+        entry(
+            30,
+            false,
+            RuntimeEvent::ToolTaskOutcome {
+                id: ToolCallId::new("w1"),
+                outcome: UiBackgroundTaskState::Cancelled,
+            },
+        ),
+        entry(
+            40,
+            false,
+            RuntimeEvent::ToolCallCompleted {
+                id: ToolCallId::new("w1"),
+                ok: true,
+                preview: "status: killed\ntask_outcome: stopped".into(),
+                duration_ms: 20,
+                applied_diff: None,
+                exit_code: None,
+                stop: None,
+            },
+        ),
+        entry(50, false, RuntimeEvent::TurnAnswered),
+    ];
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionHistoryLoaded {
+            query_id: Some(query_id),
+            session_id: SessionId::new("s1"),
+            entries,
+            omitted_turns: 0,
+        }),
+    );
+    let call = s
+        .transcript
+        .tool_calls()
+        .into_iter()
+        .find(|c| c.id.as_str() == "w1")
+        .expect("replayed wait_task");
+    assert_eq!(call.status, crate::transcript::ToolStatus::Cancelled);
+}
+
+#[test]
 fn a_stale_or_foreign_history_answer_is_ignored() {
     let mut s = state();
     open(&mut s, vec![message(UiRole::User, "运行 soak")]);
@@ -722,11 +791,11 @@ fn a_tool_run_reads_the_same_live_and_replayed() {
     let live_lines = shape(&live);
     let replayed_lines = shape(&replayed);
     assert!(
-        live_lines.iter().any(|l| l.contains("▸ 读取 2 次")),
+        live_lines.iter().any(|l| l.contains("● 读取 2 次")),
         "the two consecutive reads are one compact receipt: {live_lines:#?}"
     );
     assert!(
-        live_lines.iter().any(|l| l.contains("▸ 读取 1 次")),
+        live_lines.iter().any(|l| l.contains("● 读取 1 次")),
         "a lone read after narration retains its own folded receipt: {live_lines:#?}"
     );
     assert_eq!(
@@ -1163,7 +1232,7 @@ fn a_mixed_group_reads_the_same_live_and_replayed() {
     assert!(
         live_lines
             .iter()
-            .any(|l| l.contains("▸ 读取 1 次") && l.contains("搜索 1 次")),
+            .any(|l| l.contains("● 读取 1 次") && l.contains("搜索 1 次")),
         "a read and a search are one compact receipt: {live_lines:#?}"
     );
     assert_eq!(
@@ -1247,7 +1316,7 @@ fn a_settled_command_reads_as_one_row_live_and_replayed() {
         .collect();
     assert_eq!(rows.len(), 1, "{live_lines:#?}");
     assert!(
-        rows[0].contains("✓ $ cargo test -p leveler-update · 14.2s"),
+        rows[0].contains("● $ cargo test -p leveler-update · 14.2s"),
         "{live_lines:#?}"
     );
     assert!(
@@ -1354,9 +1423,9 @@ fn conversation_rows(s: &AppState) -> Vec<String> {
 #[test]
 fn a_background_command_row_settles_when_the_process_exits() {
     let cases = [
-        ("ok", true, false, Some(0), "\u{2713}", "25.0s"),
-        ("failed", false, false, Some(1), "\u{2717}", "exit 1"),
-        ("stopped", false, true, Some(143), "\u{2298}", "已停止"),
+        ("ok", true, false, Some(0), "●", "25.0s"),
+        ("failed", false, false, Some(1), "●", "exit 1"),
+        ("stopped", false, true, Some(143), "●", "已停止"),
     ];
     for (name, ok, stopped, exit_code, glyph, fact) in cases {
         let mut live = state();
@@ -1436,7 +1505,7 @@ fn a_background_command_row_settles_when_the_process_exits() {
         .find(|line| line.contains("sleep 25"))
         .expect("replayed row");
     assert!(
-        !row.contains("后台运行") && row.contains('\u{2713}') && row.contains("25.0s"),
+        !row.contains("后台运行") && row.contains("● ") && row.contains("25.0s"),
         "replay keeps the running mark: {row}"
     );
 }

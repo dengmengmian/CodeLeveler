@@ -35,9 +35,7 @@ pub(super) fn touch_slash_filter(state: &mut AppState) {
     // ranges. A response that lands later is dropped by request identity.
     state.completion.reset_on_edit();
     crate::suggestion::dismiss(state);
-    if crate::screen::skill_mention_query(state).is_some()
-        || crate::screen::composer_types_slash(state)
-    {
+    if crate::screen::composer_types_slash(state) {
         refresh_skill_catalog(state);
     }
 }
@@ -890,19 +888,6 @@ pub(super) fn complete_slash(state: &mut AppState) {
     let idx = state.slash_selected.min(matches.len() - 1);
     let name = matches[idx].0.clone();
     state.composer.replace(format!("{name} "));
-    touch_slash_filter(state);
-}
-
-pub(super) fn complete_skill_mention(state: &mut AppState) {
-    let matches = crate::screen::visible_skill_popup(state);
-    let Some((name, _)) = matches.get(state.slash_selected.min(matches.len().saturating_sub(1)))
-    else {
-        return;
-    };
-    let name = name.clone();
-    state
-        .composer
-        .replace_token_before_cursor(&format!("{name} "));
     touch_slash_filter(state);
 }
 
@@ -2189,12 +2174,9 @@ pub(super) fn change_collaboration(state: &mut AppState, collab: &str) -> Client
     }
 }
 
-/// Rescan project + user skills when the root changes (or first `$` / `/`
-/// keystroke). Both completion surfaces come from the same resolved registry
-/// the runtime loads, so the menu and the loader cannot disagree.
+/// Refresh slash skills when the composer starts a command in a new root.
 pub(super) fn refresh_skill_catalog(state: &mut AppState) {
     let Some(root) = crate::skills::repository_root(state) else {
-        state.skill_catalog.clear();
         state.skill_commands.clear();
         state.skill_catalog_root = None;
         return;
@@ -2204,20 +2186,10 @@ pub(super) fn refresh_skill_catalog(state: &mut AppState) {
         return;
     }
     let Some(registry) = crate::skills::registry_for(state) else {
-        state.skill_catalog.clear();
         state.skill_commands.clear();
         state.skill_catalog_root = None;
         return;
     };
-    state.skill_catalog = registry
-        .user_summaries()
-        .into_iter()
-        // Keep only names a `$name` mention can spell. `is_mentionable` allows
-        // uppercase external names; the old lowercase-only filter silently hid
-        // valid packages.
-        .filter(|s| leveler_skills::is_mentionable(&s.name))
-        .map(|s| (s.name, s.description))
-        .collect();
     state.skill_commands = registry
         .command_catalog(leveler_skills::RESERVED_SLASH_NAMES)
         .commands;
@@ -2225,7 +2197,7 @@ pub(super) fn refresh_skill_catalog(state: &mut AppState) {
 }
 
 /// `/skills` opens the Skills management page; `/skills <query>` opens it with
-/// the search applied. The page reads the same registry `$name` and
+/// the search applied. The page reads the same registry slash commands and
 /// `load_skill` use, so the listing cannot drift from what loads.
 fn skills_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
     let name = command.strip_prefix("skills").unwrap_or(command).trim();
@@ -2287,19 +2259,39 @@ fn model_slash(state: &mut AppState, command: &str) -> Vec<Effect> {
         });
         return Vec::new();
     }
-    state.model_label = model.to_string();
-    state.thinking = None;
-    if set_default {
-        vec![Effect::Send(ClientCommand::SetDefaultModel {
+    // The switch is not real until the runtime's row says so: keep the
+    // committed label and mark the choice pending until `SessionUpdated`
+    // settles it (or THIS command's rejection rolls it back). The envelope
+    // id is minted here so another command's failure cannot settle it.
+    let command_id = leveler_client_protocol::CommandId::generate();
+    state.pending_model = Some(crate::state::PendingModelSwitch {
+        session_id: state.session_id.clone(),
+        command_id: command_id.clone(),
+        model: model.clone(),
+        observed_version: state.snapshot_version,
+    });
+    state.notification = Some(Notification {
+        level: NotificationLevel::Info,
+        message: state
+            .t()
+            .model_switching
+            .replace("{model}", &model.to_string()),
+    });
+    let command = if set_default {
+        ClientCommand::SetDefaultModel {
             session_id: state.session_id.clone(),
             model,
-        })]
+        }
     } else {
-        vec![Effect::Send(ClientCommand::SelectModel {
+        ClientCommand::SelectModel {
             session_id: state.session_id.clone(),
             model,
-        })]
-    }
+        }
+    };
+    vec![Effect::SendTracked {
+        command,
+        command_id,
+    }]
 }
 
 /// `/permission [ask|auto|full]`: the same runtime setting the picker sends.
@@ -2969,8 +2961,8 @@ mod copy_diff_tests {
     }
 
     fn whole_file_diff(path: &str, before: &str, after: &str) -> String {
-        let hunks = leveler_tools::tools::applied_diff::whole_file_hunks(before, after);
-        leveler_tools::tools::applied_diff::unified_diff(path, &hunks).expect("a real applied diff")
+        leveler_tools::tools::applied_diff::file_diff(path, before, after)
+            .expect("a real applied diff")
     }
 
     fn write(s: &mut AppState, id: &str, path: &str, after: &str, applied: Option<String>) {

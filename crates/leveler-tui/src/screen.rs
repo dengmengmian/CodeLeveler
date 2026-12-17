@@ -900,7 +900,7 @@ pub enum SlashCompletionKind {
 /// One row of the unified `/` completion surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashCompletion {
-    /// What Tab inserts, with its namespace prefix (`/name`, `$name`).
+    /// What Tab inserts, with its namespace prefix (`/name`).
     pub name: String,
     pub description: String,
     pub kind: SlashCompletionKind,
@@ -1084,7 +1084,7 @@ pub fn highlighted_composer_command(
 
 /// The whitespace-delimited token immediately before the composer cursor,
 /// stripped of `prefix`, while that token is still being typed. This is the
-/// single completion-intent truth shared by `$skill` and `@file` mentions:
+/// completion query for an `@file` mention:
 /// trailing whitespace means the token is finished (e.g. just completed), so
 /// the cursor is no longer inside a mention and this returns `None`.
 fn active_prefixed_token_before_cursor(
@@ -1098,38 +1098,6 @@ fn active_prefixed_token_before_cursor(
     before.split_whitespace().next_back()?.strip_prefix(prefix)
 }
 
-/// Active `$skill` query immediately before the composer cursor.
-pub fn skill_mention_query(state: &crate::state::AppState) -> Option<&str> {
-    active_prefixed_token_before_cursor(state, '$')
-}
-
-/// Skills matching the active `$` mention, as `($name, label)` rows. The
-/// runtime injects a skill for any `$name` in the message, so completion is
-/// the whole interaction — there is no separate command.
-pub fn visible_skill_popup(state: &crate::state::AppState) -> Vec<(String, String)> {
-    // In Shell Mode the `$` belongs to the shell.
-    if state.input_mode == crate::shell_mode::InputMode::Shell || state.slash_popup_dismissed {
-        return Vec::new();
-    }
-    let Some(query) = skill_mention_query(state) else {
-        return Vec::new();
-    };
-    let t = state.t();
-    state
-        .skill_catalog
-        .iter()
-        .filter(|(name, _)| name.starts_with(query))
-        .map(|(name, desc)| {
-            let label = if desc.is_empty() {
-                t.skill_mention
-            } else {
-                desc
-            };
-            (format!("${name}"), label.to_string())
-        })
-        .collect()
-}
-
 /// Active `@file` query immediately before the composer cursor.
 pub fn file_mention_query(state: &crate::state::AppState) -> Option<&str> {
     active_prefixed_token_before_cursor(state, '@')
@@ -1137,7 +1105,7 @@ pub fn file_mention_query(state: &crate::state::AppState) -> Option<&str> {
 
 /// Filter repository paths for the active `@file` mention.
 pub fn visible_file_popup(state: &crate::state::AppState) -> Vec<&str> {
-    // In Shell Mode the `@` belongs to the shell (same rule as `$`).
+    // In Shell Mode the `@` belongs to the shell.
     if state.input_mode == crate::shell_mode::InputMode::Shell || state.slash_popup_dismissed {
         return Vec::new();
     }
@@ -1567,12 +1535,12 @@ mod ghost_tests {
         assert!(!super::include_in_slash_popup(&hidden, "/debug"));
     }
 
-    fn skill_state(locale: Locale, skills: &[(&str, &str)]) -> crate::state::AppState {
+    fn skill_state(locale: Locale) -> crate::state::AppState {
         use crate::state::{AppState, Boot};
         use crate::theme::Theme;
         use leveler_client_protocol::SessionId;
 
-        let mut s = AppState::new(
+        AppState::new(
             Theme::no_color(),
             Boot {
                 session_id: SessionId::new("vis"),
@@ -1587,21 +1555,13 @@ mod ghost_tests {
                 model_notice: None,
                 thinking: None,
             },
-        );
-        s.skill_catalog = skills
-            .iter()
-            .map(|(n, d)| (n.to_string(), d.to_string()))
-            .collect();
-        s
+        )
     }
 
     #[test]
     fn bare_slash_lists_skills_in_the_same_menu() {
         use leveler_skills::{SkillCommand, SkillScope, SkillSource};
-        let mut s = skill_state(
-            Locale::Zh,
-            &[("release", "分阶段发布"), ("repo-lint", "检查")],
-        );
+        let mut s = skill_state(Locale::Zh);
         s.skill_commands = vec![
             SkillCommand {
                 name: "release".into(),
@@ -1611,7 +1571,6 @@ mod ghost_tests {
                 argument_hint: Some("<version>".into()),
                 advertised: "release".into(),
                 canonical: "project:release".into(),
-                mentionable: true,
             },
             SkillCommand {
                 name: "repo-lint".into(),
@@ -1621,7 +1580,6 @@ mod ghost_tests {
                 argument_hint: None,
                 advertised: "repo-lint".into(),
                 canonical: "user:repo-lint".into(),
-                mentionable: true,
             },
         ];
         // A bare `/` offers the quick built-ins and every invocable skill.
@@ -1676,54 +1634,6 @@ mod ghost_tests {
                 .iter()
                 .any(|row| row.name == "/model" && row.kind == super::SlashCompletionKind::Command),
             "fuzzy search must find /model: {fuzzy_command:?}"
-        );
-    }
-
-    #[test]
-    fn bare_dollar_lists_every_skill() {
-        let mut s = skill_state(
-            Locale::Zh,
-            &[("release", "分阶段发布"), ("repo-lint", "本仓库检查")],
-        );
-        s.composer.replace("$");
-        let names: Vec<_> = super::visible_skill_popup(&s)
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert_eq!(names, ["$release", "$repo-lint"]);
-        s.composer.replace("run $repo");
-        let names: Vec<_> = super::visible_skill_popup(&s)
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert_eq!(names, ["$repo-lint"]);
-    }
-
-    #[test]
-    fn skill_descriptions_are_not_rewritten() {
-        let long = "分阶段实现一个新功能：先摸清现状和需求";
-        let mut zh = skill_state(
-            Locale::Zh,
-            &[("release", long), ("repo-lint", "本仓库的检查脚本")],
-        );
-        zh.composer.replace("$");
-        let rows = super::visible_skill_popup(&zh);
-        assert_eq!(
-            rows,
-            [
-                ("$release".to_string(), long.to_string()),
-                ("$repo-lint".to_string(), "本仓库的检查脚本".to_string()),
-            ]
-        );
-        let mut en = skill_state(Locale::En, &[("release", long), ("bare", "")]);
-        en.composer.replace("$");
-        let rows = super::visible_skill_popup(&en);
-        assert_eq!(
-            rows,
-            [
-                ("$release".to_string(), long.to_string()),
-                ("$bare".to_string(), "skill".to_string()),
-            ]
         );
     }
 

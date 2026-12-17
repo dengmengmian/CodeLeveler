@@ -143,7 +143,7 @@ const iconSizes = [16, 32, 64, 128, 256];
 const icon = path.join(out, 'CodeLeveler.ico');
 writeFileSync(icon, icoFromPngs(iconSizes.map(size => ({
   size,
-  png: readFileSync(path.join(ROOT, `assets/brand/codeleveler-app-icon-${size}.png`)),
+  png: readFileSync(path.join(ROOT, `assets/brand/codeleveler-desktop-icon-${size}.png`)),
 }))));
 
 // ── Runtime bundled beside the app ──────────────────────────────────────────

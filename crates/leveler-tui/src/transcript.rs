@@ -107,6 +107,19 @@ pub enum ToolStatus {
     Unknown,
 }
 
+/// The tool row's status for a structured background-task outcome. Running
+/// observations and completed tasks are a successful tool operation; failures,
+/// intentional stops, and unprovable states stay distinct.
+fn task_outcome_status(outcome: leveler_client_protocol::UiBackgroundTaskState) -> ToolStatus {
+    use leveler_client_protocol::UiBackgroundTaskState as State;
+    match outcome {
+        State::Running | State::Completed => ToolStatus::Ok,
+        State::Failed => ToolStatus::Failed,
+        State::Cancelled => ToolStatus::Cancelled,
+        State::Lost | State::Unknown | State::Conflict => ToolStatus::Unknown,
+    }
+}
+
 /// A user's request to stop one running command, as far as this client knows.
 /// Intent only: the call's status changes when the runtime says so.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -769,6 +782,11 @@ pub struct TranscriptState {
     /// report in the middle of the person's answer. The result is complete and
     /// durable at that point; only its PLACE waits for the answer to close.
     pending_review_results: Vec<ReviewResultBlock>,
+    /// Structured task outcomes observed for lifecycle tools (`wait_task`)
+    /// before their completion event arrives. Pending only; the completed
+    /// call's status carries the outcome afterwards.
+    pending_task_outcomes:
+        std::collections::HashMap<ToolCallId, leveler_client_protocol::UiBackgroundTaskState>,
     /// Next concurrent-burst id. Monotonic for the session so two bursts are
     /// never confused after a group closes and reopens.
     next_batch: u32,
@@ -849,7 +867,26 @@ impl TranscriptState {
         self.items = other.items;
         self.journal_inputs = other.journal_inputs;
         self.pending_review_results = other.pending_review_results;
+        self.pending_task_outcomes = other.pending_task_outcomes;
         self.next_batch = self.next_batch.max(other.next_batch);
+    }
+
+    /// Record the structured outcome of the background task a lifecycle tool
+    /// observed. It is separate from the tool call's `ok` flag; the call's
+    /// rendered status is derived from this outcome when both facts exist.
+    pub fn set_tool_task_outcome(
+        &mut self,
+        id: &ToolCallId,
+        outcome: leveler_client_protocol::UiBackgroundTaskState,
+    ) {
+        self.bump();
+        if let Some(block) = self.tool_call_mut(id)
+            && block.status != ToolStatus::Running
+        {
+            block.status = task_outcome_status(outcome);
+            return;
+        }
+        self.pending_task_outcomes.insert(id.clone(), outcome);
     }
 
     pub fn items_mut(&mut self) -> &mut [TranscriptItem] {
@@ -1965,6 +2002,7 @@ impl TranscriptState {
 
     pub fn finalize_in_flight(&mut self) {
         self.bump();
+        self.pending_task_outcomes.clear();
         // A session-level review is not this turn's child. Its row stays live
         // while the review runs; only the review's own terminal may settle it.
         let live_reviews = self.live_review_ids();
@@ -2203,17 +2241,28 @@ impl TranscriptState {
         use leveler_client_protocol::UiCommandStop;
         self.bump();
         let refused_before = self.has_refused_closeout_before(id);
+        let task_outcome = self.pending_task_outcomes.remove(id);
         if let Some(block) = self.tool_call_mut(id) {
-            block.status = match (stop, ok) {
-                (Some(UiCommandStop::Confirmed), _) => ToolStatus::Cancelled,
-                (Some(UiCommandStop::Unconfirmed), _) => ToolStatus::Unknown,
-                (None, true) => ToolStatus::Ok,
-                (None, false) => ToolStatus::Failed,
+            block.status = match task_outcome {
+                Some(outcome) => task_outcome_status(outcome),
+                None => match (stop, ok) {
+                    (Some(UiCommandStop::Confirmed), _) => ToolStatus::Cancelled,
+                    (Some(UiCommandStop::Unconfirmed), _) => ToolStatus::Unknown,
+                    (None, true) => ToolStatus::Ok,
+                    (None, false) => ToolStatus::Failed,
+                },
             };
             block.preview = Some(preview);
             block.duration_ms = Some(duration_ms);
             block.applied_diff = applied_diff;
             block.exit_code = exit_code;
+            // An edit's drawer is its diff. A failed edit has no applied diff
+            // to show, so its empty drawer closes while its error preview stays
+            // reachable through the normal per-call expansion.
+            if block.status == ToolStatus::Failed && crate::tool_taxonomy::is_edit_tool(&block.name)
+            {
+                block.expanded = false;
+            }
             block.supersedes_refusal = refused_before
                 && block.name == "update_goal"
                 && block.status == ToolStatus::Ok
@@ -3339,6 +3388,7 @@ impl TranscriptState {
         self.bump();
         self.items.clear();
         self.journal_inputs.clear();
+        self.pending_task_outcomes.clear();
     }
 
     fn assistant_mut(&mut self, id: &MessageId) -> Option<&mut AssistantBlock> {
@@ -3585,6 +3635,40 @@ mod tests {
         // In-place mutation via the slice escape hatch must also invalidate.
         let _ = t.items_mut();
         assert!(t.version() > v3, "items_mut must bump");
+    }
+
+    #[test]
+    fn a_failed_edit_closes_the_empty_diff_drawer_but_keeps_the_error() {
+        let mut t = TranscriptState::new();
+        let id = ToolCallId::new("edit-failed");
+        t.push_tool_started(
+            id.clone(),
+            "edit".into(),
+            r#"{"path":"Cargo.toml","old":"a","new":"b"}"#.into(),
+            false,
+            0,
+            Some(0),
+            None,
+        );
+        t.complete_tool(
+            &id,
+            false,
+            "action not permitted: [runtime_safety.write_reservation_conflict] busy".into(),
+            1,
+            None,
+        );
+        let call = t.tool_calls().into_iter().next().expect("the failed edit");
+        assert_eq!(call.status, ToolStatus::Failed);
+        assert!(
+            !call.expanded,
+            "a failed edit has no applied diff to open; its summary stays compact"
+        );
+        assert!(
+            call.preview
+                .as_deref()
+                .is_some_and(|p| p.contains("write_reservation_conflict")),
+            "the failure preview is retained for expansion"
+        );
     }
 
     #[test]

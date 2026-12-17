@@ -130,13 +130,10 @@ struct PlanStrip {
     glyph_color: ratatui::style::Color,
     /// `计划 3/4` — the plan's name and its declared progress.
     core: String,
-    total: usize,
     /// The step declared in progress, or the plan's state word. Never a step
     /// the plan has not declared.
     detail: Option<String>,
     detail_color: ratatui::style::Color,
-    /// Width to preserve for a state label before fitting decorative marks.
-    detail_floor: usize,
 }
 
 /// Build the plan indicator from the live plan.
@@ -163,13 +160,11 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
             glyph: "✕",
             glyph_color: theme.status.error,
             core,
-            total,
             detail: Some(join_detail(
                 Some(t.plan_state_failed.to_string()),
                 history.as_deref(),
             )),
             detail_color: theme.status.error,
-            detail_floor: 1 + t.plan_state_failed.width(),
         };
     }
     if live && all_settled {
@@ -177,13 +172,11 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
             glyph: "✓",
             glyph_color: theme.status.success,
             core,
-            total,
             detail: Some(join_detail(
                 Some(t.plan_state_done.to_string()),
                 history.as_deref(),
             )),
             detail_color: theme.status.success,
-            detail_floor: 1 + t.plan_state_done.width(),
         };
     }
     if live {
@@ -215,10 +208,8 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
             glyph: "●",
             glyph_color,
             core,
-            total,
             detail,
             detail_color: theme.text.secondary,
-            detail_floor: 5,
         };
     }
     let label = if waiting_for_user {
@@ -230,10 +221,8 @@ fn plan_strip(state: &AppState, plan: &UiPlan, live: bool) -> PlanStrip {
         glyph: "○",
         glyph_color: theme.text.muted,
         core,
-        total,
         detail: Some(join_detail(Some(label.to_string()), history.as_deref())),
         detail_color: theme.text.muted,
-        detail_floor: 1 + label.width(),
     }
 }
 
@@ -250,6 +239,7 @@ fn join_detail(primary: Option<String>, history: Option<&str>) -> String {
 pub fn render_workbench(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
+        state.conv.plan_entry_visible = false;
         return;
     }
     state.theme.paint_canvas(frame, area);
@@ -299,7 +289,7 @@ pub fn render_workbench(frame: &mut Frame, state: &mut AppState) {
     let notice_rows: u16 = u16::from(state.notification.is_some());
     // Plan and runtime claim rows before the transcript gets its viewport.
     let strip = state_strip(state, workspace_inner.width as usize);
-    let strip_rows = u16::from(strip.is_some());
+    let strip_rows = strip.as_ref().map_or(0, |strip| strip.lines.len() as u16);
     let chrome_rows = strip_rows + attach_rows + pending_rows + live_rows + steer_rows;
     // One breathing row separates the roster from the context footer.
     let team_gap = u16::from(team_rows > 0);
@@ -314,9 +304,15 @@ pub fn render_workbench(frame: &mut Frame, state: &mut AppState) {
         + team_gap;
     // If the extra row and its input gap would squeeze existing chrome,
     // temporarily leave the plan out. Its hit is cleared by the same path.
-    let plan_line = (area.height >= base_rows + MIN_CONVERSATION_ROWS + 2)
-        .then(|| plan_row(state, workspace_inner.width as usize))
-        .flatten();
+    // A blocking focus owns the status area: plan progress and secondary
+    // chrome yield until it resolves, then return from the same state.
+    let plan_line = (area.height >= base_rows + MIN_CONVERSATION_ROWS + 2
+        && !crate::runtime_status::exclusive(state))
+    .then(|| plan_row(state, workspace_inner.width as usize))
+    .flatten();
+    // Publish the painted fact before the conversation is built so historical
+    // plan dedupe can never hide an entry whose replacement is not on screen.
+    state.conv.plan_entry_visible = plan_line.is_some();
     let plan_rows = u16::from(plan_line.is_some());
     // Breathing room around the input box: blank above only when live chrome
     // (the state strip / attachments / 待发送) sits on top of it; blank below
@@ -718,10 +714,8 @@ fn repo_basename(repo: &str) -> String {
 /// constant width keeps every later cell's x position stable.
 const STRIP_GAP: usize = 3;
 
-const MAX_PLAN_SEGMENTS: usize = 8;
-
 /// The plan's entry to the full Plan page, including its leading space.
-const STRIP_ARROW: &str = " ↗";
+pub(crate) const STRIP_ARROW: &str = " ↗";
 
 /// Below this the runtime's live state stops being readable; every claim
 /// leaves at least this much for it.
@@ -742,14 +736,38 @@ struct StripItem {
 }
 
 struct StateStrip {
-    line: Line<'static>,
-    hits: Vec<(StripTarget, u16, u16)>,
+    lines: Vec<Line<'static>>,
+    /// `(target, row_offset, x0, x1)` within the strip's painted block.
+    hits: Vec<(StripTarget, u16, u16, u16)>,
 }
 
-/// Fit the strip before reserving its row. Unpaintable entries take no space.
+/// Fit the strip before reserving its rows. Unpaintable entries take no space.
 fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
     if width == 0 {
         return None;
+    }
+    if crate::runtime_status::exclusive(state) {
+        // One blocking state owns the status area. Plan, background counts,
+        // active-issue counts and normal runtime stats are hidden until the
+        // blocking state ends; wrapped exclusive rows reserve their real
+        // height so nothing is clipped.
+        let lines = crate::status_line::status_lines(state, width);
+        let has_content = lines
+            .iter()
+            .any(|line| line.spans.iter().any(|span| !span.content.is_empty()));
+        if !has_content {
+            return None;
+        }
+        let mut hits = Vec::new();
+        if crate::runtime_status::status_focus(state)
+            == crate::runtime_status::StatusFocus::TurnFailed
+        {
+            let first_w = lines.first().map(Line::width).unwrap_or(0);
+            if first_w > 0 {
+                hits.push((StripTarget::Issue, 0, 0, first_w as u16));
+            }
+        }
+        return Some(StateStrip { lines, hits });
     }
 
     // Facts, each from its owner.
@@ -836,7 +854,7 @@ fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
 
     // Assemble in reading order: runtime, background, issues.
     let mut spans = runtime.spans;
-    let mut hits: Vec<(StripTarget, u16, u16)> = Vec::new();
+    let mut hits: Vec<(StripTarget, u16, u16, u16)> = Vec::new();
     let mut cursor = runtime_w;
     let mut first = true;
     for target in [StripTarget::Background, StripTarget::Issue] {
@@ -854,13 +872,16 @@ fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
         }
         let x0 = cursor as u16;
         let x1 = x0.saturating_add(item.width as u16);
-        hits.push((item.target, x0, x1));
+        hits.push((item.target, 0, x0, x1));
         spans.extend(item.spans.iter().cloned());
         cursor += item.width;
         first = false;
     }
     let line = Line::from(spans);
-    (line.width() > 0).then_some(StateStrip { line, hits })
+    (line.width() > 0).then_some(StateStrip {
+        lines: vec![line],
+        hits,
+    })
 }
 
 fn render_state_strip(
@@ -872,14 +893,15 @@ fn render_state_strip(
     state.background_hit = None;
     state.issue_hit = None;
     if let Some(strip) = strip.filter(|_| area.width > 0 && area.height > 0) {
-        for (target, x0, x1) in strip.hits {
-            let hit = Some((area.y, area.x + x0, area.x + x1));
+        for (target, row, x0, x1) in strip.hits {
+            let row = row.min(area.height.saturating_sub(1));
+            let hit = Some((area.y + row, area.x + x0, area.x + x1));
             match target {
                 StripTarget::Background => state.background_hit = hit,
                 StripTarget::Issue => state.issue_hit = hit,
             }
         }
-        frame.render_widget(Paragraph::new(strip.line), area);
+        frame.render_widget(Paragraph::new(strip.lines), area);
     }
 }
 
@@ -1034,6 +1056,29 @@ pub(crate) fn open_plan(state: &AppState) -> Option<&UiPlan> {
         })
 }
 
+/// The plan the Plan Detail page renders: an explicitly selected historical
+/// transcript plan, or the current/latest plan when no historical entry is
+/// open. The plan data is borrowed from its one owner, never copied.
+pub(crate) fn plan_detail_plan(state: &AppState) -> Option<&UiPlan> {
+    if let Some(index) = state.plan_detail_item {
+        return match state.transcript.items().get(index) {
+            Some(crate::transcript::TranscriptItem::Plan(plan)) => Some(plan),
+            _ => None,
+        };
+    }
+    state.plan.as_ref().or_else(|| {
+        state
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                crate::transcript::TranscriptItem::Plan(plan) => Some(plan),
+                _ => None,
+            })
+    })
+}
+
 fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {
     let live = state.is_busy();
     let plan = open_plan(state)?;
@@ -1055,44 +1100,16 @@ fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {
         ),
     ];
     if core_w + arrow_w <= budget {
-        let mut room = budget - core_w - arrow_w;
+        let room = budget - core_w - arrow_w;
         let detail = ind
             .detail
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        // Keep each visible mark tied to one current item. Hide the whole
-        // indicator rather than implying that a partial sample is the plan.
-        if (1..=MAX_PLAN_SEGMENTS).contains(&ind.total) {
-            let segment_width = ind.total * (" ".width() + "━".width());
-            let title_floor = if detail.is_some() {
-                ind.detail_floor
-            } else {
-                0
-            };
-            if room >= segment_width + title_floor {
-                for step in &plan.steps {
-                    let (mark, color, modifier) = match step.status {
-                        PlanStepStatus::Done => ("━", theme.plan.primary, Modifier::empty()),
-                        PlanStepStatus::Running => ("━", theme.plan.active, Modifier::BOLD),
-                        PlanStepStatus::Pending => ("─", theme.plan.dim, Modifier::empty()),
-                        PlanStepStatus::Failed => ("×", theme.status.error, Modifier::empty()),
-                        PlanStepStatus::Skipped => ("·", theme.text.muted, Modifier::empty()),
-                        PlanStepStatus::Abandoned => continue,
-                    };
-                    spans.push(Span::raw(" "));
-                    spans.push(Span::styled(
-                        mark,
-                        Style::default().fg(color).add_modifier(modifier),
-                    ));
-                }
-                room -= segment_width;
-            }
-        }
-        if let Some(detail) = detail.filter(|_| room >= 3) {
-            let text = plan_title(detail, room - 1);
+        if let Some(detail) = detail.filter(|_| room > " · ".width()) {
+            let text = plan_title(detail, room - " · ".width());
             spans.push(Span::styled(
-                format!(" {text}"),
+                format!(" · {text}"),
                 Style::default().fg(ind.detail_color),
             ));
         }
@@ -1467,7 +1484,9 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &mut AppState) {
         state,
         (area.width as usize).saturating_sub(6),
     );
-    let usage = show_secondary
+    // Token/context gauges are secondary runtime stats: a blocking status owns
+    // the area and hides them without resetting the underlying state.
+    let usage = (!crate::runtime_status::exclusive(state) && show_secondary)
         .then(|| crate::status_line::footer_usage_line(state, width.saturating_sub(clock_w + GAP)))
         .flatten();
     let usage_w = usage.as_ref().map(Line::width).unwrap_or(0);
@@ -2107,8 +2126,16 @@ mod tests {
             })
             .collect();
         let body_row = row_of(&lines, "git push");
-        assert!(row_of(&lines, "plan 1/3") < body_row);
-        let footer_row = row_of(&lines, "29%/200k");
+        // Waiting for the user is exclusive: plan progress and token gauges
+        // yield while the approval card owns the interaction.
+        assert!(
+            !lines.iter().any(|row| row.contains("plan 1/3")),
+            "plan progress is hidden while awaiting approval: {lines:#?}"
+        );
+        assert!(
+            !lines.iter().any(|row| row.contains("29%/200k")),
+            "token gauges are hidden while awaiting approval: {lines:#?}"
+        );
         let roster_row = row_of(&lines, "agents running");
         // The live roster names the child's model round; the approval unit
         // above it must not carry a second, displacing status line.
@@ -2119,15 +2146,11 @@ mod tests {
             "{lines:#?}"
         );
         assert!(
-            body_row < footer_row,
-            "approval body renders above the footer"
+            body_row < roster_row,
+            "the roster must not wedge into the approval/composer unit: {lines:#?}"
         );
         assert!(
-            footer_row < roster_row,
-            "the roster must not wedge into the approval/composer unit"
-        );
-        assert!(
-            lines[body_row..footer_row]
+            lines[body_row..roster_row]
                 .iter()
                 .all(|l| !l.contains("agents running")),
             "no roster row between the approval body and the footer"
@@ -3992,7 +4015,7 @@ mod tests {
         assert_eq!(buf[(end - 1, row)].symbol(), "↗");
         assert_eq!(buf[(x + 2, row + 1)].symbol(), "目");
         assert_ne!(buf[(x, row + 1)].symbol(), " ");
-        assert!((x..end).any(|col| buf[(col, row)].symbol() == "━"));
+        assert!((x..end).any(|col| buf[(col, row)].symbol() == "·"));
     }
 
     #[test]
@@ -4049,7 +4072,7 @@ mod tests {
     }
 
     #[test]
-    fn segments_show_nonsequential_states_in_plan_order() {
+    fn mixed_plan_states_keep_failure_progress_and_history() {
         use PlanStepStatus::*;
         let mut state = test_state();
         state.theme = crate::theme::Theme::dark();
@@ -4065,22 +4088,8 @@ mod tests {
         let buf = strip_buffer(&mut state, Some(plan), 90);
         let plan_text = painted_text(&buf, 0, buf.area.width as usize);
         assert!(plan_text.contains("1 项历史步骤已弃用"), "{plan_text}");
-        let marks: Vec<_> = strip_buffer_cells(&buf)
-            .into_iter()
-            .take_while(|(symbol, _)| symbol != "执")
-            .filter(|(symbol, _)| ["─", "━", "·", "×"].contains(&symbol.as_str()))
-            .map(|(symbol, color)| (symbol.chars().next().unwrap(), color))
-            .collect();
-        assert_eq!(
-            marks,
-            [
-                ('─', state.theme.plan.dim),
-                ('━', state.theme.plan.primary),
-                ('━', state.theme.plan.active),
-                ('·', state.theme.text.muted),
-                ('×', state.theme.status.error),
-            ]
-        );
+        assert!(plan_text.contains("✕ 计划 2/5 · 执行失败"), "{plan_text}");
+        assert!(!plan_text.contains(['─', '━', '×']));
         assert_eq!(plan_title("A👩‍💻e\u{301}中文字", 5), "A👩‍💻e\u{301}…");
     }
 
@@ -4092,7 +4101,7 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         let rows = strip_rows(&mut state, Some(sample_plan()), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("● 计划 1/3 ━ ━ ─ edit module ↗"), "{line}");
+        assert!(line.contains("● 计划 1/3 · edit module ↗"), "{line}");
         assert!(
             !line.contains("已完成 1/3"),
             "the fraction already carries the done count: {line}"
@@ -4107,7 +4116,7 @@ mod tests {
         state.status = leveler_client_protocol::RuntimeStatus::Idle;
         let rows = strip_rows(&mut state, Some(sample_plan()), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("○ 计划 1/3 ━ ━ ─ 最后记录 ↗"), "{line}");
+        assert!(line.contains("○ 计划 1/3 · 最后记录 ↗"), "{line}");
         assert!(!line.contains("进行中"), "{line}");
     }
 
@@ -4144,7 +4153,7 @@ mod tests {
         };
         let rows = strip_rows(&mut state, Some(plan), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("● 计划 0/4 ─ ─ ─ ─ 4 项待办"), "{line}");
+        assert!(line.contains("● 计划 0/4 · 4 项待办"), "{line}");
         assert!(!line.contains("侦察仓库结构"), "{line}");
         assert!(
             !line.contains("进行中"),
@@ -4163,7 +4172,7 @@ mod tests {
         let buf = strip_buffer(&mut state, Some(completed_plan()), 100);
         let rows = strip_rows(&mut state, Some(completed_plan()), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("✓ 计划 2/2 ━ ━ 已完成 ↗"), "{line}");
+        assert!(line.contains("✓ 计划 2/2 · 已完成 ↗"), "{line}");
         let glyph = (0..buf.area.width)
             .map(|x| buf[(x, 0)].clone())
             .find(|cell| cell.symbol() == "✓")
@@ -4317,7 +4326,7 @@ mod tests {
         let (row, x0, x1) = state.plan_hit.expect("plan hit published");
         assert_eq!(row, 0);
         let painted = painted_text(&buf, x0 as usize, x1 as usize);
-        assert_eq!(painted, "● 计划 1/3 ━ ━ ─ edit module ↗", "{line}");
+        assert_eq!(painted, "● 计划 1/3 · edit module ↗", "{line}");
         let cells = strip_buffer_cells(&buf);
         assert!(
             cells[x1 as usize..].iter().all(|(c, _)| c == " "),
@@ -4384,7 +4393,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_and_idle_plan_labels_take_space_before_segments() {
+    fn failed_and_idle_plan_labels_fit_narrow_rows() {
         let mut state = test_state();
         state.status = leveler_client_protocol::RuntimeStatus::Busy;
         let mut failed = running_plan(8, 0);
@@ -4489,13 +4498,20 @@ mod tests {
                     .insert("bg".into(), bg_running_task("work", 0));
             }
             let rows = screen_rows(&mut state, 80);
-            let (plan, _, _) = state.plan_hit.unwrap();
-            assert!(row_of(&rows, "Clarification probe?") > plan as usize);
-            assert!(rows.iter().filter(|row| row.contains("目标模式 ·")).count() == 0);
-            assert_eq!(
-                state.background_hit.map(|hit| hit.0),
-                background.then_some(plan + 1)
+            assert!(
+                state.plan_hit.is_none(),
+                "plan progress hides while awaiting clarification: {rows:#?}"
             );
+            assert!(
+                !rows.iter().any(|row| row.contains("计划 1/3")),
+                "{rows:#?}"
+            );
+            assert!(rows.iter().filter(|row| row.contains("目标模式 ·")).count() == 0);
+            assert!(
+                state.background_hit.is_none(),
+                "background count is secondary while awaiting the answer"
+            );
+            assert!(!rows.iter().any(|row| row.contains("后台 1")));
         }
     }
 
@@ -4918,7 +4934,7 @@ mod tests {
         let rows = strip_rows(&mut state, Some(running_plan(9, 5)), 70);
         assert_eq!(rows.len(), 2, "{rows:?}");
         let line = rows[0].trim_end();
-        assert!(line.contains("● 计划 5/9 步骤 6 ↗"), "{line}");
+        assert!(line.contains("● 计划 5/9 · 步骤 6 ↗"), "{line}");
         assert!(line.ends_with('↗'), "{line}");
     }
 
@@ -4947,7 +4963,7 @@ mod tests {
         let buf = strip_buffer(&mut state, Some(plan.clone()), 100);
         let rows = strip_rows(&mut state, Some(plan), 100);
         let line = rows[0].trim_end();
-        assert!(line.contains("✕ 计划 2/4 ━ ━ × ─ 执行失败 ↗"), "{line}");
+        assert!(line.contains("✕ 计划 2/4 · 执行失败 ↗"), "{line}");
         let glyph = (0..buf.area.width)
             .map(|x| buf[(x, 0)].clone())
             .find(|cell| cell.symbol() == "✕")

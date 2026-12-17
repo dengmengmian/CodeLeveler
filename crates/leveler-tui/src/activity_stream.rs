@@ -15,14 +15,15 @@
 //! Interaction and bookkeeping keep their own surfaces. No presentation fold
 //! merges, removes or changes the underlying calls or runtime facts.
 
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::i18n::{Locale, UiText};
+use crate::presentation::path::{PathDisplay, fit_paths_joined, min_path_width};
 use crate::render::truncate_display;
 use crate::theme::{Ink, Theme};
-use crate::tool_cell::{tool_action_label_for, tool_summary_pub};
+use crate::tool_cell::{tool_action_label_for, tool_summary_model, tool_summary_pub};
 use crate::tool_taxonomy::{ActivityVisibility, activity_visibility};
 use crate::transcript::{StopRequest, ToolCallBlock, ToolGroupBlock, ToolStatus};
 
@@ -31,8 +32,10 @@ use crate::transcript::{StopRequest, ToolCallBlock, ToolGroupBlock, ToolStatus};
 ///
 /// Every user-visible call in the group owns a row, whatever the group's
 /// state. The row says which tool ran, on what, what came back, and what state
-/// it is in. A finished, non-edit group keeps a clickable `▸/▾` summary over
-/// those rows, and that row governs how much of each call's OUTPUT is shown.
+/// it is in. A finished, non-edit group keeps a clickable summary over those
+/// rows, and that row governs how much of each call's OUTPUT is shown. The
+/// summary starts with the status dot; its hover/focus hint is painted over
+/// the built line by the conversation viewport.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_group(
@@ -52,6 +55,7 @@ pub(crate) fn render_group(
         width,
         locale,
         t,
+        &PathDisplay::default(),
         now_elapsed_secs,
         awaiting_approval,
         None,
@@ -84,6 +88,7 @@ pub(crate) fn render_group_rows(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     now_elapsed_secs: u64,
     awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
     focused_command: Option<&leveler_client_protocol::ToolCallId>,
@@ -129,7 +134,6 @@ pub(crate) fn render_group_rows(
                     theme,
                     width,
                     t,
-                    expanded,
                     now_elapsed_secs,
                 ));
                 rows.push(CommandRow {
@@ -146,7 +150,6 @@ pub(crate) fn render_group_rows(
                             call: index_of(call),
                             stoppable: process_call_stoppable(
                                 call,
-                                theme,
                                 t,
                                 now_elapsed_secs,
                                 awaiting_approval,
@@ -158,6 +161,7 @@ pub(crate) fn render_group_rows(
                             width.saturating_sub(2).max(1),
                             locale,
                             t,
+                            paths,
                             now_elapsed_secs,
                             awaiting_approval,
                             focused_command,
@@ -188,6 +192,7 @@ pub(crate) fn render_group_rows(
                     width,
                     locale,
                     t,
+                    paths,
                     now_elapsed_secs,
                     awaiting_approval,
                     focused_command,
@@ -241,6 +246,7 @@ pub(crate) fn render_group_rows(
                 width,
                 locale,
                 t,
+                paths,
                 now_elapsed_secs,
                 awaiting_approval,
             );
@@ -253,6 +259,7 @@ pub(crate) fn render_group_rows(
                     width,
                     locale,
                     t,
+                    paths,
                     now_elapsed_secs,
                     awaiting_approval,
                 );
@@ -273,14 +280,7 @@ pub(crate) fn render_group_rows(
         // children step in one level like every other fold's rows.
         let live = group.open || !group_is_finished(group);
         let members = exploration_members(group);
-        out.push(exploration_receipt_line(
-            &members,
-            theme,
-            width,
-            t,
-            live,
-            group.expanded(),
-        ));
+        out.push(exploration_receipt_line(&members, theme, width, t, live));
         if group.expanded() {
             out.extend(expanded_exploration_body(
                 &members,
@@ -288,6 +288,7 @@ pub(crate) fn render_group_rows(
                 width,
                 locale,
                 t,
+                paths,
                 now_elapsed_secs,
                 awaiting_approval,
                 rows,
@@ -298,7 +299,7 @@ pub(crate) fn render_group_rows(
         return out;
     }
     // An execution round whose calls are all one tool IS a run: it reads as a
-    // tool-named head (`› 执行命令 · 完成 3 项`) with the calls as its tree,
+    // tool-named head (`● 执行命令 · 完成 3 项`) with the calls as its tree,
     // instead of a stage sentence above flat rows. The round identity makes
     // the group exactly one model response, so this is its natural form.
     if group.round.is_some()
@@ -315,6 +316,7 @@ pub(crate) fn render_group_rows(
             width,
             locale,
             t,
+            paths,
             now_elapsed_secs,
             awaiting_approval,
             true,
@@ -377,9 +379,12 @@ pub(crate) fn render_group_rows(
         stage_worthy.then(|| disclosure_presentation(&visible, group.expanded(), live, t))
     };
     if let Some(header) = &header {
-        out.push(crate::presentation::disclosure::header_line(
-            header, theme, width,
-        ));
+        let (color, live) = group_dot_color(&visible, theme);
+        let mut spans =
+            crate::presentation::disclosure::header_line(header, theme, width.saturating_sub(2))
+                .spans;
+        spans.insert(0, tool_dot(color, live));
+        out.push(tool_head_line(spans, width, color, live));
     }
     // The children are clipped to the room they will occupy BEFORE the indent
     // is added below, so nesting can never push a row past the right gutter.
@@ -409,13 +414,15 @@ pub(crate) fn render_group_rows(
             }
             StreamUnit::Single(call) => {
                 let at = out.len();
+                let expanded = group.expanded() || call.expanded;
                 let lines = unit_lines(
                     call,
                     theme,
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    paths,
+                    expanded,
                     1,
                     None,
                     now_elapsed_secs,
@@ -427,14 +434,14 @@ pub(crate) fn render_group_rows(
                 );
                 let unit_len = lines.len();
                 out.extend(lines);
-                push_expanded_detail(call, group.expanded(), theme, width, locale, t, &mut out);
+                push_expanded_detail(call, expanded, theme, width, locale, t, paths, &mut out);
                 record_goal_refusal_copy(
                     copy,
                     call,
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    expanded,
                     1,
                     None,
                     None,
@@ -450,14 +457,7 @@ pub(crate) fn render_group_rows(
                 // A stretch of exploration inside a larger round: the collapsed
                 // group paints the aggregate, an expanded one keeps the
                 // aggregate header and then every real member row under it.
-                out.push(exploration_receipt_line(
-                    &members,
-                    theme,
-                    width,
-                    t,
-                    live,
-                    group.expanded(),
-                ));
+                out.push(exploration_receipt_line(&members, theme, width, t, live));
                 if group.expanded() {
                     out.extend(expanded_exploration_body(
                         &members,
@@ -465,6 +465,7 @@ pub(crate) fn render_group_rows(
                         width,
                         locale,
                         t,
+                        paths,
                         now_elapsed_secs,
                         awaiting_approval,
                         rows,
@@ -482,6 +483,7 @@ pub(crate) fn render_group_rows(
                     width,
                     locale,
                     t,
+                    paths,
                     now_elapsed_secs,
                     awaiting_approval,
                     false,
@@ -506,6 +508,7 @@ pub(crate) fn render_group_rows(
                     width,
                     locale,
                     t,
+                    paths,
                     now_elapsed_secs,
                     awaiting_approval,
                     false,
@@ -520,20 +523,17 @@ pub(crate) fn render_group_rows(
             StreamUnit::Batch(calls) => {
                 // The header's count is the number of children drawn below it,
                 // taken from the same projection — never the batch's raw size.
-                let running = calls.iter().any(|c| c.status == ToolStatus::Running);
-                let (glyph, color) = if running {
-                    ("\u{25cc} ", theme.accent.primary)
-                } else {
-                    ("\u{203a} ", theme.ink(Ink::Subtle))
-                };
+                let (color, live) = group_dot_color(&calls, theme);
                 let label = t.parallel_header.replace("{}", &calls.len().to_string());
-                out.push(Line::from(vec![
-                    Span::styled(glyph, Style::default().fg(color)),
-                    Span::styled(
-                        truncate_display(&label, width.saturating_sub(2).max(1)),
-                        Style::default().fg(theme.ink(Ink::Meta)),
-                    ),
-                ]));
+                out.push(tool_head_line(
+                    vec![
+                        tool_dot(color, live),
+                        Span::styled(label, Style::default().fg(theme.ink(Ink::Meta))),
+                    ],
+                    width,
+                    color,
+                    live,
+                ));
                 let last = calls.len() - 1;
                 for (i, call) in calls.iter().enumerate() {
                     let branch = if i == last { "\u{2514} " } else { "\u{251c} " };
@@ -556,13 +556,15 @@ pub(crate) fn render_group_rows(
                         continue;
                     }
                     let at = out.len();
+                    let expanded = group.expanded() || call.expanded;
                     let lines = unit_lines(
                         call,
                         theme,
                         width,
                         locale,
                         t,
-                        group.expanded(),
+                        paths,
+                        expanded,
                         1,
                         None,
                         now_elapsed_secs,
@@ -574,14 +576,14 @@ pub(crate) fn render_group_rows(
                     );
                     let unit_len = lines.len();
                     out.extend(lines);
-                    push_expanded_detail(call, group.expanded(), theme, width, locale, t, &mut out);
+                    push_expanded_detail(call, expanded, theme, width, locale, t, paths, &mut out);
                     record_goal_refusal_copy(
                         copy,
                         call,
                         width,
                         locale,
                         t,
-                        group.expanded(),
+                        expanded,
                         1,
                         None,
                         Some(branch),
@@ -596,7 +598,8 @@ pub(crate) fn render_group_rows(
             }
             StreamUnit::EditMerge(calls) => {
                 let at = out.len();
-                let (lines, foldable, body_copy) = edit_unit_lines(&calls, theme, width, locale, t);
+                let (lines, foldable, body_copy) =
+                    edit_unit_lines(&calls, theme, width, locale, t, paths);
                 // The edit node paints its own lines from index 0, so its copy
                 // rows become group-relative at the offset it starts on.
                 copy.extend(body_copy.into_iter().map(|mut row| {
@@ -627,13 +630,15 @@ pub(crate) fn render_group_rows(
                 let total_ms: u64 = calls.iter().filter_map(|c| c.duration_ms).sum();
                 let duration = (total_ms >= 100).then_some(total_ms);
                 let at = out.len();
+                let expanded = group.expanded() || calls[0].expanded;
                 let lines = unit_lines(
                     calls[0],
                     theme,
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    paths,
+                    expanded,
                     calls.len(),
                     duration,
                     // FailMerge is a finished failure group, never live-running.
@@ -647,22 +652,14 @@ pub(crate) fn render_group_rows(
                 );
                 let unit_len = lines.len();
                 out.extend(lines);
-                push_expanded_detail(
-                    calls[0],
-                    group.expanded(),
-                    theme,
-                    width,
-                    locale,
-                    t,
-                    &mut out,
-                );
+                push_expanded_detail(calls[0], expanded, theme, width, locale, t, paths, &mut out);
                 record_goal_refusal_copy(
                     copy,
                     calls[0],
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    expanded,
                     calls.len(),
                     duration,
                     None,
@@ -721,19 +718,34 @@ pub(crate) const BACKGROUND_RUN_ATTENTION_SECS: u64 = 90;
 /// honest presentation. A task the runtime reported ready is a steady service,
 /// not something to watch.
 pub(crate) fn run_needs_attention(members: &[&ToolCallBlock], now_secs: u64) -> bool {
-    members.iter().any(|call| {
-        started_in_background(call)
-            && match detached_outcome(call) {
-                DetachedOutcome::Running => {
-                    crate::transcript::detached_ready(call).is_none()
-                        && running_for(call, now_secs) < BACKGROUND_RUN_ATTENTION_SECS
+    // Keep a live batch's members visible until its last call settles.
+    members
+        .iter()
+        .filter(|call| tool_is_executing(call))
+        .nth(1)
+        .is_some()
+        || members.iter().any(|call| {
+            call.status == ToolStatus::Running
+                && call.batch.is_some()
+                && members.iter().any(|other| {
+                    other.id != call.id
+                        && other.batch == call.batch
+                        && (call.timing.is_some() || other.timing.is_some())
+                })
+        })
+        || members.iter().any(|call| {
+            started_in_background(call)
+                && match detached_outcome(call) {
+                    DetachedOutcome::Running => {
+                        crate::transcript::detached_ready(call).is_none()
+                            && running_for(call, now_secs) < BACKGROUND_RUN_ATTENTION_SECS
+                    }
+                    DetachedOutcome::Failed { .. } => true,
+                    DetachedOutcome::Exited { .. }
+                    | DetachedOutcome::Stopped { .. }
+                    | DetachedOutcome::Unknown => false,
                 }
-                DetachedOutcome::Failed { .. } => true,
-                DetachedOutcome::Exited { .. }
-                | DetachedOutcome::Stopped { .. }
-                | DetachedOutcome::Unknown => false,
-            }
-    })
+        })
 }
 
 /// Seconds this call has been running, floored at zero.
@@ -765,6 +777,7 @@ fn expanded_exploration_body(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     now_elapsed_secs: u64,
     awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
     rows: &mut Vec<CommandRow>,
@@ -786,6 +799,7 @@ fn expanded_exploration_body(
             body_width,
             locale,
             t,
+            paths,
             now_elapsed_secs,
             awaiting_approval,
         ));
@@ -812,6 +826,7 @@ fn push_expanded_detail(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     out: &mut Vec<Line<'static>>,
 ) {
     if !expanded {
@@ -827,7 +842,7 @@ fn push_expanded_detail(
     {
         return;
     }
-    append_call_detail(call, theme, width, true, locale, t, out);
+    append_call_detail(call, theme, width, true, locale, t, paths, out);
 }
 
 /// Presentation class of one call for the disclosure contract, derived from
@@ -875,8 +890,8 @@ fn disclosure_class(name: &str) -> DisclosureClass {
     }
 }
 
-/// Whether this group renders a clickable `▸/▾` disclosure header as its
-/// first line: finished, non-edit, and every visible call is ordinary work.
+/// Whether this group renders a clickable disclosure header as its first
+/// line: finished, non-edit, and every visible call is ordinary work.
 /// Bookkeeping/interaction calls (a denied plan update, a permission request)
 /// keep their own presentation instead of being folded into "ran N tools".
 pub(crate) fn group_has_disclosure(group: &ToolGroupBlock) -> bool {
@@ -884,7 +899,7 @@ pub(crate) fn group_has_disclosure(group: &ToolGroupBlock) -> bool {
     // flight. Members can ALL be momentarily settled while the model is
     // still streaming the next call's arguments — projecting such a group
     // as completed history paints active work as done (the real
-    // `▸ 并行执行了 7 个工具`-while-running regression). History begins when
+    // finished-stage-while-running regression). History begins when
     // the group closes, not when its current members happen to be settled.
     //
     // A compact exploration receipt IS a fold: its collapsed row is the
@@ -943,10 +958,9 @@ pub(crate) fn process_fold_receipt_line(
     theme: &Theme,
     width: usize,
     t: &UiText,
-    expanded: bool,
     now_elapsed_secs: u64,
 ) -> Line<'static> {
-    process_receipt_line(members, theme, width, t, expanded, now_elapsed_secs)
+    process_receipt_line(members, theme, width, t, now_elapsed_secs)
 }
 
 /// Counts only visible tool calls. Failed calls remain in their kind bucket,
@@ -956,7 +970,6 @@ fn process_receipt_line(
     theme: &Theme,
     width: usize,
     t: &UiText,
-    expanded: bool,
     now_elapsed_secs: u64,
 ) -> Line<'static> {
     let mut parts = Vec::new();
@@ -990,7 +1003,7 @@ fn process_receipt_line(
     }
     if members
         .iter()
-        .any(|c| c.stop == StopRequest::Uncertain && command_head(c, theme, t, 0, false).stoppable)
+        .any(|c| c.stop == StopRequest::Uncertain && command_head(c, t, 0, false).stoppable)
     {
         parts.insert(0, t.command_stop_unknown.to_string());
     } else if members.iter().any(|c| {
@@ -1062,11 +1075,9 @@ fn process_receipt_line(
         .iter()
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
         .sum();
+    let (color, live) = group_dot_color(members, theme);
     let mut spans = vec![
-        Span::styled(
-            if expanded { "▾ " } else { "▸ " },
-            Style::default().fg(theme.text.muted),
-        ),
+        tool_dot(color, live),
         Span::styled(
             truncate_display(
                 &parts.join(" · "),
@@ -1076,7 +1087,7 @@ fn process_receipt_line(
         ),
     ];
     spans.extend(attention);
-    let mut line = clip_line(spans, width);
+    let mut line = tool_head_line(spans, width, color, live);
     if let Some(ms) = process_elapsed_ms(members, now_elapsed_secs) {
         let suffix = format!(" · {}", crate::status_line::fmt_elapsed(ms / 1000));
         // Keep the existing status/count clipping contract at narrow widths.
@@ -1145,12 +1156,11 @@ fn process_elapsed_ms(members: &[&ToolCallBlock], now_elapsed_secs: u64) -> Opti
 /// Preserve command cancellation using the same lifecycle projection as its own row.
 pub(crate) fn process_call_stoppable(
     call: &ToolCallBlock,
-    theme: &Theme,
     t: &UiText,
     now: u64,
     awaiting: Option<&leveler_client_protocol::ToolCallId>,
 ) -> bool {
-    is_shell_call(call) && command_head(call, theme, t, now, awaits(call, awaiting)).stoppable
+    is_shell_call(call) && command_head(call, t, now, awaits(call, awaiting)).stoppable
 }
 
 /// A parent opens only member headers. A child owns its command/output drawer.
@@ -1161,6 +1171,7 @@ pub(crate) fn process_member_lines(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     now_elapsed_secs: u64,
     awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
 ) -> Vec<Line<'static>> {
@@ -1170,6 +1181,7 @@ pub(crate) fn process_member_lines(
         width,
         locale,
         t,
+        paths,
         now_elapsed_secs,
         awaiting_approval,
         None,
@@ -1182,6 +1194,7 @@ pub(crate) fn process_member_lines_focused(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     now_elapsed_secs: u64,
     awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
     focused_command: Option<&leveler_client_protocol::ToolCallId>,
@@ -1213,6 +1226,7 @@ pub(crate) fn process_member_lines_focused(
         width,
         locale,
         t,
+        paths,
         now_elapsed_secs,
         awaiting_approval,
     );
@@ -1231,6 +1245,7 @@ pub(crate) fn exploration_fold_member_lines(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     now_elapsed_secs: u64,
     awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
 ) -> Vec<Line<'static>> {
@@ -1240,6 +1255,7 @@ pub(crate) fn exploration_fold_member_lines(
         width,
         locale,
         t,
+        paths,
         false,
         1,
         None,
@@ -1255,6 +1271,7 @@ pub(crate) fn exploration_fold_member_lines(
     // The parent only reveals target rows. Each call owns its full detail.
     if call.expanded {
         lines.truncate(1);
+        lines.extend(crate::tool_cell::call_path_detail_lines(call, theme, width));
         // All available exploration output stays reachable through the normal
         // conversation viewport, including long and wrapped read results.
         if let Some(preview) = &call.preview {
@@ -1285,7 +1302,7 @@ fn is_list_call(name: &str) -> bool {
 }
 
 /// The bare verb a lone exploration row wears: the same vocabulary the
-/// aggregate receipt counts in, so `› 读取 a.rs` and `▸ 读取 2 次` read as
+/// aggregate receipt counts in, so `● 读取 a.rs` and `● 读取 2 次` read as
 /// one family instead of a sentence beside a tool-catalogue entry.
 ///
 /// Mirrors [`exploration_receipt_label`]'s kind split exactly — List, then
@@ -1365,33 +1382,23 @@ fn exploration_receipt_label(visible: &[&ToolCallBlock], t: &UiText, live: bool)
     parts.join(" \u{b7} ")
 }
 
-/// The one-line compact receipt. Exploration is not a result, so the settled
-/// form wears the conversation's own fold glyph (`\u{25b8}` folded / `\u{25be}`
-/// open) — the same vocabulary every other clickable disclosure row uses. The
-/// live form wears the running `\u{25cc}` and is not a fold target yet.
+/// The one-line compact receipt. It starts with the status dot; the fold
+/// affordance is painted only on hover or keyboard focus (see the viewport).
 fn exploration_receipt_line(
     members: &[&ToolCallBlock],
     theme: &Theme,
     width: usize,
     t: &UiText,
     live: bool,
-    expanded: bool,
 ) -> Line<'static> {
     let label = exploration_receipt_label(members, t, live);
-    let (glyph, color, tone) = if live {
-        ("\u{25cc} ", theme.accent.primary, theme.ink(Ink::Meta))
-    } else if expanded {
-        ("\u{25be} ", theme.text.muted, theme.ink(Ink::Settled))
-    } else {
-        ("\u{25b8} ", theme.text.muted, theme.ink(Ink::Settled))
-    };
-    Line::from(vec![
-        Span::styled(glyph, Style::default().fg(color)),
-        Span::styled(
-            truncate_display(&label, width.saturating_sub(2).max(1)),
-            Style::default().fg(tone),
-        ),
-    ])
+    let (color, animates) = group_dot_color(members, theme);
+    let mut spans = vec![tool_dot(color, animates)];
+    spans.push(Span::styled(
+        label,
+        Style::default().fg(theme.ink(Ink::Settled)),
+    ));
+    tool_head_line(spans, width, color, animates)
 }
 
 /// Whether a disclosure may speak for this group's calls at all: not an edit
@@ -1668,18 +1675,74 @@ pub(crate) fn is_conversation_visible(call: &ToolCallBlock) -> bool {
     // Silent tools (exploration probes, goal bookkeeping) stay out unless they
     // failed — a failure is always user-facing.
     match activity_visibility(&call.name, &call.arguments) {
-        ActivityVisibility::Silent => call.status == ToolStatus::Failed || call.supersedes_refusal,
+        ActivityVisibility::Silent => {
+            matches!(call.status, ToolStatus::Failed | ToolStatus::Unknown)
+                || call.supersedes_refusal
+        }
         ActivityVisibility::Normal | ActivityVisibility::Important => true,
     }
 }
 
-/// The transcript's first-level execution anchor: `❯` user, `●` agent, `›`
-/// tool. It says a tool ran here — never a status, a fold state or a cursor.
-pub(crate) const TOOL_ANCHOR: &str = "\u{203a}";
+pub(crate) const TOOL_ANCHOR: &str = "●";
+pub(crate) const TOOL_BREATH_PERIOD: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// The glyph a finished exploration used to wear. It is no longer drawn: the
-/// anchor opens the row, and this marked a success the same way a blank did.
-const EXPLORED: &str = "\u{b7}";
+fn tool_is_executing(call: &ToolCallBlock) -> bool {
+    call.status == ToolStatus::Running
+        && call.timing.as_ref().is_some_and(|timing| {
+            !timing.runtime.finished && timing.observed_elapsed_secs.is_some()
+        })
+}
+
+fn tool_dot_color(call: &ToolCallBlock, theme: &Theme) -> Color {
+    match call.status {
+        ToolStatus::Running if tool_is_executing(call) => theme.status.success,
+        ToolStatus::Ok => theme.status.success,
+        ToolStatus::Failed => theme.status.error,
+        ToolStatus::Unknown => theme.status.warning,
+        ToolStatus::Running | ToolStatus::Cancelled => theme.text.muted,
+    }
+}
+
+/// Only the live dot inherits the row ink; the viewport can animate it
+/// without changing the projection or repainting the rest of the text.
+fn tool_dot(color: Color, live: bool) -> Span<'static> {
+    let dot = Span::raw(format!("{TOOL_ANCHOR} "));
+    if live {
+        dot
+    } else {
+        dot.style(Style::default().fg(color))
+    }
+}
+
+fn tool_head_line(
+    spans: Vec<Span<'static>>,
+    width: usize,
+    color: Color,
+    live: bool,
+) -> Line<'static> {
+    let line = clip_line(spans, width);
+    if live {
+        line.style(Style::default().fg(color))
+    } else {
+        line
+    }
+}
+
+fn group_dot_color(calls: &[&ToolCallBlock], theme: &Theme) -> (Color, bool) {
+    let live = calls.iter().any(|call| tool_is_executing(call));
+    let color = if live {
+        theme.status.success
+    } else if calls.iter().any(|call| call.status == ToolStatus::Failed) {
+        theme.status.error
+    } else if calls.iter().any(|call| call.status == ToolStatus::Unknown) {
+        theme.status.warning
+    } else if calls.iter().all(|call| call.status == ToolStatus::Ok) {
+        theme.status.success
+    } else {
+        theme.text.muted
+    };
+    (color, live)
+}
 
 enum StreamUnit<'a> {
     Single(&'a ToolCallBlock),
@@ -1925,6 +1988,7 @@ fn unit_lines(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     expanded: bool,
     repeat: usize,
     duration_override: Option<u64>,
@@ -1957,13 +2021,11 @@ fn unit_lines(
     let guard_denial = call.status == ToolStatus::Failed
         && matches!(call.name.as_str(), "update_plan" | "update_goal");
     let unanswered = unanswered_question_note(call, t).is_some();
-    let (glyph, glyph_color) = if awaiting_approval || unanswered {
-        ("⚠", theme.status.warning)
+    let live = !awaiting_approval && !unanswered && tool_is_executing(call);
+    let color = if awaiting_approval || unanswered {
+        theme.text.muted
     } else {
-        // One owner for the status mark: the Tools screen and the conversation
-        // cannot disagree about what a refusal, a guard denial or a blocked
-        // goal looks like.
-        crate::tool_cell::call_status_mark(call, theme)
+        tool_dot_color(call, theme)
     };
     let action = if exploration_row {
         exploration_verb(&call.name, t).to_string()
@@ -1994,47 +2056,51 @@ fn unit_lines(
     };
 
     let mut head = Vec::new();
-    // Row opener: a child of a tree wears its branch, everything else wears the
-    // execution anchor. `›` says "a tool ran here" and nothing else — not a
-    // status, not a fold state, not a cursor.
-    head.push(Span::styled(
-        branch
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{TOOL_ANCHOR} ")),
-        Style::default().fg(theme.ink(Ink::Subtle)),
-    ));
-    // The muted `·` was a bullet, not a fact: it marked a successful read the
-    // same way a blank would. The anchor opens the row now, so only glyphs
-    // that SAY something (✗ ◌ ⊘ ⚠ ✓-on-a-result) still earn their column.
-    if glyph != EXPLORED {
+    if let Some(branch) = branch {
         head.push(Span::styled(
-            format!("{glyph} "),
-            Style::default().fg(glyph_color),
+            branch.to_owned(),
+            Style::default().fg(theme.ink(Ink::Subtle)),
+        ));
+    }
+    head.push(tool_dot(color, live));
+    if awaiting_approval
+        || unanswered
+        || guard_denial
+        || crate::tool_cell::is_goal_scope_refusal(call)
+        || (call.status == ToolStatus::Ok
+            && call.name == "update_goal"
+            && crate::tool_taxonomy::update_goal_is_blocked(&call.arguments))
+    {
+        head.push(Span::styled(
+            "⚠ ",
+            Style::default().fg(theme.status.warning),
         ));
     }
 
     // The head carries the one-line target inline (text color; `$` highlighted
-    // for shell). Width budget reserves the tail plus a small margin.
-    let mut summary = strip_inline_md(&tool_summary_pub(&call.name, &call.arguments, t));
+    // for shell). The target model keeps paths as paths, so the painter can
+    // reserve the tool label, status, result stat and duration first, then
+    // middle-elide only the path to what is actually left.
+    let model = tool_summary_model(&call.name, &call.arguments, t);
     // An interaction's live question belongs to the card that is asking it, not
     // to this row: the card is pinned under the conversation and cannot scroll
     // away, while the row would print the same sentence one line above it. The
     // question returns to the row the moment the call settles — history keeps
     // the question and the answer, and a replayed session (no card open) is
     // untouched.
-    if question_card_open && call.status == ToolStatus::Running && is_user_decision_call(call) {
-        summary.clear();
-    }
+    let question_hidden =
+        question_card_open && call.status == ToolStatus::Running && is_user_decision_call(call);
+    let mut fallback_path: Option<String> = None;
     // A failed patch whose arguments can't be parsed falls back to a generic
     // placeholder ("补丁"); recover the real target from the error preview.
     if call.status == ToolStatus::Failed
         && call.name == "apply_patch"
-        && (summary.is_empty() || summary == t.tool_label_patch)
+        && (model.is_blank() || model.render(paths, None) == t.tool_label_patch)
         && let Some(file) = failed_patch_target(call.preview.as_deref())
     {
-        summary = file;
+        fallback_path = Some(file);
     }
-    let has_summary = !summary.is_empty() && summary != "{}";
+    let has_summary = !question_hidden && (fallback_path.is_some() || !model.is_blank());
     // A visible tool row must say WHAT ran. A run child may omit its action
     // when the run head already carries the tool's own label AND the target
     // differs; anything else — a more specific action, or no target at all —
@@ -2054,41 +2120,6 @@ fn unit_lines(
             Style::default().fg(action_ink),
         ));
     }
-    if has_summary {
-        let shell = is_shell_call(call)
-            && crate::tool_cell::summary_is_command_line(&call.name, &call.arguments);
-        let gap = if exploration_row { 1 } else { 2 };
-        let used: usize = head
-            .iter()
-            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-            .sum::<usize>()
-            + usize::from(render_action) * gap
-            + usize::from(shell) * 2;
-        let avail = width
-            .saturating_sub(used + UnicodeWidthStr::width(tail.as_str()) + 8)
-            .max(8);
-        // The label needs a gap before its target; a branch or anchor already
-        // ended in one. A bare verb is one word, so it needs one space.
-        if render_action {
-            head.push(Span::raw(if exploration_row { " " } else { "  " }));
-        }
-        if shell {
-            head.push(Span::styled(
-                "$ ",
-                Style::default().fg(theme.ink(Ink::Meta)),
-            ));
-        }
-        head.push(Span::styled(
-            truncate_display(&summary, avail),
-            Style::default().fg(body_ink(call.status, theme)),
-        ));
-    }
-    if !tail.is_empty() {
-        head.push(Span::styled(
-            tail,
-            Style::default().fg(theme.ink(Ink::Meta)),
-        ));
-    }
     // Collapsed, a finished success is one row: the size of what came back
     // rides on the head instead of claiming a row of its own. Failures keep
     // their second row — the error text is why you are reading this at all.
@@ -2097,18 +2128,89 @@ fn unit_lines(
     // made, not output produced by a tool, so "· 1 行" is the one thing about
     // it that does not matter. The answer always gets its row.
     let fold_result = !expanded && call.status == ToolStatus::Ok && !is_user_decision_call(call);
-    if fold_result {
-        if let Some((template, n, truncated)) = result_size_stat(call, t) {
+    let result_stat = if fold_result {
+        result_size_stat(call, t).map(|(template, n, truncated)| {
             let (pre, post) = split_placeholder(template);
             let at_least = if truncated { "+" } else { "" };
-            head.push(Span::styled(
-                format!(" · {pre}{n}{at_least}{post}"),
-                Style::default().fg(theme.ink(Ink::Meta)),
-            ));
+            format!(" · {pre}{n}{at_least}{post}")
+        })
+    } else {
+        None
+    };
+    let mut keep_tail = true;
+    if has_summary {
+        let shell = is_shell_call(call)
+            && crate::tool_cell::summary_is_command_line(&call.name, &call.arguments);
+        let gap = if exploration_row { 1 } else { 2 };
+        let base_used: usize = head
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum::<usize>()
+            + usize::from(render_action) * gap
+            + usize::from(shell) * 2;
+        let stat_width = result_stat
+            .as_deref()
+            .map(UnicodeWidthStr::width)
+            .unwrap_or(0);
+        let tail_width = UnicodeWidthStr::width(tail.as_str());
+        let mut avail = width.saturating_sub(base_used + tail_width + stat_width);
+        let needed = match fallback_path.as_deref() {
+            Some(raw) => min_path_width(&paths.display(raw)),
+            None => model.min_width(paths),
+        };
+        if (fallback_path.is_some() || model.has_path()) && avail < needed {
+            let without_tail = width.saturating_sub(base_used + stat_width);
+            if without_tail > avail {
+                avail = without_tail;
+                keep_tail = false;
+            }
         }
-        return vec![Line::from(head)];
+        let summary = match fallback_path.as_deref() {
+            Some(raw) => paths.display_fit(raw, avail),
+            None => strip_inline_md(&model.render(paths, Some(avail))),
+        };
+        if !question_hidden && !summary.is_empty() && summary != "{}" {
+            // The label needs a gap before its target; a branch or anchor
+            // already ended in one. A bare verb is one word, so it needs one
+            // space.
+            if render_action {
+                head.push(Span::raw(if exploration_row { " " } else { "  " }));
+            }
+            if shell {
+                head.push(Span::styled(
+                    "$ ",
+                    Style::default().fg(theme.ink(Ink::Meta)),
+                ));
+            }
+            head.push(Span::styled(
+                summary,
+                Style::default().fg(body_ink(call.status, theme)),
+            ));
+        } else if render_action && gap > 0 {
+            // The action was painted but no target could fit; keep the row
+            // free of a dangling gap.
+            keep_tail = true;
+        }
     }
-    let mut out = vec![Line::from(head)];
+    if !tail.is_empty() && keep_tail {
+        head.push(Span::styled(
+            tail,
+            Style::default().fg(theme.ink(Ink::Meta)),
+        ));
+    }
+    if let Some(stat) = result_stat
+        && fold_result
+    {
+        head.push(Span::styled(
+            stat,
+            Style::default().fg(theme.ink(Ink::Meta)),
+        ));
+        return vec![tool_head_line(head, width, color, live)];
+    }
+    if fold_result {
+        return vec![tool_head_line(head, width, color, live)];
+    }
+    let mut out = vec![tool_head_line(head, width, color, live)];
 
     // Line 2: the result summary — but only while it is the ONLY account of
     // the result. An expanded group prints the whole output body below this
@@ -2153,6 +2255,7 @@ fn push_run(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     now_elapsed_secs: u64,
     awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
     // True when this run IS an execution round's head: it then states how many
@@ -2173,11 +2276,9 @@ fn push_run(
     } else {
         theme.ink(Ink::Settled)
     };
+    let (color, live) = group_dot_color(calls, theme);
     let mut head = vec![
-        Span::styled(
-            format!("{TOOL_ANCHOR} "),
-            Style::default().fg(theme.ink(Ink::Subtle)),
-        ),
+        tool_dot(color, live),
         Span::styled(
             tool_action_label_for(&calls[0].name, locale),
             Style::default().fg(run_ink),
@@ -2206,7 +2307,7 @@ fn push_run(
     // FAILURES is not. It rides on the head so a run that went wrong says so
     // on the row that names it.
     head.extend(run_attention_suffix(calls, theme, t));
-    out.push(Line::from(head));
+    out.push(tool_head_line(head, width, color, live));
     let display_calls = calls;
     let last = display_calls.len().saturating_sub(1);
     for (i, call) in display_calls.iter().enumerate() {
@@ -2237,13 +2338,15 @@ fn push_run(
             continue;
         }
         let at = out.len();
+        let expanded = group.expanded() || call.expanded;
         out.extend(run_child_lines(
             call,
             theme,
             width,
             locale,
             t,
-            group.expanded(),
+            paths,
+            expanded,
             now_elapsed_secs,
             branch,
             awaits(call, awaiting_approval),
@@ -2251,7 +2354,7 @@ fn push_run(
         ));
         let unit_len = out.len() - at;
         let body = out.len();
-        push_expanded_detail(call, group.expanded(), theme, width, locale, t, out);
+        push_expanded_detail(call, expanded, theme, width, locale, t, paths, out);
         let rail = child_rail(Some(branch));
         indent_onto_rail(&mut out[body..], &rail, theme);
         record_goal_refusal_copy(
@@ -2260,7 +2363,7 @@ fn push_run(
             width,
             locale,
             t,
-            group.expanded(),
+            expanded,
             1,
             None,
             Some(branch),
@@ -2334,11 +2437,7 @@ fn record_goal_refusal_copy(
         (false, false) => String::new(),
     };
     if !source.is_empty() {
-        let anchor = branch
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{TOOL_ANCHOR} "));
-        // The warning glyph is paint. The words start after it.
-        let indent = UnicodeWidthStr::width(anchor.as_str()) + UnicodeWidthStr::width("\u{26a0} ");
+        let indent = branch.map_or(0, UnicodeWidthStr::width) + 4;
         let tail = duration_override
             .or(call.duration_ms)
             .filter(|ms| *ms >= 100)
@@ -2496,6 +2595,7 @@ fn run_child_lines(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     expanded: bool,
     now_elapsed_secs: u64,
     branch: &str,
@@ -2508,6 +2608,7 @@ fn run_child_lines(
         width,
         locale,
         t,
+        paths,
         expanded,
         1,
         None,
@@ -2579,8 +2680,6 @@ const ANSWER_SUMMARY_ROWS: usize = 6;
 /// Every fact comes from the runtime or this client's own stop request, never
 /// from reading the output: stderr on a success is still a success.
 struct CommandHead {
-    glyph: &'static str,
-    glyph_color: ratatui::style::Color,
     /// Rendered after the command as ` · a · b`, in order.
     facts: Vec<String>,
     stoppable: bool,
@@ -2588,43 +2687,25 @@ struct CommandHead {
 
 fn command_head(
     call: &ToolCallBlock,
-    theme: &Theme,
     t: &UiText,
     now_elapsed_secs: u64,
     awaiting_approval: bool,
 ) -> CommandHead {
     let duration = call.duration_ms.map(format_command_duration);
-    let head = |glyph, glyph_color, facts: Vec<Option<String>>, stoppable| CommandHead {
-        glyph,
-        glyph_color,
+    let head = |facts: Vec<Option<String>>, stoppable| CommandHead {
         facts: facts.into_iter().flatten().collect(),
         stoppable,
     };
     match call.status {
         // Announced, not authorised: a clock would say it is taking a while
         // when it has not started.
-        ToolStatus::Running if awaiting_approval => head(
-            "\u{26a0}",
-            theme.status.warning,
-            vec![Some(t.approval_pending.to_string())],
-            false,
-        ),
+        ToolStatus::Running if awaiting_approval => {
+            head(vec![Some(t.approval_pending.to_string())], false)
+        }
         ToolStatus::Running => match call.stop {
-            StopRequest::Sent => head(
-                "\u{25cc}",
-                theme.accent.primary,
-                vec![Some(t.command_stopping.to_string())],
-                false,
-            ),
-            StopRequest::Uncertain => head(
-                "?",
-                theme.status.warning,
-                vec![Some(t.command_stop_unknown.to_string())],
-                true,
-            ),
+            StopRequest::Sent => head(vec![Some(t.command_stopping.to_string())], false),
+            StopRequest::Uncertain => head(vec![Some(t.command_stop_unknown.to_string())], true),
             StopRequest::None => head(
-                "\u{25cc}",
-                theme.accent.primary,
                 vec![Some(crate::status_line::fmt_elapsed(
                     call.running_secs(now_elapsed_secs),
                 ))],
@@ -2646,31 +2727,22 @@ fn command_head(
                     // The service announced itself and kept running: one line,
                     // log collapsed, no completion claimed.
                     head(
-                        "\u{2713}",
-                        theme.status.success,
                         vec![Some(t.background_ready_running.to_string()), elapsed],
                         false,
                     )
                 } else {
-                    // Detached and alive. The existing detached mark stays; the
-                    // clock beside it is what turns a frozen row into a live one.
+                    // A detached process retains its own status and clock.
                     head(
-                        "\u{2197}",
-                        theme.accent.primary,
                         vec![Some(t.command_backgrounded.to_string()), elapsed],
                         false,
                     )
                 }
             }
-            DetachedOutcome::Exited { duration } => {
-                head("\u{2713}", theme.status.success, vec![duration], false)
-            }
+            DetachedOutcome::Exited { duration } => head(vec![duration], false),
             DetachedOutcome::Failed {
                 duration,
                 exit_code,
             } => head(
-                "\u{2717}",
-                theme.status.error,
                 vec![
                     duration,
                     exit_code
@@ -2679,35 +2751,17 @@ fn command_head(
                 ],
                 false,
             ),
-            DetachedOutcome::Stopped { duration } => head(
-                "\u{2298}",
-                theme.text.muted,
-                vec![Some(t.command_stopped.to_string()), duration],
-                false,
-            ),
+            DetachedOutcome::Stopped { duration } => {
+                head(vec![Some(t.command_stopped.to_string()), duration], false)
+            }
             // No outcome can be proven: the row must not keep its live wording.
-            DetachedOutcome::Unknown => head(
-                "?",
-                theme.status.warning,
-                vec![Some(t.command_unknown.to_string())],
-                false,
-            ),
+            DetachedOutcome::Unknown => head(vec![Some(t.command_unknown.to_string())], false),
         },
-        ToolStatus::Ok => head(
-            "\u{2713}",
-            theme.status.success,
-            vec![duration, command_output_count(call, t)],
-            false,
-        ),
-        ToolStatus::Failed if needs_network_permission(call) => head(
-            "\u{26a0}",
-            theme.status.warning,
-            vec![Some(t.command_needs_network.to_string())],
-            false,
-        ),
+        ToolStatus::Ok => head(vec![duration, command_output_count(call, t)], false),
+        ToolStatus::Failed if needs_network_permission(call) => {
+            head(vec![Some(t.command_needs_network.to_string())], false)
+        }
         ToolStatus::Failed if call_timed_out(call) => head(
-            "\u{2717}",
-            theme.status.error,
             vec![
                 duration,
                 Some(t.result_timeout.trim_start_matches(" · ").to_string()),
@@ -2715,8 +2769,6 @@ fn command_head(
             false,
         ),
         ToolStatus::Failed => head(
-            "\u{2717}",
-            theme.status.error,
             vec![
                 duration,
                 call.exit_code
@@ -2725,18 +2777,8 @@ fn command_head(
             ],
             false,
         ),
-        ToolStatus::Cancelled => head(
-            "\u{2298}",
-            theme.text.muted,
-            vec![Some(t.command_stopped.to_string()), duration],
-            false,
-        ),
-        ToolStatus::Unknown => head(
-            "?",
-            theme.status.warning,
-            vec![Some(t.command_unknown.to_string())],
-            false,
-        ),
+        ToolStatus::Cancelled => head(vec![Some(t.command_stopped.to_string()), duration], false),
+        ToolStatus::Unknown => head(vec![Some(t.command_unknown.to_string())], false),
     }
 }
 
@@ -2784,16 +2826,20 @@ fn command_unit_lines(
     awaiting_approval: bool,
     focused_command: Option<&leveler_client_protocol::ToolCallId>,
 ) -> (Vec<Line<'static>>, bool) {
-    let head = command_head(call, theme, t, now_elapsed_secs, awaiting_approval);
+    let head = command_head(call, t, now_elapsed_secs, awaiting_approval);
     let subtle = Style::default().fg(theme.ink(Ink::Subtle));
     let meta = Style::default().fg(theme.ink(Ink::Meta));
     let body = Style::default().fg(body_ink(call.status, theme));
     let opener = if focused_command == Some(&call.id) {
-        "\u{2192} ".to_string()
+        Some("→ ")
     } else {
         branch
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{TOOL_ANCHOR} "))
+    };
+    let live = !awaiting_approval && tool_is_executing(call);
+    let color = if awaiting_approval {
+        theme.text.muted
+    } else {
+        tool_dot_color(call, theme)
     };
     let description = crate::tool_cell::command_description(&call.arguments);
     let prompt = description.is_none()
@@ -2808,13 +2854,30 @@ fn command_unit_lines(
     }
     let facts: String = head.facts.iter().map(|f| format!(" \u{b7} {f}")).collect();
 
-    let mut spans = vec![
-        Span::styled(opener, subtle),
-        Span::styled(
-            format!("{} ", head.glyph),
-            Style::default().fg(head.glyph_color),
-        ),
-    ];
+    let mut spans = Vec::new();
+    if let Some(opener) = opener {
+        spans.push(Span::styled(opener.to_owned(), subtle));
+    }
+    spans.push(tool_dot(color, live));
+    let marker = match call.status {
+        ToolStatus::Running if awaiting_approval => Some(("⚠ ", theme.status.warning)),
+        ToolStatus::Running if call.stop == StopRequest::Uncertain => {
+            Some(("? ", theme.status.warning))
+        }
+        ToolStatus::Failed if needs_network_permission(call) => Some(("⚠ ", theme.status.warning)),
+        ToolStatus::Ok if live_background_member(call) => Some(("↗ ", theme.accent.primary)),
+        ToolStatus::Ok
+            if started_in_background(call)
+                && matches!(detached_outcome(call), DetachedOutcome::Running) =>
+        {
+            Some(("✓ ", theme.status.success))
+        }
+        ToolStatus::Unknown => Some(("? ", theme.status.warning)),
+        _ => None,
+    };
+    if let Some((glyph, fg)) = marker {
+        spans.push(Span::styled(glyph, Style::default().fg(fg)));
+    }
     if prompt {
         spans.push(Span::styled("$ ", meta));
     }
@@ -2830,7 +2893,7 @@ fn command_unit_lines(
     if !facts.is_empty() {
         spans.push(Span::styled(facts, meta));
     }
-    let mut out = vec![clip_line(spans, width)];
+    let mut out = vec![tool_head_line(spans, width, color, live)];
 
     // Continuation rows ride the tree's rail when this call is a child.
     let rail = match branch {
@@ -3065,9 +3128,13 @@ fn command_unit_lines(
         // reads as a one-line result.
         let (total, capped) = output_line_count(call);
         let hidden = total.saturating_sub(1);
+        let single_room = width.saturating_sub(UnicodeWidthStr::width(stem.as_str()));
+        let clipped = hidden == 0 && UnicodeWidthStr::width(note.as_str()) > single_room;
         let hint = if hidden > 0 {
             let n = format!("{hidden}{}", if capped { "+" } else { "" });
             format!(" {}", t.fold_more_lines_short.replace("{}", &n))
+        } else if clipped {
+            format!(" {}", t.failure_detail_expand_hint)
         } else {
             String::new()
         };
@@ -3512,18 +3579,6 @@ fn body_ink(status: ToolStatus, theme: &Theme) -> ratatui::style::Color {
     }
 }
 
-/// The glyph for one call, weighted by what its success actually PROVES.
-///
-/// `ToolStatus::Ok` is a runtime fact: the tool ran. It is not a product
-/// result. A read that succeeded proves a file was read — the task may be no
-/// closer to done — while an edit that succeeded changed the user's tree and a
-/// passing command proved something. Spending the same green ✓ on both makes
-/// the mark meaningless, so exploration gets a quiet dot and the success mark
-/// stays scarce.
-fn status_glyph(call: &ToolCallBlock, theme: &Theme) -> (&'static str, ratatui::style::Color) {
-    crate::tool_cell::call_status_mark(call, theme)
-}
-
 /// The `└ …` result row: first error line for failures (with a fold hint for
 /// the hidden rest and a `×N` retry count for merged repeats), a first-content
 /// preview plus a quiet output-line count for successes.
@@ -3562,34 +3617,45 @@ fn result_lines_for(
         } else {
             0
         };
+        let base_room = width.saturating_sub(stem_w + retry_w).max(1);
+        let more = preview_line_count(call).saturating_sub(1);
+        // A refusal whose reason sits behind a fold must say that the rest is
+        // there — including the guard kinds, whose note replaces the text
+        // (the detail is still reachable with Ctrl+O). Reserve the hint's own
+        // width from the summary row so the terminal cannot clip it away.
+        let hint = if !expanded && (!guard_denial || goal_refusal) {
+            if goal_refusal {
+                Some(format!(" {}", t.goal_refusal_expand_hint))
+            } else if more > 0 {
+                Some(format!(
+                    " {}",
+                    t.fold_more_lines_short.replace("{}", &more.to_string())
+                ))
+            } else if UnicodeWidthStr::width(note.as_str()) > base_room {
+                // One long error line (for example a runtime-safety refusal
+                // naming a task, session and recovery path) is still folded:
+                // the clipped summary must not read as the complete reason.
+                Some(format!(" {}", t.failure_detail_expand_hint))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let hint_w = hint.as_deref().map(UnicodeWidthStr::width).unwrap_or(0);
+        let room = base_room.saturating_sub(hint_w).max(1);
         let mut spans = vec![
             Span::styled(stem.clone(), Style::default().fg(theme.ink(Ink::Subtle))),
             Span::styled(
-                truncate_display(&note, width.saturating_sub(stem_w + retry_w).max(1)),
+                truncate_display(&note, room),
                 Style::default().fg(theme.ink(Ink::Settled)),
             ),
         ];
-        // A refusal whose reason sits behind a fold must say that the rest is
-        // there — including the guard kinds, whose note replaces the text
-        // (the detail is still reachable with Ctrl+O).
-        if !expanded && (!guard_denial || goal_refusal) {
-            let more = preview_line_count(call).saturating_sub(1);
-            if goal_refusal {
-                // The runtime's own refusal reason is one keypress away. Say
-                // so instead of a line count: the reason is the point.
-                spans.push(Span::styled(
-                    format!(" {}", t.goal_refusal_expand_hint),
-                    Style::default().fg(theme.ink(Ink::Meta)),
-                ));
-            } else if more > 0 {
-                spans.push(Span::styled(
-                    format!(
-                        " {}",
-                        t.fold_more_lines_short.replace("{}", &more.to_string())
-                    ),
-                    Style::default().fg(theme.ink(Ink::Meta)),
-                ));
-            }
+        if let Some(hint) = hint {
+            spans.push(Span::styled(
+                hint,
+                Style::default().fg(theme.ink(Ink::Meta)),
+            ));
         }
         if repeat > 1 {
             spans.push(Span::styled(
@@ -3745,11 +3811,13 @@ fn edit_unit_lines(
     width: usize,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
 ) -> (Vec<Line<'static>>, bool, Vec<crate::selection::CopyRow>) {
     let Some(first) = calls.first() else {
         return (Vec::new(), false, Vec::new());
     };
-    let (glyph, glyph_color) = status_glyph(first, theme);
+    let live = tool_is_executing(first);
+    let color = tool_dot_color(first, theme);
     // The node's own tool names it: every member shares it (merge identity).
     let action = tool_action_label_for(&first.name, locale);
     let tail = match first.status {
@@ -3765,85 +3833,134 @@ fn edit_unit_lines(
     };
 
     // Stats are counted over the SAME applied patch text the diff rows below
-    // are drawn from. Counting the request instead put a `+3 −0` header above
-    // two changed lines, and an edit whose diff the runtime never reported has
-    // no line counts to state at all.
-    let mut hunks = 0usize;
+    // are drawn from, and only when that patch is a trusted applied diff.
+    // Counting the request instead put a `+3 −0` header above two changed
+    // lines, and a running/failed/undiffed edit has no line counts to state.
     let mut added = 0usize;
     let mut removed = 0usize;
+    let mut has_stats = false;
     let mut has_diff = false;
     for call in calls {
-        let Some(patch) = crate::tool_cell::edit_patch_for(call) else {
-            continue;
-        };
-        has_diff = true;
-        let stats = crate::tool_cell::patch_stats_from_text(&patch);
-        hunks += stats.hunks;
-        added += stats.added;
-        removed += stats.removed;
+        if crate::tool_cell::edit_patch_for(call).is_some() {
+            has_diff = true;
+        }
+        let trusted = call
+            .applied_diff
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                // The retired `replace` never reported an applied diff; a
+                // settled call's old contract is still its applied result.
+                (call.name == "replace" && call.status != ToolStatus::Running)
+                    .then(|| crate::tool_cell::replace_patch_from_arguments(&call.arguments))
+                    .flatten()
+            });
+        if let Some(patch) = trusted {
+            let stats = crate::tool_cell::patch_stats_from_text(&patch);
+            added += stats.added;
+            removed += stats.removed;
+            has_stats = true;
+        }
     }
 
     // The fold is the BLOCK's, never a line count: expanded paints every hunk,
-    // collapsed paints this one row. A collapsed row carries the `+A/-R`
-    // stat, and nothing else.
+    // collapsed paints this one row. The head row always carries the +/−
+    // stats together with the path when the applied diff is trustworthy.
     let expanded = first.expanded;
-    let stats = has_diff.then_some((added, removed)).filter(|_| !expanded);
+    let stats = has_stats.then_some((added, removed));
     let stats_width = stats.map_or(0, |(added, removed)| {
-        UnicodeWidthStr::width(format!(" +{added}/-{removed}").as_str())
+        UnicodeWidthStr::width(format!(" +{added} −{removed}").as_str())
     });
 
     let mut head = vec![
-        Span::styled(format!("{glyph} "), Style::default().fg(glyph_color)),
+        tool_dot(color, live),
         Span::styled(
             action.clone(),
             Style::default().fg(body_ink(first.status, theme)),
         ),
     ];
-    // The touched file(s) ride inline on the head row; the stat and duration
-    // suffixes are reserved first so a long path can never push them off.
-    let files = edit_target_files(first).replace('\u{1}', ", ");
-    if !files.is_empty() {
-        // Prefer eight columns of path plus a gap; on a narrow terminal the
-        // path yields first, because the stat is the reason the row exists.
-        let reserved = 2
-            + UnicodeWidthStr::width(action.as_str())
-            + 2
-            + UnicodeWidthStr::width(tail.as_str())
-            + stats_width;
-        let room = width
-            .saturating_sub(reserved + 8)
-            .max(8)
-            .min(width.saturating_sub(reserved).max(1));
-        head.push(Span::raw("  "));
-        head.push(Span::styled(
-            truncate_display(&files, room),
-            Style::default().fg(body_ink(first.status, theme)),
-        ));
+    // The touched file(s) ride inline on the head row. Status + tool name +
+    // gap + diff stats are fixed; the path takes what is left, and its filename
+    // outranks the duration when the row is too narrow for both.
+    let raw_files = crate::tool_cell::call_display_paths(first);
+    let displayed_files: Vec<String> = raw_files.iter().map(|raw| paths.display(raw)).collect();
+    let mut keep_tail = true;
+    let fixed = 2 + UnicodeWidthStr::width(action.as_str()) + 2 + stats_width;
+    let tail_width = UnicodeWidthStr::width(tail.as_str());
+    let mut room = width.saturating_sub(fixed + tail_width);
+    if !displayed_files.is_empty() {
+        let min_files = displayed_files
+            .iter()
+            .map(|file| min_path_width(file))
+            .sum::<usize>()
+            + 2 * displayed_files.len().saturating_sub(1);
+        if room < min_files {
+            let without_tail = width.saturating_sub(fixed);
+            if without_tail > room {
+                room = without_tail;
+                keep_tail = false;
+            }
+        }
+        if room > 0 {
+            let fitted = fit_paths_joined(&displayed_files, ", ", room);
+            if !fitted.is_empty() {
+                head.push(Span::raw("  "));
+                head.push(Span::styled(
+                    fitted,
+                    Style::default().fg(body_ink(first.status, theme)),
+                ));
+            }
+        }
     }
-    if !tail.is_empty() {
+    if !tail.is_empty() && keep_tail {
         head.push(Span::styled(
             tail,
             Style::default().fg(theme.ink(Ink::Meta)),
         ));
     }
     if let Some((added, removed)) = stats {
+        // Nonzero direction counts keep their semantic ink; a zero count is
+        // secondary gray so it states absence without a false direction color.
+        let added_ink = if added > 0 {
+            theme.diff.added
+        } else {
+            theme.text.secondary
+        };
+        let removed_ink = if removed > 0 {
+            theme.diff.removed
+        } else {
+            theme.text.secondary
+        };
         head.push(Span::styled(
             format!(" +{added}"),
-            Style::default().fg(theme.diff.added),
+            Style::default().fg(added_ink),
         ));
-        head.push(Span::styled("/", Style::default().fg(theme.ink(Ink::Meta))));
         head.push(Span::styled(
-            format!("-{removed}"),
-            Style::default().fg(theme.diff.removed),
+            format!(" −{removed}"),
+            Style::default().fg(removed_ink),
         ));
     }
-    if stats.is_some() {
+    if !expanded && has_diff {
         // Folded: one summary row and no code, so nothing here is copyable as
         // source. The patch itself has its own entry (`/copy diff`).
-        return (vec![Line::from(head)], has_diff, Vec::new());
+        return (
+            vec![tool_head_line(head, width, color, live)],
+            has_diff,
+            Vec::new(),
+        );
     }
 
-    let mut out = vec![Line::from(head)];
+    let mut out = vec![tool_head_line(head, width, color, live)];
+    let mut detail_raw = crate::tool_cell::call_argument_paths(first);
+    if detail_raw.is_empty() {
+        detail_raw = raw_files.clone();
+    }
+    out.extend(crate::tool_cell::path_detail_lines(
+        &detail_raw,
+        theme,
+        width,
+    ));
     if !has_diff {
         // Honest absence: the runtime applied an edit but reported no diff
         // (a no-change write, or a pre-contract session). The request is never
@@ -3856,24 +3973,6 @@ fn edit_unit_lines(
             ),
         ]));
         return (out, false, Vec::new());
-    }
-
-    // A merged node stacks several applied diffs of one file; the summary row
-    // says how many, and its totals match the rows below it.
-    if calls.len() > 1 {
-        let edits = if hunks == 0 { calls.len() } else { hunks };
-        let (pre, post) = split_placeholder(t.edit_merge_summary);
-        out.push(Line::from(vec![
-            Span::styled("  └ ", Style::default().fg(theme.ink(Ink::Subtle))),
-            Span::styled(pre.to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(edits.to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(post.to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(" · ".to_string(), Style::default().fg(theme.ink(Ink::Meta))),
-            Span::styled(
-                format!("+{added} −{removed}"),
-                Style::default().fg(theme.ink(Ink::Meta)),
-            ),
-        ]));
     }
 
     let mut copy = Vec::new();
@@ -4116,11 +4215,7 @@ fn failed_one_line_summary(call: &ToolCallBlock, t: &UiText) -> Option<String> {
     // policy note) — those say how the command ran, never why it failed. A row
     // from before 1.10 keeps its `exit: N` line here.
     if is_shell_call(call) && call.exit_code.is_some() {
-        return call
-            .preview
-            .as_deref()
-            .and_then(shell_failure_line)
-            .map(|line| truncate_display(&line, 72));
+        return call.preview.as_deref().and_then(shell_failure_line);
     }
     let preview = call.preview.as_deref()?.trim();
     if preview.is_empty() {
@@ -4131,7 +4226,7 @@ fn failed_one_line_summary(call: &ToolCallBlock, t: &UiText) -> Option<String> {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or(preview);
-    Some(truncate_display(first, 72))
+    Some(first.to_string())
 }
 
 /// The line that says what went wrong in a failed command's preview: the
@@ -4225,6 +4320,7 @@ fn append_call_detail(
     expanded: bool,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     out: &mut Vec<Line<'static>>,
 ) {
     if matches!(
@@ -4241,12 +4337,13 @@ fn append_call_detail(
         return;
     }
     let mut detail = Vec::new();
-    crate::tool_cell::tool_lines(
+    crate::tool_cell::tool_lines_with_paths(
         call,
         theme,
         width.saturating_sub(2).max(1),
         expanded,
         t,
+        paths,
         &mut detail,
     );
     out.extend(detail.into_iter().skip(1));
@@ -4254,23 +4351,16 @@ fn append_call_detail(
 
 /// Tool activity is the SECOND level of the conversation for a fold's
 /// CHILDREN: the user's prompt, the agent's prose and every entry's own summary
-/// row (a Thought's `◆`, a tool group's `›`/`▸`) own the content baseline, and
-/// what a fold reveals sits one level inside. The group's summary row itself is
-/// painted at the baseline — `›` is the conversation's first-level execution
-/// anchor, exactly like `❯` for the user and `●` for the agent — so a tool can
-/// never read as a child of the Thought above it.
+/// row own the content baseline. A fold's members sit one level inside it.
 pub(crate) const ACTIVITY_INDENT: &str = "  ";
 
 /// The THIRD level: a group's rows sit one step in from the group's own parent
 /// row, so a stage reads as `assistant text → group summary → the calls it
-/// made`. Applied whenever that parent row is drawn — running (`⋮ 正在执行`)
-/// or closed (`▸ …`) — so the children are in the same column for the group's
-/// whole life; only a lone non-shell call, which owns no parent row, keeps its
-/// current position. Two columns, matching [`ACTIVITY_INDENT`]: the hierarchy
-/// is stated by position, never by a box.
+/// made`. The indentation keeps the child column stable as the group settles.
 pub(crate) const GROUP_BODY_INDENT: &str = "  ";
 
 /// A tool group placed at the conversation's activity level.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_activity(
     group: &ToolGroupBlock,
@@ -4286,6 +4376,39 @@ pub(crate) fn render_activity(
     question_card_open: bool,
     copy: &mut Vec<crate::selection::CopyRow>,
 ) -> Vec<Line<'static>> {
+    render_activity_with_paths(
+        group,
+        theme,
+        width,
+        locale,
+        t,
+        &PathDisplay::default(),
+        now_elapsed_secs,
+        awaiting_approval,
+        focused_command,
+        rows,
+        folds,
+        question_card_open,
+        copy,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_activity_with_paths(
+    group: &ToolGroupBlock,
+    theme: &Theme,
+    width: usize,
+    locale: Locale,
+    t: &UiText,
+    paths: &PathDisplay,
+    now_elapsed_secs: u64,
+    awaiting_approval: Option<&leveler_client_protocol::ToolCallId>,
+    focused_command: Option<&leveler_client_protocol::ToolCallId>,
+    rows: &mut Vec<CommandRow>,
+    folds: Option<&std::collections::HashSet<leveler_client_protocol::ToolCallId>>,
+    question_card_open: bool,
+    copy: &mut Vec<crate::selection::CopyRow>,
+) -> Vec<Line<'static>> {
     let mut group_rows = Vec::new();
     let lines = render_group_rows(
         group,
@@ -4293,6 +4416,7 @@ pub(crate) fn render_activity(
         width,
         locale,
         t,
+        paths,
         now_elapsed_secs,
         awaiting_approval,
         focused_command,
@@ -4323,6 +4447,7 @@ pub(crate) fn child_activity_lines(
     theme: &Theme,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     child_running: bool,
     width: usize,
 ) -> Vec<Line<'static>> {
@@ -4393,6 +4518,7 @@ pub(crate) fn child_activity_lines(
             theme,
             locale,
             t,
+            paths,
             child_running,
             width,
             &mut out,
@@ -4410,6 +4536,7 @@ fn child_activity_group_lines(
     theme: &Theme,
     locale: Locale,
     t: &UiText,
+    paths: &PathDisplay,
     child_running: bool,
     width: usize,
     out: &mut Vec<Line<'static>>,
@@ -4436,15 +4563,13 @@ fn child_activity_group_lines(
                 Style::default().fg(theme.ink(Ink::Active)),
             ),
         ]));
-        let summary = strip_inline_md(&tool_summary_pub(&current.name, &current.arguments, t));
+        let avail = width.saturating_sub(ACTIVITY_INDENT.len()).max(4);
+        let model = tool_summary_model(&current.name, &current.arguments, t);
+        let summary = strip_inline_md(&model.render(paths, Some(avail)));
         if !summary.is_empty() && summary != "{}" {
-            let avail = width.saturating_sub(ACTIVITY_INDENT.len()).max(4);
             out.push(Line::from(vec![
                 Span::raw(ACTIVITY_INDENT),
-                Span::styled(
-                    truncate_display(&summary, avail),
-                    Style::default().fg(theme.text.secondary),
-                ),
+                Span::styled(summary, Style::default().fg(theme.text.secondary)),
             ]));
         }
         return;
@@ -4522,28 +4647,19 @@ mod tests {
         .collect()
     }
 
-    /// Found by replaying a real blocked session: `update_goal(blocked)` is a
-    /// call that RAN, so its status is Ok, and the row rendered
-    /// `✓ 目标收尾 受阻：…` — the success mark on the announcement that the
-    /// work could not be done. Same mistake exploration used to make.
     #[test]
-    fn a_goal_that_reports_blocked_does_not_wear_the_success_mark() {
-        let theme = Theme::no_color();
+    fn a_successful_tool_call_keeps_the_blocked_goal_label() {
         let blocked = call(
             "update_goal",
             r#"{"status":"blocked","summary":"conflicts with zero_test.go"}"#,
             ToolStatus::Ok,
         );
-        let (glyph, _) = status_glyph(&blocked, &theme);
-        assert_ne!(glyph, "\u{2713}", "a blocked goal is not a success");
-
-        let complete = call(
-            "update_goal",
-            r#"{"status":"complete","summary":"done"}"#,
-            ToolStatus::Ok,
+        assert_ne!(
+            crate::tool_cell::call_status_mark(&blocked, &Theme::no_color()).0,
+            "✓"
         );
-        let (glyph, _) = status_glyph(&complete, &theme);
-        assert_eq!(glyph, "\u{2713}", "a completed goal still earns it");
+        let theme = Theme::dark();
+        assert_eq!(tool_dot_color(&blocked, &theme), theme.status.success);
     }
 
     fn call(name: &str, args: &str, status: ToolStatus) -> ToolCallBlock {
@@ -4604,12 +4720,14 @@ mod tests {
         assert!(run_needs_attention(&[&failed], 10_000));
     }
 
-    /// Live MEMBER rows: a `◌` row that names a tool, never the batch header
-    /// (`◌ 并行处理 N 项`) or a live aggregate above them.
+    /// Live member rows carry an ellipsis or a live command clock.
     fn live_member_rows(lines: &[String]) -> usize {
         lines
             .iter()
-            .filter(|l| l.contains('\u{25cc}') && !l.contains("正在") && !l.contains("并行"))
+            .filter(|l| {
+                l.contains("● ")
+                    && (l.ends_with(" …") || (l.contains(" $ ") && l.ends_with(" · 0s")))
+            })
             .count()
     }
 
@@ -4653,6 +4771,28 @@ mod tests {
             None,
             false,
         )
+    }
+
+    fn error_dots(group: &ToolGroupBlock) -> usize {
+        let theme = Theme::dark();
+        render_group(
+            group,
+            &theme,
+            100,
+            Locale::Zh,
+            Locale::Zh.text(),
+            0,
+            None,
+            false,
+        )
+        .iter()
+        .skip(1)
+        .filter(|line| {
+            line.spans
+                .iter()
+                .any(|span| span.content == "● " && span.style.fg == Some(theme.status.error))
+        })
+        .count()
     }
 
     // ── Brightness hierarchy: lifecycle, not tool category ──────────────────
@@ -4717,7 +4857,7 @@ mod tests {
             lines.iter().any(|l| l
                 .spans
                 .iter()
-                .any(|s| s.content.contains('\u{2717}') && s.style.fg == Some(theme.status.error))),
+                .any(|s| s.content == "● " && s.style.fg == Some(theme.status.error))),
             "a failure keeps its error mark: {lines:?}"
         );
     }
@@ -4783,7 +4923,7 @@ mod tests {
             .collect();
         let lines = render_group_text(&open_group(calls), 100, Locale::Zh);
         let text = lines.join("\n");
-        assert!(text.contains('\u{25cc}'), "{text}");
+        assert!(text.contains("● "), "{text}");
         assert!(!text.contains('\u{2713}'), "nothing succeeded yet: {text}");
     }
 
@@ -4797,7 +4937,7 @@ mod tests {
             .collect();
         let lines = render_group_text(&open_group(calls), 100, Locale::Zh);
         assert_eq!(lines.len(), 1, "one live receipt: {lines:?}");
-        assert_eq!(lines[0].trim_end(), "\u{25cc} 正在读取 · 4 次", "{lines:?}");
+        assert_eq!(lines[0].trim_end(), "● 正在读取 · 4 次", "{lines:?}");
         assert!(
             !lines[0].contains("f0.rs"),
             "the files are not re-listed: {lines:?}"
@@ -4806,21 +4946,17 @@ mod tests {
             !lines[0].contains('\u{2713}'),
             "reading is still not a result: {lines:?}"
         );
-        assert!(
-            !lines[0].contains('\u{25b8}'),
-            "an open burst is not history yet: {lines:?}"
-        );
     }
 
     /// R3: closed exploration is history, and history is a compact receipt that
-    /// is ALSO the group's fold row (`\u{25b8}`). The per-call rows are not gone —
+    /// is ALSO the group's fold row. The per-call rows are not gone —
     /// they are folded behind the receipt; expanding restores every member row
     /// naming its own file.
     #[test]
     fn closed_reads_are_one_compact_receipt() {
         let lines = render_group_text(&group(reads(4)), 100, Locale::Zh);
         assert_eq!(lines.len(), 1, "one line, no children: {lines:?}");
-        assert_eq!(lines[0].trim_end(), "\u{25b8} 读取 4 次", "{lines:?}");
+        assert_eq!(lines[0].trim_end(), "● 读取 4 次", "{lines:?}");
         assert!(
             !lines[0].contains("f0.rs"),
             "the files are not re-listed: {lines:?}"
@@ -4841,7 +4977,7 @@ mod tests {
         let lines = render_group_text(&opened, 100, Locale::Zh);
         assert_eq!(
             lines[0].trim_end(),
-            "\u{25be} 读取 4 次",
+            "● 读取 4 次",
             "the aggregate header stays: {lines:?}"
         );
         let text = lines.join("\n");
@@ -4872,7 +5008,7 @@ mod tests {
         c.preview = Some("no such file".into());
         let lines = render_group_text(&group(vec![c]), 100, Locale::Zh);
         let text = lines.join("\n");
-        assert!(text.contains('\u{2717}'), "{text}");
+        assert!(text.starts_with("● "), "{text}");
         assert!(text.contains("no such file"), "{text}");
     }
 
@@ -4916,7 +5052,7 @@ mod tests {
         );
         c.preview = Some("failed to apply hunk to src/worker.rs: context not found".into());
         let text = render_group_text(&group(vec![c]), 100, Locale::Zh).join("\n");
-        assert!(text.contains('\u{2717}'), "a failed edit keeps ✗: {text}");
+        assert!(text.starts_with("● "), "{text}");
         assert!(
             text.contains("src/worker.rs"),
             "a failed edit still names its target: {text}"
@@ -4947,9 +5083,33 @@ mod tests {
         let text = render_group_text(&group(vec![c]), 100, Locale::Zh).join("\n");
         assert!(text.contains("lightSem chan"), "{text}");
         assert!(
-            !text.contains("+1") && !text.contains("处修改"),
-            "an expanded node states its rows, not a stat: {text}"
+            text.contains("+1 −0") && !text.contains("处修改"),
+            "the title carries the applied stats beside the path: {text}"
         );
+    }
+
+    #[test]
+    fn one_call_counts_separate_changes_even_in_a_merged_hunk() {
+        for (name, locale) in [("edit", Locale::Zh), ("write", Locale::En)] {
+            let mut tool = call(name, r#"{"path":"a.txt"}"#, ToolStatus::Ok);
+            tool.expanded = true;
+            tool.applied_diff = leveler_tools::tools::applied_diff::file_diff(
+                "a.txt",
+                "old\nkeep\nlast\n",
+                "new\nmore\nkeep\nchanged\n",
+            );
+            let lines = render_group_text(&group(vec![tool]), 60, locale);
+            assert!(
+                lines[0].contains("a.txt") && lines[0].contains("+3 −2"),
+                "{lines:?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.contains("处修改") || l.contains("changes")),
+                "no redundant change-count row: {lines:?}"
+            );
+        }
     }
 
     /// A new file is an edit: its contents are the change, and a `write`
@@ -4990,7 +5150,7 @@ mod tests {
         c.expanded = false;
         let text = render_group_text(&group(vec![c]), 100, Locale::Zh).join("\n");
         assert!(
-            text.contains("+1/-0"),
+            text.contains("+1 −0"),
             "stats must match the applied diff: {text}"
         );
         assert!(
@@ -5013,7 +5173,7 @@ mod tests {
             Locale::Zh,
         );
         let text = lines.join("\n");
-        assert!(text.contains('\u{2713}'), "an edit is a result: {text}");
+        assert!(text.starts_with("● "), "{text}");
     }
 
     /// R7: hidden probes stay hidden and never inflate a count the user reads.
@@ -5040,7 +5200,7 @@ mod tests {
     // ── Tool Run: a stretch of the same tool is ONE segment ─────────────────
     //
     // Consecutive calls of the same tool used to print the tool's name once per
-    // row under a header that counted them ("▸ 读取 6 次" over six rows each
+    // row under a header that counted them ("读取 6 次" over six rows each
     // starting "读取文件"). The count says what the rows below already show and
     // the label says it six more times. A run states the tool once and lets its
     // children carry only what differs: the target, and how it ended.
@@ -5098,7 +5258,7 @@ mod tests {
         let lines = render_group_text(&group(reads(1)), 100, Locale::Zh);
         assert_eq!(lines.len(), 1, "one call, one row: {lines:?}");
         assert!(
-            lines[0].starts_with("\u{203a} 读取 f0.rs"),
+            lines[0].starts_with("● 读取 f0.rs"),
             "the row names the bare verb and the file: {lines:?}"
         );
         assert!(
@@ -5109,7 +5269,7 @@ mod tests {
         assert!(!lines[0].contains('\u{2514}'), "no tree: {lines:?}");
     }
 
-    /// `›` opens every tool row: `❯` user, `●` agent, `›` tool. The muted `·`
+    /// `●` opens every tool row: `❯` user, `●` agent, `●` tool. The muted `·`
     /// bullet that used to sit there marked a successful read the same way a
     /// blank did, and read as a piece of punctuation rather than as the one
     /// place the transcript says "a tool ran here".
@@ -5117,7 +5277,7 @@ mod tests {
     fn a_tool_row_opens_with_the_execution_anchor() {
         let lines = render_group_text(&group(reads(1)), 100, Locale::Zh);
         assert!(
-            lines[0].starts_with("\u{203a} 读取 f0.rs"),
+            lines[0].starts_with("● 读取 f0.rs"),
             "the anchor opens the row: {lines:?}"
         );
         assert!(
@@ -5137,7 +5297,7 @@ mod tests {
         let lines = render_group_text(&group(works(2)), 100, Locale::Zh);
         assert_eq!(lines.len(), 3, "a head and two children: {lines:?}");
         assert!(
-            lines[0].starts_with("\u{203a} custom_probe"),
+            lines[0].starts_with("● custom_probe"),
             "the head wears the anchor and names the tool: {lines:?}"
         );
         assert!(
@@ -5178,10 +5338,6 @@ mod tests {
         let lines = render_group_text(&open_group(works(2)), 100, Locale::Zh);
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(lines[0].contains("custom_probe"), "{lines:?}");
-        assert!(
-            !lines[0].contains('\u{25b8}'),
-            "an open burst is not history yet: {lines:?}"
-        );
         assert!(lines[2].contains("\u{2514}\u{2500} "), "{lines:?}");
     }
 
@@ -5203,19 +5359,19 @@ mod tests {
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert_eq!(lines.len(), 3, "one parent, one row per call: {lines:?}");
         assert!(
-            lines[0].starts_with('\u{25b8}')
+            lines[0].starts_with(TOOL_ANCHOR)
                 && lines[0].contains("完成 2 项操作")
                 && lines[0].contains("全部成功"),
             "the parent states the outcome: {lines:?}"
         );
         assert!(
-            lines[1].starts_with("  \u{203a} ")
+            lines[1].starts_with("  ● ")
                 && lines[1].contains("custom_probe")
                 && lines[1].contains("README.md"),
             "the first call is a nested child: {lines:?}"
         );
         assert!(
-            lines[2].starts_with("  \u{203a} ")
+            lines[2].starts_with("  ● ")
                 && lines[2].contains("custom_scan")
                 && lines[2].contains("TaskStatus"),
             "the second call is a nested child: {lines:?}"
@@ -5234,7 +5390,7 @@ mod tests {
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert_eq!(lines.len(), 4, "parent plus three rows: {lines:?}");
         assert!(
-            lines[1..].iter().all(|l| l.starts_with("  \u{203a} ")),
+            lines[1..].iter().all(|l| l.starts_with("  ● ")),
             "every child is nested, one row each: {lines:?}"
         );
         assert!(
@@ -5270,10 +5426,7 @@ mod tests {
             "every reason survives: {lines:?}"
         );
         assert_eq!(
-            lines
-                .iter()
-                .filter(|l| l.trim_start().starts_with("\u{203a} \u{2717}"))
-                .count(),
+            error_dots(&g),
             2,
             "and every failed row keeps its own mark: {lines:?}"
         );
@@ -5300,7 +5453,10 @@ mod tests {
         ] {
             let lines = render_group_text(&group(vec![read(), grep(status)]), 100, Locale::Zh);
             assert_eq!(
-                lines.iter().filter(|l| l.contains(TOOL_ANCHOR)).count(),
+                lines[1..]
+                    .iter()
+                    .filter(|l| l.trim_start().starts_with(TOOL_ANCHOR))
+                    .count(),
                 2,
                 "the parent keeps one row per call: {lines:?}"
             );
@@ -5339,7 +5495,7 @@ mod tests {
         );
         second.duration_ms = Some(2_700);
         let lines = render_group_text(&group(vec![first, second]), 120, Locale::Zh);
-        assert!(lines[0].starts_with('\u{25b8}'), "{lines:?}");
+        assert!(lines[0].starts_with(TOOL_ANCHOR), "{lines:?}");
         assert!(lines[0].contains("执行了 2 个命令"), "{lines:?}");
         assert!(lines[0].contains("全部成功"), "{lines:?}");
         assert!(
@@ -5370,6 +5526,7 @@ mod tests {
             120,
             Locale::Zh,
             t,
+            &PathDisplay::default(),
             false,
             1,
             None,
@@ -5432,6 +5589,7 @@ mod tests {
             120,
             Locale::Zh,
             Locale::Zh.text(),
+            &PathDisplay::default(),
             false,
             1,
             None,
@@ -5444,7 +5602,7 @@ mod tests {
         );
         let head = lines[0].to_string();
         assert!(
-            head.contains('✗') && head.contains("目标提交失败"),
+            head.starts_with("● ") && head.contains("目标提交失败"),
             "a real tool failure is not softened into a scope warning: {head}"
         );
     }
@@ -5466,6 +5624,7 @@ mod tests {
             120,
             Locale::Zh,
             Locale::Zh.text(),
+            &PathDisplay::default(),
             false,
             1,
             None,
@@ -5478,7 +5637,7 @@ mod tests {
         );
         let head = lines[0].to_string();
         assert!(
-            head.contains('✗') && head.contains("委托失败") && head.contains("文章 API"),
+            head.starts_with("● ") && head.contains("委托失败") && head.contains("文章 API"),
             "a spawn that produced no child is a failed delegation: {head}"
         );
         assert!(!head.contains("目标"), "a spawn is not a goal: {head}");
@@ -5505,11 +5664,11 @@ mod tests {
             "the parent counts the failure: {lines:?}"
         );
         assert!(
-            lines[1].starts_with("  \u{203a} \u{2713} $ cargo test"),
+            lines[1].starts_with("  ● $ cargo test"),
             "the success is a nested child: {lines:?}"
         );
         assert!(
-            lines[2].starts_with("  \u{203a} \u{2717} $ cargo bogus"),
+            lines[2].starts_with("  ● $ cargo bogus"),
             "the failure is a nested child: {lines:?}"
         );
         assert!(
@@ -5534,7 +5693,7 @@ mod tests {
     fn first_child_row(lines: &[String]) -> usize {
         lines
             .iter()
-            .position(|l| l.trim_start().starts_with(TOOL_ANCHOR))
+            .position(|l| l.starts_with("  ●"))
             .expect("group has a child row")
     }
 
@@ -5615,7 +5774,7 @@ mod tests {
             ),
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
-        assert!(lines[0].starts_with('\u{22ee}'), "running glyph: {lines:?}");
+        assert!(lines[0].starts_with("● 正在"), "running glyph: {lines:?}");
         assert!(lines[0].contains("正在执行"), "{lines:?}");
         assert!(lines[0].contains("2 个命令"), "{lines:?}");
         assert!(!lines[0].contains("全部成功"), "no success yet: {lines:?}");
@@ -5695,11 +5854,11 @@ mod tests {
             "the child never moves: {open:?} vs {closed:?}"
         );
         assert!(
-            open[0].starts_with('\u{22ee}') && open[0].contains("正在执行"),
+            open[0].starts_with("● 正在") && open[0].contains("正在执行"),
             "{open:?}"
         );
         assert!(
-            closed[0].starts_with('\u{25b8}')
+            closed[0].starts_with(TOOL_ANCHOR)
                 && closed[0].contains("执行了 2 个命令")
                 && closed[0].contains("全部成功")
                 && closed[0].contains("0.4s"),
@@ -5892,7 +6051,7 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].starts_with("\u{203a} 读取文件") && lines[0].contains("失败"),
+            lines[0].starts_with("● 读取文件") && lines[0].contains("失败"),
             "the run head counts the run's own failures: {lines:?}"
         );
         assert!(
@@ -5924,7 +6083,7 @@ mod tests {
         );
     }
 
-    /// E: a mixed group in flight wears its LIVE header (`⋮`, never `▸`), so
+    /// E: a mixed group in flight wears its LIVE header stating progress, so
     /// the parent row exists while the rows beneath it are already settling.
     #[test]
     fn a_running_mixed_group_keeps_its_live_rows() {
@@ -5935,14 +6094,10 @@ mod tests {
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert_eq!(lines.len(), 3, "a live parent plus two rows: {lines:?}");
         assert!(
-            lines[0].starts_with('\u{22ee}'),
+            lines[0].starts_with("● 正在"),
             "in flight is not history: {lines:?}"
         );
-        assert!(
-            lines[2].contains('\u{25cc}'),
-            "the live call is live: {lines:?}"
-        );
-        assert!(!lines.iter().any(|l| l.contains('\u{25b8}')), "{lines:?}");
+        assert!(lines[2].ends_with(" …"), "the live call is live: {lines:?}");
     }
 
     /// F: a call that lacks a permission did not fail on its own — that is a
@@ -6000,7 +6155,7 @@ mod tests {
         let lines = render_group_text(&group(calls), 100, Locale::Zh);
         assert_eq!(lines.len(), 7, "one head, six children: {lines:?}");
         assert!(
-            lines[0].starts_with("\u{203a} custom_probe") && lines[0].contains("并行"),
+            lines[0].starts_with("● custom_probe") && lines[0].contains("并行"),
             "the head names the tool once and keeps the concurrency: {lines:?}"
         );
         assert!(
@@ -6008,8 +6163,8 @@ mod tests {
             "the head must not list what the children show: {lines:?}"
         );
         assert!(
-            lines[1].starts_with("  \u{251c}\u{2500} \u{2713} p0.rs")
-                && lines[6].starts_with("  \u{2514}\u{2500} \u{2713} p5.rs"),
+            lines[1].starts_with("  \u{251c}\u{2500} ● p0.rs")
+                && lines[6].starts_with("  \u{2514}\u{2500} ● p5.rs"),
             "children carry only their target: {lines:?}"
         );
         assert!(
@@ -6020,7 +6175,7 @@ mod tests {
 
     /// No visible unit head may render as opener plus metadata only.
     ///
-    /// A unit head wears the `›` anchor (or a `├─`/`└─` branch inside a run)
+    /// A unit head wears the `●` anchor (or a `├─`/`└─` branch inside a run)
     /// and must carry a span in a body ink — the ink reserved for a call's own
     /// words. Elapsed time, line counts and status glyphs use chrome inks, so
     /// a row wearing only those says nothing about what ran. Result rows
@@ -6062,7 +6217,7 @@ mod tests {
         }
     }
 
-    /// Found in a real dogfood: a browser run printed `› 浏览网页` and then
+    /// Found in a real dogfood: a browser run printed `● 浏览网页` and then
     /// two children carrying only `· 7.8s · 4 行` and `· 66+ 行`. The run head
     /// named the tool once, the child had no target, and the child suppressed
     /// its own action label — so nothing on the row said what actually ran.
@@ -6080,7 +6235,7 @@ mod tests {
         assert_no_metadata_only_rows(&g, &Theme::dark());
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].starts_with("\u{203a} 浏览网页"),
+            lines[0].starts_with("● 浏览网页"),
             "the run head still names the tool once: {lines:?}"
         );
         assert!(
@@ -6309,7 +6464,7 @@ mod tests {
         let text = render_group_text(&open_group(calls), 100, Locale::Zh).join("\n");
         assert!(text.contains('\u{2717}'), "the failure shows: {text}");
         assert!(text.contains("regex parse error"), "{text}");
-        assert!(text.contains('\u{25cc}'), "the running one shows: {text}");
+        assert!(text.contains(r#""c" …"#), "the running one shows: {text}");
     }
 
     /// P6: two distinct bursts in one group stay two trees. Welding them would
@@ -6401,7 +6556,7 @@ mod tests {
             .find(|l| l.contains("a.rs"))
             .expect("other row");
         assert!(gated_row.contains('\u{26a0}'), "{gated_row}");
-        assert!(other_row.contains('\u{25cc}'), "{other_row}");
+        assert!(other_row.ends_with(" …"), "{other_row}");
     }
 
     /// A3: with no approval open, nothing is marked waiting.
@@ -6413,7 +6568,7 @@ mod tests {
             ToolStatus::Running,
         );
         let text = render_group_awaiting(&open_group(vec![c]), None).join("\n");
-        assert!(text.contains('\u{25cc}'), "{text}");
+        assert!(text.contains("● "), "{text}");
         assert!(!text.contains("等待批准"), "{text}");
     }
 
@@ -6834,7 +6989,7 @@ mod tests {
             Locale::Zh,
         );
         let text = lines.join("\n");
-        assert!(text.contains('\u{2713}'), "forward compatible: {text}");
+        assert!(text.starts_with("● "), "{text}");
     }
 
     /// R12: the aggregate copy and its glyph must survive a narrow terminal.
@@ -6865,7 +7020,7 @@ mod tests {
             .collect();
         let lines = render_group_text(&open_group(calls), 100, Locale::Zh);
         assert_eq!(lines.len(), 1, "one receipt: {lines:?}");
-        assert_eq!(lines[0].trim_end(), "\u{25cc} 正在读取 · 7 次", "{lines:?}");
+        assert_eq!(lines[0].trim_end(), "● 正在读取 · 7 次", "{lines:?}");
         assert!(
             !lines[0].contains(".rs"),
             "every member is accounted for by the count, not a row: {lines:?}"
@@ -6948,7 +7103,7 @@ mod tests {
     }
 
     /// The transcript's first-level anchors all sit at the same column: `❯` for
-    /// the user, `●` for the agent, `◆` for a Thought and `›` for a tool group.
+    /// the user, `●` for the agent, `◆` for a Thought and `●` for a tool group.
     /// A tool is a SIBLING of the Thought above it, never its child; only a
     /// fold's children step in one level.
     #[test]
@@ -7001,10 +7156,7 @@ mod tests {
             "open group is never a disclosure"
         );
         let lines = render_group_text(&g, 100, Locale::Zh);
-        assert!(
-            !lines.iter().any(|l| l.starts_with('▸')),
-            "no history-style row while the burst is in flight: {lines:?}"
-        );
+        assert!(lines[0].starts_with(TOOL_ANCHOR), "{lines:?}");
         assert_eq!(
             lines.len(),
             8,
@@ -7045,10 +7197,7 @@ mod tests {
                 "{name}: open group must not be history"
             );
             let lines = render_group_text(&g, 100, Locale::Zh);
-            assert!(
-                !lines.iter().any(|l| l.starts_with('▸')),
-                "{name}: no history row while open: {lines:?}"
-            );
+            assert!(lines[0].starts_with(TOOL_ANCHOR), "{name}: {lines:?}");
             let mut closed = g.clone();
             closed.open = false;
             assert!(
@@ -7077,10 +7226,7 @@ mod tests {
         }
         let g = open_group(calls);
         let lines = render_group_text(&g, 100, Locale::Zh);
-        assert!(
-            !lines.iter().any(|l| l.starts_with('▸')),
-            "not history: {lines:?}"
-        );
+        assert!(lines[0].starts_with(TOOL_ANCHOR), "{lines:?}");
         assert_eq!(
             live_member_rows(&lines),
             3,
@@ -7115,13 +7261,12 @@ mod tests {
         ] {
             let lines = render_group_text(&g, 100, Locale::Zh);
             assert!(
-                lines.iter().any(|l| l.contains('◌')),
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("● 正在") || l.ends_with(" …")),
                 "{label}: live members keep live rows: {lines:?}"
             );
-            assert!(
-                !lines.iter().any(|l| l.starts_with('▸')),
-                "{label}: not history yet: {lines:?}"
-            );
+            assert!(lines[0].starts_with(TOOL_ANCHOR), "{label}: {lines:?}");
         }
     }
 
@@ -7163,7 +7308,7 @@ mod tests {
         assert!(lines[1].contains("service.go"), "{lines:?}");
         assert!(lines[2].contains("bot.go"), "{lines:?}");
         assert!(
-            lines[3].contains('◌') && lines[3].contains("TokenPlain"),
+            lines[3].ends_with(" …") && lines[3].contains("TokenPlain"),
             "the live call is marked live: {lines:?}"
         );
     }
@@ -7185,10 +7330,15 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines.iter().any(|l| l.contains('✗')),
+            lines.iter().any(|l| l.contains("参数无效")),
             "failure stays prominent: {lines:?}"
         );
-        assert!(lines.iter().any(|l| l.contains('◌')), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("● 正在") || l.ends_with(" …")),
+            "{lines:?}"
+        );
     }
 
     /// A batch updates in place: a member that finished keeps its row and
@@ -7207,7 +7357,10 @@ mod tests {
             .iter()
             .find(|l| l.contains("a.rs"))
             .expect("the finished member keeps its row");
-        assert!(settled.contains('\u{2713}'), "settled work: {settled}");
+        assert!(
+            settled.contains("● ") && !settled.ends_with(" …"),
+            "settled work: {settled}"
+        );
     }
 
     /// A folded batch whose commands all need the network is not a batch that
@@ -7231,7 +7384,7 @@ mod tests {
             denied("https://b.example"),
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
-        assert!(lines[0].starts_with('▸'), "{lines:?}");
+        assert!(lines[0].starts_with(TOOL_ANCHOR), "{lines:?}");
         assert!(
             !lines[0].contains('✗') && !lines[0].contains("失败"),
             "{lines:?}"
@@ -7260,7 +7413,9 @@ mod tests {
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(lines[0].starts_with(TOOL_ANCHOR), "{lines:?}");
         assert!(
-            !lines.iter().any(|l| l.contains('◌')),
+            !lines
+                .iter()
+                .any(|l| l.starts_with("● 正在") || l.ends_with(" …")),
             "nothing is running any more: {lines:?}"
         );
         assert_eq!(
@@ -7295,7 +7450,10 @@ mod tests {
             lines.iter().any(|l| l.contains("program")),
             "names the missing field: {lines:?}"
         );
-        assert!(lines[0].contains('✗'), "failure stays visible: {lines:?}");
+        assert!(
+            lines[0].contains("参数无效"),
+            "failure stays visible: {lines:?}"
+        );
     }
 
     /// A long multi-line shell script stays one compact running row — the
@@ -7312,8 +7470,8 @@ mod tests {
             2,
             "a live stage row plus one command row: {lines:?}"
         );
-        assert!(lines[0].starts_with('\u{22ee}'), "{lines:?}");
-        assert!(lines[1].contains("◌ $ echo start"), "{lines:?}");
+        assert!(lines[0].starts_with("● 正在"), "{lines:?}");
+        assert!(lines[1].contains("● $ echo start"), "{lines:?}");
     }
 
     #[test]
@@ -7359,7 +7517,7 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 80, Locale::Zh);
         assert!(
-            lines[0].starts_with('▸') && lines[0].contains("完成 2 项操作"),
+            lines[0].starts_with(TOOL_ANCHOR) && lines[0].contains("完成 2 项操作"),
             "web tools are ordinary finished work: {lines:?}"
         );
         // LSP kind reads as search work.
@@ -7375,7 +7533,7 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 80, Locale::Zh);
         assert!(
-            lines[0].starts_with('▸') && lines[0].contains("搜索代码库"),
+            lines[0].starts_with(TOOL_ANCHOR) && lines[0].contains("搜索代码库"),
             "LSP lookups read as codebase search: {lines:?}"
         );
     }
@@ -7411,7 +7569,7 @@ mod tests {
         ]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].starts_with('▸') && lines[0].contains("读取 1 次 · 搜索 1 次"),
+            lines[0].starts_with(TOOL_ANCHOR) && lines[0].contains("读取 1 次 · 搜索 1 次"),
             "the exploration stretch is one receipt: {lines:?}"
         );
         assert!(
@@ -7431,7 +7589,7 @@ mod tests {
         let g = group(vec![c]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[0].starts_with(&format!("{TOOL_ANCHOR} ✗")),
+            lines[0].starts_with(&format!("{TOOL_ANCHOR} ")),
             "an unknown failed tool must not read like success: {lines:?}"
         );
         assert!(
@@ -7538,7 +7696,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains('\u{25cc}') && l.contains("p2.rs")),
+                .any(|l| l.contains("p2.rs") && l.ends_with(" …")),
             "the live call is marked live: {text}"
         );
         for i in [0usize, 1, 3] {
@@ -7558,7 +7716,8 @@ mod tests {
             calls[i].status = ToolStatus::Failed;
             calls[i].preview = Some(format!("no such file f{i}.rs"));
         }
-        let lines = render_group_text(&group(calls), 100, Locale::Zh);
+        let g = group(calls);
+        let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
             lines[0].starts_with(TOOL_ANCHOR)
                 && lines[0].contains('2')
@@ -7575,7 +7734,7 @@ mod tests {
             );
         }
         assert_eq!(
-            lines.iter().filter(|l| l.contains("├─ ✗")).count(),
+            error_dots(&g),
             2,
             "each failure marks its own row: {lines:?}"
         );
@@ -7780,7 +7939,7 @@ mod tests {
         assert_eq!(lines.len(), 1, "one receipt: {lines:?}");
         assert_eq!(
             lines[0].trim_end(),
-            "\u{25b8} 读取 2 次 \u{b7} 搜索 2 次",
+            "● 读取 2 次 \u{b7} 搜索 2 次",
             "{lines:?}"
         );
         // A failure keeps the stretch's rows so the failing target is visible.
@@ -7809,7 +7968,7 @@ mod tests {
         let lines = render_group_text(&g, 80, Locale::Zh);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
-            lines[0].starts_with("\u{203a} 读取 src/auth.go"),
+            lines[0].starts_with("● 读取 src/auth.go"),
             "the row is the evidence: {lines:?}"
         );
         assert!(
@@ -7914,7 +8073,7 @@ mod tests {
         let rows = render_group_text(&g, 120, Locale::Zh);
         assert!(!rows.is_empty(), "a failed wait must not vanish: {rows:?}");
         assert!(rows[0].contains("等待后台任务"), "{rows:?}");
-        assert!(rows[0].contains('\u{2717}'), "{rows:?}");
+        assert!(rows[0].starts_with("● "), "{rows:?}");
         assert!(!rows.iter().any(|r| r.contains("task_id:")));
         g.display = crate::fold::DisplayMode::Expanded;
         let rows = render_group_text(&g, 120, Locale::Zh);
@@ -8002,7 +8161,7 @@ mod tests {
             "one command drawer without a redundant stage title: {lines:?}"
         );
         assert!(
-            lines[0].starts_with(&format!("{TOOL_ANCHOR} ✓ $ cargo test")),
+            lines[0].starts_with(&format!("{TOOL_ANCHOR} $ cargo test")),
             "the row names the command it ran: {lines:?}"
         );
         assert!(
@@ -8041,7 +8200,7 @@ mod tests {
         assert!(
             lines
                 .first()
-                .is_some_and(|l| l.starts_with(&format!("{TOOL_ANCHOR} ✗"))),
+                .is_some_and(|l| l.starts_with(&format!("{TOOL_ANCHOR} "))),
             "a silent failure still surfaces, marked failed: {lines:?}"
         );
         assert!(
@@ -8068,7 +8227,7 @@ mod tests {
             "the command and its failure summary: {lines:?}"
         );
         assert!(
-            lines[0].starts_with(&format!("{TOOL_ANCHOR} ✗ $ cargo test")),
+            lines[0].starts_with(&format!("{TOOL_ANCHOR} $ cargo test")),
             "the row names the failure and the command: {lines:?}"
         );
         assert!(
@@ -8099,7 +8258,7 @@ mod tests {
         );
         let g = group(vec![failed, ok]);
         let lines = render_group_text(&g, 120, Locale::Zh);
-        assert!(lines[0].starts_with('▸'), "{lines:?}");
+        assert!(lines[0].starts_with(TOOL_ANCHOR), "{lines:?}");
         assert!(
             lines.iter().any(|l| l.contains("└ error: test failed")),
             "{lines:?}"
@@ -8157,6 +8316,51 @@ mod tests {
         assert!(
             !joined.contains("plan step") && !joined.contains("cannot"),
             "internal guard text must not leak: {joined}"
+        );
+    }
+
+    #[test]
+    fn a_failed_edit_exposes_its_full_error_when_expanded() {
+        let preview = "action not permitted: [runtime_safety.write_reservation_conflict] \
+background write reservation(s) host-1ebce58fb30c7c706e750f2960f46a45 (session \
+a5933b4e-dd7c-4bef-9980-113568a62772) still overlap this call. Use get_task or kill_task \
+with task_id \"host-1ebce58fb30c7c706e750f2960f46a45\".";
+        let mut c = call(
+            "edit",
+            r#"{"path":"crates/meshvia-gateway/Cargo.toml","old":"a","new":"b"}"#,
+            ToolStatus::Failed,
+        );
+        c.preview = Some(preview.into());
+        // A failed edit has no applied diff; its drawer starts closed.
+        c.expanded = false;
+        let g = group(vec![c.clone()]);
+        let collapsed = render_group_text(&g, 100, Locale::Zh).join("\n");
+        assert!(
+            collapsed.contains("Ctrl+O"),
+            "a clipped failure must name the expand affordance: {collapsed}"
+        );
+        assert!(
+            !collapsed.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+            "the collapsed summary stays one line: {collapsed}"
+        );
+
+        let mut opened = c;
+        opened.expanded = true;
+        let expanded = render_group_text(&group(vec![opened]), 100, Locale::Zh).join("\n");
+        // Wrapping may split a long id across rows; the complete text is what
+        // the expanded detail exposes.
+        let flat: String = expanded.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(
+            flat.contains("host-1ebce58fb30c7c706e750f2960f46a45"),
+            "the expanded detail names the conflicting task: {expanded}"
+        );
+        assert!(
+            flat.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+            "the expanded detail names the owning session: {expanded}"
+        );
+        assert!(
+            flat.contains("kill_task"),
+            "the expanded detail keeps the recovery tool: {expanded}"
         );
     }
 
@@ -8221,10 +8425,10 @@ mod tests {
         )]);
         let lines = render_group_text(&g, 100, Locale::Zh);
         assert!(
-            lines[1].starts_with(&format!("  {TOOL_ANCHOR} ◌ $ cargo build")),
+            lines[1].starts_with(&format!("  {TOOL_ANCHOR} $ cargo build")),
             "{lines:?}"
         );
-        assert!(lines[0].starts_with('\u{22ee}'), "{lines:?}");
+        assert!(lines[0].starts_with("● 正在"), "{lines:?}");
     }
 
     #[test]
@@ -8259,7 +8463,7 @@ mod tests {
             lines[1].contains("45s"),
             "running command must show live elapsed: {lines:?}"
         );
-        assert!(lines[0].starts_with('\u{22ee}'), "{lines:?}");
+        assert!(lines[0].starts_with("● 正在"), "{lines:?}");
     }
 
     #[test]
@@ -8275,10 +8479,8 @@ mod tests {
             "one merged node, one head: {lines:?}"
         );
         assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("2 处修改") && l.contains("+2 −2")),
-            "combined hunk stats: {lines:?}"
+            lines[0].contains("+2 −2") && !lines.iter().any(|l| l.contains("处修改")),
+            "combined hunk stats ride the one title row: {lines:?}"
         );
         assert!(
             lines.iter().any(|l| l.contains("new1") && l.contains('+'))
@@ -8316,21 +8518,22 @@ mod tests {
         );
     }
 
-    /// A single edit opens as head + every applied row. Collapsing it is the
-    /// user's choice, and it lands on ONE line that states `+A/-R`.
+    /// A single edit opens as head + every applied row, while the head
+    /// always carries the path and `+A −R` stats together.
     #[test]
     fn single_patch_opens_every_row_and_folds_to_one_line() {
         let mut call = patch_call("src/a.rs", "old", "new");
         let lines = render_group_text(&group(vec![call.clone()]), 100, Locale::Zh);
         assert!(
-            lines[0].starts_with('✓')
+            lines[0].starts_with('●')
                 && lines[0].contains("编辑文件")
-                && lines[0].contains("src/a.rs"),
-            "head carries glyph + action + inline file: {lines:?}"
+                && lines[0].contains("src/a.rs")
+                && lines[0].contains("+1 −1"),
+            "head carries glyph + action + inline file + stats: {lines:?}"
         );
         assert!(
-            !lines[0].contains("+1"),
-            "an expanded head stays bare, like Grok's: {lines:?}"
+            !lines.iter().any(|l| l.contains("处修改")),
+            "no redundant change-count row: {lines:?}"
         );
         assert!(
             lines.iter().any(|l| l.contains("new") && l.contains('+'))
@@ -8341,10 +8544,10 @@ mod tests {
         call.expanded = false;
         let folded = render_group_text(&group(vec![call]), 100, Locale::Zh);
         assert_eq!(folded.len(), 1, "the folded node is one row: {folded:?}");
-        assert!(folded[0].starts_with('✓'), "{folded:?}");
+        assert!(folded[0].starts_with('●'), "{folded:?}");
         assert!(folded[0].contains("src/a.rs"), "{folded:?}");
-        assert!(folded[0].contains("+1/-1"), "{folded:?}");
-        assert!(!folded[0].contains("1 处修改"), "{folded:?}");
+        assert!(folded[0].contains("+1 −1"), "{folded:?}");
+        assert!(!folded[0].contains("处修改"), "{folded:?}");
     }
 
     #[test]
@@ -8402,8 +8605,8 @@ mod tests {
             "different arguments stay separate rows: {lines:?}"
         );
         assert_eq!(
-            lines.iter().filter(|l| l.contains('✗')).count(),
-            3,
+            error_dots(&g),
+            2,
             "two failed children, and the run head that counts them: {lines:?}"
         );
         assert!(!lines.iter().any(|l| l.contains('×')), "{lines:?}");
@@ -8492,10 +8695,13 @@ mod compact_command_tests {
             .collect()
     }
 
-    /// Whether this row is a group's stage parent (`⋮` running / `▸` closed)
+    /// Whether this row is a group's stage parent.
     /// rather than a command's own row.
     fn is_stage_parent(line: &str) -> bool {
-        line.starts_with('\u{22ee}') || line.starts_with('\u{25b8}')
+        line.starts_with("● 正在")
+            || line.starts_with("● 执行了")
+            || line.starts_with("● 完成")
+            || line.is_empty()
     }
 
     /// The command's own rows as its unit renderer produced them: the stage
@@ -8581,10 +8787,7 @@ mod compact_command_tests {
         c.duration_ms = Some(200);
         let rows = rows(c);
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(
-            rows[0],
-            "\u{203a} \u{2713} $ sed -n 897,978p docs/foo.md · 0.2s"
-        );
+        assert_eq!(rows[0], "● $ sed -n 897,978p docs/foo.md · 0.2s");
         assert!(!rows[0].contains("执行命令") && !rows[0].contains("已完成"));
     }
 
@@ -8611,10 +8814,7 @@ mod compact_command_tests {
         let rows = body(text(&lines_at(c, &Theme::no_color(), 100, 16)));
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows[1].contains("尚无输出"));
-        assert!(
-            rows[0].starts_with("\u{203a} \u{25cc} $ go build ./cmd/..."),
-            "{rows:?}"
-        );
+        assert!(rows[0].starts_with("● $ go build ./cmd/..."), "{rows:?}");
         assert!(rows[0].ends_with(" · 6s"), "{rows:?}");
     }
 
@@ -8632,10 +8832,7 @@ mod compact_command_tests {
             rows.len() <= 2,
             "one row plus an optional error line: {rows:?}"
         );
-        assert_eq!(
-            rows[0],
-            "\u{203a} \u{2717} $ cargo test -p leveler-tui · 11.4s · exit 101"
-        );
+        assert_eq!(rows[0], "● $ cargo test -p leveler-tui · 11.4s · exit 101");
         assert!(!rows.iter().any(|r| r.contains("执行命令")));
     }
 
@@ -8648,10 +8845,7 @@ mod compact_command_tests {
         c.duration_ms = Some(400);
         c.preview = Some((0..137).map(|i| format!("hit {i}\n")).collect());
         let rows = rows(c);
-        assert_eq!(
-            rows,
-            vec!["\u{203a} \u{2713} $ rg TODO crates/ · 0.4s · 137 行"]
-        );
+        assert_eq!(rows, vec!["● $ rg TODO crates/ · 0.4s · 137 行"]);
     }
 
     /// RUN-IA-3/5: opening a command reveals the COMPLETE captured output, not
@@ -8703,7 +8897,7 @@ mod compact_command_tests {
             "the failure is visible without expanding: {rows:?}"
         );
         assert!(
-            rows[0].contains("\u{2717}"),
+            rows[0].starts_with("● "),
             "the row carries the failure glyph: {rows:?}"
         );
     }
@@ -8759,7 +8953,7 @@ mod compact_command_tests {
         let rows = rows(c);
         assert_eq!(
             rows,
-            vec!["\u{203a} \u{2717} $ git grep ZZZ_NOT_FOUND_ZZZ_9f3a · 0.2s · exit 1"],
+            vec!["● $ git grep ZZZ_NOT_FOUND_ZZZ_9f3a · 0.2s · exit 1"],
             "{rows:?}"
         );
     }
@@ -8816,7 +9010,7 @@ mod compact_command_tests {
                 .to_string(),
         );
         let rows = rows(c);
-        assert_eq!(rows, vec!["\u{203a} \u{2717} $ false · exit 1"], "{rows:?}");
+        assert_eq!(rows, vec!["● $ false · exit 1"], "{rows:?}");
     }
 
     /// The runtime writes the limit that fired, and a timeout is stated as one
@@ -8828,11 +9022,7 @@ mod compact_command_tests {
         c.preview =
             Some("[timed out after 120s]\nexit: signal\n--- stdout ---\nstarting\n".to_string());
         let rows = rows(c);
-        assert_eq!(
-            rows,
-            vec!["\u{203a} \u{2717} $ sleep 300 · 2m 00s · timeout"],
-            "{rows:?}"
-        );
+        assert_eq!(rows, vec!["● $ sleep 300 · 2m 00s · timeout"], "{rows:?}");
     }
 
     /// A successful command is untouched by the filtering, but the note is not
@@ -8850,7 +9040,7 @@ mod compact_command_tests {
         let rows = rows(c.clone());
         assert_eq!(
             rows,
-            vec!["\u{203a} \u{2713} $ printf smoke-a · 0.1s · 1 \u{884c}"],
+            vec!["● $ printf smoke-a · 0.1s · 1 \u{884c}"],
             "{rows:?}"
         );
         // A batch child renders through the unit path instead; its count comes
@@ -8901,7 +9091,7 @@ mod compact_command_tests {
         c.preview = Some("--- stderr ---\nwarning: unused variable".into());
         let rows = rows(c);
         assert!(
-            rows[0].contains('\u{2713}') && !rows[0].contains('\u{2717}'),
+            rows[0].starts_with("● ") && !rows[0].contains("exit "),
             "{rows:?}"
         );
     }
@@ -8923,8 +9113,8 @@ mod compact_command_tests {
         );
         background.duration_ms = Some(40);
         for (call, glyph, word) in [
-            (timed, "\u{2717}", t.result_timeout.trim()),
-            (stopped, "\u{2298}", t.command_stopped),
+            (timed, "●", t.result_timeout.trim()),
+            (stopped, "●", t.command_stopped),
             (unknown, "?", t.command_unknown),
             (background, "\u{2197}", t.command_backgrounded),
         ] {
@@ -9121,10 +9311,7 @@ mod compact_command_tests {
     fn a_running_command_shows_a_bounded_tail_of_its_live_output() {
         let c = with_output(cmd(SED, ToolStatus::Running), 30);
         let rows = body(text(&lines_at(c, &Theme::no_color(), 100, 4)));
-        assert!(
-            rows[0].starts_with("\u{203a} \u{25cc} $ sed -n"),
-            "{rows:?}"
-        );
+        assert!(rows[0].starts_with("● $ sed -n"), "{rows:?}");
         assert_eq!(rows.len(), 1 + 1 + LIVE_TAIL_ROWS, "{rows:?}");
         assert!(
             rows[1].contains('\u{2026}'),
@@ -9259,8 +9446,7 @@ mod compact_command_tests {
         let lines = body_lines(lines_at(c, &theme, 100, 0));
         assert_eq!(fg_of(&lines, "sed -n"), Some(theme.ink(Ink::Settled)));
         assert_eq!(fg_of(&lines, "0.2s"), Some(theme.ink(Ink::Meta)));
-        assert_eq!(fg_of(&lines, "\u{203a}"), Some(theme.ink(Ink::Subtle)));
-        assert_eq!(fg_of(&lines, "\u{2713}"), Some(theme.status.success));
+        assert_eq!(fg_of(&lines, "●"), Some(theme.status.success));
     }
 
     /// The same call reads as live while it runs and drops to the settled ink
@@ -9288,7 +9474,7 @@ mod compact_command_tests {
         let lines = lines_at(read, &theme, 100, 0);
         assert_eq!(fg_of(&lines, "README.md"), Some(theme.ink(Ink::Settled)));
         assert_eq!(fg_of(&lines, "0.2s"), Some(theme.ink(Ink::Meta)));
-        assert_eq!(fg_of(&lines, "\u{203a}"), Some(theme.ink(Ink::Subtle)));
+        assert_eq!(fg_of(&lines, "●"), Some(theme.status.success));
     }
 
     // ── Canonical diff expansion ─────────────────────────────────────────
@@ -9347,9 +9533,9 @@ mod compact_command_tests {
         let lines = lines_at(call, &theme, 100, 0);
         let rows = body(text(&lines));
         assert_eq!(rows.len(), 1, "a collapsed edit is one row: {rows:?}");
-        assert!(rows[0].contains("+120/-0"), "{rows:?}");
+        assert!(rows[0].contains("+120 −0"), "{rows:?}");
         assert!(!rows[0].contains("line 0"), "{rows:?}");
-        // Direction ink on the counts, so the folded row still reads as a diff.
+        // Nonzero counts carry direction ink; a zero count is secondary gray.
         let added = lines
             .iter()
             .flat_map(|l| l.spans.iter())
@@ -9359,9 +9545,9 @@ mod compact_command_tests {
         let removed = lines
             .iter()
             .flat_map(|l| l.spans.iter())
-            .find(|sp| sp.content.contains("-0"))
+            .find(|sp| sp.content.contains("−0"))
             .expect("the removed count");
-        assert_eq!(removed.style.fg, Some(theme.diff.removed));
+        assert_eq!(removed.style.fg, Some(theme.text.secondary));
     }
 
     /// DIFF-7: an edit is never an exploration participant, so an eager

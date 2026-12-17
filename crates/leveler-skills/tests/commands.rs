@@ -166,17 +166,9 @@ fn uppercase_and_dotted_names_are_commands() {
     let registry = registry(&project, &user);
     let catalog = registry.command_catalog(&[]);
 
-    let upper = catalog
-        .get("UpperSkill")
-        .expect("uppercase is a valid name");
-    assert!(upper.mentionable, "uppercase is mentionable");
-    let dotted = catalog.get("MySkill.v2").expect("dotted name is a command");
-    assert!(
-        !dotted.mentionable,
-        "a dotted name is slash-only; `$` cannot spell it"
-    );
     assert!(registry.resolve_command("MySkill.v2", &[]).is_ok());
-    assert!(registry.resolve_mentions("$UpperSkill").loaded.len() == 1);
+    assert!(catalog.get("UpperSkill").is_some());
+    assert!(catalog.get("MySkill.v2").is_some());
 }
 
 #[test]
@@ -256,13 +248,6 @@ fn user_invocable_false_blocks_explicit_invocation_but_not_model_discovery() {
     ));
     assert!(
         registry
-            .resolve_mentions("$no-user")
-            .invalid
-            .iter()
-            .any(|invalid| invalid.name == "no-user")
-    );
-    assert!(
-        registry
             .model_summaries()
             .iter()
             .any(|summary| summary.name == "no-user"),
@@ -304,7 +289,6 @@ fn disable_model_invocation_blocks_model_loading_but_not_explicit_invocation() {
             .resolve_command_request("/user-only", &[])
             .is_some_and(|resolved| resolved.is_loaded())
     );
-    assert_eq!(registry.resolve_mentions("$user-only").loaded.len(), 1);
 }
 
 #[test]

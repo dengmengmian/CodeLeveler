@@ -239,9 +239,8 @@ impl Tool for EditTool {
             .file_state
             .record_identity(&lexical, &resolved);
 
-        let hunks = super::applied_diff::whole_file_hunks(&existing, &edit.updated);
         let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });
-        if let Some(diff) = super::applied_diff::unified_diff(&input.path, &hunks) {
+        if let Some(diff) = super::applied_diff::file_diff(&input.path, &existing, &edit.updated) {
             meta["applied_diff"] = serde_json::Value::String(diff);
         }
         let noun = if edit.replacements == 1 {
@@ -442,9 +441,10 @@ async fn edit_memory_file(
     }
     match crate::memory_access::write(context, path, edit.updated.as_bytes()).await {
         Ok(leveler_memory::MemoryWrite::Written { .. }) => {
-            let hunks = super::applied_diff::whole_file_hunks(&existing, &edit.updated);
             let mut meta = serde_json::json!({ "modified_files": [input.path.clone()] });
-            if let Some(diff) = super::applied_diff::unified_diff(&input.path, &hunks) {
+            if let Some(diff) =
+                super::applied_diff::file_diff(&input.path, &existing, &edit.updated)
+            {
                 meta["applied_diff"] = serde_json::Value::String(diff);
             }
             let noun = if edit.replacements == 1 {
@@ -488,6 +488,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn applied_diff_is_local_in_a_large_file() {
+        let dir = workspace();
+        let original: String = (1..=10_000)
+            .map(|line| format!("record {line:05}\n"))
+            .collect();
+        std::fs::write(dir.path().join("large.txt"), original).unwrap();
+        let out = run_in(
+            dir.path(),
+            serde_json::json!({
+                "path":"large.txt", "old_text":"record 05000", "new_text":"record CHANGED"
+            }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.content);
+        let diff = out.metadata["applied_diff"].as_str().unwrap();
+        assert_eq!(diff.lines().count(), 11, "{} bytes", diff.len());
+        assert!(diff.contains("@@ -4997,7 +4997,7 @@\n record 04997"));
+        assert!(diff.contains("-record 05000\n+record CHANGED\n"));
+        assert!(diff.ends_with(" record 05003\n"));
+    }
+
+    #[tokio::test]
+    async fn applied_diff_merges_nearby_matches_without_replacing_context() {
+        let dir = workspace();
+        std::fs::write(dir.path().join("a.txt"), "甲甲\r\n保留\r\n甲\r\n").unwrap();
+        let out = run_in(
+            dir.path(),
+            serde_json::json!({
+                "path":"a.txt", "old_text":"甲", "new_text":"乙", "replace_all":true
+            }),
+        )
+        .await;
+        assert!(out.content.contains("3 replacements"), "{}", out.content);
+        let diff = out.metadata["applied_diff"].as_str().unwrap();
+        assert_eq!(
+            diff.lines().skip(2).collect::<Vec<_>>(),
+            ["@@ -1,3 +1,3 @@", "-甲甲", "+乙乙", " 保留", "-甲", "+乙"]
+        );
+    }
+
+    #[tokio::test]
     async fn one_unique_replacement_is_written() {
         let dir = workspace();
         std::fs::write(dir.path().join("config.rs"), "timeout = 10\n").unwrap();
@@ -525,6 +566,7 @@ mod tests {
         .await;
         assert!(out.is_error, "{out:?}");
         assert!(out.content.contains("not found"), "{out:?}");
+        assert!(out.metadata.get("applied_diff").is_none());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
             original
@@ -679,6 +721,7 @@ mod tests {
             .unwrap();
         assert!(out.is_error, "{out:?}");
         assert!(out.content.contains("changed since you read it"), "{out:?}");
+        assert!(out.metadata.get("applied_diff").is_none());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "value = 2\n");
     }
 }

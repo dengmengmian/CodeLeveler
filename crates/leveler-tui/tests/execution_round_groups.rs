@@ -4,7 +4,7 @@
 //! The runtime stamps every tool call with the model step that requested it.
 //! These tests assert the visible consequence: one model response is one
 //! `ToolGroup`, the next response is a new one, and the round reads as a
-//! lightweight tool node (`› 执行命令 · 完成 3 项`) instead of one giant group
+//! lightweight tool node (`● 执行命令 · 完成 3 项`) instead of one giant group
 //! or a fabricated stage. Geometry is asserted from first call to close, and
 //! "all ok" is never claimed over a call that did not succeed.
 
@@ -45,6 +45,8 @@ fn opened() -> AppState {
         goal: "g".into(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
+        configured_model: None,
+        model_switch: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),
@@ -204,12 +206,12 @@ fn next_assistant(s: &mut AppState, id: &str) {
     );
 }
 
-/// The row index of the round's own head (`› 执行命令 · …`).
+/// The row index of the round's own head (`● 执行命令 · …`).
 fn round_head_rows(lines: &[String]) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.trim_start().starts_with('\u{203a}') && l.contains("执行命令"))
+        .filter(|(_, l)| l.trim_start().starts_with('●') && l.contains("执行命令"))
         .map(|(i, _)| i)
         .collect()
 }
@@ -297,7 +299,10 @@ fn progress_prose_splits_visible_phases_and_ctrl_o_opens_only_the_latest() {
     read_in_round(&mut s, "after2", "after-two.rs", 2);
     let folded = lines(&s);
     assert_eq!(
-        folded.iter().filter(|line| line.contains("▸ 读取")).count(),
+        folded
+            .iter()
+            .filter(|line| line.starts_with("● 读取"))
+            .count(),
         2,
         "{folded:?}"
     );
@@ -457,7 +462,7 @@ fn a_running_mixed_round_counts_operations_without_an_outcome() {
         .find(|l| l.contains("正在执行 2 项"))
         .unwrap_or_else(|| panic!("the live mixed round counts operations: {t:?}"));
     assert!(
-        head.contains('▸'),
+        head.starts_with("● 正在"),
         "a live row wears the running mark: {head:?}"
     );
     assert!(
@@ -552,7 +557,7 @@ fn a_round_keeps_its_geometry_from_first_call_to_close() {
     let closed = lines(&s);
     let h_closed = closed
         .iter()
-        .position(|l| l.contains("▸") && l.contains("2 个命令"))
+        .position(|l| l.starts_with("● ") && l.contains("2 个命令"))
         .expect("the head states the outcome once closed");
     assert_eq!(
         h_run2, h_closed,

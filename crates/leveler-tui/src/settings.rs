@@ -1065,6 +1065,7 @@ mod tests {
             &mut state,
             crate::action::Action::EffectCompleted(
                 crate::action::EffectCompletion::CommandRejected {
+                    command_id: leveler_client_protocol::CommandId::generate(),
                     command: ClientCommand::SetPermissionProfile {
                         session_id: SessionId::new("s1"),
                         mode: PermissionProfile::Assisted,
@@ -1098,6 +1099,7 @@ mod tests {
             &mut state,
             crate::action::Action::EffectCompleted(
                 crate::action::EffectCompletion::CommandUncertain {
+                    command_id: leveler_client_protocol::CommandId::generate(),
                     command: ClientCommand::SetThinkingLevel {
                         session_id: SessionId::new("s1"),
                         level: None,

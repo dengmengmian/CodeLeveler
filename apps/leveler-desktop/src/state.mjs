@@ -21,6 +21,34 @@ export function embeddedHistory(snapshot) {
   return Array.isArray(snapshot?.history?.entries) ? snapshot.history.entries : null;
 }
 
+/** Whether two model refs name the same route. */
+export function sameModel(a, b) {
+  return !!a && !!b && a.provider === b.provider && a.model === b.model;
+}
+
+/**
+ * The model facts one session presents.
+ *
+ * `configured` is the committed choice the session row names — the picker,
+ * the header and the confirmation all read it. `executing` is the model a live
+ * turn is actually sending to; it differs from `configured` only while a
+ * committed switch waits for the live turn's next model request boundary.
+ * Nothing derived from the executing model (context accounting, vision,
+ * thinking) may be presented as the configured one, and vice versa.
+ */
+export function sessionModelState(session) {
+  const executing = session?.model ?? null;
+  const configured = session?.configured_model ?? executing;
+  const running = ['running', 'waiting_user'].includes(session?.status);
+  // The runtime's structured state is the authority for a live switch. The
+  // two model fields differing alone never means a switch is waiting.
+  const switchState = session?.model_switch ?? null;
+  const describesConfigured = !!switchState?.model && (!configured || sameModel(switchState.model, configured));
+  const waiting = running && describesConfigured && switchState?.state === 'pending';
+  const rejected = running && describesConfigured && switchState?.state === 'rejected' ? switchState : null;
+  return {executing, configured, waiting, rejected};
+}
+
 export function projectSnapshot(snapshot, history = embeddedHistory(snapshot) ?? []) {
   let state = {session:snapshot, messages:[], reviews:[], nextSeq:0, status:snapshot.task_status ?? snapshot.status ?? 'unknown', tools:[], thoughts:[], reasoning:'', reasoningSuperseded:false, approvals:[], clarifications:[], definitionTrust:[], btw:null, activity:'', activityElapsedMs:null, plan:snapshot.plan??null,diff:snapshot.diff??null,diffError:null,streamingMessageId:null,lastTerminal:null,turnErrors:[],turnTerminals:[],turnStartedAt:null,budget:null,deliveryText:null,deliverySeq:null};
   if (history.length > 0) {
@@ -135,6 +163,12 @@ function applyToolEvent(state, event) {
         answerEffect:event.answer_effect??'work',appliedDiff:null,batch,seq:event.seq??nextSeq++,
         ...(event.snapshotContext?{snapshotContext:true}:{live:true})});
     }
+  } else if (event.type === 'tool_task_outcome') {
+    // The structured task outcome is separate from the tool operation's ok
+    // flag. It arrives before the completion; keep both facts distinct.
+    if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
+    tool.taskOutcome = event.outcome;
+    return {...state,tools,nextSeq};
   } else if (event.type === 'tool_call_images') {
     // The runtime archived the bytes a tool returned; the event carries
     // content hashes, never the picture. A call that reported images but
@@ -147,7 +181,7 @@ function applyToolEvent(state, event) {
     if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
     delete tool.snapshotContext;
     tool.live = true;
-    if (event.type === 'tool_call_completed') Object.assign(tool,{status:toolStatusFromOutcome(event.ok,event.stop),preview:event.preview,exit_code:event.exit_code,appliedDiff:event.applied_diff??null});
+    if (event.type === 'tool_call_completed') Object.assign(tool,{status:toolStatusFromOutcome(event.ok,event.stop,tool.taskOutcome),preview:event.preview,exit_code:event.exit_code,appliedDiff:event.applied_diff??null});
     // A finished call no longer owns the live label (TUI clears activity on
     // the same event); the next progress event or the turn's clock takes over.
     if (event.type === 'tool_call_completed') return {...state,tools,nextSeq,activity:'',activityElapsedMs:null};
@@ -502,7 +536,12 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   // session must not resurrect the owed-goal badge the Runtime just cleared.
   if(!Object.hasOwn(metadata,'execution_task'))metadata.execution_task=undefined;
   if(!Object.hasOwn(metadata,'task_terminal'))metadata.task_terminal=undefined;
-  const nextModel=metadata.model;
+  if(!Object.hasOwn(metadata,'model_switch'))metadata.model_switch=undefined;
+  // The header/picker shows the session's NEXT model (the committed choice).
+  // `model` names the model a live turn is still sending to; showing it as
+  // the selection would present the old model as current after a mid-turn
+  // switch. An older runtime omits `configured_model`.
+  const nextModel=metadata.configured_model ?? metadata.model;
   const modelChanged=nextModel!=null&&((state.session?.model?.provider??null)!==(nextModel.provider??null)||(state.session?.model?.model??null)!==(nextModel.model??null));
   const next={...state,session:{...state.session,...metadata},status:snapshot.task_status??snapshot.status??state.status,...(modelChanged?{contextUsage:null}:{})};
   // A fetched confirmation snapshot carries no event sequence and may be taken

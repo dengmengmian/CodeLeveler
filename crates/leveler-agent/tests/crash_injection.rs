@@ -288,6 +288,7 @@ fn coding_runtime(db: &Database, root: &Path, script: Vec<ModelResponse>) -> Cod
             )
             .trust_all_definitions_for_tests(),
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
             background_tasks: Arc::new(leveler_execution::BackgroundTaskRegistry::new()),

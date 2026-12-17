@@ -36,6 +36,10 @@ pub(crate) struct TurnLease {
     /// while an unclean process exit still reads as an interruption.
     turn_cancel: Arc<AtomicBool>,
     steering: Arc<ActiveSteering>,
+    /// The turn-scoped live model switch channel. `SelectModel` commits the
+    /// session row and offers the new selection here; the running turn adopts
+    /// it at its next request boundary. Removed with the turn.
+    model_switch: Arc<leveler_agent::LiveModelSwitch>,
 }
 
 impl TurnLease {
@@ -56,6 +60,17 @@ impl TurnLease {
     pub(crate) fn steering(&self) -> Arc<ActiveSteering> {
         self.steering.clone()
     }
+
+    /// The turn-scoped live model switch channel this lease runs under.
+    pub(crate) fn model_switch(&self) -> Arc<leveler_agent::LiveModelSwitch> {
+        self.model_switch.clone()
+    }
+
+    /// The admission generation this lease represents. Late callbacks compare
+    /// it so they can never mutate a newer turn admitted for the same session.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 struct ActiveTurn {
@@ -75,6 +90,10 @@ struct ActiveTurn {
     /// can change the session's NEXT model while this turn keeps running; the
     /// UI must be able to name what the live turn is using.
     run_model: Option<leveler_model::ModelRef>,
+    /// The turn-scoped live model switch channel. Created with the admission,
+    /// dropped with it: a selection offered after the turn ended belongs to
+    /// the persisted row and the next turn.
+    model_switch: Arc<leveler_agent::LiveModelSwitch>,
     /// The accepted input this turn was promoted from, if any. A retry of the
     /// same submission must not also queue it as a mid-turn steer.
     seed_input_id: Option<String>,
@@ -191,6 +210,7 @@ impl ActiveTurns {
         let task_cancel = Arc::new(AtomicBool::new(false));
         let turn_cancel = Arc::new(AtomicBool::new(false));
         let steering = Arc::new(ActiveSteering::default());
+        let model_switch = Arc::new(leveler_agent::LiveModelSwitch::new());
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let now = Instant::now();
         active.insert(
@@ -203,6 +223,7 @@ impl ActiveTurns {
                 started_at: now,
                 last_activity_at: now,
                 run_model: None,
+                model_switch: model_switch.clone(),
                 seed_input_id: None,
                 steering: steering.clone(),
             },
@@ -214,6 +235,7 @@ impl ActiveTurns {
             task_cancel,
             turn_cancel,
             steering,
+            model_switch,
         })
     }
 
@@ -358,6 +380,65 @@ impl ActiveTurns {
         }
     }
 
+    /// Record the executing model only for the admission generation that
+    /// reported it. A late adoption report from an older turn cannot overwrite
+    /// the model of a newer turn admitted for the same session.
+    pub(crate) fn note_model_for(
+        &self,
+        session_id: &SessionId,
+        generation: u64,
+        model: &leveler_model::ModelRef,
+    ) {
+        if let Some(turn) = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(session_id)
+            && turn.generation == generation
+        {
+            turn.run_model = Some(model.clone());
+        }
+    }
+
+    /// The structured live model-switch state for `configured`, read from the
+    /// session's active turn. `None` when no turn is running.
+    pub(crate) fn model_switch_status(
+        &self,
+        session_id: &SessionId,
+        configured: &leveler_model::ModelRef,
+    ) -> Option<leveler_agent::ModelSwitchStatus> {
+        let switch = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .map(|turn| turn.model_switch.clone())?;
+        switch.status_for(configured)
+    }
+
+    /// Record that a committed selection could not be offered to the session's
+    /// live turn. Returns false when nothing is running.
+    pub(crate) fn reject_model_offer(
+        &self,
+        session_id: &SessionId,
+        model: &leveler_model::ModelRef,
+        reason: leveler_agent::SwitchRejection,
+    ) -> bool {
+        let switch = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .map(|turn| turn.model_switch.clone());
+        match switch {
+            Some(switch) => {
+                switch.reject_without_offer(model, reason);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The model the RUNNING turn uses, when one is active. `None` means no
     /// turn is running (the caller reads the session's next model instead).
     pub(crate) fn run_model(&self, session_id: &SessionId) -> Option<leveler_model::ModelRef> {
@@ -366,6 +447,30 @@ impl ActiveTurns {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .and_then(|turn| turn.run_model.clone())
+    }
+
+    /// Offer a committed model selection to the session's live turn.
+    ///
+    /// The session row is already the authority for the choice; this only
+    /// hands the newest not-yet-adopted selection to the running loop. A
+    /// `false` result means nothing was running, and the next turn's own
+    /// config read applies the choice.
+    pub(crate) fn offer_model(
+        &self,
+        session_id: &SessionId,
+        request: leveler_agent::ModelSwitchRequest,
+    ) -> bool {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match active.get(session_id) {
+            Some(turn) => {
+                turn.model_switch.offer(request);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Read-only snapshots of every active turn, oldest first — the facts a
@@ -582,6 +687,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A late adoption callback from an older admission generation must never
+    /// overwrite the executing model recorded for a newer turn of the same
+    /// session.
+    #[test]
+    fn a_late_model_report_cannot_pollute_a_newer_turn() {
+        let turns = ActiveTurns::default();
+        let session = SessionId::new("same");
+        let first = turns.admit(&session).unwrap();
+        let first_generation = first.generation();
+        assert!(turns.finish(&first));
+        let second = turns.admit(&session).unwrap();
+        turns.note_model(&session, &leveler_model::ModelRef::new("p", "new-turn"));
+        turns.note_model_for(
+            &session,
+            first_generation,
+            &leveler_model::ModelRef::new("p", "old-turn"),
+        );
+        assert_eq!(
+            turns.run_model(&session),
+            Some(leveler_model::ModelRef::new("p", "new-turn")),
+            "the stale generation's report must be ignored"
+        );
+        turns.note_model_for(
+            &session,
+            second.generation(),
+            &leveler_model::ModelRef::new("p", "adopted"),
+        );
+        assert_eq!(
+            turns.run_model(&session),
+            Some(leveler_model::ModelRef::new("p", "adopted"))
+        );
+    }
+
+    /// Offering a committed model whose overrides failed clears any older
+    /// pending selection and exposes the structured rejection for the
+    /// committed one.
+    #[test]
+    fn rejecting_an_unofferable_selection_drops_an_older_offer_in_the_runtime() {
+        let turns = ActiveTurns::default();
+        let session = SessionId::new("s");
+        let lease = turns.admit(&session).unwrap();
+        let older = leveler_model::ModelRef::new("p", "older");
+        let newer = leveler_model::ModelRef::new("p", "newer");
+        let notified = Arc::new(Mutex::new(Vec::new()));
+        {
+            let notified = notified.clone();
+            lease
+                .model_switch()
+                .attach_host(leveler_agent::LiveModelSwitchHost {
+                    applied: Box::new(|_| {}),
+                    rejected: Box::new(move |model, reason| {
+                        notified.lock().unwrap().push((model.clone(), reason));
+                    }),
+                });
+        }
+        assert!(turns.offer_model(
+            &session,
+            leveler_agent::ModelSwitchRequest {
+                model: older.clone(),
+                overrides: None,
+            }
+        ));
+        assert!(turns.reject_model_offer(
+            &session,
+            &newer,
+            leveler_agent::SwitchRejection::ExecutionOverridesUnavailable("bad".into()),
+        ));
+        assert_eq!(
+            notified.lock().unwrap().as_slice(),
+            &[(
+                newer.clone(),
+                leveler_agent::SwitchRejection::ExecutionOverridesUnavailable("bad".into())
+            )],
+            "the host is told about the rejected committed selection"
+        );
+        assert!(lease.model_switch().take().is_none());
+        assert_eq!(
+            turns.model_switch_status(&session, &newer),
+            Some(leveler_agent::ModelSwitchStatus::Rejected(
+                newer,
+                leveler_agent::SwitchRejection::ExecutionOverridesUnavailable("bad".into()),
+            ))
+        );
+        assert_eq!(turns.model_switch_status(&session, &older), None);
     }
 
     #[test]

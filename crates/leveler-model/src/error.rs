@@ -58,11 +58,14 @@ pub enum ModelErrorKind {
 /// 30-second retry cadence. Never inferred from a message — a fault is only set
 /// when the underlying error carries a structured [`std::io::ErrorKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TransportFault {
     /// The TCP connection was refused (`ECONNREFUSED`): the host was reachable
     /// but nothing accepted the connection.
     ConnectionRefused,
+    /// The TCP connection was reset (`ECONNRESET`) after it was established.
+    ConnectionReset,
 }
 
 /// How much output a stream produced before it was cut.
@@ -161,7 +164,7 @@ pub enum Retryability {
 
 /// A normalized model error carrying its kind, a human message, an optional
 /// upstream HTTP status, and the delivery truth.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("model error [{kind:?}]: {message}")]
 pub struct ModelError {
     pub kind: ModelErrorKind,

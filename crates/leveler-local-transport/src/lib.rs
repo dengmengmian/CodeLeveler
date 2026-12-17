@@ -3228,6 +3228,7 @@ mod transport {
                         link: RuntimeLinkState::Reconnecting {
                             attempt,
                             retry_in_ms: delay.as_millis() as u64,
+                            max_attempts: Some(policy.max_attempts),
                         },
                     });
                     if consecutive_failures >= policy.max_attempts {
@@ -3642,6 +3643,7 @@ mod transport {
                             link: RuntimeLinkState::Reconnecting {
                                 attempt,
                                 retry_in_ms: delay.as_millis() as u64,
+                                max_attempts: Some(policy.max_attempts),
                             },
                         });
                         if consecutive_failures >= policy.max_attempts {
@@ -4829,6 +4831,8 @@ mod tests {
                     goal: "interactive session".to_string(),
                     title: None,
                     model: Some(ModelRef::new("mock", "m")),
+                    configured_model: None,
+                    model_switch: None,
                     mode: PermissionProfile::Assisted,
                     permission_contract: leveler_client_protocol::PermissionContract::V1,
                     branch: None,

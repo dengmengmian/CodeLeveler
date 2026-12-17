@@ -253,6 +253,17 @@ pub enum AgentEvent {
         /// intentionally unaffected.
         execution_status: Option<leveler_execution::ToolExecutionStatus>,
     },
+    /// Structured outcome of a background task observed by a lifecycle tool
+    /// (`wait_task`). This is the task's own state — running, completed,
+    /// failed, stopped, or unknown — and is deliberately separate from
+    /// [`AgentEvent::ToolResult`]'s `is_error`, which reports whether the tool
+    /// operation itself failed. Emitted before the matching `ToolResult` so a
+    /// projector can pair it with the completion.
+    ToolTaskOutcome {
+        id: String,
+        outcome: leveler_execution::BackgroundTaskOutcome,
+        agent_id: Option<String>,
+    },
     /// Images a tool result carried, archived so a client can show the same
     /// bytes the model saw. Emitted immediately after the matching
     /// [`AgentEvent::ToolResult`]; the refs are content hashes, never bytes.
@@ -456,6 +467,8 @@ pub enum AgentEvent {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
+        /// Typed failure that triggered the retry (presentation-only fact).
+        error: ModelError,
     },
     /// Heartbeat for a long-running command tool (spec: runtime observability).
     /// Emitted every few seconds while a `run_command`/`shell_command` is still
@@ -1728,6 +1741,10 @@ pub struct Executor {
     capabilities: Option<Arc<crate::capability::CapabilityDisclosure>>,
     tool_context: ToolContext,
     model: ModelRef,
+    /// The turn-scoped channel that carries a committed model selection into
+    /// this run. `None` for executors the host does not expose to switching
+    /// (headless runs, delegated children).
+    model_switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
     continuation: ContinuationPolicy,
     max_output_tokens: u32,
     pricing: Option<ModelPricing>,
@@ -1915,6 +1932,7 @@ impl Executor {
             capabilities: None,
             tool_context,
             model,
+            model_switch: None,
             continuation: if model_step_window == 0 {
                 ContinuationPolicy::UntilTerminal
             } else {
@@ -2709,6 +2727,10 @@ impl Executor {
             tool_discovery: None,
             tool_context,
             model: model_override.unwrap_or_else(|| self.model.clone()),
+            // A delegated agent keeps the model it was launched on: the
+            // user's live selection applies to the main turn they are
+            // watching, not to independently running children.
+            model_switch: None,
             continuation: match profile.max_rounds() {
                 Some(n) if n > 0 => ContinuationPolicy::bounded(n),
                 _ => ContinuationPolicy::UntilTerminal,
@@ -2966,6 +2988,17 @@ impl Executor {
     /// Attach auditable provider pricing for an optional cost budget.
     pub fn with_pricing(mut self, pricing: Option<ModelPricing>) -> Self {
         self.pricing = pricing;
+        self
+    }
+
+    /// Attach the turn-scoped channel that carries a committed live model
+    /// selection into this run. Only the host that owns the session row and
+    /// its clients may set it; delegated children never inherit it.
+    pub fn with_live_model_switch(
+        mut self,
+        switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
+    ) -> Self {
+        self.model_switch = switch;
         self
     }
 
@@ -3940,8 +3973,7 @@ impl Executor {
         (!index.is_empty()).then_some((index, discovered))
     }
 
-    /// Resolve `$name` mentions and a leading `/name [args]` into a system
-    /// injection block, and record what the delivery actually did.
+    /// Deliver a leading slash skill command into the turn context.
     fn skill_turn_delivery(
         &self,
         request: &str,
@@ -3952,44 +3984,25 @@ impl Executor {
 
         let mut audit = leveler_skills::SkillDeliveryAudit::new();
         audit.discover(discovered, index_bytes);
-        let mentioned = leveler_skills::parse_skill_mentions(request);
-        // A delegated task is model-authored even when its transport role is
-        // User. Its text cannot authorize an explicit user-only command.
-        let slash = (self.depth == 0)
-            .then(|| leveler_skills::leading_skill_token(request))
-            .flatten();
-        audit.surface = match (slash.is_some(), !mentioned.is_empty()) {
-            (true, true) => SkillDeliverySurface::Mixed,
-            (true, false) => SkillDeliverySurface::Slash,
-            (false, true) => SkillDeliverySurface::Mention,
-            (false, false) => SkillDeliverySurface::IndexOnly,
-        };
-        let without_selection = |audit: leveler_skills::SkillDeliveryAudit| SkillTurnDelivery {
+        let without_selection = |audit| SkillTurnDelivery {
             selected: None,
             audit,
             references: Vec::new(),
         };
-        if audit.surface == SkillDeliverySurface::IndexOnly {
+        // A delegated task cannot authorize an explicit user-only command.
+        if self.depth != 0 || leveler_skills::leading_skill_token(request).is_none() {
             return without_selection(audit);
         }
-        // Explicit slash commands use the host's Skills availability and
-        // still go through command resolution and package trust. Mention
-        // exposure is independent, including when both forms appear together.
-        use crate::capability::CapabilityId;
-        let available = self
+        audit.surface = SkillDeliverySurface::Slash;
+        if self
             .capabilities
             .as_ref()
-            .is_none_or(|state| state.available(CapabilityId::Skills));
-        let mentions_allowed = if self.tool_context.policy.unrestricted_execution() {
-            available
-        } else {
-            self.capability_exposed(CapabilityId::Skills, true)
-        };
-        if !available || (slash.is_none() && !mentions_allowed) {
+            .is_some_and(|state| !state.available(crate::capability::CapabilityId::Skills))
+        {
             audit.block(SkillDeliveryFailure::CapabilityUnavailable);
             return without_selection(audit);
         }
-        // Built from this execution's own environment, so `$mention` and
+        // Built from this execution's own environment, so slash commands and
         // `save_skill` agree about where the user's skills live.
         let Some(root) = self
             .tool_context
@@ -4009,99 +4022,47 @@ impl Executor {
                 Some(root),
             ),
         );
-        let mut resolution = if mentions_allowed {
-            registry.resolve_mentions(request)
-        } else {
-            for name in &mentioned {
-                audit.record_failure(
-                    &format!("${name}"),
-                    name,
-                    SkillDeliveryFailure::CapabilityUnavailable,
-                );
-            }
-            leveler_skills::SkillMentionResolution::default()
+        let Some(command) =
+            registry.resolve_command_request(request, leveler_skills::RESERVED_SLASH_NAMES)
+        else {
+            return without_selection(audit);
         };
-        for name in &resolution.unknown {
-            audit.record_failure(&format!("${name}"), name, SkillDeliveryFailure::NotFound);
-        }
-        for invalid in &resolution.invalid {
-            audit.record_failure(
-                &format!("${}", invalid.name),
-                &invalid.name,
-                invalid.failure,
-            );
-        }
-        for detail in &resolution.loaded {
-            audit.record_loaded(&format!("${}", detail.name), detail);
-        }
-        // `/name [args]` is an explicit user invocation. The user message is
-        // left exactly as typed (including the slash and arguments); only the
-        // verified procedure body is added to the turn context. Resolution and
-        // loading go through the same registry as `$name` and `load_skill`.
-        if slash.is_some()
-            && let Some(command) =
-                registry.resolve_command_request(request, leveler_skills::RESERVED_SLASH_NAMES)
-        {
-            match (command.loaded, command.error) {
-                (Some(detail), _) => {
-                    audit.record_loaded(&command.token, &detail);
-                    if !resolution
-                        .loaded
-                        .iter()
-                        .any(|loaded| loaded.name == detail.name)
-                    {
-                        resolution.loaded.push(detail);
-                    }
-                }
-                (None, Some(error)) => {
-                    let name = command
-                        .command
-                        .as_ref()
-                        .map(|command| command.name.clone())
-                        .unwrap_or_else(|| command.token.trim_start_matches('/').to_string());
-                    let failure = command.failure.unwrap_or(SkillDeliveryFailure::Invalid);
-                    // The turn context must still tell the model why the
-                    // named procedure is absent, exactly as it did before the
-                    // audit existed.
-                    resolution
-                        .invalid
-                        .push(leveler_skills::SkillMentionFailure {
-                            name: name.clone(),
-                            reason: error,
-                            failure,
-                        });
-                    audit.record_failure(&command.token, &name, failure);
-                }
-                (None, None) => {}
+        let (name, result, references) = match (&command.loaded, &command.error) {
+            (Some(detail), _) => {
+                audit.record_loaded(&command.token, detail);
+                (
+                    detail.name.clone(),
+                    Ok(detail),
+                    detail.reference_grant.clone().into_iter().collect(),
+                )
             }
-        }
-        let text = leveler_skills::render_turn_injection(&resolution);
-        audit.finish(text.as_deref());
-        if let Some(text) = text {
-            let mut names: Vec<String> = resolution
-                .loaded
-                .iter()
-                .map(|detail| detail.name.clone())
-                .collect();
-            names.extend(resolution.unknown.iter().cloned());
-            names.extend(
-                resolution
-                    .invalid
-                    .iter()
-                    .map(|invalid| invalid.name.clone()),
-            );
-            let references = resolution
-                .loaded
-                .into_iter()
-                .filter_map(|detail| detail.reference_grant)
-                .collect();
-            SkillTurnDelivery {
-                selected: Some(SelectedSkills { names, text }),
-                audit,
-                references,
+            (None, Some(error)) => {
+                let name = command.command.as_ref().map_or_else(
+                    || command.token.trim_start_matches('/').to_string(),
+                    |command| command.name.clone(),
+                );
+                audit.record_failure(
+                    &command.token,
+                    &name,
+                    command.failure.unwrap_or(SkillDeliveryFailure::Invalid),
+                );
+                (
+                    name,
+                    Err((command.token.as_str(), error.as_str())),
+                    Vec::new(),
+                )
             }
-        } else {
-            without_selection(audit)
+            (None, None) => return without_selection(audit),
+        };
+        let text = leveler_skills::render_turn_injection(result);
+        audit.finish(Some(&text));
+        SkillTurnDelivery {
+            selected: Some(SelectedSkills {
+                names: vec![name],
+                text,
+            }),
+            audit,
+            references,
         }
     }
 
@@ -4316,6 +4277,78 @@ mod ownership_authority_tests {
             leveler_model::ModelRef::new("mock", "m"),
             4,
         )
+    }
+
+    /// A foreign live write reservation is a task id this session does not
+    /// own, yet the refusal tells the model to call get_task/kill_task with
+    /// it. Those lifecycle tools must therefore be advertised on the next
+    /// request; a session with no task and no reservation keeps them hidden.
+    #[tokio::test]
+    async fn a_foreign_write_reservation_advertises_the_task_lifecycle_tools() {
+        use leveler_execution::{BackgroundTaskRegistry, WriteScope};
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let config = leveler_execution::execution_host::ExecutionHostConfig {
+            state_dir: state.path().join("host"),
+            repo_root: dir.path().to_path_buf(),
+            executable: std::path::PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(config.semantic_dir()).unwrap();
+        let journal =
+            leveler_execution::host_settlement::SettlementJournal::open(&config.semantic_dir())
+                .unwrap();
+        let registry = Arc::new(
+            BackgroundTaskRegistry::with_environment(Arc::new(leveler_core::environment().clone()))
+                .with_execution_host(config),
+        );
+        let context = ToolContext::new(
+            leveler_execution::Workspace::new(dir.path()).unwrap(),
+            leveler_execution::PermissionProfile::Assisted,
+        )
+        .with_session_scope("current-session");
+        let build = |tasks: Option<Arc<BackgroundTaskRegistry>>| {
+            let exec = Executor::new(
+                Arc::new(NullRuntime),
+                Arc::new(leveler_tools::default_registry()),
+                context.clone(),
+                leveler_model::ModelRef::new("mock", "m"),
+                4,
+            );
+            let exec = match tasks {
+                Some(tasks) => exec.with_background_tasks(tasks),
+                None => exec,
+            };
+            exec.request_tool_definitions()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>()
+        };
+        let before = build(Some(registry.clone()));
+        assert!(
+            !before.iter().any(|name| name == "kill_task"),
+            "without tasks or reservations the lifecycle tools stay hidden: {before:?}"
+        );
+
+        // A foreign session admitted this reservation; this session owns nothing.
+        journal
+            .prepare_with_scope(
+                "host-foreign",
+                "other-session",
+                "parent",
+                None,
+                WriteScope::Workspace {
+                    root: dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        let after = build(Some(registry));
+        for expected in ["get_task", "wait_task", "kill_task"] {
+            assert!(
+                after.iter().any(|name| name == expected),
+                "{expected} must be advertised because the refusal can name the foreign task: {after:?}"
+            );
+        }
     }
 
     /// The six structured read-only tools have no model surface anywhere.

@@ -14,10 +14,11 @@ pub(crate) use native::NativeMascot;
 
 /// Whether Conversation is still empty of real turns (welcome/btw ignored).
 pub(crate) fn conversation_is_empty(state: &AppState) -> bool {
-    !state.transcript.items().iter().any(|item| {
-        matches!(
-            item,
-            TranscriptItem::User(_)
+    state.model_processing_secs().is_none()
+        && !state.transcript.items().iter().any(|item| {
+            matches!(
+                item,
+                TranscriptItem::User(_)
                 | TranscriptItem::UserInput(_)
                 | TranscriptItem::Assistant(_)
                 | TranscriptItem::ToolGroup(_)
@@ -35,10 +36,14 @@ pub(crate) fn conversation_is_empty(state: &AppState) -> bool {
                 // A Thought is conversation content: a replay that carried
                 // reasoning is not an empty session.
                 | TranscriptItem::Thought(_)
-        )
-    })
+            )
+        })
 }
 
+/// The brand mark spans the name and tagline rows, like a logo lockup.
+const MARK_ROWS: usize = 2;
+/// Title block beside the mark: name, tagline, gap, ready line.
+const MARK_HERO_ROWS: usize = 4;
 const TIP_COMMANDS: [&str; 4] = ["/goal", "/diff", "/context", "/theme"];
 
 pub(crate) fn tip_index(seed: u64) -> usize {
@@ -170,10 +175,12 @@ fn layout(
     let (src_w, src_h) = live_image.map(NativeMascot::aspect).unwrap_or((2, 1));
     let src_w = usize::try_from(src_w).unwrap_or(2).max(1);
     let src_h = usize::try_from(src_h).unwrap_or(1).max(1);
-    let mascot_w = (hero_h * 2 * src_w / src_h)
-        .min(22)
+    // The mark is sized to the name and tagline beside it so it reads as a
+    // logo lockup, not an illustration.
+    let mascot_h = MARK_ROWS.min(hero_h);
+    let mascot_w = (mascot_h * 2 * src_w)
+        .div_ceil(src_h)
         .min(inner.saturating_sub(34));
-    let mascot_h = (mascot_w * src_h / (2 * src_w)).min(hero_h);
     let mut use_mascot = live_image.is_some()
         && !theme.monochrome
         && state.surface == crate::btw::SurfaceFocus::Main
@@ -181,11 +188,11 @@ fn layout(
         && state.update.is_none()
         && state.overlay.is_none()
         && height >= 16
-        && mascot_h >= 5
-        && mascot_w >= 16;
+        && mascot_h == MARK_ROWS
+        && mascot_w >= 4;
     let hero_for = |use_mascot: bool| {
         if use_mascot {
-            mascot_h
+            MARK_HERO_ROWS
         } else {
             // Without the native mascot the hero is text only: never reserve
             // a column or a block-art substitute for the illustration.
@@ -230,7 +237,7 @@ fn layout(
         }
     }
     let art_w = if use_mascot { mascot_w } else { 0 };
-    let gap = if art_w > 0 { 4 } else { 0 };
+    let gap = if art_w > 0 { 3 } else { 0 };
     let text_w = inner.saturating_sub(art_w + gap);
     let hero_rows = hero_for(use_mascot);
     let text_top = hero_rows.saturating_sub(5) / 2;
@@ -907,7 +914,8 @@ mod tests {
     #[test]
     fn overflowing_card_drops_the_image_instead_of_reserving_a_blank_column() {
         use ratatui_image::picker::ProtocolType;
-        for (height, paths) in [(30, 14usize), (24, 8), (20, 6)] {
+        // Each case fits text-only exactly, so the four-row mark would overflow.
+        for (height, paths) in [(30, 19usize), (24, 13), (20, 9)] {
             let mut s = state(Locale::Zh);
             s.theme = Theme::dark();
             s.welcome_image = Some(NativeMascot::new(ProtocolType::Iterm2, (10, 20)).unwrap());

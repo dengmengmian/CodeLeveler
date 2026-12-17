@@ -91,6 +91,8 @@ fn blank() -> UiSessionSnapshot {
         goal: "dogfood".into(),
         title: None,
         model: None,
+        configured_model: None,
+        model_switch: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: None,
@@ -875,6 +877,7 @@ fn an_unconfirmed_thinking_command_does_not_paint_the_new_level() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command,
             message: "runtime config persistence failed".into(),
             snapshot: None,

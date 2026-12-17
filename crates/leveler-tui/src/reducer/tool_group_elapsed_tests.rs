@@ -59,7 +59,7 @@ fn receipts(s: &AppState, width: usize) -> Vec<String> {
     s.conversation_lines(width)
         .iter()
         .map(crate::selection::line_to_plain)
-        .filter(|line| line.contains('▸') || line.contains('▾'))
+        .filter(|line| line.starts_with("● "))
         .collect()
 }
 
@@ -253,11 +253,11 @@ fn elapsed_ticks_reuse_same_second_and_keep_scroll_fold_geometry_and_details() {
         crate::conversation::interaction::toggle_fold(&mut s, group),
         Some(false)
     );
-    assert!(receipts(&s, 120)[0].starts_with('▸'));
+    assert!(receipts(&s, 120)[0].starts_with("● "));
     for width in [18, 32, 56] {
         let lines = s.conversation_lines(width);
         assert!(lines.iter().all(|line| line.width() <= width));
-        assert!(receipts(&s, width)[0].contains('▸'));
+        assert!(receipts(&s, width)[0].starts_with("● "));
     }
 }
 

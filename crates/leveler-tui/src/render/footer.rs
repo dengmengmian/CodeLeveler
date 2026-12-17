@@ -537,7 +537,7 @@ pub(crate) fn render_shell_completion(
     Some(popup)
 }
 
-/// Shared match list for slash / @file / $skill popups.
+/// Shared match list for slash and @file popups.
 fn slash_popup_match_rows(state: &AppState) -> Vec<crate::screen::SlashCompletion> {
     use crate::screen::{SlashCompletion, SlashCompletionKind};
     let files = crate::screen::visible_file_popup(state);
@@ -548,17 +548,6 @@ fn slash_popup_match_rows(state: &AppState) -> Vec<crate::screen::SlashCompletio
                 name: format!("@{path}"),
                 description: state.t().file_mention.to_string(),
                 kind: SlashCompletionKind::Command,
-            })
-            .collect();
-    }
-    let skills = crate::screen::visible_skill_popup(state);
-    if !skills.is_empty() {
-        return skills
-            .into_iter()
-            .map(|(name, description)| SlashCompletion {
-                name,
-                description,
-                kind: SlashCompletionKind::Skill,
             })
             .collect();
     }
@@ -1913,7 +1902,6 @@ mod slash_popup_layout_tests {
             argument_hint: None,
             advertised: "deploy".into(),
             canonical: "project:deploy".into(),
-            mentionable: true,
         }];
         state.composer.replace("/");
         let transcript = Rect {

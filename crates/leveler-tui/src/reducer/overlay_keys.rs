@@ -84,29 +84,35 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
             SelectionOutcome::Cancel => Vec::new(),
             SelectionOutcome::Confirm(key) => match ModelRef::parse(&key) {
                 Some(model) => {
-                    state.model_label = model.to_string();
-                    // The level is model-specific; the runtime re-projects it for
-                    // the new model, so do not keep the previous model's value.
-                    state.thinking = None;
+                    // The switch is not real until the runtime's row says so.
+                    // Keep showing the committed model and mark the choice
+                    // pending; `SessionUpdated` settles it, THIS command's
+                    // rejection rolls it back.
+                    let command_id = leveler_client_protocol::CommandId::generate();
+                    state.pending_model = Some(crate::state::PendingModelSwitch {
+                        session_id: state.session_id.clone(),
+                        command_id: command_id.clone(),
+                        model: model.clone(),
+                        observed_version: state.snapshot_version,
+                    });
                     state.notification = Some(Notification {
                         level: NotificationLevel::Info,
-                        // Neutral on purpose: whether the choice also became the
-                        // PERSISTED default is the runtime's fact, not this
-                        // client's to claim. The runtime says so itself when it
-                        // declines (a model only this environment can resolve).
                         message: state
                             .t()
-                            .model_switched
+                            .model_switching
                             .replace("{model}", &model.to_string()),
                     });
                     // `/model` switches THIS session. Changing the global
                     // default is a separate, explicit action
                     // (`/model default <ref>`); the other clients already
                     // treat a model choice as session-scoped.
-                    vec![Effect::Send(ClientCommand::SelectModel {
-                        session_id: state.session_id.clone(),
-                        model,
-                    })]
+                    vec![Effect::SendTracked {
+                        command: ClientCommand::SelectModel {
+                            session_id: state.session_id.clone(),
+                            model,
+                        },
+                        command_id,
+                    }]
                 }
                 None => Vec::new(),
             },
@@ -119,22 +125,34 @@ pub(super) fn handle_overlay_key(state: &mut AppState, key: KeyEvent) -> Vec<Eff
             SelectionOutcome::Cancel => Vec::new(),
             SelectionOutcome::Confirm(key) => match ModelRef::parse(&key) {
                 Some(model) => {
-                    state.model_label = model.to_string();
-                    state.thinking = None;
+                    // Same contract as the session picker: the label waits for
+                    // the runtime. Whether the choice also became the PERSISTED
+                    // default is the runtime's fact, not this client's to claim.
+                    let command_id = leveler_client_protocol::CommandId::generate();
+                    state.pending_model = Some(crate::state::PendingModelSwitch {
+                        session_id: state.session_id.clone(),
+                        command_id: command_id.clone(),
+                        model: model.clone(),
+                        observed_version: state.snapshot_version,
+                    });
                     state.notification = Some(Notification {
                         level: NotificationLevel::Info,
                         message: state
                             .t()
-                            .model_switched
+                            .model_switching
                             .replace("{model}", &model.to_string()),
                     });
                     // The explicit "use this from now on" command. It also
-                    // switches this session, so the header follows at once;
-                    // only the runtime may rewrite the persisted default.
-                    vec![Effect::Send(ClientCommand::SetDefaultModel {
-                        session_id: state.session_id.clone(),
-                        model,
-                    })]
+                    // switches this session, so the header follows once the
+                    // runtime confirms; only the runtime may rewrite the
+                    // persisted default.
+                    vec![Effect::SendTracked {
+                        command: ClientCommand::SetDefaultModel {
+                            session_id: state.session_id.clone(),
+                            model,
+                        },
+                        command_id,
+                    }]
                 }
                 None => Vec::new(),
             },

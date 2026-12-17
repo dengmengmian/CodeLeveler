@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, net, session, shell, clipboard, nativeImage }=require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, net, session, shell, clipboard, nativeImage, screen }=require('electron');
 const path=require('node:path');
 const { pathToFileURL }=require('node:url');
 const { randomUUID }=require('node:crypto');
@@ -21,7 +21,7 @@ let userShellIpc=null;
 protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 // The source run uses the repository's brand asset for the Dock/window icon;
 // a packaged app carries its own icon in the bundle and must ignore this path.
-const brandIcon=path.join(__dirname,'../../../assets/brand/codeleveler-app-icon-512.png');
+const brandIcon=path.join(__dirname,'../../../assets/brand/codeleveler-desktop-icon-512.png');
 let window,bridge,browser;const folders=new Map();
 let quitApproved=false,quitPromptOpen=false,quitInspection=null;
 let selectedSource=null;
@@ -149,7 +149,9 @@ async function restoreSession(){
 }
 async function createWindow(){
   bridge=new Bridge(runtimeBinary(),{onEvent:frame=>{userShellIpc?.observe(frame);if(frame.session_id===attachments.selected?.sessionId){if(frame.event==='snapshot')attachmentSession(frame.data);if(frame.event==='runtime'&&frame.data?.type==='session_updated')attachmentSession(frame.data.session);}if(frame.event==='snapshot')rememberTask(frame.data);attachments.observe(frame);sendFrame(frame);},onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();}});
-  window=new BrowserWindow({width:1280,height:820,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:18},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+  const workArea=screen.getPrimaryDisplay().workAreaSize;
+  // Open comfortably inside the screen: at most 1280×820, never more than ~86% of the work area.
+  window=new BrowserWindow({width:Math.max(960,Math.min(1280,Math.round(workArea.width*.86))),height:Math.max(640,Math.min(820,Math.round(workArea.height*.86))),center:true,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:26},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
   browser=new ManualBrowser({window,WebContentsView,session,shell,onState:state=>{if(window&&!window.isDestroyed())window.webContents.send('desktop:browser-event',state);}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   window.webContents.on('will-navigate',event=>event.preventDefault());

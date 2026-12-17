@@ -1,7 +1,7 @@
 //! Read model for the resolved skill registry.
 //!
 //! A client never walks the filesystem itself: it reads the registry the
-//! runtime already resolved. The same entry answers "what does `$name` load",
+//! runtime already resolved. The same entry answers "what does `/name` load",
 //! "why is this skill invalid" and "which definition won", so the CLI, the TUI
 //! and the Web surface cannot disagree.
 

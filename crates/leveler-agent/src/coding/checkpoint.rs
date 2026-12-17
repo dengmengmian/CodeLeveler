@@ -979,35 +979,65 @@ async fn execution_evidence(
     session_id: &SessionId,
     scope: &GoalCheckpointScope,
 ) -> Result<Option<CheckpointExecution>, EngineError> {
+    use leveler_execution::BackgroundTaskOutcome;
     let rows = events
-        .load_by_types(session_id, &["tool_call_finished"])
+        .load_by_types(session_id, &["tool_task_outcome", "tool_call_finished"])
         .await?;
+    let mut task_outcomes: std::collections::HashMap<String, BackgroundTaskOutcome> =
+        std::collections::HashMap::new();
     let mut outcomes: Vec<CheckpointEvidence> = Vec::new();
     for row in rows.into_iter().filter(|row| scope.contains_event(row)) {
-        let EngineEvent::ToolCallFinished {
-            name,
-            is_error,
-            preview,
-            agent_id,
-            exit_code,
-            ..
-        } = EngineEvent::from_payload(&row.payload)?
-        else {
-            continue;
-        };
-        if agent_id.is_some() || crate::injected_tools::is_user_input_tool(&name) {
-            continue;
+        match EngineEvent::from_payload(&row.payload)? {
+            EngineEvent::ToolTaskOutcome {
+                call_id,
+                outcome,
+                agent_id,
+            } => {
+                if agent_id.is_none() {
+                    task_outcomes.insert(call_id, outcome);
+                }
+            }
+            EngineEvent::ToolCallFinished {
+                call_id,
+                name,
+                is_error,
+                preview,
+                agent_id,
+                exit_code,
+                ..
+            } => {
+                if agent_id.is_some() || crate::injected_tools::is_user_input_tool(&name) {
+                    continue;
+                }
+                let task_outcome = task_outcomes.remove(&call_id);
+                let actionable_task_outcome = matches!(
+                    task_outcome,
+                    Some(
+                        BackgroundTaskOutcome::Failed
+                            | BackgroundTaskOutcome::Stopped
+                            | BackgroundTaskOutcome::Unknown
+                    )
+                );
+                if !is_error && exit_code.is_none() && !actionable_task_outcome {
+                    continue;
+                }
+                let failed = match task_outcome {
+                    Some(outcome) => matches!(
+                        outcome,
+                        BackgroundTaskOutcome::Failed | BackgroundTaskOutcome::Unknown
+                    ),
+                    None => is_error,
+                };
+                outcomes.push(CheckpointEvidence {
+                    tool: name,
+                    exit_code,
+                    failed,
+                    detail: preview,
+                    turn_id: row.turn_id.clone().unwrap_or_default(),
+                });
+            }
+            _ => {}
         }
-        if !is_error && exit_code.is_none() {
-            continue;
-        }
-        outcomes.push(CheckpointEvidence {
-            tool: name,
-            exit_code,
-            failed: is_error,
-            detail: preview,
-            turn_id: row.turn_id.clone().unwrap_or_default(),
-        });
     }
     if outcomes.is_empty() {
         return Ok(None);
@@ -1078,6 +1108,80 @@ mod tests {
             symbol: None,
             details: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn wait_task_outcomes_drive_checkpoint_failure_without_operation_error() {
+        use leveler_execution::BackgroundTaskOutcome as Outcome;
+        let events = MemoryEventStore::new();
+        let session = SessionId::new("s-wait");
+        append(
+            &events,
+            &session,
+            EngineEvent::ToolTaskOutcome {
+                call_id: "w1".into(),
+                outcome: Outcome::Failed,
+                agent_id: None,
+            },
+        )
+        .await;
+        append(
+            &events,
+            &session,
+            EngineEvent::ToolCallFinished {
+                call_id: "w1".into(),
+                name: "wait_task".into(),
+                is_error: false,
+                preview: "status: exited exit_code: Some(3)".into(),
+                agent_id: None,
+                applied_diff: None,
+                exit_code: Some(3),
+                stop: None,
+            },
+        )
+        .await;
+        append(
+            &events,
+            &session,
+            EngineEvent::ToolTaskOutcome {
+                call_id: "w2".into(),
+                outcome: Outcome::Stopped,
+                agent_id: None,
+            },
+        )
+        .await;
+        append(
+            &events,
+            &session,
+            EngineEvent::ToolCallFinished {
+                call_id: "w2".into(),
+                name: "wait_task".into(),
+                is_error: false,
+                preview: "status: killed signal: Some(15)".into(),
+                agent_id: None,
+                applied_diff: None,
+                exit_code: None,
+                stop: None,
+            },
+        )
+        .await;
+        let evidence = execution_evidence(&events, &session, &scope())
+            .await
+            .unwrap()
+            .expect("evidence");
+        assert_eq!(evidence.total, 2);
+        let w1 = evidence
+            .recent
+            .iter()
+            .find(|e| e.exit_code == Some(3))
+            .unwrap();
+        assert!(w1.failed, "task failure stays evidence of failure");
+        let w2 = evidence
+            .recent
+            .iter()
+            .find(|e| e.exit_code.is_none())
+            .unwrap();
+        assert!(!w2.failed, "intentional stop is not a failed command");
     }
 
     /// With no ledger written, findings are UNKNOWN rather than zero.

@@ -3191,6 +3191,102 @@ impl InProcessRuntimeClient {
         }
     }
 
+    /// The turn-scoped live model switch channel, with the runtime's own
+    /// reporting attached.
+    ///
+    /// On adoption the runtime records the executing model (the snapshot names
+    /// it) and broadcasts the refreshed snapshot; a selection that cannot be
+    /// used in this turn is reported as an explicit notice. The persisted row
+    /// remains the authority for the choice either way.
+    fn attach_model_switch_host(
+        &self,
+        admission: &crate::active_turns::TurnLease,
+        session_id: &SessionId,
+        events: &crate::event_bridge::RuntimeEventSender,
+    ) -> Arc<leveler_agent::LiveModelSwitch> {
+        let switch = admission.model_switch();
+        let generation = admission.generation();
+        let active = self.active.clone();
+        let applied_client = self.clone();
+        let applied_events = events.clone();
+        let applied_session = session_id.clone();
+        let rejected_client = self.clone();
+        let rejected_events = events.clone();
+        let rejected_session = session_id.clone();
+        let notification_events = events.clone();
+        switch.attach_host(leveler_agent::LiveModelSwitchHost {
+            applied: Box::new(move |model| {
+                // Generation-bound: a late adoption report from an older turn
+                // must not overwrite a newer turn's executing model.
+                active.note_model_for(&applied_session, generation, model);
+                let client = applied_client.clone();
+                let session = applied_session.clone();
+                let events = applied_events.clone();
+                tokio::spawn(async move {
+                    if let Ok(snapshot) = client.snapshot(&session).await {
+                        let _ = events.send(RuntimeEvent::SessionUpdated { session: snapshot });
+                    }
+                });
+            }),
+            rejected: Box::new(move |model, reason| {
+                let detail = switch_rejection_detail(&reason);
+                let _ = notification_events.send(RuntimeEvent::Notification {
+                    level: NotificationLevel::Warning,
+                    message: format!(
+                        "模型未切换：{detail}。已保存对 {model} 的选择；本轮继续使用原模型"
+                    ),
+                });
+                // Publish the refreshed snapshot too: the structured
+                // `model_switch` rejection is what clears the client's waiting
+                // state; clients never infer it from notification text.
+                let client = rejected_client.clone();
+                let session = rejected_session.clone();
+                let events = rejected_events.clone();
+                tokio::spawn(async move {
+                    if let Ok(snapshot) = client.snapshot(&session).await {
+                        let _ = events.send(RuntimeEvent::SessionUpdated { session: snapshot });
+                    }
+                });
+            }),
+        });
+        switch
+    }
+
+    /// Project the running turn's structured live-switch state for a snapshot.
+    ///
+    /// Only an explicit pending/rejected fact from the turn-scoped channel is
+    /// reported; `configured_model != model` alone never implies a wait.
+    fn model_switch_state(
+        &self,
+        session_id: &SessionId,
+        executing: &Option<ModelRef>,
+        configured: &Option<ModelRef>,
+    ) -> Option<leveler_client_protocol::UiModelSwitch> {
+        let (Some(executing), Some(configured)) = (executing.as_ref(), configured.as_ref()) else {
+            return None;
+        };
+        if executing == configured {
+            return None;
+        }
+        match self.active.model_switch_status(session_id, configured)? {
+            leveler_agent::ModelSwitchStatus::Pending(model)
+            | leveler_agent::ModelSwitchStatus::Applying(model) => {
+                Some(leveler_client_protocol::UiModelSwitch {
+                    model,
+                    state: leveler_client_protocol::UiModelSwitchState::Pending,
+                    rejection: None,
+                })
+            }
+            leveler_agent::ModelSwitchStatus::Rejected(model, reason) => {
+                Some(leveler_client_protocol::UiModelSwitch {
+                    model,
+                    state: leveler_client_protocol::UiModelSwitchState::Rejected,
+                    rejection: Some(ui_model_switch_rejection(&reason)),
+                })
+            }
+        }
+    }
+
     /// Tell every client that this session now has a live turn.
     ///
     /// A client that did not submit the turn — the Desktop watching a TUI
@@ -3410,6 +3506,50 @@ impl InProcessRuntimeClient {
             // so drop it. The next assembled request republishes it under the
             // new policy; until then the client shows nothing.
             self.live_views.clear_context(session_id);
+            // The row above is committed. Hand the newest selection to the LIVE
+            // turn (if one is running): it adopts at its next request boundary
+            // instead of waiting for the turn to end. The model-scoped config
+            // facts are resolved HERE, outside the loop — the loop must not read
+            // the configuration database itself.
+            let model = match command {
+                ClientCommand::SelectModel { model, .. }
+                | ClientCommand::SetDefaultModel { model, .. } => model,
+                _ => unreachable!("this arm only runs for a model edit"),
+            };
+            match self
+                .app
+                .execution_overrides_for_session(Some(session_id.as_str()), Some(model))
+                .await
+            {
+                Ok(overrides) => {
+                    self.active.offer_model(
+                        session_id,
+                        leveler_agent::ModelSwitchRequest {
+                            model: model.clone(),
+                            overrides,
+                        },
+                    );
+                }
+                Err(error) => {
+                    // The choice is still committed and applies to the next
+                    // turn. Keep this turn on the model it is already using
+                    // rather than re-resolving under facts nobody could read,
+                    // and report the structured failure for THIS turn.
+                    tracing::warn!(
+                        %error,
+                        session = %session_id,
+                        "live model switch overrides could not be resolved; the running turn \
+                         keeps its model"
+                    );
+                    self.active.reject_model_offer(
+                        session_id,
+                        model,
+                        leveler_agent::SwitchRejection::ExecutionOverridesUnavailable(
+                            error.to_string(),
+                        ),
+                    );
+                }
+            }
         }
         if matches!(command, ClientCommand::SetPermissionProfile { .. }) {
             let config = self.runtime_config(session_id).await?;
@@ -6663,6 +6803,9 @@ impl InProcessRuntimeClient {
         let steering = self.steering_for(&session_id, admission.steering());
         let trust_authorizer =
             self.definition_trust_authorizer(&session_id, events.clone(), cancel.clone(), mode);
+        // A committed `/model` choice reaches this turn at its next request
+        // boundary; adoption and rejection are reported by the runtime.
+        let model_switch = self.attach_model_switch_host(&admission, &session_id, &events);
         let (accepted_tx, accepted_rx) = oneshot::channel();
 
         let handle = tokio::runtime::Handle::current();
@@ -6757,6 +6900,7 @@ impl InProcessRuntimeClient {
                                 admission.turn_cancel(),
                                 &mut observer,
                                 cancel.clone(),
+                                Some(model_switch.clone()),
                             )
                             .await
                         } else {
@@ -6775,6 +6919,7 @@ impl InProcessRuntimeClient {
                                 &mut observer,
                                 cancel.clone(),
                                 Some(trust_authorizer.clone()),
+                                Some(model_switch.clone()),
                             )
                             .await
                         }
@@ -7695,6 +7840,9 @@ impl InProcessRuntimeClient {
                 .live_permission_profile(session_id.as_str())
                 .unwrap_or(PermissionProfile::Assisted),
         );
+        // A committed `/model` choice reaches this turn at its next request
+        // boundary; adoption and rejection are reported by the runtime.
+        let model_switch = self.attach_model_switch_host(&admission, &session_id, &events);
         let (accepted_tx, accepted_rx) = oneshot::channel();
 
         let handle = tokio::runtime::Handle::current();
@@ -7738,6 +7886,7 @@ impl InProcessRuntimeClient {
                         &mut observer,
                         cancel,
                         Some(trust_authorizer),
+                        Some(model_switch.clone()),
                     )
                     .await
                 };
@@ -8548,6 +8697,9 @@ impl InProcessRuntimeClient {
             self.definition_trust_authorizer(&session_id, events.clone(), cancel.clone(), mode);
         let (accepted_tx, accepted_rx) = oneshot::channel();
 
+        // A committed `/model` choice reaches this turn at its next request
+        // boundary; adoption and rejection are reported by the runtime.
+        let model_switch = self.attach_model_switch_host(&admission, &session_id, &events);
         // The runtime's observer is `&mut dyn FnMut`, so the turn future is not
         // `Send` and cannot be `tokio::spawn`ed. Drive it on a blocking thread
         // with the current runtime handle — provider/DB clients stay on their
@@ -8634,6 +8786,7 @@ impl InProcessRuntimeClient {
                                 &mut observer,
                                 cancel.clone(),
                                 Some(trust_authorizer.clone()),
+                                Some(model_switch.clone()),
                             )
                             .await
                         } else {
@@ -8648,6 +8801,7 @@ impl InProcessRuntimeClient {
                                 &mut observer,
                                 cancel.clone(),
                                 Some(trust_authorizer.clone()),
+                                Some(model_switch.clone()),
                             )
                             .await
                         }
@@ -9383,7 +9537,7 @@ impl InProcessRuntimeClient {
             .transpose()
             .map_err(refused)?;
         // A steer is appended as plain text and never rebuilds the
-        // turn's skill injection. Refuse a `/name` or `$name` skill
+        // turn's skill injection. Refuse a `/name` skill
         // request here, before any journal row exists, so no client
         // can turn it into a normal instruction by accident.
         // Refuse only once this text is confirmed to append to a
@@ -11748,6 +11902,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             .active
             .run_model(session_id)
             .or_else(|| config.model.clone());
+        let model_switch = self.model_switch_state(session_id, &model, &config.model);
         let profile = match model.as_ref() {
             Some(model) => self.app.registry().profile(model).await.ok(),
             None => None,
@@ -12021,6 +12176,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
             goal: record.goal,
             title: Some(title),
             model,
+            configured_model: config.model.clone(),
+            model_switch,
             mode: protocol_mode(config.mode),
             permission_contract: protocol_contract(config.permission_contract),
             branch: self
@@ -13268,6 +13425,7 @@ async fn compact_conversation(
     // otherwise the whole briefing "appears out of nowhere" with no feedback.
     let _ = events.send(RuntimeEvent::AgentActivity {
         label: "正在压缩上下文…".to_string(),
+        kind: Some(leveler_client_protocol::UiActivityKind::Compaction),
     });
     let started = std::time::Instant::now();
     let call_cancel = cancellation.child_token();
@@ -13509,6 +13667,8 @@ async fn compact_conversation(
                 goal: record.goal,
                 title: Some(title),
                 model: model.clone(),
+                configured_model: model.clone(),
+                model_switch: None,
                 mode: protocol_mode(mode),
                 permission_contract,
                 branch: app.layout.primary_workspace().and_then(detect_branch_label),
@@ -13772,6 +13932,49 @@ async fn project_foreign_origin(
         source_cwd: record.source_cwd,
         imported_at: record.imported_at,
     })
+}
+
+/// Product wording for a rejected live switch (runtime notification text).
+fn switch_rejection_detail(reason: &leveler_agent::SwitchRejection) -> String {
+    match reason {
+        leveler_agent::SwitchRejection::ToolCallingUnsupported => {
+            "所选模型不支持工具调用".to_string()
+        }
+        leveler_agent::SwitchRejection::ImagesUnsupported => {
+            "所选模型无法接收当前对话中的图片".to_string()
+        }
+        leveler_agent::SwitchRejection::ProfileUnavailable(error) => {
+            format!("无法解析所选模型的配置：{error}")
+        }
+        leveler_agent::SwitchRejection::ExecutionOverridesUnavailable(error) => {
+            format!("无法解析所选模型的执行配置：{error}")
+        }
+        leveler_agent::SwitchRejection::ContextWindowInsufficient(_) => {
+            "所选模型的上下文窗口无法安全容纳当前对话".to_string()
+        }
+    }
+}
+
+fn ui_model_switch_rejection(
+    reason: &leveler_agent::SwitchRejection,
+) -> leveler_client_protocol::UiModelSwitchRejection {
+    match reason {
+        leveler_agent::SwitchRejection::ToolCallingUnsupported => {
+            leveler_client_protocol::UiModelSwitchRejection::ToolCallingUnsupported
+        }
+        leveler_agent::SwitchRejection::ImagesUnsupported => {
+            leveler_client_protocol::UiModelSwitchRejection::ImagesUnsupported
+        }
+        leveler_agent::SwitchRejection::ProfileUnavailable(_) => {
+            leveler_client_protocol::UiModelSwitchRejection::ProfileUnavailable
+        }
+        leveler_agent::SwitchRejection::ExecutionOverridesUnavailable(_) => {
+            leveler_client_protocol::UiModelSwitchRejection::ExecutionOverridesUnavailable
+        }
+        leveler_agent::SwitchRejection::ContextWindowInsufficient(_) => {
+            leveler_client_protocol::UiModelSwitchRejection::ContextWindowInsufficient
+        }
+    }
 }
 
 fn ui_message_at(payload: &str, ordinal: Option<u64>, input_id: Option<&str>) -> Option<UiMessage> {

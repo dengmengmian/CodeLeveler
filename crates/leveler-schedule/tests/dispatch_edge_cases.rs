@@ -100,6 +100,8 @@ impl ScriptedRuntime {
             task_status: None,
             task_terminal: None,
             model: None,
+            configured_model: None,
+            model_switch: None,
             mode: PermissionProfile::Assisted,
             permission_contract: leveler_client_protocol::PermissionContract::V1,
             branch: None,

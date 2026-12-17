@@ -13,7 +13,7 @@ use leveler_client_protocol::{
 };
 use leveler_core::{SessionId, Timestamp, TurnId};
 use leveler_engine::{EngineEvent, EventLog, TurnUsage};
-use leveler_model::{ContentPart, Message, RuntimeNoticeKind, TranscriptOrigin};
+use leveler_model::{ContentPart, Message, RuntimeNoticeKind, StoredImageRef, TranscriptOrigin};
 use leveler_storage::{
     Database, EventRepository, MessageRepository, ModelRequestRepository, ReviewRepository,
     SessionRecapRepository, TurnRecord, TurnRepository,
@@ -233,6 +233,12 @@ pub async fn load_session_history(
     // every turn is still durable in its write-ahead turn row, which no epoch
     // cut touches, so re-project it here.
     let rebuild = rebuildable_turn_inputs(&events, db, session_id).await?;
+    // A fold keeps the task anchor verbatim in the model context. That row is
+    // the same turn the write-ahead row rebuilds, so it must not be painted a
+    // second time; only rows the fold installed (below its watermark) can be
+    // the anchor's model-context copy.
+    let mut rebuilt_inputs = rebuilt_input_counts(&events, &rebuild);
+    let fold_watermark = latest_context_snapshot_watermark(&events);
     let retained_turns: HashSet<String> = if restored {
         events
             .iter()
@@ -244,7 +250,7 @@ pub async fn load_session_history(
     } else {
         HashSet::new()
     };
-    let raw_messages: Vec<(Option<Timestamp>, Fact)> = MessageRepository::new(db)
+    let raw_messages: Vec<(Option<Timestamp>, u64, Fact)> = MessageRepository::new(db)
         .load_timed_since(session_id, since)
         .await
         .map_err(AppError::from)?
@@ -255,7 +261,7 @@ pub async fn load_session_history(
                 MessageId::new(format!("{session_id}-partial-{}", m.ordinal)),
                 m.input_id.as_deref(),
             )?;
-            Some((parse_time(&m.created_at), fact))
+            Some((parse_time(&m.created_at), m.ordinal, fact))
         })
         .collect();
     // A session with no turn at all (a review-only conversation) is still a
@@ -266,13 +272,13 @@ pub async fn load_session_history(
         .any(|(_, e)| matches!(e, EngineEvent::TurnStarted { .. }))
         && !raw_messages
             .iter()
-            .any(|(_, fact)| matches!(fact, Fact::ReviewNotice(..)))
+            .any(|(_, _, fact)| matches!(fact, Fact::ReviewNotice(..)))
     {
         return Ok((Vec::new(), 0));
     }
     let messages: Vec<(Option<Timestamp>, Fact)> = raw_messages
         .into_iter()
-        .filter_map(|(at, fact)| {
+        .filter_map(|(at, ordinal, fact)| {
             let fact = match fact {
                 // The started notice is the execution record's place: the
                 // review card stays where the person asked for it, and shows
@@ -293,6 +299,15 @@ pub async fn load_session_history(
                 // Without its durable row there is no review to draw. The
                 // notice is harness context, never a user message.
                 Fact::ReviewNotice(id, _) => Fact::Review(Box::new(review_rows.get(&id)?.clone())),
+                // The rebuilt turn row is the conversation's copy of this
+                // input; the store's row is the same message kept as model
+                // context by a fold. Paint it once, at the turn's own place.
+                Fact::User(text, images, refs, _)
+                    if ordinal < fold_watermark
+                        && take_rebuilt_input(&mut rebuilt_inputs, &text, images, &refs) =>
+                {
+                    return None;
+                }
                 other => other,
             };
             Some((at, fact))
@@ -775,6 +790,74 @@ impl EpochWindow {
         self.rebased_at.is_some_and(|rebased| at < rebased)
             && self.dropped_at.is_none_or(|dropped| at > dropped)
     }
+}
+
+/// The identity of one user input in the conversation projection.
+type InputIdentity = (String, usize, String);
+
+fn input_identity(text: &str, images: usize, refs: &[StoredImageRef]) -> InputIdentity {
+    (
+        text.to_string(),
+        images,
+        serde_json::to_string(refs).unwrap_or_default(),
+    )
+}
+
+/// Accepted inputs the write-ahead turn rows re-project, counted by identity.
+fn rebuilt_input_counts(
+    events: &[(Option<Timestamp>, EngineEvent)],
+    rebuild: &HashMap<TurnId, Message>,
+) -> HashMap<InputIdentity, usize> {
+    let mut counts = HashMap::new();
+    for (_, event) in events {
+        let EngineEvent::TurnStarted { turn_id, .. } = event else {
+            continue;
+        };
+        let Some(message) = rebuild.get(turn_id) else {
+            continue;
+        };
+        let (text, images, refs) = user_input(message);
+        *counts
+            .entry(input_identity(&text, images, &refs))
+            .or_default() += 1;
+    }
+    counts
+}
+
+/// Consume one re-projected input if the store's copy is the same message.
+fn take_rebuilt_input(
+    counts: &mut HashMap<InputIdentity, usize>,
+    text: &str,
+    images: usize,
+    refs: &[StoredImageRef],
+) -> bool {
+    let identity = input_identity(text, images, refs);
+    match counts.get_mut(&identity) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The highest ordinal the latest context snapshot installed.
+///
+/// A fold replaces the store's prefix with its model-visible rows, so every
+/// row below this watermark is a copy of the post-fold context; rows appended
+/// afterwards are new conversation turns.
+fn latest_context_snapshot_watermark(events: &[(Option<Timestamp>, EngineEvent)]) -> u64 {
+    events
+        .iter()
+        .rev()
+        .find_map(|(_, event)| match event {
+            EngineEvent::ContextSnapshot {
+                through_ordinal: Some(watermark),
+                ..
+            } => Some(*watermark),
+            _ => None,
+        })
+        .unwrap_or(0)
 }
 
 /// The accepted input of every turn the message store no longer carries, keyed
@@ -2862,6 +2945,87 @@ mod tests {
             user_texts(&entries),
             vec!["一问".to_string(), "二问".to_string(), "三问".to_string()],
             "{entries:#?}"
+        );
+    }
+
+    /// The current fold keeps the task anchor verbatim in the model context.
+    /// The conversation projection must use the rebuilt turn row for it, not
+    /// paint the anchor again when the message stream reaches the fold's row.
+    #[tokio::test]
+    async fn a_fold_that_keeps_the_anchor_does_not_paint_it_twice() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(
+            &db,
+            &sid,
+            t0,
+            "第一个问题：入口在哪？",
+            "在 crates/leveler-cli。",
+        )
+        .await;
+        durable_turn(
+            &db,
+            &sid,
+            t0 + ms(10_000),
+            "第二个问题：测试怎么跑？",
+            "用 cargo test。",
+        )
+        .await;
+        let replacement = vec![
+            Message::text(Role::User, "第一个问题：入口在哪？"),
+            whole_history_summary(),
+        ];
+        let payloads: Vec<String> = replacement
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect();
+        let rows = epoch_rows(4, replacement.clone(), replacement.len() as u64);
+        db.cut_context_epoch(&sid, &payloads, &rows, t0 + ms(20_000))
+            .await
+            .unwrap();
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec![
+                "第一个问题：入口在哪？".to_string(),
+                "第二个问题：测试怎么跑？".to_string(),
+            ],
+            "the kept anchor is the same turn, not a second one: {entries:#?}"
+        );
+    }
+
+    /// Only rows the fold installed are the anchor's copy. A later turn that
+    /// happens to repeat the same words is a new user message and must stay.
+    #[tokio::test]
+    async fn a_post_fold_repeat_of_the_anchor_is_not_dropped() {
+        let (db, sid) = session().await;
+        let t0 = now();
+        durable_turn(&db, &sid, t0, "同一个问题", "答一").await;
+        durable_turn(&db, &sid, t0 + ms(10_000), "第二个问题", "答二").await;
+        let replacement = vec![
+            Message::text(Role::User, "同一个问题"),
+            whole_history_summary(),
+        ];
+        let payloads: Vec<String> = replacement
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect();
+        let rows = epoch_rows(4, replacement.clone(), replacement.len() as u64);
+        db.cut_context_epoch(&sid, &payloads, &rows, t0 + ms(20_000))
+            .await
+            .unwrap();
+        durable_turn(&db, &sid, t0 + ms(30_000), "同一个问题", "答三").await;
+
+        let (entries, _) = load_session_history(&db, &sid).await.unwrap();
+        assert_eq!(
+            user_texts(&entries),
+            vec![
+                "同一个问题".to_string(),
+                "第二个问题".to_string(),
+                "同一个问题".to_string(),
+            ],
+            "the post-fold turn is new, not the kept anchor: {entries:#?}"
         );
     }
 

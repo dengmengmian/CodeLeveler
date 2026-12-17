@@ -29,6 +29,17 @@ pub async fn cmd_background(
     layout: Layout,
     command: BackgroundCommand,
 ) -> anyhow::Result<std::process::ExitCode> {
+    // A confined agent command resolves LEVELER_HOME to an isolated sandbox
+    // home. Reporting that empty home as "no background tasks" / "no pending
+    // write reservations" would present the absence of host state as a fact
+    // about the host; refuse instead of inventing an empty inventory.
+    if std::env::var_os("LEVELER_SANDBOX_HOME").is_some() {
+        anyhow::bail!(
+            "this command is running inside a confined sandbox home: the host runtime's \
+             background tasks and write reservations are not visible from here; run \
+             `leveler background ...` from the operator's own terminal"
+        );
+    }
     #[cfg(any(unix, windows))]
     {
         run(layout, command).await

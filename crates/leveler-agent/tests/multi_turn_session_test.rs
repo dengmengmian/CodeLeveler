@@ -204,6 +204,7 @@ async fn harness_with_runtime(
             registry: Arc::new(default_registry()),
             tool_context,
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: false,
             overrides: None,
 

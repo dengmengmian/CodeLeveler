@@ -1994,6 +1994,8 @@ pub(crate) async fn cmd_run_resume(
                 // Headless resume: no human surface for a mid-turn trust
                 // decision, so the safe refusal is final.
                 None,
+                // Headless resume: no interactive host, so no live switch.
+                None,
             )
             .await
         }

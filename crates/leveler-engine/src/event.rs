@@ -448,6 +448,15 @@ pub enum EngineEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop: Option<leveler_execution::CommandStop>,
     },
+    /// Structured outcome of the background task a lifecycle tool observed.
+    /// Separate from `ToolCallFinished.is_error`, which reports whether the
+    /// tool operation itself failed.
+    ToolTaskOutcome {
+        call_id: String,
+        outcome: leveler_execution::BackgroundTaskOutcome,
+        #[serde(default)]
+        agent_id: Option<String>,
+    },
     /// Images a tool call returned, archived in the runtime's media store.
     ///
     /// The durable record is the content hash, not the bytes: the transcript
@@ -651,6 +660,9 @@ pub enum EngineEvent {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
+        /// Typed failure that triggered the retry. Transient presentation
+        /// data: never persisted, never projected to public events.
+        error: leveler_model::ModelError,
     },
     /// The model replaced its structured plan (update_plan tool). Full list,
     /// not a delta; step text derives from the task/model output.
@@ -1058,7 +1070,8 @@ impl EngineEvent {
         match self {
             EngineEvent::ToolExecutionTiming { agent_id, .. }
             | EngineEvent::ToolCallStarted { agent_id, .. }
-            | EngineEvent::ToolCallFinished { agent_id, .. } => {
+            | EngineEvent::ToolCallFinished { agent_id, .. }
+            | EngineEvent::ToolTaskOutcome { agent_id, .. } => {
                 agent_id.as_deref().unwrap_or("main")
             }
             _ => "main",
@@ -1205,6 +1218,9 @@ impl EngineEvent {
             | EngineEvent::BackgroundTaskFinished { .. }
             // Raw command output — local-sensitive like the user shell's.
             | EngineEvent::ToolCallOutput { .. }
+            // A lifecycle tool's structured task outcome carries a local task
+            // call identity; keep it with the local tool stream.
+            | EngineEvent::ToolTaskOutcome { .. }
             // Image identities point at user-visible content held by this
             // machine; keep them on this machine like the images themselves.
             | EngineEvent::ToolCallImages { .. }
@@ -1377,6 +1393,7 @@ impl EngineEvent {
             | EngineEvent::BackgroundTaskStarted { .. }
             | EngineEvent::BackgroundTaskFinished { .. }
             | EngineEvent::ToolCallOutput { .. }
+            | EngineEvent::ToolTaskOutcome { .. }
             | EngineEvent::ToolCallImages { .. }
             | EngineEvent::ModelRetrying { .. }
             | EngineEvent::CommandProgress { .. }
@@ -1971,6 +1988,26 @@ mod retired_memory_compatibility_tests {
             );
             assert!(event.public_projection().is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod task_outcome_tests {
+    use super::*;
+    use leveler_execution::BackgroundTaskOutcome;
+
+    #[test]
+    fn a_tool_task_outcome_roundtrips_through_the_durable_log() {
+        let event = EngineEvent::ToolTaskOutcome {
+            call_id: "w1".into(),
+            outcome: BackgroundTaskOutcome::Stopped,
+            agent_id: None,
+        };
+        let (ty, payload) = event.to_row().unwrap();
+        assert_eq!(ty, "tool_task_outcome");
+        assert_eq!(EngineEvent::from_payload(&payload).unwrap(), event);
+        assert_eq!(event.data_class(), DataClass::LocalOnly);
+        assert!(event.public_projection().is_none());
     }
 }
 

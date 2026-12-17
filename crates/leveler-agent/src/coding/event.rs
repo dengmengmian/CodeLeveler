@@ -82,6 +82,15 @@ impl From<AgentEvent> for EngineEvent {
                 exit_code,
                 stop,
             },
+            A::ToolTaskOutcome {
+                id,
+                outcome,
+                agent_id,
+            } => EngineEvent::ToolTaskOutcome {
+                call_id: id,
+                outcome,
+                agent_id,
+            },
             A::ToolImages { id, images, error } => EngineEvent::ToolCallImages {
                 call_id: id,
                 images,
@@ -145,10 +154,12 @@ impl From<AgentEvent> for EngineEvent {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             } => EngineEvent::ModelRetrying {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             },
             A::CommandProgress { label, elapsed_ms } => {
                 EngineEvent::CommandProgress { label, elapsed_ms }

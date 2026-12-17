@@ -43,6 +43,8 @@ fn snapshot() -> UiSessionSnapshot {
         goal: "修一个 bug".to_string(),
         title: None,
         model: None,
+        configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::RequestApproval,
         permission_contract: PermissionContract::V1,
         branch: Some("main".to_string()),
@@ -123,6 +125,7 @@ fn turn() -> Vec<RuntimeEvent> {
         },
         RuntimeEvent::AgentActivity {
             label: "思考中".to_string(),
+            kind: None,
         },
         RuntimeEvent::AssistantMessageStarted {
             message_id: MessageId::new("m_assistant_2"),

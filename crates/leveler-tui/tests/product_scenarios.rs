@@ -74,6 +74,8 @@ fn opened(goal: &str) -> AppState {
         goal: goal.into(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/deepseek-v4-flash"),
+        configured_model: None,
+        model_switch: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),
@@ -691,6 +693,7 @@ fn s03_long_task() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "等待模型".into(),
+            kind: None,
         }),
     );
     dump(
@@ -716,6 +719,8 @@ fn s10_resume() {
         goal: "给 navsvc 加一条端到端的退款审计链路".into(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/deepseek-v4-flash"),
+        configured_model: None,
+        model_switch: None,
         mode: leveler_client_protocol::PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),

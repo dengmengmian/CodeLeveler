@@ -85,6 +85,8 @@ fn snapshot(origin: Option<UiForeignOrigin>) -> leveler_client_protocol::UiSessi
         goal: "g".into(),
         title: None,
         model: ModelRef::parse("test/model"),
+        configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".into()),

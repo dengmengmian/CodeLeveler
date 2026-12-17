@@ -274,7 +274,14 @@ pub async fn query_observability(
     // Session-wide: tool lifecycle rows only. Never the event window, never
     // the full log into the TUI.
     let tool_rows = db
-        .load_by_types(session_id, &["tool_call_started", "tool_call_finished"])
+        .load_by_types(
+            session_id,
+            &[
+                "tool_call_started",
+                "tool_task_outcome",
+                "tool_call_finished",
+            ],
+        )
         .await
         .map_err(AppError::from)?;
     let tools = aggregate_tools(&decode_records(&tool_rows)?);
@@ -412,6 +419,15 @@ fn project_event(rec: &EventRecord, ev: &EngineEvent) -> Option<UiObservationRow
                     agent_id.clone().unwrap_or_else(|| "main".into()),
                 ),
             ],
+        ),
+        EngineEvent::ToolTaskOutcome {
+            call_id, outcome, ..
+        } => (
+            ObservationClass::Tool,
+            "task outcome".into(),
+            call_id.clone(),
+            outcome.as_str().into(),
+            vec![("Outcome".into(), outcome.as_str().into())],
         ),
         EngineEvent::ToolCallFinished {
             call_id,
@@ -692,16 +708,28 @@ fn aggregate_tools(decoded: &[(EventRecord, EngineEvent)]) -> Vec<UiToolAggregat
         succeeded: u32,
         failed: u32,
         unknown: u32,
+        cancelled: u32,
         unfinished: u32,
         total_ms: u64,
         timed: u32,
     }
     // Same identity EventLog uses for dangling calls: (call_id, agent_id).
     let mut open: HashMap<(String, Option<String>), (String, Option<i64>)> = HashMap::new();
+    let mut task_outcomes: HashMap<
+        (String, Option<String>),
+        leveler_execution::BackgroundTaskOutcome,
+    > = HashMap::new();
     let mut by_name: HashMap<String, Acc> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for (rec, ev) in decoded {
         match ev {
+            EngineEvent::ToolTaskOutcome {
+                call_id,
+                outcome,
+                agent_id,
+            } => {
+                task_outcomes.insert((call_id.clone(), agent_id.clone()), *outcome);
+            }
             EngineEvent::ToolCallStarted {
                 call_id,
                 name,
@@ -728,6 +756,7 @@ fn aggregate_tools(decoded: &[(EventRecord, EngineEvent)]) -> Vec<UiToolAggregat
             } => {
                 let known = !leveler_engine::is_user_acknowledged_crash_marker(preview, *is_error);
                 let key = (call_id.clone(), agent_id.clone());
+                let task_outcome = task_outcomes.remove(&key);
                 if let Some((start_name, start_ms)) = open.remove(&key) {
                     let acc = by_name.entry(start_name.clone()).or_insert_with(|| {
                         order.push(start_name.clone());
@@ -735,10 +764,16 @@ fn aggregate_tools(decoded: &[(EventRecord, EngineEvent)]) -> Vec<UiToolAggregat
                     });
                     if !known {
                         acc.unknown += 1;
-                    } else if *is_error {
-                        acc.failed += 1;
                     } else {
-                        acc.succeeded += 1;
+                        use leveler_execution::BackgroundTaskOutcome as Outcome;
+                        match task_outcome {
+                            Some(Outcome::Failed) => acc.failed += 1,
+                            Some(Outcome::Stopped) => acc.cancelled += 1,
+                            Some(Outcome::Unknown) => acc.unknown += 1,
+                            Some(Outcome::Completed | Outcome::Running) => acc.succeeded += 1,
+                            None if *is_error => acc.failed += 1,
+                            None => acc.succeeded += 1,
+                        }
                     }
                     if known
                         && let (Some(start), Some(end)) = (start_ms, parse_millis(&rec.created_at))
@@ -754,10 +789,16 @@ fn aggregate_tools(decoded: &[(EventRecord, EngineEvent)]) -> Vec<UiToolAggregat
                     acc.calls += 1;
                     if !known {
                         acc.unknown += 1;
-                    } else if *is_error {
-                        acc.failed += 1;
                     } else {
-                        acc.succeeded += 1;
+                        use leveler_execution::BackgroundTaskOutcome as Outcome;
+                        match task_outcome {
+                            Some(Outcome::Failed) => acc.failed += 1,
+                            Some(Outcome::Stopped) => acc.cancelled += 1,
+                            Some(Outcome::Unknown) => acc.unknown += 1,
+                            Some(Outcome::Completed | Outcome::Running) => acc.succeeded += 1,
+                            None if *is_error => acc.failed += 1,
+                            None => acc.succeeded += 1,
+                        }
                     }
                 }
             }
@@ -787,6 +828,7 @@ fn aggregate_tools(decoded: &[(EventRecord, EngineEvent)]) -> Vec<UiToolAggregat
                 succeeded: acc.succeeded,
                 failed: acc.failed,
                 unknown: acc.unknown,
+                cancelled: acc.cancelled,
                 unfinished: acc.unfinished,
                 total_ms: if acc.timed > 0 {
                     Some(acc.total_ms)
@@ -1409,6 +1451,67 @@ mod tests {
             window_reads < 40,
             "window must not contain every read: {window_reads}"
         );
+    }
+
+    #[tokio::test]
+    async fn tool_task_outcomes_count_apart_from_operation_errors() {
+        use leveler_execution::BackgroundTaskOutcome as Outcome;
+        let db = Database::connect_in_memory().await.unwrap();
+        let rec = SessionRecord::new("/repo", "wait-sensitive", "glm/5", now());
+        let sid = SessionId::new(rec.id.clone());
+        SessionRepository::new(&db).create(&rec).await.unwrap();
+
+        persist(&db, &sid, tool_start("w1", "wait_task")).await;
+        persist(
+            &db,
+            &sid,
+            EngineEvent::ToolTaskOutcome {
+                call_id: "w1".into(),
+                outcome: Outcome::Stopped,
+                agent_id: None,
+            },
+        )
+        .await;
+        persist(&db, &sid, tool_end("w1", "wait_task", false)).await;
+
+        persist(&db, &sid, tool_start("w2", "wait_task")).await;
+        persist(
+            &db,
+            &sid,
+            EngineEvent::ToolTaskOutcome {
+                call_id: "w2".into(),
+                outcome: Outcome::Failed,
+                agent_id: None,
+            },
+        )
+        .await;
+        persist(&db, &sid, tool_end("w2", "wait_task", false)).await;
+
+        persist(&db, &sid, tool_start("w3", "wait_task")).await;
+        persist(
+            &db,
+            &sid,
+            EngineEvent::ToolTaskOutcome {
+                call_id: "w3".into(),
+                outcome: Outcome::Completed,
+                agent_id: None,
+            },
+        )
+        .await;
+        persist(&db, &sid, tool_end("w3", "wait_task", false)).await;
+
+        // An operation error (missing task) has no task_outcome and is a
+        // failed tool call.
+        persist(&db, &sid, tool_start("w4", "wait_task")).await;
+        persist(&db, &sid, tool_end("w4", "wait_task", true)).await;
+
+        let loaded = query_observability(&db, &sid, None, 0, 80).await.unwrap();
+        let wait = by_name(&loaded.tools, "wait_task");
+        assert_eq!(wait.calls, 4);
+        assert_eq!(wait.succeeded, 1);
+        assert_eq!(wait.failed, 2);
+        assert_eq!(wait.cancelled, 1);
+        assert_eq!(wait.unknown, 0);
     }
 
     #[tokio::test]

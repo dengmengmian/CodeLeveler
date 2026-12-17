@@ -297,6 +297,7 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
         model: error.model().map(str::to_string),
         provider_code: error.provider_code().map(str::to_string),
         request_id: error.request_id().map(str::to_string),
+        transport_fault: error.transport_fault(),
         status: error.status,
         retries: error.retry_attempts,
         retryability,
@@ -911,10 +912,8 @@ impl EventBridge {
             // the index-only audit still lives in the event store.
             EngineEvent::SkillDelivery { audit } => {
                 crate::skills::trace_delivery(&audit);
-                // A `$name` that loaded is already visible in the user's own
-                // message and needs no extra line. A slash invocation is an
-                // explicit command, and any refusal or host block must be
-                // reported regardless of surface.
+                // Report explicit slash loads and any refusal or host block.
+                // Mixed is retained for audits written by earlier releases.
                 let refused = audit.entries.iter().any(|entry| !entry.loaded());
                 let slash = matches!(
                     audit.surface,
@@ -1084,6 +1083,28 @@ impl EventBridge {
                     answer_effect: Some(answer_effect),
                 });
             }
+            EngineEvent::ToolTaskOutcome {
+                agent_id: Some(_), ..
+            } => {}
+            EngineEvent::ToolTaskOutcome {
+                call_id,
+                outcome,
+                agent_id: None,
+            } => {
+                use leveler_client_protocol::UiBackgroundTaskState as State;
+                use leveler_execution::BackgroundTaskOutcome as Outcome;
+                let outcome = match outcome {
+                    Outcome::Running => State::Running,
+                    Outcome::Completed => State::Completed,
+                    Outcome::Failed => State::Failed,
+                    Outcome::Stopped => State::Cancelled,
+                    Outcome::Unknown => State::Unknown,
+                };
+                let _ = self.events.send(RuntimeEvent::ToolTaskOutcome {
+                    id: ToolCallId::new(call_id),
+                    outcome,
+                });
+            }
             EngineEvent::ToolCallFinished {
                 call_id: id,
                 name,
@@ -1250,6 +1271,7 @@ impl EventBridge {
                 // activity label so a grant/denial is visible live.
                 let _ = self.events.send(RuntimeEvent::AgentActivity {
                     label: delegation_stage_label(&action, &detail),
+                    kind: None,
                 });
             }
             EngineEvent::ReviewStage {
@@ -1262,6 +1284,7 @@ impl EventBridge {
                 if required {
                     let _ = self.events.send(RuntimeEvent::AgentActivity {
                         label: review_stage_label(&action, &detail),
+                        kind: None,
                     });
                 }
             }
@@ -1369,6 +1392,8 @@ impl EventBridge {
                 };
                 let _ = self.events.send(RuntimeEvent::AgentActivity {
                     label: label.to_string(),
+                    kind: matches!(kind, AdvisoryKind::ContextCompaction)
+                        .then_some(leveler_client_protocol::UiActivityKind::Compaction),
                 });
             }
             EngineEvent::CommandProgress { label, elapsed_ms } => {
@@ -1383,14 +1408,17 @@ impl EventBridge {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             } => {
                 // Connectivity is ephemeral: a status-line hint, never a
                 // transcript item. Structured so every client renders it in its
-                // own vocabulary.
+                // own vocabulary. The typed failure travels through the one
+                // product failure adapter, never as raw vendor text.
                 let _ = self.events.send(RuntimeEvent::ModelRetrying {
                     attempt,
                     max_attempts,
                     delay_ms,
+                    failure: Some(ui_failure_from_model(&error)),
                 });
             }
             // Supervisor control state. Durable for recovery, not for display:
@@ -1414,12 +1442,14 @@ impl EventBridge {
                 if ledger.closing {
                     let _ = self.events.send(RuntimeEvent::AgentActivity {
                         label: "计划已完成 · 收口中".into(),
+                        kind: None,
                     });
                 } else if ledger.no_progress_streak > 0 {
                     // This label is user-visible in every client; the TUI
                     // already renders the same count as `无进展 ×N`.
                     let _ = self.events.send(RuntimeEvent::AgentActivity {
                         label: format!("无进展 ×{}", ledger.no_progress_streak),
+                        kind: None,
                     });
                 }
             }
@@ -1972,19 +2002,25 @@ mod bridge_tests {
     /// bare "waiting for model".
     #[test]
     fn advisory_started_becomes_a_labeled_activity() {
-        for (kind, needle) in [
-            (leveler_agent::AdvisoryKind::ContextCompaction, "压缩"),
+        for (kind, needle, structured) in [
+            (
+                leveler_agent::AdvisoryKind::ContextCompaction,
+                "压缩",
+                Some(leveler_client_protocol::UiActivityKind::Compaction),
+            ),
             (
                 leveler_agent::AdvisoryKind::CloseoutNudge(
                     leveler_agent::closeout::CloseoutReason::GoalUnresolved,
                 ),
                 "update_goal",
+                None,
             ),
             (
                 leveler_agent::AdvisoryKind::CloseoutNudge(
                     leveler_agent::closeout::CloseoutReason::PlanUnresolved,
                 ),
                 "计划",
+                None,
             ),
         ] {
             let (tx, mut rx) = broadcast::channel(16);
@@ -1993,18 +2029,81 @@ mod bridge_tests {
                 &mut bridge,
                 leveler_agent::AgentEvent::AdvisoryStarted { kind },
             );
-            let labels: Vec<String> = drain(&mut rx)
-                .into_iter()
-                .filter_map(|e| match e {
-                    RuntimeEvent::AgentActivity { label } => Some(label),
-                    _ => None,
-                })
-                .collect();
+            let activities: Vec<(String, Option<leveler_client_protocol::UiActivityKind>)> =
+                drain(&mut rx)
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        RuntimeEvent::AgentActivity { label, kind } => Some((label, kind)),
+                        _ => None,
+                    })
+                    .collect();
+            let labels: Vec<&str> = activities.iter().map(|(label, _)| label.as_str()).collect();
             assert!(
                 labels.iter().any(|l| l.contains(needle)),
                 "advisory {kind:?} did not surface a '{needle}' activity label: {labels:?}"
             );
+            assert!(
+                activities
+                    .iter()
+                    .any(|(label, kind)| { label.contains(needle) && *kind == structured }),
+                "advisory {kind:?} projected the wrong structured kind: {activities:?}"
+            );
         }
+    }
+
+    #[test]
+    fn model_retrying_projects_the_structured_failure_facts() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let mut bridge = EventBridge::new(tx);
+        let error = leveler_model::ModelError::from_status(429, "slow down")
+            .with_provider("deepseek")
+            .with_provider_code("rate_limit_reached");
+        bridge.forward(leveler_engine::EngineEvent::ModelRetrying {
+            attempt: 2,
+            max_attempts: 8,
+            delay_ms: 4_000,
+            error,
+        });
+        match rx.try_recv() {
+            Ok(RuntimeEvent::ModelRetrying {
+                attempt,
+                max_attempts,
+                delay_ms,
+                failure,
+            }) => {
+                assert_eq!((attempt, max_attempts, delay_ms), (2, 8, 4_000));
+                let failure = failure.expect("structured retry failure");
+                assert_eq!(failure.category, FailureCategory::RateLimit);
+                assert_eq!(failure.status, Some(429));
+                assert_eq!(failure.provider.as_deref(), Some("deepseek"));
+                assert_eq!(failure.provider_code.as_deref(), Some("rate_limit_reached"));
+            }
+            other => panic!("expected a structured ModelRetrying, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_structured_transport_fault_projects_into_the_failure() {
+        use leveler_model::{DeliveryState, ModelError, ModelErrorKind};
+        for (fault, expected) in [
+            (
+                leveler_model::TransportFault::ConnectionRefused,
+                leveler_model::TransportFault::ConnectionRefused,
+            ),
+            (
+                leveler_model::TransportFault::ConnectionReset,
+                leveler_model::TransportFault::ConnectionReset,
+            ),
+        ] {
+            let error = ModelError::new(ModelErrorKind::Transport, "socket fault")
+                .with_delivery_state(DeliveryState::Unknown)
+                .with_transport_fault(fault);
+            let failure = ui_failure_from_model(&error);
+            assert_eq!(failure.transport_fault, Some(expected));
+        }
+        let plain = ui_failure_from_model(&ModelError::new(ModelErrorKind::Timeout, "slow"));
+        assert_eq!(plain.transport_fault, None, "absent fault is never guessed");
+        assert_eq!(plain.category, FailureCategory::Timeout);
     }
 
     /// The same rule for a delegation stage: the status line showed
@@ -2022,7 +2121,7 @@ mod bridge_tests {
         let labels: Vec<String> = drain(&mut rx)
             .into_iter()
             .filter_map(|e| match e {
-                RuntimeEvent::AgentActivity { label } => Some(label),
+                RuntimeEvent::AgentActivity { label, kind: None } => Some(label),
                 _ => None,
             })
             .collect();
@@ -2050,7 +2149,7 @@ mod bridge_tests {
         let labels: Vec<String> = drain(&mut rx)
             .into_iter()
             .filter_map(|e| match e {
-                RuntimeEvent::AgentActivity { label } => Some(label),
+                RuntimeEvent::AgentActivity { label, kind: None } => Some(label),
                 _ => None,
             })
             .collect();
@@ -3327,7 +3426,7 @@ mod projection_equivalence {
                 to_tokens,
                 reason,
             } => format!("expanded:{from_tokens}->{to_tokens}:{reason}"),
-            RuntimeEvent::AgentActivity { label } => format!("activity:{label}"),
+            RuntimeEvent::AgentActivity { label, .. } => format!("activity:{label}"),
             RuntimeEvent::CommandProgress { label, elapsed_ms } => {
                 format!("cmd:{label}@{elapsed_ms}")
             }
@@ -4541,6 +4640,42 @@ mod projection_equivalence {
             }
         }
         assert_eq!(completed, vec![("c2".to_string(), false)]);
+    }
+
+    /// A wait_task structured task outcome projects its own state before the
+    /// completion; a child-attributed outcome is not a top-level client row.
+    #[test]
+    fn a_wait_task_outcome_projects_with_its_structured_state() {
+        use leveler_client_protocol::{ToolCallId, UiBackgroundTaskState};
+        use leveler_execution::BackgroundTaskOutcome;
+        let (tx, mut rx) = broadcast::channel(16);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(EngineEvent::ToolTaskOutcome {
+            call_id: "w1".into(),
+            outcome: BackgroundTaskOutcome::Stopped,
+            agent_id: None,
+        });
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            vec![RuntimeEvent::ToolTaskOutcome {
+                id: ToolCallId::new("w1"),
+                outcome: UiBackgroundTaskState::Cancelled,
+            }]
+        );
+        bridge.forward(EngineEvent::ToolTaskOutcome {
+            call_id: "w2".into(),
+            outcome: BackgroundTaskOutcome::Failed,
+            agent_id: Some("child-1".into()),
+        });
+        let mut rest = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            rest.push(event);
+        }
+        assert!(rest.is_empty());
     }
 
     /// J12: each Goal work window owns its bridge, and a terminal closes that

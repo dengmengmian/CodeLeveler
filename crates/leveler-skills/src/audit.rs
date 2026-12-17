@@ -24,9 +24,9 @@ pub enum SkillDeliverySurface {
     IndexOnly,
     /// A leading `/name [args]`.
     Slash,
-    /// One or more `$name` mentions.
+    /// Legacy audit for one or more dollar mentions.
     Mention,
-    /// Both a slash command and a mention.
+    /// Legacy audit for a slash command and a dollar mention.
     Mixed,
 }
 

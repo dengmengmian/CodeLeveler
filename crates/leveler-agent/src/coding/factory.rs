@@ -75,6 +75,10 @@ pub struct ExecutorFactory {
     pub capabilities: Option<Arc<crate::capability::CapabilityDisclosure>>,
     pub tool_context: ToolContext,
     pub model: ModelRef,
+    /// The turn-scoped live model switch channel, when the host exposes this
+    /// turn to switching. Attached only to the TOP-LEVEL turn executor
+    /// (`coding::turn`), never copied onto review or delegated executors.
+    pub model_switch: Option<std::sync::Arc<crate::live_model::LiveModelSwitch>>,
     pub commit_co_author: bool,
     pub overrides: Option<ExecutionOverrides>,
 

@@ -171,6 +171,8 @@ fn snapshot() -> UiSessionSnapshot {
         goal: "interactive session".to_string(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
+        configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".to_string()),
@@ -391,7 +393,7 @@ fn resumed_plan_keeps_nonsequential_status_and_clears_its_hit_when_removed() {
         }),
     );
     let frame = rendered(&mut s, 100, 24);
-    assert!(frame.contains("计划 2/4 ─ ━ ━ · 恢复计划 2"), "{frame}");
+    assert!(frame.contains("计划 2/4 · 恢复计划 2"), "{frame}");
     assert!(s.plan_hit.is_some());
     snap.plan = None;
     reduce(
@@ -1883,6 +1885,7 @@ fn ctrl_c_busy_cancels_once_then_quits() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     assert_eq!(s.status, RuntimeStatus::Busy);
@@ -1935,6 +1938,7 @@ fn turn_cancelled_clears_cancel_arms() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     reduce(&mut s, ctrl('c'));
@@ -2002,6 +2006,7 @@ fn terminal_failure_detail_uses_the_existing_safe_provider_text_projection() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: None,
                 retryability: FailureRetryability::Safe,
@@ -2094,6 +2099,7 @@ fn an_exhausted_failure_states_how_many_retries_were_spent() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: Some(10),
                 retryability: FailureRetryability::Safe,
@@ -2141,6 +2147,7 @@ fn a_withheld_automatic_retry_states_the_typed_reason() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: None,
                 retryability: FailureRetryability::Caution,
@@ -2192,6 +2199,7 @@ fn a_permanent_failure_does_not_offer_a_continue_hint() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: Some(401),
                 retries: None,
                 retryability: FailureRetryability::Never,
@@ -2269,6 +2277,7 @@ fn a_local_configuration_failure_is_a_continuation_point_not_a_dead_task() {
                 model: Some("deepseek-flash".into()),
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: None,
                 retryability: FailureRetryability::Never,
@@ -2318,9 +2327,10 @@ fn model_retrying_is_ephemeral_not_a_transcript_item() {
             attempt: 2,
             max_attempts: 10,
             delay_ms: 1400,
+            failure: None,
         }),
     );
-    let rc = s.reconnecting.expect("the retry is live");
+    let rc = s.reconnecting.clone().expect("the retry is live");
     assert_eq!((rc.attempt, rc.max_attempts), (2, 10));
     assert_eq!(rc.delay, std::time::Duration::from_millis(1400));
     assert!(
@@ -3021,7 +3031,7 @@ fn slash_model_argument_switches_the_session_and_default_is_explicit() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::SelectModel { model, .. })]
+            [Effect::SendTracked { command: ClientCommand::SelectModel { model, .. }, .. }]
                 if model.to_string() == "mock/m"
         ),
         "{effects:?}"
@@ -3032,7 +3042,7 @@ fn slash_model_argument_switches_the_session_and_default_is_explicit() {
     assert!(
         matches!(
             effects.as_slice(),
-            [Effect::Send(ClientCommand::SetDefaultModel { model, .. })]
+            [Effect::SendTracked { command: ClientCommand::SetDefaultModel { model, .. }, .. }]
                 if model.to_string() == "mock/m"
         ),
         "{effects:?}"
@@ -3108,6 +3118,45 @@ fn slash_permission_contract_adopts_only_v2_and_keeps_the_tier() {
     );
 }
 
+fn glm5() -> leveler_client_protocol::ModelRef {
+    leveler_client_protocol::ModelRef::parse("glm/5").unwrap()
+}
+
+fn pending_switch(
+    model: leveler_client_protocol::ModelRef,
+) -> leveler_client_protocol::UiModelSwitch {
+    leveler_client_protocol::UiModelSwitch {
+        model,
+        state: leveler_client_protocol::UiModelSwitchState::Pending,
+        rejection: None,
+    }
+}
+
+fn rejected_switch(
+    model: leveler_client_protocol::ModelRef,
+    rejection: leveler_client_protocol::UiModelSwitchRejection,
+) -> leveler_client_protocol::UiModelSwitch {
+    leveler_client_protocol::UiModelSwitch {
+        model,
+        state: leveler_client_protocol::UiModelSwitchState::Rejected,
+        rejection: Some(rejection),
+    }
+}
+
+fn tracked_model_command(
+    effects: &[Effect],
+) -> (ClientCommand, leveler_client_protocol::CommandId) {
+    match effects {
+        [
+            Effect::SendTracked {
+                command,
+                command_id,
+            },
+        ] => (command.clone(), command_id.clone()),
+        other => panic!("expected one tracked command, got {other:?}"),
+    }
+}
+
 #[test]
 fn model_picker_confirm_switches_the_session() {
     let mut s = opened();
@@ -3117,25 +3166,407 @@ fn model_picker_confirm_switches_the_session() {
     let effects = reduce(&mut s, key(KeyCode::Char('2')));
     // `/model` is one product action across clients: switch THIS session.
     // Changing the global default is the separate `/model default <ref>`.
+    let (command, command_id) = tracked_model_command(&effects);
     assert_eq!(
-        effects,
-        vec![Effect::Send(ClientCommand::SelectModel {
+        command,
+        ClientCommand::SelectModel {
             session_id: SessionId::new("s1"),
-            model: leveler_client_protocol::ModelRef::parse("glm/5").unwrap(),
-        })]
+            model: glm5(),
+        }
     );
     assert!(s.overlay.is_none());
-    assert_eq!(s.model_label, "glm/5");
-    // The client claims only what it did: the SWITCH. Whether the choice also
-    // became the persisted default is the runtime's fact — it declines when the
-    // model is not resolvable in the default environment — so the message must
-    // not pre-claim persistence.
-    let note = s.notification.as_ref().expect("model-switch notice");
+    // The label keeps the runtime's committed model until `SessionUpdated`
+    // names the choice; the client does not claim a switch it has not seen.
+    assert_eq!(s.model_label, "deepseek/v3");
+    let pending = s.pending_model.as_ref().expect("pending choice");
+    assert_eq!(pending.model, glm5());
+    assert_eq!(pending.session_id, SessionId::new("s1"));
+    assert_eq!(
+        pending.command_id, command_id,
+        "the pending choice is bound to the exact command"
+    );
+    let note = s.notification.as_ref().expect("switch-in-flight notice");
     assert!(note.message.contains("glm/5"), "{}", note.message);
     assert!(
-        !note.message.contains("默认"),
-        "the client must not claim persistence before the runtime decides: {}",
+        !note.message.contains("已切换"),
+        "the client must not claim the switch happened before the runtime confirms: {}",
         note.message
+    );
+}
+
+/// The runtime's own row settles a pending switch while the session is idle:
+/// the label moves and the success notice replaces the in-flight one.
+#[test]
+fn session_updated_settles_a_pending_model_switch() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter)); // open picker
+    reduce(&mut s, key(KeyCode::Char('2'))); // confirm glm/5
+    assert_eq!(s.model_label, "deepseek/v3");
+
+    let mut confirmed = snapshot();
+    confirmed.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: confirmed }),
+    );
+
+    assert_eq!(s.model_label, "glm/5");
+    assert_eq!(s.pending_model, None);
+    let note = s.notification.as_ref().expect("switch-confirmed notice");
+    assert!(
+        note.message.contains("已切换") && note.message.contains("glm/5"),
+        "{}",
+        note.message
+    );
+}
+
+/// A rejection rolls the pending choice back, but ONLY the rejected command's
+/// own answer may do that. Another command failing in the same session says
+/// nothing about a model switch the runtime has not answered yet.
+#[test]
+fn a_rejected_model_switch_rolls_back_the_pending_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    let effects = reduce(&mut s, key(KeyCode::Char('2')));
+    let (command, command_id) = tracked_model_command(&effects);
+    assert!(s.pending_model.is_some());
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command,
+            command_id,
+            message: "version conflict: resync required".into(),
+            snapshot: Some(Box::new(snapshot())),
+        }),
+    );
+
+    assert_eq!(s.model_label, "deepseek/v3");
+    assert_eq!(s.pending_model, None);
+    let note = s.notification.as_ref().expect("rejection notice");
+    assert!(
+        note.message.contains("version conflict"),
+        "{}",
+        note.message
+    );
+}
+
+/// A DIFFERENT command's rejection must not erase the pending choice.
+#[test]
+fn another_commands_rejection_does_not_clear_a_pending_model_switch() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    let pending_before = s.pending_model.clone().expect("pending choice");
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
+            command: ClientCommand::RenameSession {
+                session_id: SessionId::new("s1"),
+                name: "new name".into(),
+            },
+            message: "session is busy".into(),
+            snapshot: Some(Box::new(snapshot())),
+        }),
+    );
+
+    assert_eq!(
+        s.pending_model,
+        Some(pending_before),
+        "an unrelated command's failure must not settle the model choice"
+    );
+}
+
+/// An UNKNOWN outcome is reported only for the command that carried the
+/// choice; another command's silence leaves the pending switch alone.
+#[test]
+fn another_commands_unknown_outcome_does_not_claim_a_model_switch_outcome() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    let pending_before = s.pending_model.clone().expect("pending choice");
+
+    reduce(
+        &mut s,
+        Action::EffectCompleted(EffectCompletion::CommandUncertain {
+            command_id: leveler_client_protocol::CommandId::generate(),
+            command: ClientCommand::RenameSession {
+                session_id: SessionId::new("s1"),
+                name: "new name".into(),
+            },
+            snapshot: None,
+        }),
+    );
+
+    assert_eq!(s.pending_model, Some(pending_before));
+    assert!(
+        !s.notification
+            .as_ref()
+            .is_some_and(|notice| notice.message.contains("切换请求结果未知")),
+        "another command's unknown outcome must not be reported as the switch's: {:?}",
+        s.notification
+    );
+}
+
+/// The EXECUTING model is not a confirmation of a new setting. Re-selecting
+/// the model the live turn is already sending to (A→B→A) must wait for the
+/// runtime's committed row, or the client claims a choice the runtime never
+/// applied.
+#[test]
+fn the_executing_model_does_not_confirm_a_pending_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    // The committed model is deepseek/v3; the person re-selects the LIVE
+    // turn's model by choosing v3 again (the fixture's `model`).
+    // Quick-select #1 = deepseek/v3.
+    let effects = reduce(&mut s, key(KeyCode::Char('1')));
+    let (_command, _id) = tracked_model_command(&effects);
+    assert!(s.pending_model.is_some());
+
+    // A snapshot whose EXECUTING model matches the pending choice but whose
+    // committed row does not: nothing was applied.
+    let mut stale = snapshot();
+    stale.model = Some(leveler_client_protocol::ModelRef::parse("deepseek/v3").unwrap());
+    stale.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: stale }),
+    );
+
+    assert!(
+        s.pending_model.is_some(),
+        "the executing model is not the committed row and cannot confirm the choice"
+    );
+}
+
+/// A snapshot from ANOTHER session cannot settle this session's pending
+/// switch, even when it names the same model.
+#[test]
+fn another_sessions_snapshot_cannot_confirm_the_pending_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2')));
+    assert!(s.pending_model.is_some());
+
+    let mut other = snapshot();
+    other.id = SessionId::new("s2");
+    other.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: other }),
+    );
+
+    // Opening another session moves the view; the pending choice for s1 is
+    // not settled by s2's row.
+    assert!(
+        s.pending_model.is_some(),
+        "another session cannot settle it"
+    );
+}
+
+/// Consecutive switches keep the LATEST choice: an answer naming the
+/// superseded middle choice must not settle it or announce a switch.
+#[test]
+fn consecutive_switches_keep_the_latest_choice() {
+    let mut s = opened();
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2'))); // glm/5
+    typed(&mut s, "/model deepseek/v3");
+    let (_, latest_id) = tracked_model_command(&reduce(&mut s, key(KeyCode::Enter)));
+
+    let pending = s
+        .pending_model
+        .as_ref()
+        .expect("the latest choice is pending");
+    assert_eq!(pending.command_id, latest_id);
+    assert_eq!(
+        pending.model,
+        leveler_client_protocol::ModelRef::parse("deepseek/v3").unwrap()
+    );
+
+    // A late snapshot naming the superseded choice (glm/5) does not settle it.
+    let mut middle = snapshot();
+    middle.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: middle }),
+    );
+    assert!(
+        s.pending_model.is_some(),
+        "the superseded choice must not settle the latest one"
+    );
+}
+
+/// While a turn runs, a committed choice is reported as what it is: the next
+/// model request will use it. The executing model has not changed yet.
+#[test]
+fn a_committed_switch_while_running_reports_the_next_request_boundary() {
+    let mut s = opened();
+    // A live turn's status comes from its own events; SessionUpdated carries
+    // the model facts. This client is watching a running turn.
+    s.status = RuntimeStatus::Busy;
+
+    typed(&mut s, "/model");
+    reduce(&mut s, key(KeyCode::Enter));
+    reduce(&mut s, key(KeyCode::Char('2'))); // glm/5
+
+    // The runtime committed glm/5; the live turn still executes deepseek/v3.
+    let mut confirmed = snapshot();
+    confirmed.status = "running".to_string();
+    confirmed.configured_model = Some(glm5());
+    confirmed.model_switch = Some(pending_switch(glm5()));
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: confirmed }),
+    );
+
+    assert_eq!(
+        s.pending_model, None,
+        "the committed row settles the choice"
+    );
+    assert_eq!(
+        s.model_label, "glm/5",
+        "the picker shows the committed choice"
+    );
+    assert!(
+        s.model_switch_waiting(),
+        "the running turn has not adopted it yet"
+    );
+    let note = s.notification.as_ref().expect("waiting notice");
+    assert!(
+        note.message.contains("将在下一次模型请求时切换") && note.message.contains("glm/5"),
+        "{}",
+        note.message
+    );
+    assert!(
+        !note.message.contains("已切换"),
+        "a committed choice is not an executed one: {}",
+        note.message
+    );
+}
+
+/// The running turn actually adopting the committed model is its own fact:
+/// the runtime's snapshot now names the new model for the live turn.
+#[test]
+fn the_running_turn_adopting_the_choice_announces_the_switch() {
+    let mut s = opened();
+    // A committed switch waiting for the boundary.
+    s.status = RuntimeStatus::Busy;
+    let mut waiting = snapshot();
+    waiting.status = "running".to_string();
+    waiting.configured_model = Some(glm5());
+    waiting.model_switch = Some(pending_switch(glm5()));
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: waiting }),
+    );
+    assert!(s.model_switch_waiting());
+
+    // The next request boundary was crossed: the executing model is the choice.
+    let mut adopted = snapshot();
+    adopted.status = "running".to_string();
+    adopted.model = Some(glm5());
+    adopted.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: adopted }),
+    );
+
+    assert!(!s.model_switch_waiting());
+    let note = s.notification.as_ref().expect("switch notice");
+    assert!(
+        note.message.contains("已切换") && note.message.contains("glm/5"),
+        "{}",
+        note.message
+    );
+}
+
+/// A rejected live switch is an explicit result for this turn: the wait ends,
+/// the committed choice stays, and the client never claims it switched.
+#[test]
+fn a_rejected_live_switch_clears_the_wait_and_keeps_the_committed_choice() {
+    let mut s = opened();
+    s.status = RuntimeStatus::Busy;
+    let mut waiting = snapshot();
+    waiting.status = "running".to_string();
+    waiting.configured_model = Some(glm5());
+    waiting.model_switch = Some(pending_switch(glm5()));
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: waiting }),
+    );
+    assert!(s.model_switch_waiting());
+
+    let mut rejected = snapshot();
+    rejected.status = "running".to_string();
+    rejected.configured_model = Some(glm5());
+    rejected.model_switch = Some(rejected_switch(
+        glm5(),
+        leveler_client_protocol::UiModelSwitchRejection::ToolCallingUnsupported,
+    ));
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: rejected }),
+    );
+
+    assert!(!s.model_switch_waiting(), "a rejection ends the wait");
+    assert_eq!(s.model_label, "glm/5", "the committed choice stays shown");
+    assert_eq!(s.configured_model, Some(glm5()));
+    let note = s.notification.as_ref().expect("rejection notice");
+    assert!(
+        note.message.contains("模型未切换") && note.message.contains("工具调用"),
+        "{}",
+        note.message
+    );
+    assert!(
+        !note.message.contains("已切换"),
+        "a rejection must never announce a successful switch: {}",
+        note.message
+    );
+
+    // A later structured abandonment (turn ended) neither announces success.
+    let mut done = snapshot();
+    done.status = "completed".to_string();
+    done.configured_model = Some(glm5());
+    done.model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: done }),
+    );
+    assert!(
+        !s.notification
+            .as_ref()
+            .is_some_and(|notice| notice.message.contains("已切换")),
+        "the turn ended without adopting the rejected choice: {:?}",
+        s.notification
+    );
+}
+
+/// `configured_model != model` alone is not a waiting state: only the
+/// runtime's structured pending state is.
+#[test]
+fn differing_models_without_structured_state_are_not_waiting() {
+    let mut s = opened();
+    s.status = RuntimeStatus::Busy;
+    let mut snapshot = snapshot();
+    snapshot.status = "running".to_string();
+    snapshot.configured_model = Some(glm5());
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionUpdated { session: snapshot }),
+    );
+    assert!(
+        !s.model_switch_waiting(),
+        "the client must not infer a wait from the two model fields"
     );
 }
 
@@ -4062,7 +4493,7 @@ fn slash_new_starts_a_fresh_session() {
 }
 
 /// Entry points closed by the command-surface closure. Each capability lives
-/// elsewhere: `/new` (was `/clear`), `/collab plan`, `$skill`, Ctrl+V,
+/// elsewhere: `/new` (was `/clear`), `/collab plan`, `/<skill-name>`, Ctrl+V,
 /// Ctrl+X Ctrl+E, Ctrl+T, Ctrl+C. `/skill` is not listed here: it is now the
 /// prefix of the `/skills` inspector, so Enter completes it rather than
 /// reporting it unknown. `/doctor` is no longer closed either: it opens the
@@ -8767,6 +9198,7 @@ fn busy_state() -> AppState {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     assert_eq!(s.status, RuntimeStatus::Busy);
@@ -9222,69 +9654,15 @@ fn slash_skill_name_is_an_explicit_command() {
 }
 
 #[test]
-fn dollar_popup_lists_skills_and_tab_completes_the_mention() {
+fn dollar_token_submits_verbatim_on_first_enter() {
     let dir = tempfile::tempdir().unwrap();
     write_project_skill(dir.path(), "code-review", "Review the change");
     let mut s = opened();
     s.repository = Some(dir.path().display().to_string());
 
     typed(&mut s, "请 $code");
-    let matches = leveler_tui::screen::visible_skill_popup(&s);
-    assert!(
-        matches
-            .iter()
-            .any(|(n, d)| n == "$code-review" && d.contains("Review")),
-        "popup must list skill: {matches:?}"
-    );
-    reduce(&mut s, key(KeyCode::Tab));
-    assert_eq!(s.composer.text(), "请 $code-review ");
-
-    typed(&mut s, "fix auth");
     let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::Submit { command: ClientCommand::SubmitMessage { content, .. }, .. }]
-                if content == "请 $code-review fix auth"
-        ),
-        "a $skill message is sent as typed: {effects:?}"
-    );
-}
-
-#[test]
-fn dollar_popup_enter_completes_instead_of_sending() {
-    let dir = tempfile::tempdir().unwrap();
-    write_project_skill(dir.path(), "code-review", "Review the change");
-    let mut s = opened();
-    s.repository = Some(dir.path().display().to_string());
-
-    typed(&mut s, "$code");
-    let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(s.composer.text(), "$code-review ");
-
-    // The completed mention is done: the popup closes and the next Enter sends.
-    assert!(leveler_tui::screen::visible_skill_popup(&s).is_empty());
-    let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::Submit { command: ClientCommand::SubmitMessage { content, .. }, .. }]
-                if content.trim() == "$code-review"
-        ),
-        "second Enter must send the mention once: {effects:?}"
-    );
-}
-
-#[test]
-fn dollar_without_a_matching_skill_shows_no_popup() {
-    let dir = tempfile::tempdir().unwrap();
-    write_project_skill(dir.path(), "code-review", "Review the change");
-    let mut s = opened();
-    s.repository = Some(dir.path().display().to_string());
-
-    typed(&mut s, "costs $100");
-    assert!(leveler_tui::screen::visible_skill_popup(&s).is_empty());
+    assert_eq!(submitted_text(&effects).as_deref(), Some("请 $code"));
 }
 
 /// `$` in a shell escape is the shell's, and Enter must run the command.
@@ -9296,7 +9674,6 @@ fn dollar_in_a_shell_escape_is_not_a_skill_mention() {
     s.repository = Some(dir.path().display().to_string());
 
     typed(&mut s, "!echo $");
-    assert!(leveler_tui::screen::visible_skill_popup(&s).is_empty());
     let effects = reduce(&mut s, key(KeyCode::Enter));
     assert!(
         matches!(
@@ -9316,13 +9693,10 @@ fn a_skill_named_like_a_builtin_keeps_both() {
     let mut s = opened();
     s.repository = Some(dir.path().display().to_string());
 
-    typed(&mut s, "$hel");
-    assert!(
-        leveler_tui::screen::visible_skill_popup(&s)
-            .iter()
-            .any(|(n, _)| n == "$help"),
-        "$help must be offered"
-    );
+    typed(&mut s, "/hel");
+    let commands = leveler_tui::screen::visible_slash_popup(&s);
+    assert!(commands.iter().any(|(name, _)| name == "/help"));
+    assert!(commands.iter().any(|(name, _)| name == "/project:help"));
     s.composer.replace("/help");
     reduce(&mut s, key(KeyCode::Enter));
     assert_eq!(s.active_screen, Screen::Help, "/help stays the builtin");
@@ -10021,6 +10395,7 @@ fn a_rejected_command_notice_retires_on_the_next_submit() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::RunReview {
                 session_id: SessionId::new("s1"),
                 focus: String::new(),
@@ -10066,6 +10441,7 @@ fn retiring_a_command_notice_leaves_a_newer_notice_alone() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::CompactContext {
                 session_id: SessionId::new("s1"),
             },
@@ -10096,6 +10472,7 @@ fn a_runtime_rejection_is_not_reported_as_a_lost_connection() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::CompactContext {
                 session_id: SessionId::new("s1"),
             },
@@ -11428,6 +11805,373 @@ fn a_completed_turn_archives_the_open_plan_as_its_last_record() {
     assert_eq!(steps.iter().filter(|x| x.status == P::Done).count(), 5);
 }
 
+/// A terminal plan is a compact last record in the conversation: entering a
+/// terminal state must not auto-expand every step, while the input-area Plan
+/// entry still opens the complete authoritative plan.
+#[test]
+fn a_terminal_plan_stays_compact_and_its_detail_remains_reachable() {
+    use leveler_client_protocol::PlanStepStatus as P;
+    let mut s = busy_state();
+    let declared = UiPlan {
+        steps: (0..8)
+            .map(|i| UiPlanStep {
+                index: i,
+                description: format!("计划步骤 {}", i + 1),
+                status: if i == 0 { P::Running } else { P::Pending },
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: declared.clone(),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "无进展 · 连续拒绝后已停止".into(),
+        }),
+    );
+    assert_eq!(historical_plans(&s), vec![&declared]);
+
+    let screen = rendered(&mut s, 120, 40);
+    assert!(screen.contains("计划 0/8"), "{screen}");
+    assert!(screen.contains("最后记录"), "{screen}");
+    assert!(
+        !screen.contains("计划步骤 1"),
+        "a terminal plan must not expand its steps in the conversation: {screen}"
+    );
+    assert!(
+        !screen.contains("计划步骤 8"),
+        "no step list belongs to the terminal conversation block: {screen}"
+    );
+
+    // The existing Plan detail surface still reads the same authoritative plan.
+    s.active_screen = Screen::Plan;
+    let detail = rendered(&mut s, 120, 40);
+    for i in 1..=8 {
+        assert!(
+            detail.contains(&format!("计划步骤 {i}")),
+            "the Plan detail must show step {i}: {detail}"
+        );
+    }
+}
+
+/// Older terminal plans stay as compact history records; they are not lost
+/// when a later plan takes the input-area detail entry.
+#[test]
+fn older_terminal_plans_remain_as_compact_history_records() {
+    use leveler_client_protocol::PlanStepStatus as P;
+    let plan = |label: &str, statuses: &[P]| UiPlan {
+        steps: statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| UiPlanStep {
+                index: i,
+                description: format!("{label}步骤 {}", i + 1),
+                status: *status,
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    let mut s = busy_state();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan("旧计划", &[P::Done, P::Pending]),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "第一次结束".into(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AgentActivity {
+            label: "next".into(),
+            kind: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan("新计划", &[P::Pending, P::Pending, P::Pending]),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "第二次结束".into(),
+        }),
+    );
+
+    assert_eq!(historical_plans(&s).len(), 2);
+    let screen = rendered(&mut s, 120, 50);
+    assert!(screen.contains("计划 1/2 · 最后记录"), "{screen}");
+    assert!(screen.contains("计划 0/3 · 最后记录"), "{screen}");
+    assert!(!screen.contains("旧计划步骤 1"), "{screen}");
+    assert!(!screen.contains("新计划步骤 1"), "{screen}");
+}
+
+/// Every historical plan row is its own detail entry: clicking an older plan
+/// opens that plan's complete steps, never the newest plan, and Esc returns.
+#[test]
+fn each_historical_plan_row_opens_its_own_detail() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use leveler_client_protocol::PlanStepStatus as P;
+    let plan = |label: &str, statuses: &[P]| UiPlan {
+        steps: statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| UiPlanStep {
+                index: i,
+                description: format!("{label}步骤 {}", i + 1),
+                status: *status,
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    let mut s = busy_state();
+    for (label, statuses) in [
+        ("旧A", &[P::Done, P::Pending][..]),
+        ("旧B", &[P::Pending, P::Pending, P::Pending][..]),
+        ("最新C", &[P::Done, P::Pending][..]),
+    ] {
+        if label != "旧A" {
+            reduce(
+                &mut s,
+                Action::Runtime(RuntimeEvent::AgentActivity {
+                    label: "next".into(),
+                    kind: None,
+                }),
+            );
+        }
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::PlanUpdated {
+                plan: plan(label, statuses),
+                created: true,
+                call_id: None,
+            }),
+        );
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::TurnIncomplete {
+                reason: format!("{label}结束"),
+            }),
+        );
+    }
+    let screen = rendered(&mut s, 120, 50);
+    assert!(screen.contains("○ 计划 1/2 · 最后记录 ↗"), "{screen}");
+    assert!(screen.contains("○ 计划 0/3 · 最后记录 ↗"), "{screen}");
+    assert!(!screen.contains("旧A步骤 1"), "{screen}");
+    assert!(!screen.contains("旧B步骤 1"), "{screen}");
+    assert!(!screen.contains("最新C步骤 1"), "{screen}");
+
+    let click_row = |s: &mut AppState, needle: &str| {
+        let screen = rendered(s, 120, 50);
+        let row = screen
+            .lines()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{screen}")) as u16;
+        let (rect_x, _, _, _) = s.conv.rect.expect("conversation rect");
+        reduce(
+            s,
+            Action::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect_x + 2,
+                row,
+                modifiers: KeyModifiers::empty(),
+            }),
+        );
+    };
+
+    click_row(&mut s, "计划 1/2 · 最后记录");
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail_a = rendered(&mut s, 120, 40);
+    assert!(detail_a.contains("旧A步骤 1"), "{detail_a}");
+    assert!(detail_a.contains("旧A步骤 2"), "{detail_a}");
+    assert!(!detail_a.contains("旧B步骤 1"), "{detail_a}");
+    assert!(!detail_a.contains("最新C步骤 1"), "{detail_a}");
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
+
+    click_row(&mut s, "计划 0/3 · 最后记录");
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail_b = rendered(&mut s, 120, 40);
+    for i in 1..=3 {
+        assert!(detail_b.contains(&format!("旧B步骤 {i}")), "{detail_b}");
+    }
+    assert!(!detail_b.contains("旧A步骤 1"), "{detail_b}");
+    assert!(!detail_b.contains("最新C步骤 1"), "{detail_b}");
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
+
+    // The latest plan remains owned by the input-area entry, not duplicated
+    // in the conversation.
+    assert!(!rendered(&mut s, 120, 50).contains("最新C步骤 1"));
+}
+
+/// A wrapped historical-plan summary is clickable on every painted row, so a
+/// narrow terminal cannot hide a plan's detail entry.
+#[test]
+fn a_wrapped_historical_plan_row_opens_its_detail_on_every_line() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use leveler_client_protocol::PlanStepStatus as P;
+    let long = |label: &str, count: usize| UiPlan {
+        steps: (0..count)
+            .map(|i| UiPlanStep {
+                index: i,
+                description: format!(
+                    "{label}步骤 {i} 很长很长的描述用于窄终端换行验证且不能截断丢失"
+                ),
+                status: P::Pending,
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    let mut s = busy_state();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: long("旧计划", 2),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "旧结束".into(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AgentActivity {
+            label: "next".into(),
+            kind: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: long("新计划", 3),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "新结束".into(),
+        }),
+    );
+    let screen = rendered(&mut s, 16, 50);
+    let arrow_row = screen
+        .lines()
+        .position(|line| line.contains("↗"))
+        .unwrap_or_else(|| panic!("historical row missing:\n{screen}")) as u16;
+    let arrow_line = screen.lines().nth(arrow_row as usize).unwrap();
+    assert!(
+        !arrow_line.contains("计划"),
+        "the narrow row must wrap for this test:\n{screen}"
+    );
+    let (rect_x, _, _, _) = s.conv.rect.expect("conversation rect");
+    reduce(
+        &mut s,
+        Action::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect_x + 1,
+            row: arrow_row,
+            modifiers: KeyModifiers::empty(),
+        }),
+    );
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 50);
+    assert!(detail.contains("旧计划步骤 0"), "{detail}");
+    assert!(!detail.contains("新计划步骤 0"), "{detail}");
+}
+
+/// A failed edit's one-line error summary is collapsible: Ctrl+O opens the
+/// complete runtime refusal (including conflicting task identity and recovery
+/// guidance) and a second Ctrl+O closes it again.
+#[test]
+fn a_failed_edit_error_detail_opens_with_ctrl_o_and_closes_again() {
+    let mut s = busy_state();
+    let preview = "action not permitted: [runtime_safety.write_reservation_conflict] \
+background write reservation(s) host-1ebce58fb30c7c706e750f2960f46a45 (session \
+a5933b4e-dd7c-4bef-9980-113568a62772) still overlap this call. Use get_task, wait_task, or \
+kill_task with that exact task_id to inspect or stop it.";
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallStarted {
+            id: ToolCallId::new("edit-busy"),
+            name: "edit".into(),
+            arguments: r#"{"path":"crates/meshvia-gateway/Cargo.toml","old":"a","new":"b"}"#.into(),
+            parallel: false,
+            model_step: Some(1),
+            answer_effect: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallCompleted {
+            exit_code: None,
+            stop: None,
+            id: ToolCallId::new("edit-busy"),
+            ok: false,
+            preview: preview.into(),
+            duration_ms: 1,
+            applied_diff: None,
+        }),
+    );
+    s.transcript.push_note("sealed".into());
+
+    let collapsed = rendered(&mut s, 120, 40);
+    assert!(
+        collapsed.contains("Ctrl+O"),
+        "the clipped error names the expand affordance: {collapsed}"
+    );
+    assert!(
+        !collapsed.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+        "the collapsed summary keeps one line: {collapsed}"
+    );
+
+    let ctrl_o = ctrl('o');
+    reduce(&mut s, ctrl_o.clone());
+    let expanded = rendered(&mut s, 120, 40);
+    let flat: String = expanded.chars().filter(|ch| !ch.is_whitespace()).collect();
+    assert!(
+        flat.contains("host-1ebce58fb30c7c706e750f2960f46a45"),
+        "the expanded error names the conflicting task: {expanded}"
+    );
+    assert!(
+        flat.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+        "the expanded error names the owning session: {expanded}"
+    );
+    assert!(
+        flat.contains("kill_task"),
+        "the expanded error keeps the recovery tool: {expanded}"
+    );
+
+    reduce(&mut s, ctrl_o);
+    let closed = rendered(&mut s, 120, 40);
+    assert!(
+        !closed.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+        "the second Ctrl+O returns to the compact summary: {closed}"
+    );
+}
+
 /// D2 / D3: the same holds for the two "done, with a caveat" outcomes.
 #[cfg(any())]
 #[test]
@@ -11463,6 +12207,7 @@ fn the_next_turn_does_not_run_under_a_finished_tasks_plan() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "next".into(),
+            kind: None,
         }),
     );
     assert_eq!(s.status, RuntimeStatus::Busy);
@@ -11488,6 +12233,7 @@ fn the_next_turn_does_not_resurrect_an_incomplete_turns_plan() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "continue".into(),
+            kind: None,
         }),
     );
     assert!(s.plan.is_none());
@@ -17105,6 +17851,7 @@ fn a_started_review_clears_the_stale_scope_error() {
     reduce(
         &mut s,
         Action::EffectCompleted(EffectCompletion::CommandRejected {
+            command_id: leveler_client_protocol::CommandId::generate(),
             command: ClientCommand::RunReview {
                 session_id: SessionId::new("s1"),
                 focus: String::new(),
@@ -18508,18 +19255,18 @@ fn a_skill_slash_command_while_busy_is_refused_and_the_draft_is_kept() {
         notification_text(&s)
     );
 
-    // The same gate covers a recognized `$skill` mention: text appended
-    // mid-turn is never run through mention resolution.
     s.notification = None;
     s.composer.replace("");
     typed(&mut s, "please run $deploy now");
     let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(effects.is_empty(), "no steer may be sent: {effects:?}");
-    assert_eq!(s.composer.text(), "please run $deploy now");
     assert!(
-        notification_text(&s).contains("草稿"),
-        "{}",
-        notification_text(&s)
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Submit {
+                command: ClientCommand::SteerCurrentTurn { content, .. }, ..
+            } if content == "please run $deploy now"
+        )),
+        "{effects:?}"
     );
 }
 

@@ -215,6 +215,7 @@ async fn harness_captured(
             registry: Arc::new(default_registry()),
             tool_context,
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
 

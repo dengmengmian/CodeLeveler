@@ -13,7 +13,7 @@ use leveler_lifecycle::{
     VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
 };
 use leveler_model::{
-    CompactionRecord, ContentPart, ControlContext, FinishReason, Message, ModelError,
+    CompactionRecord, ContentPart, ControlContext, FinishReason, Message, ModelError, ModelRef,
     PromptAuthority, PromptSegment, PromptSource, ProtocolRepairKind, Role, RuntimeNoticeKind,
     SegmentLifecycle, ToolCall, ToolResultContent, TranscriptOrigin,
     scoped_rule_paths_in_legacy_system,
@@ -66,10 +66,43 @@ use leveler_context::compact_messages;
 
 use leveler_agent_core::{
     Agent, AgentCoreError, AgentHarness, BudgetDimension, BudgetExhaustion, Flow, LoopContext,
-    LoopStop, ModelRound, ModelStepLimits, SpentBefore, StopReason as KernelStop,
+    LoopStop, ModelRound, ModelStepLimits, RequestShape, SpentBefore, StopReason as KernelStop,
 };
 use leveler_lifecycle::ProgressLedger;
 use leveler_model::ToolDefinition;
+
+/// The per-request shape for one model, from the policy the host resolved for
+/// it.
+///
+/// ONE mapping for the drive's opening request and for every live switch: the
+/// kernel must not re-derive a budget the harness resolved, and two mappings
+/// would eventually disagree about what a model's limits mean.
+fn request_shape(
+    model: leveler_model::ModelRef,
+    pricing: Option<leveler_model::ModelPricing>,
+    max_output_tokens: u32,
+    policy: &crate::TurnPolicy,
+) -> RequestShape {
+    let context = policy.context_policy;
+    RequestShape {
+        model,
+        max_output_tokens: Some(max_output_tokens),
+        reasoning_effort: policy.reasoning_effort,
+        thinking_disabled: policy.thinking_disabled,
+        pricing,
+        reasoning_retention: policy.reasoning_retention,
+        reasoning_replay: policy.reasoning_replay,
+        context_window: Some(context.context_window),
+        compact_at: Some(context.pressure_threshold),
+        input_capacity: context
+            .hard_capacity()
+            .map(|capacity| capacity.min(u64::from(u32::MAX)) as u32),
+        output_reservation: (context.output_limit > 0).then_some(context.output_limit),
+        headroom: None,
+        safety_margin_tokens: context.safety_margin,
+        min_output_tokens: context.min_output_tokens,
+    }
+}
 
 /// Prefix of the deterministic facts row a fold inserts (`retained_facts_after_fold`).
 const RETAINED_FACTS_MARKER: &str = "## Retained execution facts";
@@ -252,6 +285,26 @@ pub(crate) fn finalization_point(
 /// now because the kernel, not this code, owns the iteration.
 pub(crate) struct Drive<'a> {
     executor: &'a Executor,
+    /// The model THIS drive's next request addresses. A committed live switch
+    /// updates it at a request boundary. Request records, reasoning effort and
+    /// every model-derived policy decision below read this field — the
+    /// executor's `model` is only the turn-START model.
+    model: ModelRef,
+    /// The current execution policy. Loop-shape fields (goal mode, delegation,
+    /// completion) are the turn's and never change here; a live switch updates
+    /// only the model-derived fields (thinking, context, reasoning projection).
+    policy: crate::TurnPolicy,
+    /// Pricing of the model the next request addresses (per-attempt cost).
+    pricing: Option<leveler_model::ModelPricing>,
+    /// Completion ceiling of the model the next request addresses.
+    max_output_tokens: u32,
+    /// The kernel's per-request shape handle, adopted at run start. The host
+    /// writes it when a live switch takes effect; the kernel reads it before
+    /// assembling each request.
+    request_shape: Option<Arc<std::sync::Mutex<leveler_agent_core::RequestShape>>>,
+    /// The turn-scoped channel carrying a committed model selection, when the
+    /// host exposes this turn to switching. Delegated children never set it.
+    model_switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
     /// Isolated tool authority for this drive's selected skill versions.
     tool_context: leveler_tools::ToolContext,
     observer: &'a mut (dyn FnMut(AgentEvent) + Send),
@@ -515,6 +568,14 @@ pub(crate) struct Drive<'a> {
     /// by what the failed fold would have reclaimed; the hard bound always
     /// retries, because there the fold is mandatory.
     soft_fold_retry_at: Option<u64>,
+    /// The live-switch target whose request shape was written at the last
+    /// request boundary, waiting for the physical request to actually start.
+    /// Cleared when that request starts; never reported before then.
+    pending_switch_applied: Option<ModelRef>,
+    /// Which model produced `last_projected_input_tokens` /
+    /// `last_actual_input_tokens`. A live switch invalidates that measured
+    /// gap because the new route's estimator/projection differs.
+    measured_gap_model: Option<ModelRef>,
 }
 
 /// What the delivery round is told once `update_goal` resolved the goal.
@@ -679,7 +740,7 @@ impl leveler_agent_core::ModelRoundObserver for CompactionObserver<'_, '_> {
     async fn on_attempt(&mut self, attempt: leveler_model::ModelAttempt) -> Result<(), AgentError> {
         let record = super::model_attempt_record(
             &attempt,
-            &self.drive.executor.model,
+            &self.drive.model,
             crate::ModelCallKind::Compaction,
             self.reasoning_effort,
         )
@@ -718,6 +779,16 @@ fn fold_requirement(
         u64::from(policy.pressure_threshold),
         policy.hard_capacity(),
     )
+}
+
+/// Whether the post-tool round tail still runs after the compaction check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextFoldOutcome {
+    /// Continue with the caller's remaining work.
+    Continue,
+    /// The pre-existing post-tool path returned `Flow::Continue` immediately
+    /// (a soft fold was skipped or failed); preserve that exact tail behavior.
+    EarlyReturn,
 }
 
 /// A stable class for a compaction summary failure: never the provider's raw
@@ -819,14 +890,15 @@ impl Executor {
     fn candidate_tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = self.projected_tool_registry().definitions();
         // Background-task lifecycle tools are useful only where a task record
-        // exists. They are a lifecycle of the command primitive, not an
-        // always-on capability: a session that never started a background
-        // process should not pay 3.6 KB of schema or carry three tools it
-        // cannot use. A contended registry lock cannot prove absence, so it
-        // keeps the tools advertised rather than stranding a live task.
+        // exists, OR where another session's live/unsettled writer holds a
+        // reservation in this workspace: the write refusal names that task id
+        // and asks for get_task/kill_task, so the model must be able to call
+        // them before owning a task itself. A contended registry lock cannot
+        // prove absence, so it keeps the tools advertised rather than stranding
+        // a live task.
         let has_background_tasks = match &self.background_tasks {
             Some(tasks) => tasks
-                .try_has_tasks_for_scope(self.tool_context.session_scope())
+                .try_may_need_lifecycle_tools(self.tool_context.session_scope())
                 .unwrap_or(true),
             None => false,
         };
@@ -1301,6 +1373,12 @@ impl Executor {
         bound_references.extend(references);
         let mut harness = Drive {
             executor: self,
+            model: self.model.clone(),
+            policy: self.policy.clone(),
+            pricing: self.pricing,
+            max_output_tokens: self.max_output_tokens,
+            request_shape: None,
+            model_switch: self.model_switch.clone(),
             tool_context: self
                 .tool_context
                 .clone()
@@ -1394,6 +1472,8 @@ impl Executor {
             last_actual_input_tokens: None,
             last_projected_reasoning_tokens: None,
             soft_fold_retry_at: None,
+            pending_switch_applied: None,
+            measured_gap_model: None,
             compaction: compaction_record.clone(),
             context_usage_anchor: context_usage_anchor.clone(),
             progress,
@@ -1452,30 +1532,17 @@ impl Executor {
         };
         let agent = Agent::new(self.runtime.clone(), self.model.clone())
             .with_limits(limits)
-            .with_pricing(self.pricing)
-            .with_max_output_tokens(Some(self.max_output_tokens))
-            .with_reasoning_effort(self.policy.reasoning_effort)
-            .with_thinking_disabled(self.policy.thinking_disabled)
-            .with_context_window(self.policy.context_policy.context_window)
-            .with_reasoning_replay(self.policy.reasoning_replay)
-            .with_compact_at(self.policy.context_policy.pressure_threshold)
             // The accounting publishes the SAME resolved budget the fold
             // decisions read: effective input capacity, safety margin, output
-            // limit and the dynamic per-request output budget.
-            .with_input_budget(
-                self.policy
-                    .context_policy
-                    .hard_capacity()
-                    .map(|capacity| capacity.min(u64::from(u32::MAX)) as u32),
-                self.policy.context_policy.output_limit,
-                0,
-            )
-            .with_output_budget_policy(
-                self.policy.context_policy.safety_margin,
-                self.policy.context_policy.min_output_tokens,
-            )
+            // limit and the dynamic per-request output budget. A live switch
+            // replaces the whole shape through the same mapping.
+            .with_request_shape(request_shape(
+                self.model.clone(),
+                self.pricing,
+                self.max_output_tokens,
+                &self.policy,
+            ))
             .with_context_usage_anchor(context_usage_anchor.clone())
-            .with_reasoning_retention(self.policy.reasoning_retention)
             .with_compaction_record(compaction_record.clone());
         let mut result = agent.run(messages, &mut harness, cancellation).await;
         if result.is_err() {
@@ -1561,6 +1628,7 @@ impl<'a> Drive<'a> {
                 // that round can carry it. The kernel boxes the value; this
                 // event still carries the accounting itself.
                 self.last_projected_input_tokens = Some(accounting.used_tokens);
+                self.measured_gap_model = Some(self.model.clone());
                 self.last_projected_reasoning_tokens =
                     Some(accounting.projected_reasoning_tokens());
                 AgentEvent::ContextUsage {
@@ -1571,10 +1639,12 @@ impl<'a> Drive<'a> {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             } => AgentEvent::ModelRetrying {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             },
             Kernel::ToolCallStarted { .. } | Kernel::ToolCallFinished { .. } => return,
         };
@@ -3991,6 +4061,9 @@ impl Drive<'_> {
     /// evidence the estimator is too high (cache accounting differs by
     /// route), so this only ever widens the safety margin.
     fn measured_estimate_gap(&self) -> u64 {
+        if self.measured_gap_model.as_ref() != Some(&self.model) {
+            return 0;
+        }
         match (
             self.last_projected_input_tokens,
             self.last_actual_input_tokens,
@@ -4005,7 +4078,7 @@ impl Drive<'_> {
                 // mislabelled field, a route that reports another quantity):
                 // carrying it forward as a fixed gap would make every later
                 // fold fail against a cost that folding cannot remove.
-                let window = u64::from(self.executor.policy.context_policy.context_window);
+                let window = u64::from(self.policy.context_policy.context_window);
                 if window == 0 {
                     return 0;
                 }
@@ -4030,6 +4103,12 @@ impl Drive<'_> {
     /// it here judges pressure against what the provider will actually count.
     fn projected_with_measured_gap(&self, estimate: u64) -> u64 {
         estimate.saturating_add(self.measured_estimate_gap())
+    }
+
+    /// Route identity of the model the NEXT request addresses (the current
+    /// drive model, which a live switch replaces), not the turn-start model.
+    fn route_identity(&self) -> Option<leveler_model::RouteIdentity> {
+        self.executor.runtime.route_identity(&self.model)
     }
 
     /// The context-usage estimate for `messages` measured at `projected_tokens`:
@@ -4069,7 +4148,7 @@ impl Drive<'_> {
         calls: usize,
     ) -> usize {
         let static_budget = self.executor.tool_context.policy.tool_output_budget;
-        let policy = self.executor.policy.context_policy;
+        let policy = self.policy.context_policy;
         if calls == 0 || !policy.folding_enabled() {
             return static_budget;
         }
@@ -4079,10 +4158,10 @@ impl Drive<'_> {
         let projected = leveler_model::RequestProjection::project_with_control_context(
             messages,
             &self.tools,
-            self.executor.policy.reasoning_replay,
-            self.executor.policy.reasoning_retention,
+            self.policy.reasoning_replay,
+            self.policy.reasoning_retention,
             &self.request_context(rt),
-            self.executor.route_identity().as_ref(),
+            self.route_identity().as_ref(),
         )
         .estimated_tokens();
         let base = self.projected_context_tokens(messages, projected);
@@ -4322,11 +4401,11 @@ impl Drive<'_> {
             // serial, and a main seat can never put more than three requests
             // on the wire from one round. The model's declared
             // `max_parallel_tool_calls` is not consulted here.
-            let read_limit = match self.executor.policy.max_parallel_tools {
+            let read_limit = match self.policy.max_parallel_tools {
                 0 => jobs.len(),
                 n => n,
             };
-            let network_limit = match self.executor.policy.max_parallel_tools {
+            let network_limit = match self.policy.max_parallel_tools {
                 0 => MAX_NETWORK_PARALLEL,
                 n => n.min(MAX_NETWORK_PARALLEL),
             };
@@ -4464,6 +4543,13 @@ impl Drive<'_> {
                 }
                 if let Some(task_id) = facts.terminal_task_id.as_ref() {
                     observed_terminal_tasks.push(task_id.clone());
+                }
+                if let Some(outcome) = facts.task_outcome {
+                    (self.observer)(AgentEvent::ToolTaskOutcome {
+                        id: job.admitted.call.id.as_str().to_string(),
+                        outcome,
+                        agent_id: self.executor.agent_id.clone(),
+                    });
                 }
                 if let Some(result) = facts.background_result.as_ref() {
                     self.register_background_result(
@@ -4641,6 +4727,761 @@ async fn retained_facts_after_fold(
     ))
 }
 
+/// Model-derived state a live switch replaces, kept so a switch that cannot
+/// safely take effect restores the old route without a partial mutation.
+#[derive(Clone)]
+struct AdoptedModelState {
+    model: ModelRef,
+    policy: crate::TurnPolicy,
+    pricing: Option<leveler_model::ModelPricing>,
+    max_output_tokens: u32,
+    tool_output_budget: usize,
+    context_usage_anchor: Option<leveler_model::ContextUsageAnchor>,
+    soft_fold_retry_at: Option<u64>,
+    measured_gap_model: Option<ModelRef>,
+    pending_switch_applied: Option<ModelRef>,
+}
+
+impl Drive<'_> {
+    fn restore_adopted_model(&mut self, previous: AdoptedModelState) {
+        self.model = previous.model;
+        self.policy = previous.policy;
+        self.pricing = previous.pricing;
+        self.max_output_tokens = previous.max_output_tokens;
+        self.tool_context.policy.tool_output_budget = previous.tool_output_budget;
+        if let Ok(mut anchor) = self.context_usage_anchor.lock() {
+            *anchor = previous.context_usage_anchor;
+        }
+        self.soft_fold_retry_at = previous.soft_fold_retry_at;
+        self.measured_gap_model = previous.measured_gap_model;
+        self.pending_switch_applied = previous.pending_switch_applied;
+    }
+
+    /// Adopt a committed live model selection at this request boundary.
+    ///
+    /// The in-flight request has already settled and the next one has not been
+    /// assembled yet, so this is the only place a switch may take effect. The
+    /// selection is already committed in the session row either way; a
+    /// rejection only says THIS turn cannot use it, and the host reports it.
+    ///
+    /// Adoption writes the new request shape but does NOT report the switch
+    /// as applied here: request assembly, budget admission and cancellation
+    /// can still stop the request before it starts. [`AgentHarness::on_request_started`]
+    /// reports the applied fact when the physical request actually starts.
+    async fn adopt_live_model_switch(
+        &mut self,
+        rt: &mut LoopContext,
+        messages: &mut Vec<Message>,
+    ) -> Result<(), AgentError> {
+        let Some(switch) = self.model_switch.clone() else {
+            return Ok(());
+        };
+        let Some((generation, request)) = switch.take_with_generation() else {
+            return Ok(());
+        };
+        if request.model == self.model {
+            // The committed selection IS the route this turn already uses.
+            switch.applied(&self.model);
+            return Ok(());
+        }
+        let profile = match self.executor.runtime.profile(&request.model).await {
+            Ok(profile) => profile,
+            Err(error) => {
+                if !switch.is_current(generation) {
+                    switch.abandon(generation, &request.model);
+                    return Ok(());
+                }
+                switch.rejected(
+                    &request.model,
+                    crate::SwitchRejection::ProfileUnavailable(error.to_string()),
+                );
+                return Ok(());
+            }
+        };
+        // A newer committed selection may have arrived while the profile was
+        // resolving. The older selection must never be adopted over it.
+        if !switch.is_current(generation) {
+            switch.abandon(generation, &request.model);
+            return Ok(());
+        }
+        // The next request must carry this turn's tool table and whatever the
+        // transcript already holds. A route that cannot receive either would
+        // drop content or fail on the wire; say so instead of switching.
+        if !profile.capabilities.tool_calling && !self.tools.is_empty() {
+            switch.rejected(
+                &request.model,
+                crate::SwitchRejection::ToolCallingUnsupported,
+            );
+            return Ok(());
+        }
+        if !profile.capabilities.vision
+            && messages.iter().any(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, leveler_model::ContentPart::Image { .. }))
+            })
+        {
+            switch.rejected(&request.model, crate::SwitchRejection::ImagesUnsupported);
+            return Ok(());
+        }
+        let resolved = crate::coding::policy::resolve_execution_policy_for_role(
+            &profile,
+            crate::coding::policy::ExecutionRole::Main,
+            request.overrides.as_ref(),
+        );
+        let previous = AdoptedModelState {
+            model: self.model.clone(),
+            policy: self.policy.clone(),
+            pricing: self.pricing,
+            max_output_tokens: self.max_output_tokens,
+            tool_output_budget: self.tool_context.policy.tool_output_budget,
+            context_usage_anchor: self
+                .context_usage_anchor
+                .lock()
+                .ok()
+                .and_then(|guard| *guard),
+            soft_fold_retry_at: self.soft_fold_retry_at,
+            measured_gap_model: self.measured_gap_model.clone(),
+            pending_switch_applied: self.pending_switch_applied.clone(),
+        };
+        // Only the model-derived half changes: loop shape, completion rules,
+        // delegation and permission facts belong to the turn, not the model.
+        self.policy.reasoning_effort = resolved.reasoning_effort;
+        self.policy.thinking_disabled = resolved.thinking_disabled;
+        self.policy.context_policy = resolved.context_policy;
+        self.policy.reasoning_replay = resolved.reasoning_replay;
+        self.policy.reasoning_retention = resolved.reasoning_retention;
+        self.tool_context.policy.tool_output_budget = resolved.max_tool_output_bytes;
+        self.model = request.model.clone();
+        self.pricing = profile.pricing;
+        // Mirror the turn-start builder: a profile that declares no cap keeps
+        // the turn's existing ceiling instead of a zero allowance.
+        if resolved.max_output_tokens > 0 {
+            self.max_output_tokens = resolved.max_output_tokens;
+        }
+        // A provider prompt measurement belongs to the tokenization that
+        // produced it; the new route's first request is estimated from its
+        // full projection instead of the old model's anchor or measured gap.
+        if let Ok(mut anchor) = self.context_usage_anchor.lock() {
+            *anchor = None;
+        }
+        self.measured_gap_model = None;
+        self.soft_fold_retry_at = None;
+
+        let context = self.policy.context_policy;
+        let reject_context = |drive: &mut Self, previous: AdoptedModelState, detail: String| {
+            drive.restore_adopted_model(previous);
+            switch.rejected(
+                &request.model,
+                crate::SwitchRejection::ContextWindowInsufficient(detail),
+            );
+        };
+        if context.context_window > 0
+            && let Err(shortfall) = leveler_model::effective_output_budget(
+                context.context_window,
+                0,
+                self.max_output_tokens,
+                context.safety_margin,
+                context.min_output_tokens,
+            )
+        {
+            reject_context(
+                self,
+                previous.clone(),
+                format!(
+                    "context window {} leaves {} tokens after the {} safety margin, below the \
+                     {} minimum completion allowance",
+                    context.context_window,
+                    shortfall.remaining_after_safety,
+                    context.safety_margin,
+                    shortfall.minimum_output_tokens,
+                ),
+            );
+            return Ok(());
+        }
+        // Reuse the normal compaction mechanism for the new route's smaller
+        // window/threshold: a fold runs only when the new policy says the next
+        // request is over its boundary, and a fold that cannot fit leaves the
+        // transcript untouched.
+        match self.compact_context_if_needed(rt, messages, true).await {
+            Ok(_) => {}
+            Err(AgentError::ContextManagementFailure(detail)) => {
+                if !switch.is_current(generation) {
+                    switch.abandon(generation, &request.model);
+                    self.restore_adopted_model(previous);
+                    return Ok(());
+                }
+                reject_context(self, previous.clone(), detail);
+                return Ok(());
+            }
+            Err(error) => {
+                self.restore_adopted_model(previous);
+                return Err(error);
+            }
+        }
+        // Prove the next request can actually be funded under the new model's
+        // policy before committing the switch. This mirrors the kernel's own
+        // context budget check exactly (anchor and measured gap are reset).
+        let projected_context = leveler_model::RequestProjection::project_with_control_context(
+            messages,
+            &self.tools,
+            self.policy.reasoning_replay,
+            self.policy.reasoning_retention,
+            &self.request_context(rt),
+            self.route_identity().as_ref(),
+        )
+        .estimated_tokens();
+        let input_tokens = self.projected_context_tokens(messages, projected_context);
+        if !switch.is_current(generation) {
+            switch.abandon(generation, &request.model);
+            self.restore_adopted_model(previous);
+            return Ok(());
+        }
+        if context.context_window > 0
+            && let Err(shortfall) = leveler_model::effective_output_budget(
+                context.context_window,
+                input_tokens,
+                self.max_output_tokens,
+                context.safety_margin,
+                context.min_output_tokens,
+            )
+        {
+            reject_context(
+                self,
+                previous.clone(),
+                format!(
+                    "estimated input {input_tokens} leaves {} tokens after the {} safety margin, \
+                     below the {} minimum completion allowance",
+                    shortfall.remaining_after_safety,
+                    context.safety_margin,
+                    shortfall.minimum_output_tokens,
+                ),
+            );
+            return Ok(());
+        }
+        if let Some(shape) = &self.request_shape
+            && let Ok(mut shape) = shape.lock()
+        {
+            *shape = request_shape(
+                self.model.clone(),
+                self.pricing,
+                self.max_output_tokens,
+                &self.policy,
+            );
+        }
+        if !switch.is_current(generation) {
+            switch.abandon(generation, &request.model);
+            self.restore_adopted_model(previous);
+            return Ok(());
+        }
+        // The next request will address the new model; the applied fact waits
+        // for that physical request to actually start.
+        self.pending_switch_applied = Some(self.model.clone());
+        Ok(())
+    }
+
+    /// Fold the in-memory transcript when the current context policy says the
+    /// next request is over its boundary.
+    ///
+    /// The same normal compaction mechanism serves the post-tool tail and a
+    /// live model switch whose new route has a smaller window/threshold. It
+    /// validates before committing: a fold that cannot fit leaves the
+    /// transcript untouched.
+    async fn compact_context_if_needed(
+        &mut self,
+        rt: &mut LoopContext,
+        messages: &mut Vec<Message>,
+        has_next_model_step: bool,
+    ) -> Result<ContextFoldOutcome, AgentError> {
+        let cancellation = rt.cancellation().clone();
+        // Auto-compaction (spec §53): when the context size exceeds the
+        // budget, fold the in-memory transcript before the next request so a
+        // long task never overflows the window. Prefer the provider's
+        // reported token count, but fall back to a char/4 estimate — many
+        // gateways don't report streaming usage, and without a fallback
+        // compaction would silently never fire. The persisted transcript
+        // (sink) is untouched — only what we resend shrinks.
+        let projected_context = leveler_model::RequestProjection::project_with_control_context(
+            messages,
+            &self.tools,
+            self.policy.reasoning_replay,
+            self.policy.reasoning_retention,
+            &self.request_context(rt),
+            self.route_identity().as_ref(),
+        )
+        .estimated_tokens();
+        let context_tokens = self.projected_context_tokens(messages, projected_context);
+        // Fold when the last request's estimate crossed the budget. One
+        // threshold, one action: the runtime does not read the model's
+        // re-reads as evidence that it "deserves" a bigger window.
+        let context_policy = self.policy.context_policy;
+        let over_budget = context_policy.folding_enabled()
+            && context_tokens > u64::from(context_policy.pressure_threshold);
+        let requirement = fold_requirement(&context_policy, context_tokens);
+        // A soft fold whose briefing just failed is not retried at the same
+        // size: the uncompacted history is still legal to send, so the retry
+        // would spend a model call to get the same answer. The next attempt is
+        // due once the transcript has grown by what that fold would have
+        // reclaimed. The hard bound ignores the schedule — there the fold is
+        // mandatory.
+        let soft_retry_due = requirement == FoldRequirement::HardRequired
+            || self
+                .soft_fold_retry_at
+                .is_none_or(|retry_at| context_tokens >= retry_at);
+        if has_next_model_step && over_budget && soft_retry_due {
+            let before = messages.len();
+            // TWO bounds, two meanings. `pressure_threshold` says recall is
+            // expected to degrade; `hard_capacity` says the request can no
+            // longer be sent. A fold below the hard bound is a quality choice
+            // and may be abandoned; above it, a fold is required to send
+            // anything at all, so its failure must be explicit.
+            // Cap the retained working set at half the live budget so a
+            // huge recent tool output can't keep the fold over the window;
+            // the other half leaves room for the head, summary, and next
+            // response. (current_budget > 0 is guaranteed by the decision.)
+            // The retention budget is a POLICY field, not a fraction of the
+            // threshold re-derived here: the two answer different questions.
+            // The retention budget is sized from the SAME projected accounting
+            // the threshold is measured with: the room left below the threshold
+            // after the NON-foldable base (control context, tool schemas, the
+            // task anchor, carried rules), halved for growth headroom, minus the
+            // summary's own budget. A flat `threshold / 2` ignores that fixed
+            // cost, so on a small `reliable_context` profile a fold lands back
+            // on the threshold and re-fires every round or two.
+            let pressure = u64::from(context_policy.pressure_threshold);
+            let summary_budget = leveler_context::COMPACTION_SUMMARY_BUDGET_TOKENS;
+            let keep_recent_messages = context_policy.retention.keep_recent_messages;
+            let (tail_budget, non_foldable_projected_tokens) = context_policy
+                .retention_budget_from_projection(messages, |base| {
+                    leveler_model::RequestProjection::project_with_control_context(
+                        base,
+                        &self.tools,
+                        self.policy.reasoning_replay,
+                        self.policy.reasoning_retention,
+                        &self.request_context(rt),
+                        self.route_identity().as_ref(),
+                    )
+                    .estimated_tokens()
+                });
+            let keep_recent_tokens = match tail_budget {
+                Some(budget) => budget.max(1),
+                None => {
+                    // The non-foldable base already reaches the threshold, so
+                    // this fold cannot reach low water — but it still removes
+                    // foldable history, so it RUNS (down to a one-token tail)
+                    // rather than skipping and overflowing. Reported so an
+                    // operator can see the profile is misdeclared.
+                    tracing::warn!(
+                        operation = "compaction",
+                        pressure_threshold = pressure,
+                        non_foldable_tokens = non_foldable_projected_tokens,
+                        "compaction has no low-water relief"
+                    );
+                    1
+                }
+            };
+            tracing::info!(
+                operation = "compaction",
+                pressure_threshold = pressure,
+                projected_before = context_tokens,
+                non_foldable_tokens = non_foldable_projected_tokens,
+                foldable_tokens = context_tokens.saturating_sub(non_foldable_projected_tokens),
+                summary_budget,
+                recent_tail_budget = keep_recent_tokens,
+                "context fold sized from the projected request"
+            );
+            // Name this extra round trip so the UI shows "compacting…" instead
+            // of a bare "waiting for model" during the summary call.
+            (self.observer)(AgentEvent::AdvisoryStarted {
+                kind: AdvisoryKind::ContextCompaction,
+            });
+            // Compaction discards detail by design; this is the only moment
+            // a project can export a checkpoint before details are discarded.
+            if self.executor.hook_runner.has_lifecycle() {
+                self.executor
+                    .hook_runner
+                    .run_lifecycle(
+                        leveler_execution::LifecycleEvent::PreCompact,
+                        &format!(
+                            r#"{{"context_tokens":{context_tokens},"budget":{}}}"#,
+                            context_policy.pressure_threshold
+                        ),
+                        &cancellation,
+                    )
+                    .await;
+            }
+            let runtime = self.executor.runtime.clone();
+            // A compaction briefing is an auxiliary model call, not the
+            // conversation the person authorized. Re-project its input through
+            // the session secret boundary so a value the model already saw (or
+            // the person explicitly disclosed for one input) is not re-sent to
+            // a provider by a context re-projection.
+            let summary_input =
+                registered_scrubbed_messages(self.executor.tool_context.session_scope(), messages);
+            let usage_anchor = self
+                .context_usage_anchor
+                .lock()
+                .ok()
+                .and_then(|guard| *guard);
+            let request = leveler_context::summary_request(
+                runtime.as_ref(),
+                &self.model,
+                crate::ModelCallKind::Compaction.default_reasoning_effort(),
+                &summary_input,
+                keep_recent_messages,
+                keep_recent_tokens,
+                self.max_output_tokens,
+                usage_anchor.as_ref(),
+            )
+            .await;
+            // A briefing is advisory. Whether its absence is fatal depends on
+            // WHY the fold was attempted, not on the error: over the quality
+            // boundary the uncompacted history is still legal to send, so the
+            // task continues; over the hard capacity it is not.
+            let mut summary: Option<String> = None;
+            let mut summary_failure: Option<&'static str> = None;
+            if let Some(request) = request {
+                if !super::auxiliary_budget_available(
+                    self.executor.step_limits,
+                    &self.progress,
+                    &request,
+                    self.pricing.as_ref(),
+                ) {
+                    summary_failure = Some("no_budget");
+                } else {
+                    let remaining = self.executor.step_limits.max_duration.map(|duration| {
+                        duration.saturating_sub(
+                            self.epoch_duration_at_start
+                                .saturating_add(rt.run_started().elapsed()),
+                        )
+                    });
+                    let reasoning_effort = request.reasoning_effort;
+                    match super::run_auxiliary_round(
+                        runtime.as_ref(),
+                        request.clone(),
+                        &cancellation,
+                        &mut CompactionObserver {
+                            drive: self,
+                            rt,
+                            reasoning_effort,
+                            request: &request,
+                        },
+                        remaining,
+                    )
+                    .await
+                    {
+                        Ok(round) => {
+                            summary =
+                                leveler_context::accepted_summary(&leveler_model::ModelResponse {
+                                    request_id: leveler_core::RequestId::new(round.request_id),
+                                    message: round.message,
+                                    usage: round.usage,
+                                    finish_reason: round.finish_reason,
+                                })
+                                .map(|summary| {
+                                    // The fold replaces persisted history, so
+                                    // it is a durable-adjacent projection: a
+                                    // credential shape or a registered value
+                                    // the briefing paraphrased must not enter
+                                    // the in-memory transcript through it.
+                                    let session = self.executor.tool_context.session_scope();
+                                    let (text, found) =
+                                        leveler_core::sanitize_model_visible(&summary);
+                                    if !found.is_empty() {
+                                        leveler_core::register_session_secrets(session, &found);
+                                    }
+                                    leveler_core::scrub_registered_secrets(session, &text)
+                                });
+                            if summary.is_none() {
+                                summary_failure = Some("rejected");
+                            }
+                        }
+                        Err(AgentError::AuxiliaryBudgetUnavailable) => {
+                            summary_failure = Some("no_budget");
+                        }
+                        // The harness cancelled the AUXILIARY child token when
+                        // its deadline elapsed; the task's own token is still
+                        // live. A real task cancellation is NOT this case and
+                        // propagates below.
+                        Err(AgentError::Cancelled) if !cancellation.is_cancelled() => {
+                            summary_failure = Some("timeout");
+                        }
+                        Err(error) => {
+                            if cancellation.is_cancelled() {
+                                return Err(error);
+                            }
+                            summary_failure = Some(compaction_failure_class(&error));
+                        }
+                    }
+                }
+            } else {
+                summary_failure = Some("no_request");
+            }
+            if let Some(failure) = summary_failure {
+                log_compaction_summary_failure(
+                    requirement,
+                    failure,
+                    context_tokens,
+                    &context_policy,
+                    requirement == FoldRequirement::Soft,
+                );
+                if requirement == FoldRequirement::Soft {
+                    // A briefing was never requested: the transcript had no
+                    // foldable middle yet (or the route cannot fit a summary),
+                    // so no model call was spent. Re-check next round — the
+                    // middle appears as the transcript grows — and only put a
+                    // briefing that actually failed on the retry schedule.
+                    if failure == "no_request" {
+                        return Ok(ContextFoldOutcome::EarlyReturn);
+                    }
+                    // The uncompacted history is still legal to send. A
+                    // briefing nobody could produce must not cost the task —
+                    // nor may it cost one model call per round for the rest of
+                    // the turn. The next attempt is due once the transcript
+                    // has grown by what this fold would have reclaimed without
+                    // a briefing, so a retry only happens when there is a
+                    // fold's worth of new history to justify it.
+                    let retry_at = match tail_budget {
+                        Some(_) => {
+                            let folded_preview = compact_messages(
+                                messages,
+                                keep_recent_messages,
+                                keep_recent_tokens,
+                                None,
+                                Some(self.objective.text()),
+                            );
+                            let folded_projected =
+                                leveler_model::RequestProjection::project_with_control_context(
+                                    &folded_preview,
+                                    &self.tools,
+                                    self.policy.reasoning_replay,
+                                    self.policy.reasoning_retention,
+                                    &self.request_context(rt),
+                                    self.route_identity().as_ref(),
+                                )
+                                .estimated_tokens();
+                            let folded_tokens =
+                                self.projected_context_tokens(&folded_preview, folded_projected);
+                            let reclaim = context_tokens.saturating_sub(folded_tokens);
+                            context_tokens.saturating_add(reclaim.max(1))
+                        }
+                        // The fold cannot reach the quality boundary even after
+                        // eliding everything it can: a soft retry at this size
+                        // has nothing new to act on. Wait for the hard bound,
+                        // where the fold is mandatory and retries regardless;
+                        // with no declared capacity nothing can make it
+                        // mandatory, so the briefing is not retried this turn.
+                        None => context_policy
+                            .hard_capacity()
+                            .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
+                    };
+                    self.soft_fold_retry_at = Some(retry_at);
+                    return Ok(ContextFoldOutcome::EarlyReturn);
+                }
+                // Hard-required: fall through and fold MECHANICALLY (no model
+                // briefing). The capacity check below proves the result is
+                // sendable before the fold is committed.
+            }
+            // Long-goal P3: before old context is folded away, the host
+            // cuts a durable checkpoint and hands back its context block
+            // — the fold's summary becomes persisted truth. If the
+            // checkpoint cannot be made durable, we keep the context this
+            // round instead of dropping continuity (fail closed); the
+            // fold retries at the next boundary.
+            let mut fold_permitted = true;
+            if let Some(port) = &self.executor.compaction_checkpoint {
+                match port.checkpoint_before_compaction(summary.as_deref()).await {
+                    Ok(Some(block)) => summary = Some(block),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "goal checkpoint failed; keeping context uncompacted this model step"
+                        );
+                        fold_permitted = false;
+                    }
+                }
+            }
+            // Build the fold as a CANDIDATE. The live transcript, the
+            // divergence flag, and the fold record stay untouched until the
+            // capacity gate below has proven the candidate sendable: a fold
+            // that cannot fit must leave no state behind, so the failure path
+            // is validate-before-commit, never mutate-then-fail. (This is the
+            // same ordering `assemble_measured` uses for the engine entry.)
+            let mut candidate = fold_permitted.then(|| {
+                compact_messages(
+                    messages,
+                    keep_recent_messages,
+                    keep_recent_tokens,
+                    summary.as_deref(),
+                    Some(self.objective.text()),
+                )
+            });
+            // Record the fold as estimated tokens so the accounting can show
+            // `before → after → reclaimed` without the TUI deriving it from a
+            // second transcript. With no candidate this measures the unchanged
+            // history, which is what the gate must judge when the checkpoint
+            // port refused the fold.
+            let candidate_slice = candidate.as_deref().unwrap_or(&messages[..]);
+            let candidate_projected =
+                leveler_model::RequestProjection::project_with_control_context(
+                    candidate_slice,
+                    &self.tools,
+                    self.policy.reasoning_replay,
+                    self.policy.reasoning_retention,
+                    &self.request_context(rt),
+                    self.route_identity().as_ref(),
+                )
+                .estimated_tokens();
+            let mut after_tokens =
+                self.projected_context_tokens(candidate_slice, candidate_projected);
+            // Deterministic recovery. A short transcript can be over the hard
+            // capacity while NOTHING is foldable: T8 had five messages, one of
+            // them a single huge tool result, so `compaction_span` found no
+            // middle and the mechanical fold was a no-op. An offloaded result
+            // names the path to its full content, so the oldest previews can be
+            // reduced to their references without losing anything recoverable.
+            // Message count, roles and call ids stay untouched, so the tool
+            // exchange stays paired. The gate below still decides whether the
+            // reduced transcript is sendable.
+            if requirement == FoldRequirement::HardRequired
+                && let Some(capacity) = context_policy.hard_capacity()
+                && after_tokens > capacity
+                && let Some(base) = candidate.take()
+            {
+                let measured = |msgs: &[leveler_model::Message]| {
+                    let projected = leveler_model::RequestProjection::project_with_control_context(
+                        msgs,
+                        &self.tools,
+                        self.policy.reasoning_replay,
+                        self.policy.reasoning_retention,
+                        &self.request_context(rt),
+                        self.route_identity().as_ref(),
+                    )
+                    .estimated_tokens();
+                    self.projected_context_tokens(msgs, projected)
+                };
+                let (shrunk, reduced) =
+                    leveler_context::shrink_externalized_results(&base, capacity, measured);
+                if reduced > 0 {
+                    after_tokens = measured(&shrunk);
+                    tracing::info!(
+                        operation = "compaction",
+                        reduced_results = reduced,
+                        projected_after = after_tokens,
+                        capacity,
+                        "externalized tool results reduced to their references"
+                    );
+                    candidate = Some(shrunk);
+                } else {
+                    candidate = Some(base);
+                }
+            }
+            // Hard-required: a legal context is mandatory. If neither the model
+            // briefing nor the mechanical fold brought the request under the
+            // model's hard capacity, fail explicitly BEFORE the fold is
+            // committed. The same gate covers a checkpoint port that refused
+            // the fold: then the candidate is the unchanged context and it is
+            // still over capacity.
+            if requirement == FoldRequirement::HardRequired
+                && let Some(capacity) = context_policy.hard_capacity()
+                && after_tokens > capacity
+            {
+                return Err(AgentError::ContextManagementFailure(format!(
+                    "compaction could not fit the request into the model's hard context \
+                     capacity: projected {after_tokens} tokens, capacity {capacity}"
+                )));
+            }
+            // The candidate cleared the gate (or no gate applied): commit it.
+            if let Some(mut folded) = candidate {
+                // A fold inside the turn has no assembled_prior pass. Insert
+                // the same deterministic facts block here, replacing any
+                // earlier one, so the next round cannot see only the summary.
+                let facts = retained_facts_after_fold(
+                    self.executor.goal_binder().cloned(),
+                    self.objective.text().to_string(),
+                    self.plan_state.clone(),
+                    self.progress.clone(),
+                    self.verification_runs.clone(),
+                )
+                .await;
+                if let Some(facts) = facts {
+                    folded.retain(|message| {
+                        !message
+                            .text_content()
+                            .contains("## Retained execution facts")
+                    });
+                    let at = folded
+                        .iter()
+                        .position(|message| {
+                            message
+                                .text_content()
+                                .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
+                        })
+                        .map(|index| index + 1)
+                        .unwrap_or(0);
+                    folded.insert(at, facts);
+                }
+                *messages = folded;
+                self.context_diverged = true;
+                // The fold cycle restarts from the folded size; the previous
+                // provider measurement described the pre-fold context.
+                self.soft_fold_retry_at = None;
+                if let Ok(mut slot) = self.context_usage_anchor.lock() {
+                    *slot = None;
+                }
+                if let Ok(mut slot) = self.compaction.lock() {
+                    *slot = Some(CompactionRecord {
+                        before_tokens: context_tokens,
+                        after_tokens,
+                        trigger: Some(requirement),
+                    });
+                }
+                tracing::info!(
+                    operation = "compaction",
+                    pressure_threshold = pressure,
+                    projected_before = context_tokens,
+                    non_foldable_tokens = non_foldable_projected_tokens,
+                    foldable_tokens = context_tokens.saturating_sub(non_foldable_projected_tokens),
+                    summary_budget,
+                    recent_tail_budget = keep_recent_tokens,
+                    projected_after = after_tokens,
+                    tokens_freed = context_tokens.saturating_sub(after_tokens),
+                    "context fold committed"
+                );
+            }
+            if self.executor.hook_runner.has_lifecycle() {
+                self.executor
+                    .hook_runner
+                    .run_lifecycle(
+                        leveler_execution::LifecycleEvent::PostCompact,
+                        &format!(
+                            r#"{{"messages_before":{before},"messages_after":{}}}"#,
+                            messages.len()
+                        ),
+                        &cancellation,
+                    )
+                    .await;
+            }
+            // A reported fold means the message count really shrank (the notice
+            // the user reads spells counts). A fold that elides an exchange but
+            // keeps the count — the retained tail keeps the newest exchange
+            // whole, and the pin plus breadcrumb can cost exactly what the
+            // elided rounds did — is NOT reported here. Its durable record is
+            // the folded `ContextSnapshot`, which is what resume and the RC
+            // evidence read.
+            if messages.len() < before {
+                (self.observer)(AgentEvent::Compacted {
+                    from: before,
+                    to: messages.len(),
+                });
+            }
+        }
+        Ok(ContextFoldOutcome::Continue)
+    }
+}
+
 #[async_trait]
 impl AgentHarness for Drive<'_> {
     type Stop = AgentOutcome;
@@ -4648,6 +5489,10 @@ impl AgentHarness for Drive<'_> {
 
     fn on_event(&mut self, event: leveler_agent_core::AgentEvent) {
         self.forward_kernel_event(event);
+    }
+
+    fn adopt_request_shape(&mut self, shape: Arc<std::sync::Mutex<RequestShape>>) {
+        self.request_shape = Some(shape);
     }
 
     fn model_attempt_interrupt(&self) -> Option<tokio_util::sync::CancellationToken> {
@@ -4660,7 +5505,7 @@ impl AgentHarness for Drive<'_> {
                 "model request has no authoritative projection for admission".into(),
             )
         })?;
-        let output = u64::from(self.executor.max_output_tokens);
+        let output = u64::from(self.max_output_tokens);
         let local = ProgressLedger {
             cumulative_model_tokens: rt.model_tokens_spent(),
             cumulative_cost_usd_micros: rt.cost_spent_micros(),
@@ -4672,7 +5517,7 @@ impl AgentHarness for Drive<'_> {
             &local,
             input,
             output,
-            self.executor.pricing.as_ref(),
+            self.pricing.as_ref(),
         )?;
         self.budget_reservation = self
             .executor
@@ -4688,9 +5533,9 @@ impl AgentHarness for Drive<'_> {
     ) -> Result<(), AgentError> {
         let mut record = super::model_attempt_record(
             attempt,
-            &self.executor.model,
+            &self.model,
             crate::ModelCallKind::Round,
-            self.executor.policy.reasoning_effort,
+            self.policy.reasoning_effort,
         );
         // The reasoning channel of the SAME projection this round admitted
         // itself on. The drive captured it from the `ContextUsage` of the
@@ -4741,7 +5586,7 @@ impl AgentHarness for Drive<'_> {
             .map(|s| leveler_core::truncate_head_bytes(&s.step, 128, "…"))
             .collect();
         let limits = rt.limits();
-        let context_policy = self.executor.policy.context_policy;
+        let context_policy = self.policy.context_policy;
         let state = serde_json::json!({
             // Mechanical counts of the agent's own request cadence. Neither is
             // a measure of task progress, and the runtime never reads them as
@@ -5047,6 +5892,31 @@ impl AgentHarness for Drive<'_> {
         // this window's verification record before the next request.
         self.sync_bound_goal_verification().await?;
         Ok(Flow::Continue)
+    }
+
+    async fn on_request_boundary(
+        &mut self,
+        rt: &mut LoopContext,
+        messages: &mut Vec<Message>,
+    ) -> Result<(), AgentError> {
+        // A committed live model selection takes effect HERE: admission
+        // passed, the previous request settled, and the next one is about to
+        // be assembled from the shape this replaces.
+        self.adopt_live_model_switch(rt, messages).await
+    }
+
+    fn on_request_started(&mut self) {
+        // The target model's physical request actually started (the runtime
+        // accepted it or the transport proved it may have been sent). Only
+        // now is "the live turn switched to this model" a fact.
+        if self.pending_switch_applied.as_ref() == Some(&self.model) {
+            let Some(model) = self.pending_switch_applied.take() else {
+                return;
+            };
+            if let Some(switch) = &self.model_switch {
+                switch.applied(&model);
+            }
+        }
     }
 
     async fn on_round_admitted(
@@ -5951,7 +6821,7 @@ impl AgentHarness for Drive<'_> {
                                 goal_mode: self.executor.goal_mode(),
                                 depth: self.executor.depth,
                                 host_input: self.tool_context.policy.unrestricted_execution()
-                                    || self.executor.policy.allow_host_input,
+                                    || self.policy.allow_host_input,
                                 review_seat: self.executor.agent_role == AgentRole::Reviewer,
                                 capability,
                                 capability_available: available,
@@ -8977,6 +9847,13 @@ impl AgentHarness for Drive<'_> {
                 );
             }
             mark_web("result_ready", "pending");
+            if let Some(outcome) = command_facts.task_outcome {
+                (self.observer)(AgentEvent::ToolTaskOutcome {
+                    id: call.id.as_str().to_string(),
+                    outcome,
+                    agent_id: self.executor.agent_id.clone(),
+                });
+            }
             (self.observer)(AgentEvent::ToolResult {
                 exit_code: command_facts.exit_code,
                 stop: command_facts.stop,
@@ -9328,7 +10205,7 @@ impl AgentHarness for Drive<'_> {
                             .join(", ")
                     ))
                 } else if (self.progress.children_spawned_total as usize)
-                    >= self.executor.policy.max_total_agents
+                    >= self.policy.max_total_agents
                 {
                     // MA-RT-1: the durable task-epoch total, not a
                     // drive-local counter — a turn, window, or restart
@@ -9336,7 +10213,7 @@ impl AgentHarness for Drive<'_> {
                     Some(format!(
                         "Sub-agent limit reached ({} total for this task). Do the \
                              remaining work directly.",
-                        self.executor.policy.max_total_agents
+                        self.policy.max_total_agents
                     ))
                 } else {
                     None
@@ -10153,488 +11030,12 @@ impl AgentHarness for Drive<'_> {
             self.sink.append(&[image_message]).await?;
         }
 
-        // Auto-compaction (spec §53): when the context size exceeds the
-        // budget, fold the in-memory transcript before the next request so a
-        // long task never overflows the window. Prefer the provider's
-        // reported token count, but fall back to a char/4 estimate — many
-        // gateways don't report streaming usage, and without a fallback
-        // compaction would silently never fire. The persisted transcript
-        // (sink) is untouched — only what we resend shrinks.
-        let projected_context = leveler_model::RequestProjection::project_with_control_context(
-            messages,
-            &self.tools,
-            self.executor.policy.reasoning_replay,
-            self.executor.policy.reasoning_retention,
-            &self.request_context(rt),
-            self.executor.route_identity().as_ref(),
-        )
-        .estimated_tokens();
-        let context_tokens = self.projected_context_tokens(messages, projected_context);
-        // Fold when the last request's estimate crossed the budget. One
-        // threshold, one action: the runtime does not read the model's
-        // re-reads as evidence that it "deserves" a bigger window.
-        let context_policy = self.executor.policy.context_policy;
-        let over_budget = context_policy.folding_enabled()
-            && context_tokens > u64::from(context_policy.pressure_threshold);
-        let requirement = fold_requirement(&context_policy, context_tokens);
-        // A soft fold whose briefing just failed is not retried at the same
-        // size: the uncompacted history is still legal to send, so the retry
-        // would spend a model call to get the same answer. The next attempt is
-        // due once the transcript has grown by what that fold would have
-        // reclaimed. The hard bound ignores the schedule — there the fold is
-        // mandatory.
-        let soft_retry_due = requirement == FoldRequirement::HardRequired
-            || self
-                .soft_fold_retry_at
-                .is_none_or(|retry_at| context_tokens >= retry_at);
-        if has_next_model_step && over_budget && soft_retry_due {
-            let before = messages.len();
-            // TWO bounds, two meanings. `pressure_threshold` says recall is
-            // expected to degrade; `hard_capacity` says the request can no
-            // longer be sent. A fold below the hard bound is a quality choice
-            // and may be abandoned; above it, a fold is required to send
-            // anything at all, so its failure must be explicit.
-            // Cap the retained working set at half the live budget so a
-            // huge recent tool output can't keep the fold over the window;
-            // the other half leaves room for the head, summary, and next
-            // response. (current_budget > 0 is guaranteed by the decision.)
-            // The retention budget is a POLICY field, not a fraction of the
-            // threshold re-derived here: the two answer different questions.
-            // The retention budget is sized from the SAME projected accounting
-            // the threshold is measured with: the room left below the threshold
-            // after the NON-foldable base (control context, tool schemas, the
-            // task anchor, carried rules), halved for growth headroom, minus the
-            // summary's own budget. A flat `threshold / 2` ignores that fixed
-            // cost, so on a small `reliable_context` profile a fold lands back
-            // on the threshold and re-fires every round or two.
-            let pressure = u64::from(context_policy.pressure_threshold);
-            let summary_budget = leveler_context::COMPACTION_SUMMARY_BUDGET_TOKENS;
-            let keep_recent_messages = context_policy.retention.keep_recent_messages;
-            let (tail_budget, non_foldable_projected_tokens) = context_policy
-                .retention_budget_from_projection(messages, |base| {
-                    leveler_model::RequestProjection::project_with_control_context(
-                        base,
-                        &self.tools,
-                        self.executor.policy.reasoning_replay,
-                        self.executor.policy.reasoning_retention,
-                        &self.request_context(rt),
-                        self.executor.route_identity().as_ref(),
-                    )
-                    .estimated_tokens()
-                });
-            let keep_recent_tokens = match tail_budget {
-                Some(budget) => budget.max(1),
-                None => {
-                    // The non-foldable base already reaches the threshold, so
-                    // this fold cannot reach low water — but it still removes
-                    // foldable history, so it RUNS (down to a one-token tail)
-                    // rather than skipping and overflowing. Reported so an
-                    // operator can see the profile is misdeclared.
-                    tracing::warn!(
-                        operation = "compaction",
-                        pressure_threshold = pressure,
-                        non_foldable_tokens = non_foldable_projected_tokens,
-                        "compaction has no low-water relief"
-                    );
-                    1
-                }
-            };
-            tracing::info!(
-                operation = "compaction",
-                pressure_threshold = pressure,
-                projected_before = context_tokens,
-                non_foldable_tokens = non_foldable_projected_tokens,
-                foldable_tokens = context_tokens.saturating_sub(non_foldable_projected_tokens),
-                summary_budget,
-                recent_tail_budget = keep_recent_tokens,
-                "context fold sized from the projected request"
-            );
-            // Name this extra round trip so the UI shows "compacting…" instead
-            // of a bare "waiting for model" during the summary call.
-            (self.observer)(AgentEvent::AdvisoryStarted {
-                kind: AdvisoryKind::ContextCompaction,
-            });
-            // Compaction discards detail by design; this is the only moment
-            // a project can export a checkpoint before details are discarded.
-            if self.executor.hook_runner.has_lifecycle() {
-                self.executor
-                    .hook_runner
-                    .run_lifecycle(
-                        leveler_execution::LifecycleEvent::PreCompact,
-                        &format!(
-                            r#"{{"context_tokens":{context_tokens},"budget":{}}}"#,
-                            context_policy.pressure_threshold
-                        ),
-                        &cancellation,
-                    )
-                    .await;
-            }
-            let runtime = self.executor.runtime.clone();
-            // A compaction briefing is an auxiliary model call, not the
-            // conversation the person authorized. Re-project its input through
-            // the session secret boundary so a value the model already saw (or
-            // the person explicitly disclosed for one input) is not re-sent to
-            // a provider by a context re-projection.
-            let summary_input =
-                registered_scrubbed_messages(self.executor.tool_context.session_scope(), messages);
-            let usage_anchor = self
-                .context_usage_anchor
-                .lock()
-                .ok()
-                .and_then(|guard| *guard);
-            let request = leveler_context::summary_request(
-                runtime.as_ref(),
-                &self.executor.model,
-                crate::ModelCallKind::Compaction.default_reasoning_effort(),
-                &summary_input,
-                keep_recent_messages,
-                keep_recent_tokens,
-                self.executor.max_output_tokens,
-                usage_anchor.as_ref(),
-            )
-            .await;
-            // A briefing is advisory. Whether its absence is fatal depends on
-            // WHY the fold was attempted, not on the error: over the quality
-            // boundary the uncompacted history is still legal to send, so the
-            // task continues; over the hard capacity it is not.
-            let mut summary: Option<String> = None;
-            let mut summary_failure: Option<&'static str> = None;
-            if let Some(request) = request {
-                if !super::auxiliary_budget_available(
-                    self.executor.step_limits,
-                    &self.progress,
-                    &request,
-                    self.executor.pricing.as_ref(),
-                ) {
-                    summary_failure = Some("no_budget");
-                } else {
-                    let remaining = self.executor.step_limits.max_duration.map(|duration| {
-                        duration.saturating_sub(
-                            self.epoch_duration_at_start
-                                .saturating_add(rt.run_started().elapsed()),
-                        )
-                    });
-                    let reasoning_effort = request.reasoning_effort;
-                    match super::run_auxiliary_round(
-                        runtime.as_ref(),
-                        request.clone(),
-                        &cancellation,
-                        &mut CompactionObserver {
-                            drive: self,
-                            rt,
-                            reasoning_effort,
-                            request: &request,
-                        },
-                        remaining,
-                    )
-                    .await
-                    {
-                        Ok(round) => {
-                            summary =
-                                leveler_context::accepted_summary(&leveler_model::ModelResponse {
-                                    request_id: leveler_core::RequestId::new(round.request_id),
-                                    message: round.message,
-                                    usage: round.usage,
-                                    finish_reason: round.finish_reason,
-                                })
-                                .map(|summary| {
-                                    // The fold replaces persisted history, so
-                                    // it is a durable-adjacent projection: a
-                                    // credential shape or a registered value
-                                    // the briefing paraphrased must not enter
-                                    // the in-memory transcript through it.
-                                    let session = self.executor.tool_context.session_scope();
-                                    let (text, found) =
-                                        leveler_core::sanitize_model_visible(&summary);
-                                    if !found.is_empty() {
-                                        leveler_core::register_session_secrets(session, &found);
-                                    }
-                                    leveler_core::scrub_registered_secrets(session, &text)
-                                });
-                            if summary.is_none() {
-                                summary_failure = Some("rejected");
-                            }
-                        }
-                        Err(AgentError::AuxiliaryBudgetUnavailable) => {
-                            summary_failure = Some("no_budget");
-                        }
-                        // The harness cancelled the AUXILIARY child token when
-                        // its deadline elapsed; the task's own token is still
-                        // live. A real task cancellation is NOT this case and
-                        // propagates below.
-                        Err(AgentError::Cancelled) if !cancellation.is_cancelled() => {
-                            summary_failure = Some("timeout");
-                        }
-                        Err(error) => {
-                            if cancellation.is_cancelled() {
-                                return Err(error);
-                            }
-                            summary_failure = Some(compaction_failure_class(&error));
-                        }
-                    }
-                }
-            } else {
-                summary_failure = Some("no_request");
-            }
-            if let Some(failure) = summary_failure {
-                log_compaction_summary_failure(
-                    requirement,
-                    failure,
-                    context_tokens,
-                    &context_policy,
-                    requirement == FoldRequirement::Soft,
-                );
-                if requirement == FoldRequirement::Soft {
-                    // A briefing was never requested: the transcript had no
-                    // foldable middle yet (or the route cannot fit a summary),
-                    // so no model call was spent. Re-check next round — the
-                    // middle appears as the transcript grows — and only put a
-                    // briefing that actually failed on the retry schedule.
-                    if failure == "no_request" {
-                        return Ok(Flow::Continue);
-                    }
-                    // The uncompacted history is still legal to send. A
-                    // briefing nobody could produce must not cost the task —
-                    // nor may it cost one model call per round for the rest of
-                    // the turn. The next attempt is due once the transcript
-                    // has grown by what this fold would have reclaimed without
-                    // a briefing, so a retry only happens when there is a
-                    // fold's worth of new history to justify it.
-                    let retry_at = match tail_budget {
-                        Some(_) => {
-                            let folded_preview = compact_messages(
-                                messages,
-                                keep_recent_messages,
-                                keep_recent_tokens,
-                                None,
-                                Some(self.objective.text()),
-                            );
-                            let folded_projected =
-                                leveler_model::RequestProjection::project_with_control_context(
-                                    &folded_preview,
-                                    &self.tools,
-                                    self.executor.policy.reasoning_replay,
-                                    self.executor.policy.reasoning_retention,
-                                    &self.request_context(rt),
-                                    self.executor.route_identity().as_ref(),
-                                )
-                                .estimated_tokens();
-                            let folded_tokens =
-                                self.projected_context_tokens(&folded_preview, folded_projected);
-                            let reclaim = context_tokens.saturating_sub(folded_tokens);
-                            context_tokens.saturating_add(reclaim.max(1))
-                        }
-                        // The fold cannot reach the quality boundary even after
-                        // eliding everything it can: a soft retry at this size
-                        // has nothing new to act on. Wait for the hard bound,
-                        // where the fold is mandatory and retries regardless;
-                        // with no declared capacity nothing can make it
-                        // mandatory, so the briefing is not retried this turn.
-                        None => context_policy
-                            .hard_capacity()
-                            .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
-                    };
-                    self.soft_fold_retry_at = Some(retry_at);
-                    return Ok(Flow::Continue);
-                }
-                // Hard-required: fall through and fold MECHANICALLY (no model
-                // briefing). The capacity check below proves the result is
-                // sendable before the fold is committed.
-            }
-            // Long-goal P3: before old context is folded away, the host
-            // cuts a durable checkpoint and hands back its context block
-            // — the fold's summary becomes persisted truth. If the
-            // checkpoint cannot be made durable, we keep the context this
-            // round instead of dropping continuity (fail closed); the
-            // fold retries at the next boundary.
-            let mut fold_permitted = true;
-            if let Some(port) = &self.executor.compaction_checkpoint {
-                match port.checkpoint_before_compaction(summary.as_deref()).await {
-                    Ok(Some(block)) => summary = Some(block),
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            "goal checkpoint failed; keeping context uncompacted this model step"
-                        );
-                        fold_permitted = false;
-                    }
-                }
-            }
-            // Build the fold as a CANDIDATE. The live transcript, the
-            // divergence flag, and the fold record stay untouched until the
-            // capacity gate below has proven the candidate sendable: a fold
-            // that cannot fit must leave no state behind, so the failure path
-            // is validate-before-commit, never mutate-then-fail. (This is the
-            // same ordering `assemble_measured` uses for the engine entry.)
-            let mut candidate = fold_permitted.then(|| {
-                compact_messages(
-                    messages,
-                    keep_recent_messages,
-                    keep_recent_tokens,
-                    summary.as_deref(),
-                    Some(self.objective.text()),
-                )
-            });
-            // Record the fold as estimated tokens so the accounting can show
-            // `before → after → reclaimed` without the TUI deriving it from a
-            // second transcript. With no candidate this measures the unchanged
-            // history, which is what the gate must judge when the checkpoint
-            // port refused the fold.
-            let candidate_slice = candidate.as_deref().unwrap_or(&messages[..]);
-            let candidate_projected =
-                leveler_model::RequestProjection::project_with_control_context(
-                    candidate_slice,
-                    &self.tools,
-                    self.executor.policy.reasoning_replay,
-                    self.executor.policy.reasoning_retention,
-                    &self.request_context(rt),
-                    self.executor.route_identity().as_ref(),
-                )
-                .estimated_tokens();
-            let mut after_tokens =
-                self.projected_context_tokens(candidate_slice, candidate_projected);
-            // Deterministic recovery. A short transcript can be over the hard
-            // capacity while NOTHING is foldable: T8 had five messages, one of
-            // them a single huge tool result, so `compaction_span` found no
-            // middle and the mechanical fold was a no-op. An offloaded result
-            // names the path to its full content, so the oldest previews can be
-            // reduced to their references without losing anything recoverable.
-            // Message count, roles and call ids stay untouched, so the tool
-            // exchange stays paired. The gate below still decides whether the
-            // reduced transcript is sendable.
-            if requirement == FoldRequirement::HardRequired
-                && let Some(capacity) = context_policy.hard_capacity()
-                && after_tokens > capacity
-                && let Some(base) = candidate.take()
-            {
-                let measured = |msgs: &[leveler_model::Message]| {
-                    let projected = leveler_model::RequestProjection::project_with_control_context(
-                        msgs,
-                        &self.tools,
-                        self.executor.policy.reasoning_replay,
-                        self.executor.policy.reasoning_retention,
-                        &self.request_context(rt),
-                        self.executor.route_identity().as_ref(),
-                    )
-                    .estimated_tokens();
-                    self.projected_context_tokens(msgs, projected)
-                };
-                let (shrunk, reduced) =
-                    leveler_context::shrink_externalized_results(&base, capacity, measured);
-                if reduced > 0 {
-                    after_tokens = measured(&shrunk);
-                    tracing::info!(
-                        operation = "compaction",
-                        reduced_results = reduced,
-                        projected_after = after_tokens,
-                        capacity,
-                        "externalized tool results reduced to their references"
-                    );
-                    candidate = Some(shrunk);
-                } else {
-                    candidate = Some(base);
-                }
-            }
-            // Hard-required: a legal context is mandatory. If neither the model
-            // briefing nor the mechanical fold brought the request under the
-            // model's hard capacity, fail explicitly BEFORE the fold is
-            // committed. The same gate covers a checkpoint port that refused
-            // the fold: then the candidate is the unchanged context and it is
-            // still over capacity.
-            if requirement == FoldRequirement::HardRequired
-                && let Some(capacity) = context_policy.hard_capacity()
-                && after_tokens > capacity
-            {
-                return Err(AgentError::ContextManagementFailure(format!(
-                    "compaction could not fit the request into the model's hard context \
-                     capacity: projected {after_tokens} tokens, capacity {capacity}"
-                )));
-            }
-            // The candidate cleared the gate (or no gate applied): commit it.
-            if let Some(mut folded) = candidate {
-                // A fold inside the turn has no assembled_prior pass. Insert
-                // the same deterministic facts block here, replacing any
-                // earlier one, so the next round cannot see only the summary.
-                let facts = retained_facts_after_fold(
-                    self.executor.goal_binder().cloned(),
-                    self.objective.text().to_string(),
-                    self.plan_state.clone(),
-                    self.progress.clone(),
-                    self.verification_runs.clone(),
-                )
-                .await;
-                if let Some(facts) = facts {
-                    folded.retain(|message| {
-                        !message
-                            .text_content()
-                            .contains("## Retained execution facts")
-                    });
-                    let at = folded
-                        .iter()
-                        .position(|message| {
-                            message
-                                .text_content()
-                                .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
-                        })
-                        .map(|index| index + 1)
-                        .unwrap_or(0);
-                    folded.insert(at, facts);
-                }
-                *messages = folded;
-                self.context_diverged = true;
-                // The fold cycle restarts from the folded size; the previous
-                // provider measurement described the pre-fold context.
-                self.soft_fold_retry_at = None;
-                if let Ok(mut slot) = self.context_usage_anchor.lock() {
-                    *slot = None;
-                }
-                if let Ok(mut slot) = self.compaction.lock() {
-                    *slot = Some(CompactionRecord {
-                        before_tokens: context_tokens,
-                        after_tokens,
-                        trigger: Some(requirement),
-                    });
-                }
-                tracing::info!(
-                    operation = "compaction",
-                    pressure_threshold = pressure,
-                    projected_before = context_tokens,
-                    non_foldable_tokens = non_foldable_projected_tokens,
-                    foldable_tokens = context_tokens.saturating_sub(non_foldable_projected_tokens),
-                    summary_budget,
-                    recent_tail_budget = keep_recent_tokens,
-                    projected_after = after_tokens,
-                    tokens_freed = context_tokens.saturating_sub(after_tokens),
-                    "context fold committed"
-                );
-            }
-            if self.executor.hook_runner.has_lifecycle() {
-                self.executor
-                    .hook_runner
-                    .run_lifecycle(
-                        leveler_execution::LifecycleEvent::PostCompact,
-                        &format!(
-                            r#"{{"messages_before":{before},"messages_after":{}}}"#,
-                            messages.len()
-                        ),
-                        &cancellation,
-                    )
-                    .await;
-            }
-            // A reported fold means the message count really shrank (the notice
-            // the user reads spells counts). A fold that elides an exchange but
-            // keeps the count — the retained tail keeps the newest exchange
-            // whole, and the pin plus breadcrumb can cost exactly what the
-            // elided rounds did — is NOT reported here. Its durable record is
-            // the folded `ContextSnapshot`, which is what resume and the RC
-            // evidence read.
-            if messages.len() < before {
-                (self.observer)(AgentEvent::Compacted {
-                    from: before,
-                    to: messages.len(),
-                });
-            }
+        if matches!(
+            self.compact_context_if_needed(rt, messages, has_next_model_step)
+                .await?,
+            ContextFoldOutcome::EarlyReturn
+        ) {
+            return Ok(Flow::Continue);
         }
 
         // Persist the exact next-request context through the engine event
@@ -10644,7 +11045,7 @@ impl AgentHarness for Drive<'_> {
         // from the transcript, and snapshotting it anyway made the log
         // grow by the whole context every round. `context_trace` (eval
         // measurement) restores the per-round copy on request.
-        if has_next_model_step && (self.context_diverged || self.executor.policy.context_trace) {
+        if has_next_model_step && (self.context_diverged || self.policy.context_trace) {
             (self.observer)(AgentEvent::ContextSnapshot {
                 through_ordinal: self.sink.watermark().await?,
                 messages: messages.clone(),

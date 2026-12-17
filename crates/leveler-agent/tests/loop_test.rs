@@ -6223,8 +6223,8 @@ impl leveler_agent::Clarifier for RecordingClarifier {
 }
 
 #[tokio::test]
-async fn dollar_skill_mention_injects_full_body_into_turn() {
-    // S1: `$demo` must put SKILL.md body into the model transcript without load_skill.
+async fn slash_skill_injects_full_body_into_turn() {
+    // `/demo` must put SKILL.md body into the model transcript without load_skill.
     let dir = std::env::temp_dir().join(format!(
         "leveler-agent-skill-inj-{}",
         std::process::id() as u64 * 53 + 3
@@ -6248,7 +6248,7 @@ async fn dollar_skill_mention_injects_full_body_into_turn() {
     );
     let outcome = executor
         .run(
-            "please follow $demo carefully",
+            "/demo carefully",
             &mut |_| {},
             &mut NoopSink,
             CancellationToken::new(),
@@ -6267,43 +6267,6 @@ async fn dollar_skill_mention_injects_full_body_into_turn() {
         all_text.contains("SKILL TURN INJECTION") || all_text.contains("Skill: demo"),
         "injection header: {all_text}"
     );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[tokio::test]
-async fn unknown_dollar_skill_does_not_inject_fake_body() {
-    let dir = std::env::temp_dir().join(format!(
-        "leveler-agent-skill-miss-{}",
-        std::process::id() as u64 * 59 + 5
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let workspace = Workspace::new(&dir).unwrap();
-    let tool_context =
-        ToolContext::new(workspace, PermissionProfile::Assisted).trust_all_definitions_for_tests();
-    let runtime = Arc::new(MockRuntime::new(vec![assistant_text("ok")]));
-    let executor = Executor::new(
-        runtime.clone(),
-        Arc::new(default_registry()),
-        tool_context,
-        ModelRef::new("mock", "m"),
-        5,
-    );
-    executor
-        .run(
-            "use $no_such_skill_xyz",
-            &mut |_| {},
-            &mut NoopSink,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    let all_text = runtime.recorded_requests()[0].control_context.text();
-    assert!(
-        all_text.contains("Unknown skill") || all_text.contains("no_such_skill_xyz"),
-        "unknown mention should be reported safely: {all_text}"
-    );
-    // No invented skill instructions section with a real body package for a known skill.
-    assert!(!all_text.contains("# Skill: no_such_skill_xyz\n"));
     std::fs::remove_dir_all(&dir).ok();
 }
 

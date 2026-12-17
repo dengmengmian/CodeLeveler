@@ -306,7 +306,7 @@ async fn a_named_skill_stays_a_procedure_without_ordering_the_turn() {
     let script = Script::new(vec![answer("done")]);
     executor(dir.path(), script.clone())
         .run(
-            "use $demo to inspect",
+            "/demo inspect",
             &mut |_| {},
             &mut NoopSink,
             CancellationToken::new(),

@@ -475,8 +475,16 @@ export function activateSettingsShortcut(state,open){if(state.composing||state.m
 export function contractToolStatus(status){
  switch(status){case 'running':case 'run':return 'running';case 'success':case 'done':return 'ok';case 'failed':case 'fail':return 'failed';case 'cancelled':return 'cancelled';default:return 'unknown';}
 }
-/** @param {boolean} ok @param {string|null|undefined} stop */
-export function toolStatusFromOutcome(ok,stop){if(stop==='confirmed')return 'cancelled';if(stop==='unconfirmed')return 'unknown';return ok?'success':'failed';}
+/** @param {boolean} ok @param {string|null|undefined} stop @param {string|null|undefined} taskOutcome */
+export function toolStatusFromOutcome(ok,stop,taskOutcome){
+ if(taskOutcome){
+  if(taskOutcome==='completed'||taskOutcome==='running')return 'success';
+  if(taskOutcome==='failed')return 'failed';
+  if(taskOutcome==='cancelled')return 'cancelled';
+  return 'unknown';
+ }
+ if(stop==='confirmed')return 'cancelled';if(stop==='unconfirmed')return 'unknown';return ok?'success':'failed';
+}
 
 /** Whether the runtime stated this call as substantive work.
  *

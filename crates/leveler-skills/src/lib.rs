@@ -5,7 +5,7 @@
 //!
 //! - The **read side** is [`SkillRegistry`]. It scans the known roots once,
 //!   resolves names by locality (project, then user, then built-in) and exposes
-//!   one answer for the context index, `$name` mentions, `load_skill`,
+//!   one answer for the context index, slash commands, `load_skill`,
 //!   `Agent.skills`, the CLI and the TUI. Every consumer reads it; none of them
 //!   re-walks the filesystem on its own.
 //! - The **write side** is [`SkillStore`]. Only CodeLeveler's own project and
@@ -42,16 +42,15 @@ pub use command::{
     SkillCommand, SkillCommandCatalog, SkillCommandError, SkillCommandResolution,
     leading_skill_token,
 };
-pub use name::{MAX_SKILL_NAME_LEN, is_mentionable, validate_read_name, validate_skill_name};
+pub use name::{MAX_SKILL_NAME_LEN, validate_read_name, validate_skill_name};
 pub use preferences::{PreferencesState, SkillPreferences, disabled_key, project_key};
 pub use registry::{
-    ShadowedSkill, SkillDetail, SkillEntry, SkillLookupError, SkillMentionFailure,
-    SkillMentionResolution, SkillProblem, SkillReferenceGrant, SkillRegistry, SkillRoot,
-    SkillRoots, SkillScope, SkillSource, SkillState, SkillSummary, UntrustedSkill,
-    UntrustedSkillSummary, describe, discover, discover_user, load, resolve_mentions,
+    ShadowedSkill, SkillDetail, SkillEntry, SkillLookupError, SkillProblem, SkillReferenceGrant,
+    SkillRegistry, SkillRoot, SkillRoots, SkillScope, SkillSource, SkillState, SkillSummary,
+    UntrustedSkill, UntrustedSkillSummary, describe, discover, discover_user, load,
 };
 pub use render::{
-    MAX_SKILL_INDEX_BYTES, SKILLS_HOW_TO_USE, parse_skill_mentions, render_capped_index,
+    MAX_SKILL_INDEX_BYTES, SKILLS_HOW_TO_USE, render_capped_index,
     render_capped_index_with_pending, render_capped_index_with_pending_state, render_index,
     render_skill_package, render_turn_injection,
 };

@@ -383,6 +383,7 @@ async fn harness_with_overrides(
             registry: Arc::new(default_registry()),
             tool_context,
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides,
 
@@ -1870,6 +1871,7 @@ async fn interrupted_direct_task_resumes_from_the_persisted_transcript() {
             )
             .trust_all_definitions_for_tests(),
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
 
@@ -2554,6 +2556,7 @@ async fn unlaunchable_review_leaves_a_persisted_trace() {
             registry: Arc::new(default_registry()),
             tool_context,
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
 
@@ -3910,6 +3913,7 @@ async fn the_step_ceiling_is_per_drive_and_resume_continues_task_spend() {
             )
             .trust_all_definitions_for_tests(),
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
 
@@ -5756,6 +5760,7 @@ async fn a_refused_completion_survives_a_process_restart_and_completes_on_resume
             )
             .trust_all_definitions_for_tests(),
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
 

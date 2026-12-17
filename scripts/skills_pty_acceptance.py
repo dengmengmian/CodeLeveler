@@ -479,7 +479,6 @@ def scenario_page(report: harness.Report):
             "技能详情",
             "标识: project:deploy",
             "斜杠调用: /deploy",
-            "内联提及: $deploy",
             "参数提示: <environment>",
             "用户可显式调用: 是",
             "模型可自动使用: 是",
@@ -782,7 +781,7 @@ def scenario_invoke(report: harness.Report):
     mock.turns = [
         harness.text_turn("DEPLOY-OK"),
         harness.text_turn("NOMODEL-OK"),
-        harness.text_turn("MENTION-OK"),
+        harness.text_turn("LITERAL-OK"),
     ]
     root, home, repo, env = fixture(mock, with_untrusted=False)
     pty = launch(env, repo)
@@ -821,21 +820,23 @@ def scenario_invoke(report: harness.Report):
         report.check(layer, "the load is reported", "技能 /no-model 已加载" in screen(pty))
 
         send(pty, "$deploy now")
-        report.check(layer, "the mention turn settles", wait_turn(pty, "MENTION-OK"))
-        evidence(report, "invoke-mention", pty)
+        report.check(layer, "the literal dollar turn settles", wait_turn(pty, "LITERAL-OK"))
+        evidence(report, "invoke-dollar-text", pty)
         latest = last_request(mock)
         report.check(
             layer,
-            "a $mention loads the procedure",
-            latest is not None and DEPLOY_BODY in request_text(latest),
+            "a dollar token reaches the model without loading the procedure",
+            latest is not None
+            and "$deploy now" in request_text(latest)
+            and DEPLOY_BODY not in request_text(latest),
         )
         report.check(
             layer,
-            "a successful mention adds no extra note",
+            "a literal dollar token adds no skill notice",
             "技能 $deploy 已加载" not in screen(pty),
             screen(pty)[-500:],
         )
-        report.check(layer, "three explicit inputs made three agent requests", len(requests(mock)) == 3, f"{len(requests(mock))}")
+        report.check(layer, "three inputs made three agent requests", len(requests(mock)) == 3, f"{len(requests(mock))}")
     finally:
         pty.close()
         mock.stop()

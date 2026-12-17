@@ -493,6 +493,20 @@ pub fn resolve_execution_policy(
     // support stays enabled for every seat; the executor applies its task-based
     // complexity check so simple one-step work is not forced through a plan.
     let _ = turn;
+    resolve_execution_policy_for_role(profile, role, overrides)
+}
+
+/// The seat's policy from its model facts alone.
+///
+/// `turn` shaped nothing here (see [`resolve_execution_policy`]), so the same
+/// resolution answers a live model switch at a request boundary — where no
+/// [`TurnProfile`] is in hand and only the new route's profile and the host's
+/// model-scoped overrides exist.
+pub fn resolve_execution_policy_for_role(
+    profile: &ModelProfile,
+    role: ExecutionRole,
+    overrides: Option<&ExecutionOverrides>,
+) -> ResolvedExecutionPolicy {
     let o = overrides.cloned().unwrap_or_default();
 
     let role_parallel = match role {

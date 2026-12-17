@@ -1,5 +1,10 @@
-//! The clickable `▸ / ▾` disclosure row — the shared visual language for any
-//! finished execution in the conversation.
+//! The clickable tool-summary disclosure row — the shared visual language for
+//! any finished execution in the conversation.
+//!
+//! The collapsed row carries no permanent fold arrow: its axis is the status
+//! dot, matching the other left markers of the transcript. The hover/focus
+//! affordance is painted by the conversation viewport over the built line, so
+//! this projection stays independent of transient pointer/focus state.
 //!
 //! This renderer only knows the presentation model below. Which executions
 //! fold, what the label says, and what counts as a failure are the calling
@@ -32,18 +37,18 @@ pub struct DisclosurePresentation {
     /// warning-coloured failure/permission suffixes: it confirms, it does not
     /// warn. `None` over a lone execution, where a success is the row itself.
     pub ok_suffix: Option<String>,
-    /// Open (`▾`) or folded (`▸`).
+    /// Open or folded. The row itself no longer changes glyph; hover/focus
+    /// hints painted by the viewport read this state.
     pub expanded: bool,
     /// The execution this row heads is still in flight. A running row is not a
-    /// summary: it wears `⋮`, says what is happening now, and carries no
-    /// outcome — no failure count, no success claim, no final duration. It
-    /// exists so the group's first row is structurally the same open and
-    /// closed, so closing a group updates text instead of inserting a row.
+    /// summary: it says what is happening now and carries no outcome — no
+    /// failure count, no success claim, no final duration. It exists so the
+    /// group's first row is structurally the same open and closed, so closing a
+    /// group updates text instead of inserting a row.
     pub running: bool,
     /// This row opens an independent detail surface instead of expanding
     /// inline. A drill-down renders `↗` (the shared drill-down marker) and
-    /// ignores `expanded`, because there is no inline form to fold. A tool
-    /// group keeps `▸/▾`.
+    /// ignores `expanded`, because there is no inline form to fold.
     pub drill_down: bool,
     /// Authoritative runtime-supplied duration. The adapter must only set
     /// this when it IS authoritative (a single execution) — this renderer
@@ -51,49 +56,36 @@ pub struct DisclosurePresentation {
     pub duration_ms: Option<u64>,
 }
 
-/// The header row: `▸ label · 1.2s`, `▾ ✗ label · 2 failed`. The whole row is
-/// a click target (hit-tested by the conversation build).
+/// The header row: `label · 1.2s`, `✗ label · 2 failed`. A drill-down keeps the
+/// shared `↗` marker (it opens a different surface, not a fold). The whole row
+/// is a click target (hit-tested by the conversation build).
 pub fn header_line(p: &DisclosurePresentation, theme: &Theme, width: usize) -> Line<'static> {
-    // `↗` is the one marker that means "this opens its own detail surface".
-    // An inline disclosure keeps `▸/▾`, so the two affordances never wear the
-    // same glyph. `⋮` is the live form of the same row: the stage is running,
-    // not folded.
-    let glyph = if p.running {
-        "\u{22ee}"
-    } else if p.drill_down {
-        "\u{2197}"
-    } else if p.expanded {
-        "\u{25be}"
-    } else {
-        "\u{25b8}"
-    };
+    // An inline disclosure has no leading fold arrow: the status dot painted
+    // by the activity stream is the row's anchor. `↗` remains the one marker
+    // that means "this opens its own detail surface".
+    let mut spans = Vec::new();
+    if p.drill_down {
+        spans.push(Span::styled(
+            "\u{2197} ".to_string(),
+            Style::default().fg(theme.text.muted),
+        ));
+    }
     let failed = p.failed > 0;
     let attention = failed || p.needs_permission_suffix.is_some();
-    let mut spans = vec![
-        Span::styled(
-            format!("{glyph} "),
-            Style::default().fg(if p.running {
-                theme.accent.primary
-            } else if attention {
-                theme.status.warning
-            } else {
-                theme.text.muted
-            }),
-        ),
-        Span::styled(
-            truncate_display(&p.label, width.saturating_sub(16)),
-            Style::default().fg(if p.running {
-                theme.ink(Ink::Active)
-            } else if attention {
-                theme.text.primary
-            } else {
-                theme.text.muted
-            }),
-        ),
-    ];
+    let marker_at = spans.len();
+    spans.push(Span::styled(
+        truncate_display(&p.label, width.saturating_sub(16)),
+        Style::default().fg(if p.running {
+            theme.ink(Ink::Active)
+        } else if attention {
+            theme.text.primary
+        } else {
+            theme.text.muted
+        }),
+    ));
     if failed {
         spans.insert(
-            1,
+            marker_at,
             Span::styled("✗ ".to_string(), Style::default().fg(theme.status.warning)),
         );
         if let Some(suffix) = &p.failed_suffix {
@@ -104,7 +96,7 @@ pub fn header_line(p: &DisclosurePresentation, theme: &Theme, width: usize) -> L
         }
     } else if attention {
         spans.insert(
-            1,
+            marker_at,
             Span::styled("⚠ ".to_string(), Style::default().fg(theme.status.warning)),
         );
     }

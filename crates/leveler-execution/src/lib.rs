@@ -65,8 +65,8 @@ pub use artifact::{ArtifactPage, ArtifactReadError, ArtifactRef, ArtifactStore};
 pub use background::{
     AdoptError, AdoptedTaskSpec, BackgroundCleanupTicket, BackgroundSettlement,
     BackgroundTaskEvent, BackgroundTaskLifetime, BackgroundTaskObservation, BackgroundTaskOrigin,
-    BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus, MutationBaseline,
-    TaskReadiness, WriteReservation,
+    BackgroundTaskOutcome, BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus,
+    MutationBaseline, TaskReadiness, WriteReservation,
 };
 pub use checkpoint::Checkpoint;
 pub use clarify::{

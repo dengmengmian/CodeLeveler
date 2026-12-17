@@ -13,6 +13,91 @@ use super::geometry;
 /// Rows near the viewport edge that arm continuous scroll while selecting.
 const SELECTION_EDGE_ROWS: u16 = 2;
 
+/// Identity of one foldable tool-summary row. A receipt line and a group
+/// disclosure toggle through different owners (`toggle_span_receipt` vs
+/// `toggle_fold`), so the identity carries that distinction instead of a
+/// shared item index that could name the wrong entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SummaryTarget {
+    Receipt { item: usize, call: usize },
+    Disclosure { item: usize },
+}
+
+/// Transient pointer hover over a tool summary: the screen cell that moved
+/// there and the target it resolved to. Validation at paint time compares the
+/// target currently under the cell, so scrolling, resizing, or a layout shift
+/// cannot leave a stale highlight behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SummaryHover {
+    pub column: u16,
+    pub row: u16,
+    pub target: SummaryTarget,
+}
+
+/// A resolved tool-summary row: where it is painted and whether its details
+/// are currently open. `expanded` is read from the fold owner's authoritative
+/// state at resolution time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SummaryHit {
+    pub line: usize,
+    pub target: SummaryTarget,
+    pub expanded: bool,
+}
+
+/// Whether the Conversation viewport currently accepts summary hover/focus
+/// affordances. Other screens, the side thread, an overlay, an open search or
+/// an active text selection all own the screen instead.
+pub(crate) fn summary_interaction_active(state: &AppState) -> bool {
+    state.active_screen == crate::screen::Screen::Conversation
+        && state.surface == crate::btw::SurfaceFocus::Main
+        && state.overlay.is_none()
+        && state.history_search.is_none()
+        && !state.completion.open
+        && !state.conv.selection.is_active()
+}
+
+/// The tool summary under screen cell `(column, row)`, if the cell is inside
+/// the painted Conversation viewport and maps to a foldable tool-summary row.
+/// Non-conversation rows (prose, prompts, failures, thoughts, user shells)
+/// return `None` so they never advertise a disclosure.
+pub(crate) fn summary_hit_at_screen(state: &AppState, column: u16, row: u16) -> Option<SummaryHit> {
+    let (rx, ry, rw, rh) = state.conv.rect?;
+    if rw == 0 || rh == 0 {
+        return None;
+    }
+    if column < rx || column >= rx.saturating_add(rw) || row < ry || row >= ry.saturating_add(rh) {
+        return None;
+    }
+    if let Some((bx, by, bw, bh)) = state.conv.scroll_bottom_rect
+        && column >= bx
+        && column < bx.saturating_add(bw)
+        && row >= by
+        && row < by.saturating_add(bh)
+    {
+        return None;
+    }
+    let pos = geometry::screen_to_content(state, column, row)?;
+    state.tool_summary_at(geometry::content_width(state), pos.row)
+}
+
+/// Resolve a `Moved` pointer sample to the hover state the viewport should
+/// remember, or `None` when the cell is not over a foldable tool summary.
+pub(crate) fn summary_hover_candidate(
+    state: &AppState,
+    column: u16,
+    row: u16,
+) -> Option<SummaryHover> {
+    if !summary_interaction_active(state) {
+        return None;
+    }
+    let hit = summary_hit_at_screen(state, column, row)?;
+    Some(SummaryHover {
+        column,
+        row,
+        target: hit.target,
+    })
+}
+
 /// The semantic target under a Conversation screen cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hit {
@@ -87,6 +172,7 @@ pub fn ensure_plain(state: &mut AppState) {
 /// Scroll by `delta` lines (negative = up). Scrolling up leaves auto-follow;
 /// reaching the bottom re-enables it and clears the unread badge.
 pub fn scroll_by(state: &mut AppState, delta: i32) {
+    state.conv.summary_hover = None;
     let height = geometry::viewport_height(state);
     let width = geometry::content_width(state);
     let total = crate::conversation::build::conversation_line_count(state, width);
@@ -114,6 +200,7 @@ pub fn scroll_pinned_by(state: &mut AppState, delta: i32) {
     if delta == 0 {
         return;
     }
+    state.conv.summary_hover = None;
     let height = geometry::viewport_height(state);
     let width = geometry::content_width(state);
     let total = crate::conversation::build::conversation_line_count(state, width);
@@ -132,6 +219,7 @@ pub fn scroll_pinned_by(state: &mut AppState, delta: i32) {
 
 /// Return the viewport to the live edge (auto-follow resumes).
 pub fn jump_to_live_edge(state: &mut AppState) {
+    state.conv.summary_hover = None;
     state.conv.auto_scroll = true;
     state.conv.unread = 0;
     let height = geometry::viewport_height(state);

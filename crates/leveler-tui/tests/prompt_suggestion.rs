@@ -34,6 +34,8 @@ fn snapshot() -> UiSessionSnapshot {
         goal: "interactive session".to_string(),
         title: None,
         model: leveler_client_protocol::ModelRef::parse("deepseek/v3"),
+        configured_model: None,
+        model_switch: None,
         mode: PermissionProfile::Assisted,
         permission_contract: leveler_client_protocol::PermissionContract::V1,
         branch: Some("main".to_string()),
@@ -415,6 +417,7 @@ fn shift(code: KeyCode) -> Action {
 fn busy() -> RuntimeEvent {
     RuntimeEvent::AgentActivity {
         label: "分析上下文".to_string(),
+        kind: None,
     }
 }
 

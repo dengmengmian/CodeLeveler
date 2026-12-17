@@ -838,6 +838,17 @@
         "type"
       ],
       "properties": {
+        "kind": {
+          "description": "Structured activity class when the runtime knows one. Additive; absent on old runtimes and for ordinary activity labels.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiActivityKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "label": {
           "type": "string"
         },
@@ -893,6 +904,17 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "failure": {
+          "description": "Structured failure that triggered the retry. Additive; older runtimes omit it and clients fall back to a generic retry line.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "max_attempts": {
           "type": "integer",
@@ -1050,6 +1072,29 @@
           "type": "string",
           "enum": [
             "tool_timing_updated"
+          ]
+        }
+      }
+    },
+    {
+      "description": "Structured outcome of the background task a tool call observed (`wait_task`). Separate from `ToolCallCompleted.ok`, which reports whether the tool operation itself succeeded. Absent on legacy events.",
+      "type": "object",
+      "required": [
+        "id",
+        "outcome",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ToolCallId"
+        },
+        "outcome": {
+          "$ref": "#/definitions/UiBackgroundTaskState"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool_task_outcome"
           ]
         }
       }
@@ -6271,6 +6316,17 @@
             "type"
           ],
           "properties": {
+            "kind": {
+              "description": "Structured activity class when the runtime knows one. Additive; absent on old runtimes and for ordinary activity labels.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiActivityKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "label": {
               "type": "string"
             },
@@ -6326,6 +6382,17 @@
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
+            },
+            "failure": {
+              "description": "Structured failure that triggered the retry. Additive; older runtimes omit it and clients fall back to a generic retry line.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "max_attempts": {
               "type": "integer",
@@ -6483,6 +6550,29 @@
               "type": "string",
               "enum": [
                 "tool_timing_updated"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Structured outcome of the background task a tool call observed (`wait_task`). Separate from `ToolCallCompleted.ok`, which reports whether the tool operation itself succeeded. Absent on legacy events.",
+          "type": "object",
+          "required": [
+            "id",
+            "outcome",
+            "type"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/ToolCallId"
+            },
+            "outcome": {
+              "$ref": "#/definitions/UiBackgroundTaskState"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "tool_task_outcome"
               ]
             }
           }
@@ -9183,6 +9273,15 @@
               "format": "uint32",
               "minimum": 0.0
             },
+            "max_attempts": {
+              "description": "Total attempts the reconnect policy permits, when the transport knows it. Additive; older peers omit it.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
             "retry_in_ms": {
               "type": "integer",
               "format": "uint64",
@@ -10531,6 +10630,25 @@
       "description": "Identifies a tool call. Must be stable across streaming reassembly.",
       "type": "string"
     },
+    "TransportFault": {
+      "description": "A specific transport fault the stack could name structurally.\n\nKept apart from [`ModelErrorKind`] because several faults share one kind and one delivery truth: a refused socket and a DNS miss are both `ProviderUnavailable` / `NotSent`, but only the refused socket is a machine-local \"nothing is listening\" answer that will not change on a 30-second retry cadence. Never inferred from a message — a fault is only set when the underlying error carries a structured [`std::io::ErrorKind`].",
+      "oneOf": [
+        {
+          "description": "The TCP connection was refused (`ECONNREFUSED`): the host was reachable but nothing accepted the connection.",
+          "type": "string",
+          "enum": [
+            "connection_refused"
+          ]
+        },
+        {
+          "description": "The TCP connection was reset (`ECONNRESET`) after it was established.",
+          "type": "string",
+          "enum": [
+            "connection_reset"
+          ]
+        }
+      ]
+    },
     "UiActiveBackgroundTask": {
       "description": "One background process that is still lifecycle-active in the runtime.\n\nThis is a reconnect projection, not history. Terminal tasks never appear here even though the execution registry may retain their records for `get`/`wait`.",
       "type": "object",
@@ -10651,6 +10769,32 @@
           ]
         }
       }
+    },
+    "UiActivityKind": {
+      "description": "Structured class of a runtime activity label. Clients use this to choose status priority and localized wording without inspecting the free-text label. Additive; older producers omit it.",
+      "oneOf": [
+        {
+          "description": "Context compaction is running (summarizing the transcript).",
+          "type": "string",
+          "enum": [
+            "compaction"
+          ]
+        },
+        {
+          "description": "Automatic continuation after a transient failure is recovering work.",
+          "type": "string",
+          "enum": [
+            "recovery"
+          ]
+        },
+        {
+          "description": "Startup/background initialization is still in flight.",
+          "type": "string",
+          "enum": [
+            "initialization"
+          ]
+        }
+      ]
     },
     "UiAgentCapability": {
       "description": "The runtime capability class an agent runs under.",
@@ -11926,6 +12070,17 @@
         "summary": {
           "description": "A short, provider-agnostic one-line product explanation for the primary line (e.g. \"模型服务拒绝了当前请求。\"). Clients may override it with their own localization keyed on `category`.",
           "type": "string"
+        },
+        "transport_fault": {
+          "description": "The structured transport fault the stack could name (for example a refused connection). Additive; absent when the transport could not prove one.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransportFault"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -12898,6 +13053,97 @@
           "type": "string",
           "enum": [
             "cancelled_input"
+          ]
+        }
+      ]
+    },
+    "UiModelSwitch": {
+      "description": "The running turn's model-switch state for the current committed selection.\n\nPresent only while a turn is running and the selection has a live state: a committed switch waiting for the next request boundary (`pending`), or a selection this turn rejected (`rejected`). Absence means there is nothing waiting — clients must not infer waiting from `configured_model != model`.",
+      "type": "object",
+      "required": [
+        "model",
+        "state"
+      ],
+      "properties": {
+        "model": {
+          "description": "The committed selection this state describes.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            }
+          ]
+        },
+        "rejection": {
+          "description": "Present exactly when `state` is `rejected`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiModelSwitchRejection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/UiModelSwitchState"
+        }
+      }
+    },
+    "UiModelSwitchRejection": {
+      "description": "Why a committed live model switch could not take effect in the running turn. Structured so clients decide presentation from a typed fact rather than from notification text.",
+      "oneOf": [
+        {
+          "description": "The target model cannot call tools and this turn advertises tools.",
+          "type": "string",
+          "enum": [
+            "tool_calling_unsupported"
+          ]
+        },
+        {
+          "description": "The target model cannot receive images the conversation already holds.",
+          "type": "string",
+          "enum": [
+            "images_unsupported"
+          ]
+        },
+        {
+          "description": "The runtime could not resolve the target model's profile.",
+          "type": "string",
+          "enum": [
+            "profile_unavailable"
+          ]
+        },
+        {
+          "description": "The host could not resolve the model-scoped execution overrides.",
+          "type": "string",
+          "enum": [
+            "execution_overrides_unavailable"
+          ]
+        },
+        {
+          "description": "The target model's context window cannot safely host the next request, even after the normal compaction mechanism considered it.",
+          "type": "string",
+          "enum": [
+            "context_window_insufficient"
+          ]
+        }
+      ]
+    },
+    "UiModelSwitchState": {
+      "description": "One live model switch's state in a running turn.",
+      "oneOf": [
+        {
+          "description": "Committed and waiting for the live turn's next model request boundary.",
+          "type": "string",
+          "enum": [
+            "pending"
+          ]
+        },
+        {
+          "description": "The running turn cannot apply this committed selection; it continues on its executing model and later turns use the committed choice.",
+          "type": "string",
+          "enum": [
+            "rejected"
           ]
         }
       ]
@@ -14683,6 +14929,17 @@
             }
           ]
         },
+        "configured_model": {
+          "description": "The model the session's NEXT turn will use — the persisted choice, independent of the model a live turn is already sending to. A switch made during a running turn moves this value while `model` keeps naming the executing turn's model, so a client can show the user's choice without claiming the running turn switched. Additive: an older runtime omits it and clients fall back to `model`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diff": {
           "default": null,
           "anyOf": [
@@ -14780,6 +15037,17 @@
           "anyOf": [
             {
               "$ref": "#/definitions/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_switch": {
+          "description": "The live turn's model-switch state for the committed selection, when one exists. Additive: an older runtime omits it.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiModelSwitch"
             },
             {
               "type": "null"
@@ -15682,6 +15950,13 @@
           "minimum": 0.0
         },
         "calls": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "cancelled": {
+          "description": "Finished with a structured background-task outcome of stopped (killed): the tool operation succeeded and the task was stopped, which is neither a failure nor a successful task completion.",
+          "default": 0,
           "type": "integer",
           "format": "uint32",
           "minimum": 0.0

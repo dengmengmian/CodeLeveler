@@ -1,5 +1,5 @@
 //! The resolved skill read model: every root is scanned once, names are
-//! resolved by precedence, and every consumer (the context index, `$mention`,
+//! resolved by precedence, and every consumer (the context index, slash commands,
 //! `load_skill`, `Agent.skills`, the CLI and the TUI) reads this one answer.
 //!
 //! Identity is fixed here: the **directory name is the canonical name**. A
@@ -25,7 +25,6 @@ use crate::builtin;
 use crate::frontmatter;
 use crate::name;
 use crate::preferences::PreferencesState;
-use crate::render;
 
 /// Where a skill lives, in locality order. Project is the nearest scope, then
 /// the user's own roots, then what ships with the binary.
@@ -323,35 +322,6 @@ pub struct SkillDetail {
     pub reference_grant: Option<SkillReferenceGrant>,
     /// Other bundled files (not SKILL.md, not under scripts/ or references/).
     pub other_files: Vec<String>,
-}
-
-/// Result of resolving `$name` mentions in a user message.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SkillMentionResolution {
-    /// Skills successfully loaded for this turn (order of first mention).
-    pub loaded: Vec<SkillDetail>,
-    /// `$name` tokens that matched no skill at all.
-    pub unknown: Vec<String>,
-    /// `$name` tokens that matched a skill that exists but is unusable, with
-    /// the reason. Kept apart from `unknown` so a broken package is diagnosable
-    /// instead of looking like a typo.
-    pub invalid: Vec<SkillMentionFailure>,
-}
-
-/// One mentioned skill that exists but could not load.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillMentionFailure {
-    pub name: String,
-    /// Human-readable reason, already rendered for the prompt.
-    pub reason: String,
-    /// Stable code for the durable delivery audit.
-    pub failure: crate::SkillDeliveryFailure,
-}
-
-impl SkillMentionResolution {
-    pub fn is_empty(&self) -> bool {
-        self.loaded.is_empty() && self.unknown.is_empty() && self.invalid.is_empty()
-    }
 }
 
 /// Why a name did not resolve to a usable skill.
@@ -909,7 +879,7 @@ impl SkillRegistry {
         self.load_entry(entry)
     }
 
-    /// Read the full body for an explicit user invocation (`/name`, `$name`).
+    /// Read the full body for an explicit user invocation (`/name`).
     /// A package with `user-invocable: false` is refused; the model path is
     /// checked separately by [`Self::load_skill`].
     pub fn load_skill_explicit(&self, name: &str) -> Result<SkillDetail, SkillLookupError> {
@@ -1028,65 +998,6 @@ impl SkillRegistry {
             reference_grant,
             other_files,
         })
-    }
-
-    /// Resolve `$name` mentions in `text` against this registry.
-    pub fn resolve_mentions(&self, text: &str) -> SkillMentionResolution {
-        let mut loaded = Vec::new();
-        let mut unknown = Vec::new();
-        let mut invalid = Vec::new();
-        for name in render::parse_skill_mentions(text) {
-            let error = match self.load_skill_explicit(&name) {
-                Ok(detail) => {
-                    loaded.push(detail);
-                    continue;
-                }
-                Err(error) => error,
-            };
-            let failure = crate::audit::lookup_failure(&error);
-            let (name, reason) = match &error {
-                SkillLookupError::NotFound { name, .. } => {
-                    unknown.push(name.clone());
-                    continue;
-                }
-                SkillLookupError::Invalid { name, error, .. }
-                | SkillLookupError::Disabled {
-                    name,
-                    reason: error,
-                    ..
-                }
-                | SkillLookupError::Read { name, error } => (name.clone(), error.clone()),
-                SkillLookupError::UserInvocationDisabled { name, .. } => (
-                    name.clone(),
-                    "the package sets `user-invocable: false`; it cannot be invoked with `/` \
-                     or `$`"
-                        .to_string(),
-                ),
-                SkillLookupError::ModelInvocationDisabled { name, .. } => (
-                    name.clone(),
-                    "the package sets `disable-model-invocation`; the user can invoke it \
-                     explicitly, but the model may not load it"
-                        .to_string(),
-                ),
-                SkillLookupError::Untrusted { name, state, .. } => (
-                    name.clone(),
-                    format!(
-                        "not trusted ({state}); call `load_skill(\"{name}\")` to ask the user to \
-                         admit it, or the user can review it with /trust"
-                    ),
-                ),
-            };
-            invalid.push(SkillMentionFailure {
-                name,
-                reason,
-                failure,
-            });
-        }
-        SkillMentionResolution {
-            loaded,
-            unknown,
-            invalid,
-        }
     }
 }
 
@@ -1425,9 +1336,4 @@ pub fn describe(root: &Path) -> SkillRegistry {
 /// Load a skill's full body and structured bundled files by name.
 pub fn load(root: &Path, name: &str) -> Option<SkillDetail> {
     describe(root).load_skill(name).ok()
-}
-
-/// Resolve `$name` mentions against every visible root.
-pub fn resolve_mentions(root: &Path, text: &str) -> SkillMentionResolution {
-    describe(root).resolve_mentions(text)
 }

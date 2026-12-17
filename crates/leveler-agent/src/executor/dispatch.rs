@@ -121,6 +121,10 @@ pub(crate) struct CommandFacts {
     /// reported a START, and this is the result the start did not have yet.
     pub background_result: Option<BackgroundResultFacts>,
     pub terminal_task_id: Option<String>,
+    /// The structured task outcome a lifecycle observation tool reported
+    /// (`wait_task`). Separate from the tool result's `is_error`, which says
+    /// whether the tool operation failed.
+    pub task_outcome: Option<leveler_execution::BackgroundTaskOutcome>,
     /// The task id a command call reported when it only STARTED the process.
     ///
     /// A start is neither a pass nor a failure, so it is never evidence. It is
@@ -262,6 +266,10 @@ pub(crate) fn extract_command_facts(metadata: &serde_json::Value) -> CommandFact
         stop,
         execution_status,
         background_result,
+        task_outcome: metadata
+            .get("task_outcome")
+            .and_then(|value| value.get("state"))
+            .and_then(|state| serde_json::from_value(state.clone()).ok()),
         terminal_task_id: metadata
             .get("terminal_task_id")
             .and_then(serde_json::Value::as_str)
@@ -1107,6 +1115,29 @@ mod background_result_tests {
     /// The lifecycle tools attach a background task's terminal result as a
     /// structured fact. It must be readable without parsing their prose, and it
     /// must be absent for a start, a cancel, or a non-command tool.
+    #[test]
+    fn a_wait_task_outcome_is_extracted_from_metadata() {
+        let metadata = serde_json::json!({
+            "task_outcome": {
+                "state": "stopped",
+                "status": "killed",
+                "exit_code": null,
+                "signal": 15
+            }
+        });
+        assert_eq!(
+            extract_command_facts(&metadata).task_outcome,
+            Some(leveler_execution::BackgroundTaskOutcome::Stopped)
+        );
+        let failed = serde_json::json!({"task_outcome": {"state": "failed"}});
+        assert_eq!(
+            extract_command_facts(&failed).task_outcome,
+            Some(leveler_execution::BackgroundTaskOutcome::Failed)
+        );
+        let none = serde_json::json!({"task_outcome": {"state": "bogus"}});
+        assert!(extract_command_facts(&none).task_outcome.is_none());
+    }
+
     #[test]
     fn a_terminal_background_result_is_extracted() {
         let metadata = serde_json::json!({

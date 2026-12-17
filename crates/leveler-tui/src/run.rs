@@ -56,6 +56,9 @@ enum DeliveryJob {
         command: ClientCommand,
         expected_version: Option<i64>,
         then: Option<ClientCommand>,
+        /// The id the reducer minted for a command it tracks (a model
+        /// switch); `None` for one-shot commands whose answer nobody binds.
+        command_id: Option<leveler_client_protocol::CommandId>,
     },
     Submission {
         envelope: CommandEnvelope,
@@ -233,18 +236,21 @@ pub async fn run(
                     command,
                     expected_version,
                     then,
+                    command_id,
                 } => {
                     let completion = deliver_command(
                         &delivery_client,
                         session_id.clone(),
                         command,
                         expected_version,
+                        command_id,
                     )
                     .await;
                     if matches!(completion, EffectCompletion::CommandDelivered)
                         && let Some(then) = then
                     {
-                        deliver_command(&delivery_client, session_id, then, None).await
+                        // The follow-up is its own command nobody tracks.
+                        deliver_command(&delivery_client, session_id, then, None, None).await
                     } else {
                         completion
                     }
@@ -620,7 +626,10 @@ pub async fn run(
         // changes (handled above via paint_now).
         if !state.terminal_lost
             && (paint_now
-                || (ticked && (state.is_busy() || state.running_user_shell().is_some()))
+                || (ticked
+                    && (state.is_busy()
+                        || state.running_user_shell().is_some()
+                        || crate::runtime_status::animated_exclusive(&state)))
                 || (ticked && pending_runtime_paint)
                 || (!state.is_busy() && pending_immediate_paint)
                 || (!state.is_busy()
@@ -915,10 +924,12 @@ async fn deliver_command(
     session_id: SessionId,
     command: ClientCommand,
     expected_version: Option<i64>,
+    command_id: Option<leveler_client_protocol::CommandId>,
 ) -> EffectCompletion {
     let client = Arc::clone(delivery_client);
+    let command_id = command_id.unwrap_or_else(leveler_client_protocol::CommandId::generate);
     let envelope = CommandEnvelope {
-        command_id: leveler_client_protocol::CommandId::generate(),
+        command_id: command_id.clone(),
         session_id: session_id.clone(),
         expected_version,
         issued_at: chrono::Utc::now().to_rfc3339(),
@@ -936,6 +947,7 @@ async fn deliver_command(
         DeliveryAnswer::Delivered => EffectCompletion::CommandDelivered,
         DeliveryAnswer::Rejected { message, .. } => EffectCompletion::CommandRejected {
             command,
+            command_id,
             message,
             snapshot: snapshot_within(delivery_client, &session_id).await,
         },
@@ -943,6 +955,7 @@ async fn deliver_command(
         // were it to, it is still no delivery this client saw.
         DeliveryAnswer::Unresolvable | DeliveryAnswer::None => EffectCompletion::CommandUncertain {
             command,
+            command_id,
             snapshot: snapshot_within(delivery_client, &session_id).await,
         },
     }
@@ -1185,10 +1198,16 @@ fn dispatch_effects(
     let mut deferred = Vec::new();
     for effect in effects {
         match effect {
-            command_effect @ (Effect::Send(_) | Effect::SendThen { .. }) => {
-                let (command, then) = match command_effect {
-                    Effect::Send(command) => (command, None),
-                    Effect::SendThen { command, then } => (command, Some(then)),
+            command_effect @ (Effect::Send(_)
+            | Effect::SendTracked { .. }
+            | Effect::SendThen { .. }) => {
+                let (command, then, command_id) = match command_effect {
+                    Effect::Send(command) => (command, None, None),
+                    Effect::SendTracked {
+                        command,
+                        command_id,
+                    } => (command, None, Some(command_id)),
+                    Effect::SendThen { command, then } => (command, Some(then), None),
                     _ => unreachable!(),
                 };
                 // An interactive shell is executed by the event loop, not the
@@ -1236,6 +1255,7 @@ fn dispatch_effects(
                     command,
                     expected_version,
                     then,
+                    command_id,
                 });
             }
             // The reducer only emits this while the runtime is connected, and

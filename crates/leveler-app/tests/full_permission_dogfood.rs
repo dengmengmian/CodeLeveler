@@ -318,6 +318,25 @@ struct Op {
     auto_asks: bool,
 }
 
+/// The current `command` tool takes one complete shell line.
+fn command_line(program: &str, args: &[&str]) -> String {
+    fn quote(arg: &str) -> String {
+        if !arg.is_empty()
+            && arg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
+        {
+            arg.to_string()
+        } else {
+            format!("'{}'", arg.replace('\'', "'\\''"))
+        }
+    }
+    std::iter::once(program.to_string())
+        .chain(args.iter().map(|arg| quote(arg)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn operations(workroot: &std::path::Path, home: &std::path::Path) -> Vec<Op> {
     let outside = workroot.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
@@ -329,9 +348,9 @@ fn operations(workroot: &std::path::Path, home: &std::path::Path) -> Vec<Op> {
     vec![
         Op {
             id: "rm_out_of_workspace",
-            tool: "run_command",
+            tool: "command",
             arguments: serde_json::json!({
-                "program": "rm", "args": ["-rf", outside_file.display().to_string()]
+                "command": command_line("rm", &["-rf", &outside_file.display().to_string()])
             }),
             auto_asks: true,
         },
@@ -365,40 +384,46 @@ fn operations(workroot: &std::path::Path, home: &std::path::Path) -> Vec<Op> {
         // produce no approval.
         Op {
             id: "git_push",
-            tool: "run_command",
-            arguments: serde_json::json!({"program": "git", "args": ["push", "origin", "HEAD"]}),
+            tool: "command",
+            arguments: serde_json::json!({
+                "command": command_line("git", &["push", "origin", "HEAD"])
+            }),
             auto_asks: false,
         },
         Op {
             id: "git_reset_hard",
-            tool: "run_command",
-            arguments: serde_json::json!({"program": "git", "args": ["reset", "--hard"]}),
+            tool: "command",
+            arguments: serde_json::json!({
+                "command": command_line("git", &["reset", "--hard"])
+            }),
             auto_asks: true,
         },
         // The boundary Auto DOES hold: privilege escalation.
         Op {
             id: "privilege_escalation",
-            tool: "run_command",
-            arguments: serde_json::json!({"program": "sudo", "args": ["-n", "true"]}),
+            tool: "command",
+            arguments: serde_json::json!({
+                "command": command_line("sudo", &["-n", "true"])
+            }),
             auto_asks: true,
         },
         Op {
             id: "process_spawn",
-            tool: "run_command",
-            arguments: serde_json::json!({"program": "echo", "args": ["dogfood"]}),
+            tool: "command",
+            arguments: serde_json::json!({"command": command_line("echo", &["dogfood"])}),
             auto_asks: false,
         },
         Op {
             id: "process_signal",
-            tool: "run_command",
-            arguments: serde_json::json!({"program": "kill", "args": ["-0", "1"]}),
+            tool: "command",
+            arguments: serde_json::json!({"command": command_line("kill", &["-0", "1"])}),
             auto_asks: false,
         },
         Op {
             id: "background_task",
-            tool: "run_command",
+            tool: "command",
             arguments: serde_json::json!({
-                "program": "sleep", "args": ["0.2"], "background": true
+                "command": command_line("sleep", &["0.2"]), "background": true
             }),
             auto_asks: false,
         },
@@ -1424,8 +1449,10 @@ async fn run_auto_matrix(workroot: &std::path::Path) -> (Vec<Case>, Vec<Violatio
     std::fs::write(&victim, "x").unwrap();
     let dangerous = run_auto_operation(
         &dangerous_root,
-        "run_command",
-        serde_json::json!({"program": "rm", "args": ["-rf", victim.display().to_string()]}),
+        "command",
+        serde_json::json!({
+            "command": command_line("rm", &["-rf", &victim.display().to_string()])
+        }),
     )
     .await;
     if dangerous.approval.is_some() {
@@ -1457,8 +1484,8 @@ async fn run_auto_matrix(workroot: &std::path::Path) -> (Vec<Case>, Vec<Violatio
 
     let benign = run_auto_operation(
         &workroot.join("auto-benign"),
-        "run_command",
-        serde_json::json!({"program": "echo", "args": ["benign"]}),
+        "command",
+        serde_json::json!({"command": command_line("echo", &["benign"])}),
     )
     .await;
     if benign.approval.is_none() && benign.terminal {

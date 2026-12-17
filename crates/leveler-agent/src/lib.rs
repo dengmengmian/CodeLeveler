@@ -19,6 +19,7 @@ mod child_profile;
 pub mod coding;
 pub mod executor;
 mod injected_tools;
+pub mod live_model;
 mod nudges;
 pub mod ownership;
 mod prompt;
@@ -56,6 +57,9 @@ pub use leveler_execution::{
 pub use leveler_lifecycle::{
     ChildLimit, ChildStop, CollaborationMode, EvidenceLedger, ObjectiveAnchor, ObjectiveSource,
     PlanOrigin, PlanState, PlanStep, ProgressCaps, ProgressLedger, StopReason, TurnPhase,
+};
+pub use live_model::{
+    LiveModelSwitch, LiveModelSwitchHost, ModelSwitchRequest, ModelSwitchStatus, SwitchRejection,
 };
 pub use sub_agent::{CHILD_MAX_DURATION, multi_agent_steer_hint, should_inject_delegation_hint};
 pub use sub_agent::{ChildResult, ChildStatus, RUNTIME_NOTICE_HEADERS, SettledChildNotice};

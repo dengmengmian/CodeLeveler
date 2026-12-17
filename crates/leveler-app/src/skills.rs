@@ -14,7 +14,7 @@ use leveler_definition_trust::DefinitionTrust;
 use leveler_execution::PermissionProfile;
 use leveler_skills::{
     SkillCommandError, SkillEntry, SkillLookupError, SkillProblem, SkillRegistry, SkillRoots,
-    SkillScope, SkillSource, SkillState, leading_skill_token, parse_skill_mentions,
+    SkillScope, SkillSource, SkillState, leading_skill_token,
 };
 use leveler_tools::definition_trust::DefinitionTrustAuthorizationOutcome;
 
@@ -25,38 +25,22 @@ impl Application {
     /// the text is ordinary.
     ///
     /// A steer is appended as plain text at the next model round; it never
-    /// rebuilds the turn's skill injection. Delivering `/name` or `$name`
+    /// rebuilds the turn's skill injection. Delivering `/name`
     /// there would silently drop the procedure the user asked for, so the
     /// runtime refuses it before any input row is journaled.
     pub fn mid_turn_skill_refusal(&self, content: &str) -> Option<String> {
-        // Ordinary steer text must not pay for a registry read on the hot
-        // path. Both skill surfaces need either a leading `/` token or a `$`.
-        if leading_skill_token(content).is_none() && !content.contains('$') {
-            return None;
-        }
+        let token = leading_skill_token(content)?;
         let registry = self.skill_registry();
-        if let Some(token) = leading_skill_token(content) {
-            match registry.resolve_command(&token, leveler_skills::RESERVED_SLASH_NAMES) {
-                Ok(command) => {
-                    return Some(format!(
-                        "`/{}` 是技能调用：技能指令只能随新消息加载，任务运行中无法追加。该消息未发送，请在任务结束后发送。",
-                        command.advertised
-                    ));
-                }
-                Err(SkillCommandError::NotFound { .. } | SkillCommandError::Reserved { .. }) => {}
-                Err(error) => {
-                    return Some(format!(
-                        "{error}；任务运行中不能追加技能调用，该消息未发送。"
-                    ));
-                }
-            }
+        match registry.resolve_command(&token, leveler_skills::RESERVED_SLASH_NAMES) {
+            Ok(command) => Some(format!(
+                "`/{}` 是技能调用：技能指令只能随新消息加载，任务运行中无法追加。该消息未发送，请在任务结束后发送。",
+                command.advertised
+            )),
+            Err(SkillCommandError::NotFound { .. } | SkillCommandError::Reserved { .. }) => None,
+            Err(error) => Some(format!(
+                "{error}；任务运行中不能追加技能调用，该消息未发送。"
+            )),
         }
-        let name = parse_skill_mentions(content).into_iter().find(|name| {
-            registry.get(name).is_some() || registry.untrusted_skill(name).is_some()
-        })?;
-        Some(format!(
-            "`${name}` 是技能提及：技能指令只能随新消息加载，任务运行中无法追加。该消息未发送，请在任务结束后发送。"
-        ))
     }
 }
 

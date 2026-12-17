@@ -36,8 +36,8 @@ use screen_nav::{
     handle_screen_key, open_diff_screen, open_sessions_screen, open_team, toggle_screen,
 };
 use submit::{
-    complete_file_mention, complete_skill_mention, complete_slash, drain_pending_input,
-    request_file_candidates, submit, touch_slash_filter,
+    complete_file_mention, complete_slash, drain_pending_input, request_file_candidates, submit,
+    touch_slash_filter,
 };
 
 const QUIT_CONFIRM_MESSAGE: &str = "再按一次 Ctrl+C 退出";
@@ -387,6 +387,7 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             state.size = (cols, rows);
             state.conv.reply_copy.reset_hits();
+            state.conv.summary_hover = None;
             if state.active_screen == Screen::Output {
                 request_output_index(state)
             } else {
@@ -703,6 +704,9 @@ fn reduce_action(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::Key(key) => {
             let effects = handle_key(state, key);
+            // The disclosure hint follows the keyboard focus region only when
+            // the keyboard claimed it; pointer focus clears this flag.
+            state.conv.keyboard_focus = state.workbench_focus == WorkbenchFocus::Conversation;
             if let Some(attachments) = state.composer.take_restored_attachments()
                 && state.surface == SurfaceFocus::Main
             {
@@ -772,6 +776,7 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
         }
         EffectCompletion::CommandRejected {
             command,
+            command_id,
             message,
             snapshot,
         } => {
@@ -800,6 +805,18 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
             let scope_facts_error = matches!(command, ClientCommand::QueryReviewScopes { .. });
             if let Some(snapshot) = snapshot {
                 runtime_apply::apply_session_confirmation(state, *snapshot, false);
+            }
+            // A rejected switch is a definite answer only for the command
+            // that carried it. Clearing on ANY rejection let an unrelated
+            // failure (a rename, a permission edit) erase a model choice the
+            // runtime had not even answered yet, and then its confirmation
+            // arrived with nothing left to settle.
+            if state
+                .pending_model
+                .as_ref()
+                .is_some_and(|pending| pending.command_id == command_id)
+            {
+                state.pending_model = None;
             }
             crate::pending_steer::completed(state, &command, false);
             if scope_facts_error {
@@ -833,10 +850,30 @@ fn apply_effect_completion(state: &mut AppState, completion: EffectCompletion) {
                 });
             }
         }
-        EffectCompletion::CommandUncertain { command, snapshot } => {
+        EffectCompletion::CommandUncertain {
+            command,
+            command_id,
+            snapshot,
+        } => {
             let resynced = snapshot.is_some();
             if let Some(snapshot) = snapshot {
                 runtime_apply::apply_session_confirmation(state, *snapshot, false);
+            }
+            // A switch with no definite answer is reported as unknown — never
+            // as applied. Only the command that carried THIS choice speaks for
+            // it; another command's unknown outcome says nothing about it.
+            if let Some(pending) = state
+                .pending_model
+                .clone()
+                .filter(|pending| pending.command_id == command_id)
+            {
+                state.notification = Some(Notification {
+                    level: NotificationLevel::Warning,
+                    message: state
+                        .t()
+                        .model_switch_unknown
+                        .replace("{model}", &pending.model.to_string()),
+                });
             }
             // `/recover` asked for a fresh runtime answer and did not get a
             // definite one. It is a read, so retrying is safe: settle the
@@ -1358,6 +1395,23 @@ fn btw_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
 /// `Shift`+mouse is ignored so the terminal can offer native selection as a fallback
 /// when mouse capture is not fully exclusive.
 fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
+    // Pointer input owns the interaction modality: a click, drag, or wheel
+    // releases the keyboard-focus affordance without moving workbench focus.
+    if !matches!(mouse.kind, MouseEventKind::Moved) {
+        state.conv.keyboard_focus = false;
+    }
+    if matches!(mouse.kind, MouseEventKind::Moved) {
+        let hover = if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+            None
+        } else {
+            crate::conversation::interaction::summary_hover_candidate(
+                state,
+                mouse.column,
+                mouse.row,
+            )
+        };
+        state.conv.summary_hover = hover;
+    }
     // A secondary-page overlay owns the foreground. It is keyboard-only for
     // now, but the pointer must still be consumed here: a click, wheel or hover
     // must never reach the page underneath a pending decision. The
@@ -1783,6 +1837,7 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
             3
         };
         if shell_output::scroll_at_pointer(state, mouse.row, delta) {
+            state.conv.summary_hover = None;
             state.workbench_focus = WorkbenchFocus::Conversation;
             interaction::clear_selection_drag(state);
             state.conv.selection.clear();
@@ -1911,6 +1966,20 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
                         return Vec::new();
                     }
                     Hit::Disclosure { item } => {
+                        // A historical plan row opens that exact plan's detail
+                        // page. Its item index came from the same painted hit
+                        // table as the lines, so a click cannot open a
+                        // different plan than the one under the pointer.
+                        if matches!(
+                            state.transcript.items().get(item),
+                            Some(crate::transcript::TranscriptItem::Plan(_))
+                        ) {
+                            interaction::clear_selection_drag(state);
+                            state.conv.selection.clear();
+                            state.workbench_focus = WorkbenchFocus::Plan;
+                            screen_nav::open_historical_plan_screen(state, item);
+                            return Vec::new();
+                        }
                         // A running user shell's header reserves its rightmost
                         // cells for the clickable stop label. This is a stop,
                         // not a fold; the rest of the header still toggles.
@@ -2756,17 +2825,11 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         crate::screen::visible_slash_popup(state)
             .len()
             .max(crate::screen::visible_file_popup(state).len())
-            .max(crate::screen::visible_skill_popup(state).len())
     };
     let file_popup_len = if btw || state.steer.edit.is_some() {
         0
     } else {
         crate::screen::visible_file_popup(state).len()
-    };
-    let skill_popup_len = if btw || state.steer.edit.is_some() {
-        0
-    } else {
-        crate::screen::visible_skill_popup(state).len()
     };
     if popup_len > 0 {
         state.slash_selected = state.slash_selected.min(popup_len - 1);
@@ -2871,9 +2934,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
         // rather than the highlighted `/model`).
         KeyCode::Enter if file_popup_len > 0 => {
             complete_file_mention(state);
-        }
-        KeyCode::Enter if skill_popup_len > 0 => {
-            complete_skill_mention(state);
         }
         KeyCode::Enter if popup_len > 0 => {
             let text = state.composer.text();
@@ -2993,7 +3053,6 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Effect> {
             return shell::request_tab(state, true);
         }
         KeyCode::Tab if file_popup_len > 0 => complete_file_mention(state),
-        KeyCode::Tab if skill_popup_len > 0 => complete_skill_mention(state),
         KeyCode::Tab if popup_len > 0 => complete_slash(state),
         // A visible next-step ghost claims Tab before focus switching: the
         // suggestion becomes real text and nothing is sent. Enter still has to

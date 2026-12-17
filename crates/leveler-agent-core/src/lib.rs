@@ -37,7 +37,7 @@ mod usage;
 pub use agent::Agent;
 pub use error::AgentCoreError;
 pub use event::AgentEvent;
-pub use harness::{AgentHarness, BasicHarness, Flow, LoopContext};
+pub use harness::{AgentHarness, BasicHarness, Flow, LoopContext, RequestShape};
 pub use limits::{
     BudgetDimension, BudgetExhaustion, DEFAULT_MODEL_STEP_CEILING, DEFAULT_ROUND_CEILING,
     ModelStepAdmission, ModelStepAdmissionInput, ModelStepLimits, SpentBefore,

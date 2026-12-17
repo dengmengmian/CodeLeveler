@@ -224,6 +224,27 @@ pub(crate) fn thought_lines_with_copy(
 // rather than inside the memoized projection, history never re-wraps and no
 // cache entry is invalidated.
 
+pub(crate) fn model_processing_line(
+    theme: &Theme,
+    width: usize,
+    t: &crate::i18n::UiText,
+    seconds: u64,
+) -> Line<'static> {
+    let ink = Style::default().fg(thinking_ink(false, theme));
+    let text = format!(
+        "{} {}",
+        t.model_processing,
+        crate::status_line::fmt_elapsed(seconds)
+    );
+    Line::from(vec![
+        Span::styled("◆ ", ink),
+        Span::styled(
+            crate::render::truncate_display(&text, width.saturating_sub(2)),
+            ink.add_modifier(Modifier::ITALIC),
+        ),
+    ])
+}
+
 /// The gutter a Thought body rides. Its presence as a line's leading span is
 /// what identifies a rail row; nothing else paints `│ ` at line start.
 pub const REASONING_RAIL_GUTTER: &str = "│ ";
@@ -944,48 +965,38 @@ fn historical_plan_lines(
     t: &crate::i18n::UiText,
     waiting_for_user: bool,
 ) {
+    // A terminal turn keeps the plan as one compact last record. The complete
+    // step list belongs to the Plan detail surface, not to an auto-expanded
+    // conversation block that repeats what the input-area Plan entry already
+    // opens. Waiting/paused state and abandoned-step history stay on this line
+    // so the ended turn does not read as unexplained unfinished work.
     let (done, total) = crate::workbench::plan_done_total(plan);
-    let summary = if waiting_for_user {
-        format!("{done}/{total} · {}", t.plan_waiting_user)
+    let failed = plan
+        .steps
+        .iter()
+        .any(|step| step.status == leveler_client_protocol::PlanStepStatus::Failed);
+    let state = if failed {
+        t.plan_state_failed
+    } else if waiting_for_user {
+        t.plan_waiting_user
     } else {
-        t.plan_last_recorded
-            .replace("{done}", &done.to_string())
-            .replace("{total}", &total.to_string())
+        t.plan_state_last
     };
-    let summary = match crate::workbench::plan_history_label(plan, t) {
-        Some(history) => format!("{summary} · {history}"),
-        None => summary,
-    };
-    out.push(Line::from(Span::styled(
-        format!("{} · {summary}", t.active_plan),
-        Style::default()
-            .fg(theme.text.secondary)
-            .add_modifier(Modifier::BOLD),
-    )));
-    let body_width = width.saturating_sub(4).max(1);
-    for step in &plan.steps {
-        let color = match step.status {
-            leveler_client_protocol::PlanStepStatus::Done => theme.status.success,
-            leveler_client_protocol::PlanStepStatus::Failed => theme.status.error,
-            leveler_client_protocol::PlanStepStatus::Abandoned => theme.text.muted,
-            _ => theme.text.secondary,
-        };
-        let text = format!("{}. {}", step.index + 1, step.description);
-        let mut wrapped = wrap(&text, body_width);
-        if wrapped.is_empty() {
-            wrapped.push(String::new());
-        }
-        for (line_index, line) in wrapped.into_iter().enumerate() {
-            let prefix = if line_index == 0 {
-                format!("  {} ", crate::plan_cell::plan_glyph(step.status))
-            } else {
-                "    ".to_string()
-            };
-            out.push(Line::from(vec![
-                Span::styled(prefix, Style::default().fg(color)),
-                Span::styled(line, Style::default().fg(theme.text.secondary)),
-            ]));
-        }
+    let mut summary = format!("{done}/{total} · {state}");
+    if let Some(history) = crate::workbench::plan_history_label(plan, t) {
+        summary = format!("{summary} · {history}");
+    }
+    let glyph = if failed { "✕" } else { "○" };
+    let line = format!(
+        "{glyph} {} {summary}{}",
+        t.active_plan,
+        crate::workbench::STRIP_ARROW
+    );
+    let style = Style::default()
+        .fg(theme.text.secondary)
+        .add_modifier(Modifier::BOLD);
+    for row in wrap(&line, width.max(1)) {
+        out.push(Line::from(Span::styled(row, style)));
     }
 }
 

@@ -108,6 +108,40 @@ pub enum BackgroundTaskStatus {
     Unknown,
 }
 
+/// The outcome of one background task as a lifecycle observation reports it.
+///
+/// Kept separate from a tool result's `is_error`, which says whether the tool
+/// operation itself failed. A stopped task, a failed task, and a task whose
+/// state could not be proven are distinct facts; none of them may be collapsed
+/// into "the wait failed", and none may be reported as success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundTaskOutcome {
+    /// The task is still alive (running or being stopped).
+    Running,
+    /// The process exited cleanly with status 0 and no rejected mutation.
+    Completed,
+    /// The process exited non-zero, exited without a code, or its settlement
+    /// rejected the recorded mutation.
+    Failed,
+    /// The task was stopped (killed) rather than finishing on its own.
+    Stopped,
+    /// The runtime could not establish the task's state.
+    Unknown,
+}
+
+impl BackgroundTaskOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// How long the runtime retains ownership of a background process.
 ///
 /// Every lifetime retains its creating session. Goal work belongs to the
@@ -1633,6 +1667,7 @@ impl BackgroundTaskRegistry {
         if !task.status.is_terminal() {
             self.monitor_hosted(task.clone())?;
         }
+        self.invalidate_hosted_scope_cache();
         match client {
             Some(client) => client.terminal_observe(id, owner, 0, 64 * 1024).await,
             // The host was already gone when the admitted fact was recovered.
@@ -1842,6 +1877,10 @@ impl BackgroundTaskRegistry {
             owner_scope: Some(owner.into()),
             task: task.clone(),
         });
+        // The host archive now holds this task. A negative scope cache read
+        // before the spawn must not hide the task's lifecycle tools on the
+        // next request, even if the process already exited.
+        self.invalidate_hosted_scope_cache();
         // A terminal fact recovered from a host that is already gone has
         // nothing left to observe. Emit the paired terminal event here; the
         // journal reconciliation settles its semantic changes. A live task is
@@ -3766,6 +3805,12 @@ impl BackgroundTaskRegistry {
         }
     }
 
+    fn invalidate_hosted_scope_cache(&self) {
+        if let Ok(mut cache) = self.hosted_scope_cache.lock() {
+            *cache = None;
+        }
+    }
+
     /// Best-effort non-blocking answer to "does this session own any task
     /// record (active or terminal)?". `None` means the registry lock was
     /// contended; the caller must treat that as "cannot prove absence".
@@ -3814,6 +3859,41 @@ impl BackgroundTaskRegistry {
             *cache = Some((now, scopes));
         }
         Some(found)
+    }
+
+    /// Best-effort non-blocking answer to "could the task lifecycle tools be
+    /// needed for this session?" True when this session owns any task record,
+    /// or when another writer still holds a live/unsettled reservation in this
+    /// workspace: a write refusal names that task id, so the model must be able
+    /// to see and call `get_task` / `wait_task` / `kill_task` even before it
+    /// has started a task of its own. `None` means the state could not be
+    /// established; the caller must advertise rather than prove absence.
+    pub fn try_may_need_lifecycle_tools(&self, scope: &str) -> Option<bool> {
+        match self.try_has_tasks_for_scope(scope) {
+            Some(true) => return Some(true),
+            None => return None,
+            Some(false) => {}
+        }
+        let Ok(state) = self.inner.try_lock() else {
+            return None;
+        };
+        if state.tasks.values().any(|task| task.status.is_active()) {
+            return Some(true);
+        }
+        drop(state);
+        let Some(config) = &self.execution_host else {
+            return Some(false);
+        };
+        let semantic_dir = config.semantic_dir();
+        if !semantic_dir.exists() {
+            return Some(false);
+        }
+        match self.journal().and_then(|journal| journal.pending()) {
+            Ok(pending) => Some(!pending.is_empty()),
+            // An unreadable journal cannot prove there is no reservation; keep
+            // the lifecycle tools available to inspect what a refusal names.
+            Err(_) => None,
+        }
     }
 
     /// Best-effort non-blocking scope inspection for diagnostics and tests.
@@ -7509,6 +7589,76 @@ mod unified_runner_tests {
             BackgroundTaskStatus::Unknown,
             "the recovery does not invent an exit code"
         );
+    }
+
+    /// A hosted task that exits before the next model round must keep the
+    /// lifecycle tools advertised: the scope cache read before the spawn must
+    /// not outlive the task record that the host archive now holds.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_task_completed_within_the_scope_cache_ttl_keeps_lifecycle_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let config = crate::execution_host::ExecutionHostConfig {
+            state_dir: root.path().join("host"),
+            repo_root: repo.clone(),
+            executable: PathBuf::from("unused-test-executable"),
+        };
+        let server = tokio::spawn(crate::execution_host::serve(config.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while crate::execution_host::ExecutionHostClient::connect(config.clone())
+                .await
+                .is_err()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Execution Host became reachable");
+        let registry = host_registry().with_execution_host(config.clone());
+        // Prime the negative scope cache the way a model request before the
+        // spawn does.
+        assert_eq!(
+            registry.try_may_need_lifecycle_tools("session-1"),
+            Some(false)
+        );
+        let id = registry
+            .spawn_owned_with_lifetime(
+                ProcessRequest::new("sh", vec!["-c".into(), "exit 7".into()], repo.clone()),
+                None,
+                Some("session-1"),
+                BackgroundTaskLifetime::Goal,
+            )
+            .await
+            .expect("hosted task spawns");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if registry
+                    .hosted_monitors
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("hosted monitor observes the exit");
+        // The runtime settles the exited task's semantic admission; the host
+        // archive keeps the task record.
+        let journal = crate::host_settlement::SettlementJournal::open(&config.semantic_dir())
+            .expect("journal");
+        journal.reconcile(&id).await.expect("journal settles");
+        assert!(journal.pending().unwrap().is_empty());
+        assert_eq!(
+            registry.try_may_need_lifecycle_tools("session-1"),
+            Some(true),
+            "a completed hosted task must keep wait_task visible to its owner"
+        );
+        server.abort();
     }
 
     /// The host state dir is owner-only in production; recovery validates that

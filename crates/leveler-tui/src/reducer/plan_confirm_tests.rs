@@ -137,3 +137,20 @@ fn an_archived_plan_in_plan_mode_still_confirms_the_latest_declared_steps() {
         other => panic!("the latest declared plan is the proposal: {other:?}"),
     }
 }
+
+#[test]
+fn a_historical_plan_detail_does_not_confirm_the_hidden_latest_plan() {
+    let mut state = state_with_plan();
+    let archived = state.plan.take().unwrap();
+    state.transcript.push_plan(archived);
+    state.plan_detail_item = Some(0);
+    state.active_screen = Screen::Plan;
+    let effects = reduce(
+        &mut state,
+        Action::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::empty())),
+    );
+    assert!(
+        effects.is_empty(),
+        "viewing a historical plan must not confirm a different plan: {effects:?}"
+    );
+}

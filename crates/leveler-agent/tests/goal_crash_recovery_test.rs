@@ -338,6 +338,7 @@ fn coding_runtime(
             registry: Arc::new(registry),
             tool_context: context,
             model: ModelRef::new("mock", "m"),
+            model_switch: None,
             commit_co_author: true,
             overrides: None,
 

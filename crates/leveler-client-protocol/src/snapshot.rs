@@ -183,6 +183,8 @@ mod tests {
             goal: "g".into(),
             title: None,
             model: None,
+            configured_model: None,
+            model_switch: None,
             mode: crate::PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: None,
@@ -264,6 +266,8 @@ mod tests {
             goal: "g".into(),
             title: None,
             model: None,
+            configured_model: None,
+            model_switch: None,
             mode: crate::PermissionProfile::Assisted,
             permission_contract: crate::PermissionContract::V1,
             branch: None,
@@ -884,6 +888,55 @@ pub struct UiBackgroundTaskBlocker {
     pub log_tail: String,
 }
 
+/// Why a committed live model switch could not take effect in the running
+/// turn. Structured so clients decide presentation from a typed fact rather
+/// than from notification text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiModelSwitchRejection {
+    /// The target model cannot call tools and this turn advertises tools.
+    ToolCallingUnsupported,
+    /// The target model cannot receive images the conversation already holds.
+    ImagesUnsupported,
+    /// The runtime could not resolve the target model's profile.
+    ProfileUnavailable,
+    /// The host could not resolve the model-scoped execution overrides.
+    ExecutionOverridesUnavailable,
+    /// The target model's context window cannot safely host the next request,
+    /// even after the normal compaction mechanism considered it.
+    ContextWindowInsufficient,
+}
+
+/// One live model switch's state in a running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiModelSwitchState {
+    /// Committed and waiting for the live turn's next model request boundary.
+    Pending,
+    /// The running turn cannot apply this committed selection; it continues on
+    /// its executing model and later turns use the committed choice.
+    Rejected,
+}
+
+/// The running turn's model-switch state for the current committed selection.
+///
+/// Present only while a turn is running and the selection has a live state:
+/// a committed switch waiting for the next request boundary (`pending`), or a
+/// selection this turn rejected (`rejected`). Absence means there is nothing
+/// waiting — clients must not infer waiting from `configured_model != model`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiModelSwitch {
+    /// The committed selection this state describes.
+    pub model: ModelRef,
+    pub state: UiModelSwitchState,
+    /// Present exactly when `state` is `rejected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<UiModelSwitchRejection>,
+}
+
 /// Everything a client needs to render a session's header and transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -902,6 +955,18 @@ pub struct UiSessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_terminal: Option<crate::UiTaskTerminal>,
     pub model: Option<ModelRef>,
+    /// The model the session's NEXT turn will use — the persisted choice,
+    /// independent of the model a live turn is already sending to. A switch
+    /// made during a running turn moves this value while `model` keeps naming
+    /// the executing turn's model, so a client can show the user's choice
+    /// without claiming the running turn switched. Additive: an older runtime
+    /// omits it and clients fall back to `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_model: Option<ModelRef>,
+    /// The live turn's model-switch state for the committed selection, when
+    /// one exists. Additive: an older runtime omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_switch: Option<UiModelSwitch>,
     pub mode: PermissionProfile,
     /// The contract the session runs under. An older runtime omits it and the
     /// client treats the omission as V1 — never as V2.

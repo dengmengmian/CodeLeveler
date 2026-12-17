@@ -520,3 +520,101 @@ test('a metadata model change drops the previous model context accounting', () =
  const switched = applySessionMetadata(base, { ...snapshot, model: { provider: 'p', model: 'b' } });
  assert.equal(switched.contextUsage, null);
 });
+
+test('the committed model, not the executing one, is the picker/header fact', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const executing = { provider: 'deepseek', model: 'v3' };
+  const configured = { provider: 'glm', model: '5' };
+  const midTurn = sessionModelState({
+    model: executing,
+    configured_model: configured,
+    model_switch: { model: configured, state: 'pending' },
+    status: 'running',
+  });
+  assert.deepEqual(midTurn.configured, configured, 'the committed choice is what the session presents');
+  assert.deepEqual(midTurn.executing, executing, 'the live turn still sends to the old model');
+  assert.equal(midTurn.waiting, true, 'the structured pending state waits for the next request boundary');
+});
+
+test('differing model fields without the structured pending state are not waiting', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const executing = { provider: 'deepseek', model: 'v3' };
+  const configured = { provider: 'glm', model: '5' };
+  const midTurn = sessionModelState({ model: executing, configured_model: configured, status: 'running' });
+  assert.equal(midTurn.waiting, false, 'the client must not infer a wait from the two model fields');
+});
+
+test('a structured rejection ends the wait and exposes its reason', async () => {
+  const { sessionModelState, applySessionMetadata } = await import('../src/state.mjs');
+  const executing = { provider: 'deepseek', model: 'v3' };
+  const configured = { provider: 'glm', model: '5' };
+  const rejectedSession = {
+    model: executing,
+    configured_model: configured,
+    model_switch: { model: configured, state: 'rejected', rejection: 'tool_calling_unsupported' },
+    status: 'running',
+  };
+  const state = sessionModelState(rejectedSession);
+  assert.equal(state.waiting, false, 'a rejection ends the waiting state');
+  assert.equal(state.rejected?.rejection, 'tool_calling_unsupported');
+  assert.deepEqual(state.configured, configured, 'the committed choice is unchanged');
+
+  const base = { session: { id: 's', model: executing, configured_model: configured } };
+  const next = applySessionMetadata(base, { id: 's', model: executing, configured_model: configured, status: 'running' });
+  assert.equal(next.session.model_switch, undefined, 'omitting the field clears the previous rejection');
+});
+
+test('an idle session presents its committed model with no waiting state', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const model = { provider: 'glm', model: '5' };
+  const idle = sessionModelState({ model, configured_model: model, status: 'idle' });
+  assert.deepEqual(idle.configured, model);
+  assert.equal(idle.waiting, false, 'nothing is waiting when no turn is running');
+});
+
+test('a legacy snapshot without configured_model falls back to its model', async () => {
+  const { sessionModelState } = await import('../src/state.mjs');
+  const model = { provider: 'deepseek', model: 'v3' };
+  const legacy = sessionModelState({ model, status: 'idle' });
+  assert.deepEqual(legacy.configured, model);
+});
+
+test('wait_task structured task outcome is distinct from the tool operation result', () => {
+  const started = { event: { type: 'tool_call_started', id: 'w1', name: 'wait_task', arguments: '{}' } };
+  const complete = { event: { type: 'tool_call_completed', id: 'w1', ok: true, preview: 'status: killed', exit_code: null, stop: null } };
+  const state = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'cancelled' } },
+    complete,
+  ]);
+  assert.equal(state.tools[0].status, 'cancelled');
+  assert.equal(state.tools[0].taskOutcome, 'cancelled');
+
+  const failed = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'failed' } },
+    complete,
+  ]);
+  assert.equal(failed.tools[0].status, 'failed');
+
+  const completed = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'completed' } },
+    complete,
+  ]);
+  assert.equal(completed.tools[0].status, 'success');
+
+  const unknown = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'unknown' } },
+    complete,
+  ]);
+  assert.equal(unknown.tools[0].status, 'unknown');
+
+  // An operation error carries no task outcome and remains a failed call.
+  const operationError = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_call_completed', id: 'w1', ok: false, preview: 'unknown task', exit_code: null, stop: null } },
+  ]);
+  assert.equal(operationError.tools[0].status, 'failed');
+});

@@ -120,8 +120,9 @@ pub use skills::{
 pub use command::SteerAction;
 pub use event::{
     ChildContribution, ChildLimit, ChildOutcome, ChildStop, NotificationLevel, RecoveryStop,
-    RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind, RuntimeLinkState, UiChildAgent,
-    UiChildState, UiCommandStop, UiHistoryEntry, UiPendingSteer, UiTurnUsage, parse_runtime_event,
+    RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind, RuntimeLinkState, UiActivityKind,
+    UiChildAgent, UiChildState, UiCommandStop, UiHistoryEntry, UiPendingSteer, UiTurnUsage,
+    parse_runtime_event,
 };
 pub use global_tasks::{
     UiGlobalTaskIndex, UiGlobalTaskSourceError, UiGlobalTaskSourceErrorKind, UiGlobalTaskSummary,
@@ -158,9 +159,10 @@ pub use snapshot::{
     RuntimeIdleEvictionState, RuntimeInfo, RuntimeStatus, STALE_TURN_WARN_AFTER,
     UiActiveBackgroundTask, UiActiveToolCall, UiBackgroundTaskBlocker, UiBackgroundTaskRecord,
     UiBackgroundTaskState, UiCheckpoint, UiExecutionTask, UiInputState, UiInterruptedCallState,
-    UiInterruptedToolCall, UiMessage, UiMessageKind, UiRole, UiSessionHistory, UiSessionSnapshot,
-    UiSessionSummary, UiStartupRecovery, UiStartupRecoveryFailure, UiTaskDeclaration,
-    UiThinkingAccess, UiThinkingState, UiToolTiming, UiTurnBlocker, UiUserShell,
+    UiInterruptedToolCall, UiMessage, UiMessageKind, UiModelSwitch, UiModelSwitchRejection,
+    UiModelSwitchState, UiRole, UiSessionHistory, UiSessionSnapshot, UiSessionSummary,
+    UiStartupRecovery, UiStartupRecoveryFailure, UiTaskDeclaration, UiThinkingAccess,
+    UiThinkingState, UiToolTiming, UiTurnBlocker, UiUserShell,
 };
 pub use usage::{UiModelUsage, UiUsageReport, UiUsageScope};
 pub use version::{

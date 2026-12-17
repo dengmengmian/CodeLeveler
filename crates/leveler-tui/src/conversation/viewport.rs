@@ -8,9 +8,115 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use crate::state::AppState;
 use crate::transcript::TranscriptItem;
+
+/// Gap between a summary's text and its hover/focus hint. The hint is painted
+/// only when this gap and the hint fit inside the content width; the summary
+/// itself is never re-wrapped to make room.
+const SUMMARY_HINT_GAP: usize = 4;
+
+/// Paint the transient disclosure affordance (row highlight + trailing
+/// expand/collapse hint) on the painted window copy of tool-summary rows.
+///
+/// Hover state is validated against the frame's authoritative projection: the
+/// cell that triggered hover must still map to the same summary target, or the
+/// state is dropped. The projection, line count, wrapping and scroll are never
+/// touched, so hovering cannot move the layout.
+fn paint_summary_affordances(
+    state: &mut AppState,
+    content: Rect,
+    scroll: usize,
+    lines: &mut [Line<'static>],
+) -> Vec<usize> {
+    use crate::conversation::interaction::{SummaryHit, summary_hit_at_screen};
+
+    if !crate::conversation::interaction::summary_interaction_active(state) {
+        state.conv.summary_hover = None;
+        return Vec::new();
+    }
+    let width = crate::conversation::geometry::content_width(state);
+    let height = content.height as usize;
+    let mut hits: Vec<SummaryHit> = Vec::new();
+    let mut hover_target = None;
+    if let Some(hover) = state.conv.summary_hover.clone() {
+        match summary_hit_at_screen(state, hover.column, hover.row) {
+            Some(hit) if hit.target == hover.target => {
+                hover_target = Some(hit.target);
+                hits.push(hit);
+            }
+            // Scroll, resize, or a layout shift moved the target out from
+            // under the pointer: drop the stale hover state.
+            _ => state.conv.summary_hover = None,
+        }
+    }
+    if state.conv.keyboard_focus
+        && state.workbench_focus == crate::state::WorkbenchFocus::Conversation
+        && let Some(hit) = state.keyboard_summary_at(width)
+        && hover_target != Some(hit.target)
+    {
+        hits.push(hit);
+    }
+    let theme = &state.theme;
+    let t = state.t();
+    let mut painted_rows = Vec::new();
+    for hit in hits {
+        let Some(offset) = hit.line.checked_sub(scroll) else {
+            continue;
+        };
+        if offset >= height || offset >= lines.len() {
+            continue;
+        }
+        let Some(line) = lines.get_mut(offset) else {
+            continue;
+        };
+        let label = if hit.expanded {
+            t.tool_group_collapse
+        } else {
+            t.tool_group_expand
+        };
+        let glyph = if hit.expanded { '\u{25b4}' } else { '\u{25be}' };
+        let hint = format!("{label} {glyph}");
+        let hint_w = UnicodeWidthStr::width(hint.as_str());
+        if line
+            .width()
+            .saturating_add(SUMMARY_HINT_GAP)
+            .saturating_add(hint_w)
+            <= width
+        {
+            line.spans.push(Span::styled(
+                format!("{}{hint}", " ".repeat(SUMMARY_HINT_GAP)),
+                Style::default().fg(theme.text.secondary),
+            ));
+        }
+        painted_rows.push(offset);
+    }
+    painted_rows
+}
+
+/// Highlight the full content width of each row carrying a summary hint.
+/// Applied after the paragraph paints the window so the cells past the text
+/// join the same quiet band; the summary's own inks stay untouched.
+fn paint_summary_row_band(frame: &mut Frame, state: &AppState, rows: &[usize], content: Rect) {
+    if rows.is_empty() || state.theme.is_monochrome() {
+        return;
+    }
+    let bg = state.theme.surface.hover;
+    let buf = frame.buffer_mut();
+    for &offset in rows {
+        let y = content.y.saturating_add(offset as u16);
+        if y >= content.y.saturating_add(content.height) {
+            continue;
+        }
+        for x in content.x..content.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_style(Style::default().bg(bg));
+            }
+        }
+    }
+}
 
 /// Animate the rail of every running Thought visible in this window.
 ///
@@ -108,6 +214,47 @@ fn paint_live_shell_rail(
                 glyph.content = format!("{spinner} ").into();
                 glyph.style = glyph.style.fg(color);
             }
+        }
+    }
+}
+
+/// Tool rows mark in-flight dots by letting only that span inherit the
+/// success foreground. Resolve the ink on the visible copy before selection.
+fn paint_live_tool_dots(state: &AppState, lines: &mut [Line<'static>]) {
+    let success = state.theme.status.success;
+    let animate = state.live_animation
+        && state.is_busy()
+        && state.runtime_connected
+        && !state.turn_cancel_requested
+        && !state.theme.is_monochrome();
+    let level = if animate {
+        crate::motion::breath_level(
+            state.motion_clock,
+            crate::activity_stream::TOOL_BREATH_PERIOD,
+        )
+    } else {
+        1.0
+    };
+    let mut ink = Style::default().fg(success);
+    if let (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) = (success, state.theme.surface.canvas) {
+        let mix = |fg: u8, bg: u8| {
+            (f32::from(fg) + (f32::from(bg) - f32::from(fg)) * (1.0 - level) * 0.28).round() as u8
+        };
+        ink = ink.fg(Color::Rgb(mix(r, br), mix(g, bg), mix(b, bb)));
+    } else if level < 0.5 {
+        ink = ink.add_modifier(Modifier::DIM);
+    }
+    for line in lines {
+        if line.style.fg != Some(success) {
+            continue;
+        }
+        if let Some(dot) = line
+            .spans
+            .iter_mut()
+            .find(|span| span.style.fg.is_none() && matches!(span.content.as_ref(), "● " | "●"))
+        {
+            dot.style = ink;
+            line.style.fg = None;
         }
     }
 }
@@ -275,11 +422,13 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // scroll anchor are exactly what the projection produced.
     paint_live_reasoning_rail(state, &all, &item_spans, scroll, &mut lines);
     paint_live_shell_rail(state, &item_spans, scroll, &mut lines);
+    paint_live_tool_dots(state, &mut lines);
     // A jumped-to search result highlights its query inside the located
     // entry. Style-only, over the same window, so it cannot re-wrap a line.
     crate::find::highlight::paint(state, &item_spans, &sources, scroll, &mut lines);
 
     super::reply_copy::paint(state, &item_spans, content, scroll, &mut lines);
+    let summary_rows = paint_summary_affordances(state, content, scroll, &mut lines);
     let theme = &state.theme;
 
     // Selection is an explicit user act and owns the ink on the rows it
@@ -311,6 +460,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &mut AppState) {
         ),
         content,
     );
+    paint_summary_row_band(frame, state, &summary_rows, content);
     paint_user_prompt_decoration(frame, state, &item_spans, scroll, content);
 
     // Scroll-to-bottom affordance: only when pinned away from live edge.
