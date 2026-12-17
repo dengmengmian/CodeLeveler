@@ -9537,7 +9537,7 @@ impl InProcessRuntimeClient {
             .transpose()
             .map_err(refused)?;
         // A steer is appended as plain text and never rebuilds the
-        // turn's skill injection. Refuse a `/name` or `$name` skill
+        // turn's skill injection. Refuse a `/name` skill
         // request here, before any journal row exists, so no client
         // can turn it into a normal instruction by accident.
         // Refuse only once this text is confirmed to append to a
@@ -13425,6 +13425,7 @@ async fn compact_conversation(
     // otherwise the whole briefing "appears out of nowhere" with no feedback.
     let _ = events.send(RuntimeEvent::AgentActivity {
         label: "正在压缩上下文…".to_string(),
+        kind: Some(leveler_client_protocol::UiActivityKind::Compaction),
     });
     let started = std::time::Instant::now();
     let call_cancel = cancellation.child_token();

@@ -125,6 +125,7 @@ fn turn() -> Vec<RuntimeEvent> {
         },
         RuntimeEvent::AgentActivity {
             label: "思考中".to_string(),
+            kind: None,
         },
         RuntimeEvent::AssistantMessageStarted {
             message_id: MessageId::new("m_assistant_2"),

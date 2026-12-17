@@ -1639,10 +1639,12 @@ impl<'a> Drive<'a> {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             } => AgentEvent::ModelRetrying {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             },
             Kernel::ToolCallStarted { .. } | Kernel::ToolCallFinished { .. } => return,
         };

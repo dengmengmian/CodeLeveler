@@ -179,38 +179,10 @@ fn tool_argument_lines(
     lines
 }
 
-fn compact_path_for_summary(path: &str) -> String {
-    let displayed = leveler_core::path::display_path(std::path::Path::new(path));
-    let path = displayed.as_ref();
-    if path.is_empty() || !path.starts_with('/') {
-        return path.to_string();
-    }
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() {
-        return path.to_string();
-    }
-    const PROJECT_MARKERS: &[&str] = &[
-        "src",
-        "test",
-        "tests",
-        "crates",
-        "packages",
-        "web",
-        "docweb",
-        "docbackend",
-    ];
-    if let Some(idx) = parts.iter().position(|part| PROJECT_MARKERS.contains(part)) {
-        return parts[idx..].join("/");
-    }
-    let last = parts.last().copied().unwrap_or(path);
-    if last.contains('.') || parts.len() == 1 {
-        last.to_string()
-    } else {
-        parts[parts.len().saturating_sub(2)..].join("/")
-    }
-}
-
 /// The compacted file paths a unified diff or `***` patch touches, in order.
+///
+/// Raw paths are kept verbatim: they are the identity used for merge keys and
+/// the source of tool details. Simplification happens only when painting.
 pub(crate) fn patch_touched_files_pub(patch: &str) -> Vec<String> {
     patch_touched_files(patch)
 }
@@ -233,21 +205,12 @@ fn patch_touched_files(patch: &str) -> Vec<String> {
         if path == "/dev/null" {
             continue;
         }
-        let compacted = compact_path_for_summary(path);
-        if !files.contains(&compacted) {
-            files.push(compacted);
+        let path = path.trim();
+        if !path.is_empty() && !files.iter().any(|existing| existing == path) {
+            files.push(path.to_string());
         }
     }
     files
-}
-
-fn patch_summary_from_text(patch: &str, t: &crate::i18n::UiText) -> String {
-    let files = patch_touched_files(patch);
-    if files.is_empty() {
-        t.tool_label_patch.to_string()
-    } else {
-        files.join(", ")
-    }
 }
 
 fn find_patch_text_value(value: &serde_json::Value) -> Option<&str> {
@@ -281,41 +244,260 @@ fn patch_text_from_arguments(arguments: &str) -> String {
     tail[..end + "*** End Patch".len()].to_string()
 }
 
-fn first_path_value(value: &serde_json::Value, keys: &[&str]) -> String {
+const PATH_ARGUMENT_KEYS: &[&str] = &["path", "file", "file_path", "filepath", "target_file"];
+
+fn first_path_raw(value: &serde_json::Value, keys: &[&str]) -> String {
     keys.iter()
-        .find_map(|key| value.get(key).and_then(|x| x.as_str()))
-        .map(compact_path_for_summary)
+        .find_map(|key| {
+            value
+                .get(key)
+                .and_then(|x| x.as_str())
+                .filter(|path| !path.is_empty())
+        })
+        .map(str::to_string)
         .unwrap_or_default()
 }
 
-/// Localized one-line target summary, public for Conversation rendering.
-pub(crate) fn tool_summary_pub(name: &str, arguments: &str, t: &crate::i18n::UiText) -> String {
-    tool_summary_for(name, arguments, t)
-}
-
-/// Fixed-locale form, for tests that assert the Chinese copy directly.
+/// Raw file paths a tool call names in its arguments, in presentation order.
 ///
-/// Production callers must use [`tool_summary_for`] and pass the session's
-/// own `UiText`: this one pins the output to Chinese, which is how the
-/// reducer's busy-activity line used to show Chinese to an English session.
-#[cfg(test)]
-pub(crate) fn tool_summary(name: &str, arguments: &str) -> String {
-    tool_summary_for(name, arguments, crate::i18n::Locale::Zh.text())
+/// These are the tool's own recorded arguments — never resolved against the
+/// process cwd or a guess — so details can show the complete path the call
+/// actually carried.
+pub(crate) fn call_argument_paths(call: &ToolCallBlock) -> Vec<String> {
+    raw_paths_from_arguments(&call.name, &call.arguments)
 }
 
-pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiText) -> String {
+fn raw_paths_from_arguments(name: &str, arguments: &str) -> Vec<String> {
+    let parsed = serde_json::from_str::<serde_json::Value>(arguments);
+    match parsed {
+        Ok(v) => {
+            if name == "apply_patch" {
+                return patch_touched_files(&patch_text_from_arguments(arguments));
+            }
+            if name == "move_file" {
+                let mut paths = Vec::new();
+                for key in ["from", "to"] {
+                    if let Some(path) = v.get(key).and_then(|x| x.as_str())
+                        && !path.is_empty()
+                    {
+                        paths.push(path.to_string());
+                    }
+                }
+                return paths;
+            }
+            if let Some(path) = PATH_ARGUMENT_KEYS
+                .iter()
+                .find_map(|key| v.get(*key).and_then(|x| x.as_str()))
+                .filter(|path| !path.is_empty())
+            {
+                return vec![path.to_string()];
+            }
+            Vec::new()
+        }
+        Err(_) if name == "apply_patch" => {
+            patch_touched_files(&patch_text_from_arguments(arguments))
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Raw target paths for an edit-like call's painted row: the applied diff's
+/// own touched files win, because that is where execution says the change
+/// landed; the request's path is the fallback.
+pub(crate) fn call_display_paths(call: &ToolCallBlock) -> Vec<String> {
+    if matches!(
+        call.name.as_str(),
+        "apply_patch" | "replace" | "edit" | "write"
+    ) && let Some(diff) = call
+        .applied_diff
+        .as_deref()
+        .filter(|diff| !diff.trim().is_empty())
+    {
+        let files = patch_touched_files(diff);
+        if !files.is_empty() {
+            return files;
+        }
+    }
+    call_argument_paths(call)
+}
+
+/// One piece of a target summary. Text is fixed copy; Path is the raw path
+/// from the tool arguments, simplified only when rendered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SummaryPart {
+    Text(String),
+    Path(String),
+}
+
+/// A tool's one-line target summary before any width decision.
+///
+/// Keeping paths as parts lets the painter reserve room for the tool label,
+/// status and diff stats first, then middle-elide only the path to what is
+/// actually left. The original argument path is never rewritten.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ToolSummary {
+    parts: Vec<SummaryPart>,
+}
+
+impl ToolSummary {
+    fn text(text: impl Into<String>) -> Self {
+        let text = text.into();
+        if text.is_empty() {
+            Self::default()
+        } else {
+            Self {
+                parts: vec![SummaryPart::Text(text)],
+            }
+        }
+    }
+
+    fn push_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !text.is_empty() {
+            self.parts.push(SummaryPart::Text(text));
+        }
+    }
+
+    fn push_path(&mut self, path: impl Into<String>) {
+        let path = path.into();
+        if !path.is_empty() {
+            self.parts.push(SummaryPart::Path(path));
+        }
+    }
+
+    fn push_paths_joined(&mut self, paths: &[String], joiner: &str) {
+        for (index, path) in paths.iter().enumerate() {
+            if index > 0 {
+                self.push_text(joiner);
+            }
+            self.push_path(path.clone());
+        }
+    }
+
+    /// Whether the summary has no visible target at all.
+    pub(crate) fn is_blank(&self) -> bool {
+        !self.parts.iter().any(|part| match part {
+            SummaryPart::Text(text) => !text.is_empty() && text != "{}",
+            SummaryPart::Path(path) => !path.is_empty(),
+        })
+    }
+
+    pub(crate) fn has_path(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, SummaryPart::Path(path) if !path.is_empty()))
+    }
+
+    /// Smallest width that still shows every path's filename beside the
+    /// omission marker, plus the fixed text around them.
+    pub(crate) fn min_width(&self, paths: &crate::presentation::path::PathDisplay) -> usize {
+        self.parts
+            .iter()
+            .map(|part| match part {
+                SummaryPart::Text(text) => UnicodeWidthStr::width(text.as_str()),
+                SummaryPart::Path(raw) => {
+                    let displayed = paths.display(raw);
+                    crate::presentation::path::min_path_width(&displayed)
+                }
+            })
+            .sum()
+    }
+
+    /// Render the summary. `max_width = Some(w)` fits to exactly `w` display
+    /// columns (middle-eliding paths); `None` is the width-less convenience
+    /// form kept for non-width callers.
+    pub(crate) fn render(
+        &self,
+        paths: &crate::presentation::path::PathDisplay,
+        max_width: Option<usize>,
+    ) -> String {
+        let displayed: Vec<(bool, String)> = self
+            .parts
+            .iter()
+            .map(|part| match part {
+                SummaryPart::Text(text) => (false, text.clone()),
+                SummaryPart::Path(raw) => (true, paths.display(raw)),
+            })
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        let has_path = displayed.iter().any(|(is_path, _)| *is_path);
+        let joined: String = displayed
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>();
+        let Some(limit) = max_width else {
+            return if has_path {
+                joined
+            } else {
+                truncate_display(&joined, 64)
+            };
+        };
+        if limit == 0 {
+            return String::new();
+        }
+        if !has_path {
+            return truncate_display(&joined, limit);
+        }
+        if UnicodeWidthStr::width(joined.as_str()) <= limit {
+            return joined;
+        }
+        let text_width: usize = displayed
+            .iter()
+            .filter(|(is_path, _)| !is_path)
+            .map(|(_, text)| UnicodeWidthStr::width(text.as_str()))
+            .sum();
+        if text_width >= limit {
+            return truncate_display(&joined, limit);
+        }
+        let available = limit - text_width;
+        let path_indices: Vec<usize> = displayed
+            .iter()
+            .enumerate()
+            .filter(|(_, (is_path, _))| *is_path)
+            .map(|(index, _)| index)
+            .collect();
+        let widths: Vec<usize> = path_indices
+            .iter()
+            .map(|index| UnicodeWidthStr::width(displayed[*index].1.as_str()))
+            .collect();
+        let budgets = crate::presentation::path::allocate_widths_pub(&widths, available);
+        let mut out = String::new();
+        let mut path_position = 0usize;
+        for (index, (is_path, text)) in displayed.iter().enumerate() {
+            if *is_path {
+                let budget = budgets.get(path_position).copied().unwrap_or(0);
+                out.push_str(&crate::presentation::path::fit_path(text, budget));
+                path_position += 1;
+            } else {
+                out.push_str(text);
+            }
+            let _ = index;
+        }
+        if UnicodeWidthStr::width(out.as_str()) > limit {
+            truncate_display(&out, limit)
+        } else {
+            out
+        }
+    }
+}
+
+/// Build the structured target summary for one call.
+pub(crate) fn tool_summary_model(
+    name: &str,
+    arguments: &str,
+    t: &crate::i18n::UiText,
+) -> ToolSummary {
     let v: serde_json::Value = match serde_json::from_str(arguments) {
         Ok(v) => v,
         Err(_) if name == "apply_patch" => {
-            return truncate_display(
-                &patch_summary_from_text(&patch_text_from_arguments(arguments), t),
-                64,
-            );
+            return ToolSummary {
+                parts: patch_summary_parts(&patch_text_from_arguments(arguments), t),
+            };
         }
-        Err(_) if name == "replace" => return t.tool_label_replace.to_string(),
+        Err(_) if name == "replace" => return ToolSummary::text(t.tool_label_replace),
         // Never dump raw JSON / partial tool args into Conversation activity.
-        Err(_) if looks_like_json_object(arguments) => return String::new(),
-        Err(_) => return truncate_display(&command_line_summary(arguments), 56),
+        Err(_) if looks_like_json_object(arguments) => return ToolSummary::default(),
+        Err(_) => return ToolSummary::text(command_line_summary(arguments)),
     };
     let s = |key: &str| {
         v.get(key)
@@ -323,110 +505,132 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
             .unwrap_or("")
             .to_string()
     };
-    let summary = match name {
-        "command" | "run_command" | "shell_command" => execute_command_summary(name, &v, t),
+    let mut model = match name {
+        "command" | "run_command" | "shell_command" => {
+            ToolSummary::text(execute_command_summary(name, &v, t))
+        }
         "read" => {
-            let path = compact_path_for_summary(&s("path"));
+            let path = s("path");
+            let mut model = ToolSummary::default();
+            model.push_path(path);
             match (
                 v.get("start_line").and_then(|x| x.as_u64()),
                 v.get("end_line").and_then(|x| x.as_u64()),
             ) {
-                (Some(a), Some(b)) => format!("{path}:{a}-{b}"),
-                _ => path,
+                (Some(a), Some(b)) if !model.parts.is_empty() => {
+                    model.push_text(format!(":{a}-{b}"));
+                }
+                _ => {}
             }
+            model
         }
         "grep" => {
-            let path = compact_path_for_summary(&s("path"));
+            let path = s("path");
             if path.is_empty() {
-                format!("\"{}\"", s("pattern"))
+                ToolSummary::text(format!("\"{}\"", s("pattern")))
             } else {
-                format!("\"{}\"{}{path}", s("pattern"), t.grep_in)
+                let mut model = ToolSummary::default();
+                model.push_text(format!("\"{}\"{}", s("pattern"), t.grep_in));
+                model.push_path(path);
+                model
             }
         }
         "ls" => {
-            let p = compact_path_for_summary(&s("path"));
-            if p.is_empty() { ".".to_string() } else { p }
+            let path = s("path");
+            if path.is_empty() {
+                ToolSummary::text(".")
+            } else {
+                let mut model = ToolSummary::default();
+                model.push_path(path);
+                model
+            }
         }
         "apply_patch" => {
             let patch = patch_text_from_arguments(arguments);
-            patch_summary_from_text(&patch, t)
-        }
-        "replace" | "edit" => {
-            let path = first_path_value(
-                &v,
-                &["path", "file", "file_path", "filepath", "target_file"],
-            );
-            if path.is_empty() {
-                t.tool_label_replace.to_string()
-            } else {
-                path
+            ToolSummary {
+                parts: patch_summary_parts(&patch, t),
             }
         }
-        "write" => {
-            let path = first_path_value(
-                &v,
-                &["path", "file", "file_path", "filepath", "target_file"],
-            );
+        "replace" | "edit" | "write" => {
+            let path = first_path_raw(&v, PATH_ARGUMENT_KEYS);
             if path.is_empty() {
-                t.tool_label_replace.to_string()
+                ToolSummary::text(t.tool_label_replace)
             } else {
-                path
+                let mut model = ToolSummary::default();
+                model.push_path(path);
+                model
             }
         }
         "delete_file" => {
-            let path = compact_path_for_summary(&s("path"));
+            let path = s("path");
             if path.is_empty() {
-                t.tool_label_replace.to_string()
+                ToolSummary::text(t.tool_label_replace)
             } else {
-                path
+                let mut model = ToolSummary::default();
+                model.push_path(path);
+                model
             }
         }
         "move_file" => {
-            let from = compact_path_for_summary(&s("from"));
-            let to = compact_path_for_summary(&s("to"));
+            let from = s("from");
+            let to = s("to");
             if from.is_empty() && to.is_empty() {
-                t.tool_label_replace.to_string()
+                ToolSummary::text(t.tool_label_replace)
             } else {
-                format!("{from} -> {to}")
+                let mut model = ToolSummary::default();
+                model.push_path(from);
+                if !model.parts.is_empty() && !to.is_empty() {
+                    model.push_text(" -> ");
+                }
+                model.push_path(to);
+                model
             }
         }
         // The question is what the interaction was ABOUT; "询问" alone says
         // nothing, and the generic field walk below never reaches `question`.
-        "request_user_input" | "ask_user" => user_input_summary(&v, t),
-        "find_symbol" | "read_symbol" | "find_references" => s("symbol"),
-        "find" => s("pattern"),
+        "request_user_input" | "ask_user" => ToolSummary::text(user_input_summary(&v, t)),
+        "find_symbol" | "read_symbol" | "find_references" => ToolSummary::text(s("symbol")),
+        "find" => ToolSummary::text(s("pattern")),
         // A browser call acts on a URL, an element ref, a key or a tab. The
         // generic field walk below never reaches those keys, so the row would
         // otherwise have no target at all.
         "browser_tab" => {
             let url = s("url");
-            if url.is_empty() { s("tab") } else { url }
+            if url.is_empty() {
+                ToolSummary::text(s("tab"))
+            } else {
+                ToolSummary::text(url)
+            }
         }
         "browser_act" => {
             // Snapshot refs (`2e4`) are short-lived model protocol tokens,
             // not user-facing targets. Key actions still have a meaningful
             // target; element actions fall back to their semantic verb.
-            s("key")
+            ToolSummary::text(s("key"))
         }
-        "browser_inspect" => s("tab"),
-        "update_plan" => s("explanation"),
+        "browser_inspect" => ToolSummary::text(s("tab")),
+        "update_plan" => ToolSummary::text(s("explanation")),
         // The task's identity is its objective; the acceptance checks live in
         // the expanded body, not in the one-line row.
-        "commit_task" => s("objective"),
+        "commit_task" => ToolSummary::text(s("objective")),
         // A delegation is identified by its fixed display title, the same name
         // the child's own row keeps for its lifetime. The prompt is the child's
         // instruction, not its name.
         "spawn_agent" => {
             let title = s("title");
-            if title.is_empty() { s("task") } else { title }
+            if title.is_empty() {
+                ToolSummary::text(s("task"))
+            } else {
+                ToolSummary::text(title)
+            }
         }
-        "update_goal" => update_goal_summary_text(&v, t),
+        "update_goal" => ToolSummary::text(update_goal_summary_text(&v, t)),
         "task" => {
             let description = s("description");
             if description.is_empty() {
-                s("prompt")
+                ToolSummary::text(s("prompt"))
             } else {
-                description
+                ToolSummary::text(description)
             }
         }
         // Prefer a short human field; never show the raw argument object.
@@ -449,7 +653,55 @@ pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiT
             ],
         ),
     };
-    truncate_display(&summary, 64)
+    if model.parts.len() == 1 && model.parts.first() == Some(&SummaryPart::Text("{}".into())) {
+        model.parts.clear();
+    }
+    model
+}
+
+fn patch_summary_parts(patch: &str, t: &crate::i18n::UiText) -> Vec<SummaryPart> {
+    let files = patch_touched_files(patch);
+    if files.is_empty() {
+        return if t.tool_label_patch.is_empty() {
+            Vec::new()
+        } else {
+            vec![SummaryPart::Text(t.tool_label_patch.to_string())]
+        };
+    }
+    let mut model = ToolSummary::default();
+    model.push_paths_joined(&files, ", ");
+    model.parts
+}
+
+/// Localized one-line target summary, public for Conversation rendering.
+pub(crate) fn tool_summary_pub(name: &str, arguments: &str, t: &crate::i18n::UiText) -> String {
+    tool_summary_for(name, arguments, t)
+}
+
+/// Fixed-locale form, for tests that assert the Chinese copy directly.
+///
+/// Production callers must use [`tool_summary_for_width`] and pass the
+/// session's own `UiText` and workspace context: this one pins the output to
+/// Chinese and has no width budget.
+#[cfg(test)]
+pub(crate) fn tool_summary(name: &str, arguments: &str) -> String {
+    tool_summary_for(name, arguments, crate::i18n::Locale::Zh.text())
+}
+
+pub(crate) fn tool_summary_for(name: &str, arguments: &str, t: &crate::i18n::UiText) -> String {
+    tool_summary_model(name, arguments, t)
+        .render(&crate::presentation::path::PathDisplay::default(), None)
+}
+
+/// Width- and workspace-aware target summary for a painted row.
+pub(crate) fn tool_summary_for_width(
+    name: &str,
+    arguments: &str,
+    t: &crate::i18n::UiText,
+    paths: &crate::presentation::path::PathDisplay,
+    max_width: Option<usize>,
+) -> String {
+    tool_summary_model(name, arguments, t).render(paths, max_width)
 }
 
 /// Full `update_goal` closeout line (no width truncate) for expand / body.
@@ -760,7 +1012,7 @@ fn looks_like_json_object(s: &str) -> bool {
     t.starts_with('{') || t.starts_with('[')
 }
 
-fn first_human_field(v: &serde_json::Value, keys: &[&str]) -> String {
+fn first_human_field(v: &serde_json::Value, keys: &[&str]) -> ToolSummary {
     for key in keys {
         if let Some(s) = v
             .get(*key)
@@ -768,13 +1020,15 @@ fn first_human_field(v: &serde_json::Value, keys: &[&str]) -> String {
             .filter(|s| !s.is_empty())
         {
             return if key.contains("path") || *key == "file" || *key == "filepath" {
-                compact_path_for_summary(s)
+                let mut model = ToolSummary::default();
+                model.push_path(s);
+                model
             } else {
-                compact_home_in_text(s)
+                ToolSummary::text(compact_home_in_text(s))
             };
         }
     }
-    String::new()
+    ToolSummary::default()
 }
 
 fn drop_duplicate_program_arg(program: &str, args: &mut Vec<String>) {
@@ -1018,12 +1272,77 @@ pub(crate) fn visible_preview<'a>(name: &str, preview: &'a str) -> &'a str {
     rest.strip_prefix('\n').unwrap_or(rest)
 }
 
+/// Complete-path rows for an expanded detail surface. The path shown in a
+/// title row may be elided or workspace-relative; these rows keep the complete
+/// path the call carried, wrapped only when the terminal is narrower than it.
+pub(crate) fn path_detail_lines(
+    raw_paths: &[String],
+    theme: &Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(4).max(1);
+    let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for raw in raw_paths {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let full = leveler_core::path::display_path(std::path::Path::new(raw)).into_owned();
+        if seen.iter().any(|existing| existing == &full) {
+            continue;
+        }
+        seen.push(full.clone());
+        for row in wrap(&full, inner) {
+            out.push(Line::from(vec![
+                Span::styled("    ", Style::default().fg(theme.text.muted)),
+                Span::styled(row, Style::default().fg(theme.text.secondary)),
+            ]));
+        }
+    }
+    out
+}
+
+/// The complete target path(s) of a call for its expanded detail.
+pub(crate) fn call_path_detail_lines(
+    call: &ToolCallBlock,
+    theme: &Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut raw = call_argument_paths(call);
+    if raw.is_empty() && crate::tool_taxonomy::is_edit_tool(&call.name) {
+        raw = call_display_paths(call);
+    }
+    path_detail_lines(&raw, theme, width)
+}
+
+#[cfg(test)]
 pub(crate) fn tool_lines(
     block: &ToolCallBlock,
     theme: &Theme,
     width: usize,
     tools_expanded: bool,
     t: &crate::i18n::UiText,
+    out: &mut Vec<Line<'static>>,
+) {
+    tool_lines_with_paths(
+        block,
+        theme,
+        width,
+        tools_expanded,
+        t,
+        &crate::presentation::path::PathDisplay::default(),
+        out,
+    );
+}
+
+pub(crate) fn tool_lines_with_paths(
+    block: &ToolCallBlock,
+    theme: &Theme,
+    width: usize,
+    tools_expanded: bool,
+    t: &crate::i18n::UiText,
+    paths: &crate::presentation::path::PathDisplay,
     out: &mut Vec<Line<'static>>,
 ) {
     // A guard turning down a read-only/bookkeeping call (closeout, loop-guard,
@@ -1042,32 +1361,53 @@ pub(crate) fn tool_lines(
         Span::styled(format!("{glyph} "), glyph_style),
         Span::styled(action.clone(), Style::default().fg(theme.accent.secondary)),
     ];
-    let target = tool_summary_for(&block.name, &block.arguments, t);
-    if !target.is_empty() && target != "{}" {
-        let used = 2 + UnicodeWidthStr::width(action.as_str()) + 1;
-        head.push(Span::raw("  "));
-        head.push(Span::styled(
-            truncate_display(&target, width.saturating_sub(used + 8).max(8)),
-            Style::default().fg(theme.text.primary),
-        ));
-    }
-    match block.status {
-        ToolStatus::Running => {
+    let model = tool_summary_model(&block.name, &block.arguments, t);
+    let tail_text = match block.status {
+        ToolStatus::Running => " …".to_string(),
+        _ => block
+            .duration_ms
+            .filter(|ms| *ms >= 1000)
+            .map(|ms| format!(" · {:.1}s", ms as f64 / 1000.0))
+            .unwrap_or_default(),
+    };
+    if !model.is_blank() {
+        let used = 2 + UnicodeWidthStr::width(action.as_str()) + 2;
+        let tail_width = UnicodeWidthStr::width(tail_text.as_str());
+        let mut avail = width.saturating_sub(used + tail_width);
+        let mut keep_tail = true;
+        if model.has_path() && avail < model.min_width(paths) {
+            let without_tail = width.saturating_sub(used);
+            if without_tail > avail {
+                avail = without_tail;
+                keep_tail = false;
+            }
+        }
+        let target = model.render(paths, Some(avail));
+        if !target.is_empty() {
+            head.push(Span::raw("  "));
             head.push(Span::styled(
-                " …".to_string(),
+                target,
+                Style::default().fg(theme.text.primary),
+            ));
+        }
+        if !tail_text.is_empty() && keep_tail {
+            head.push(Span::styled(
+                tail_text,
                 Style::default().fg(theme.text.muted),
             ));
         }
-        _ => {
-            if let Some(ms) = block.duration_ms.filter(|ms| *ms >= 1000) {
-                head.push(Span::styled(
-                    format!(" · {:.1}s", ms as f64 / 1000.0),
-                    Style::default().fg(theme.text.muted),
-                ));
-            }
-        }
+    } else if !tail_text.is_empty() {
+        head.push(Span::styled(
+            tail_text,
+            Style::default().fg(theme.text.muted),
+        ));
     }
     out.push(Line::from(head));
+
+    let mut path_detail = Vec::new();
+    if tools_expanded {
+        path_detail = call_path_detail_lines(block, theme, width);
+    }
 
     if block.status != ToolStatus::Failed
         && matches!(
@@ -1076,6 +1416,7 @@ pub(crate) fn tool_lines(
         )
         && let Some(patch) = edit_patch_for(block)
     {
+        out.extend(path_detail);
         push_edit_diff_body(&patch, theme, width, out, true, t, &mut Vec::new());
         return;
     }
@@ -1153,6 +1494,9 @@ pub(crate) fn tool_lines(
     let inner = width.saturating_sub(4).max(1);
     let preview = visible_preview(&block.name, preview);
     let lines = wrap(preview, inner);
+    if expand {
+        out.extend(path_detail);
+    }
     // Long tool output (logs, help dumps): treat many lines as "long" even when
     // expanded so the footer cannot grow without bound.
     const MAX_EXPANDED_PREVIEW: usize = 24;
@@ -2202,6 +2546,7 @@ pub(crate) fn render_tools_screen(frame: &mut Frame, area: Rect, state: &mut App
     crate::secondary::draw_header(frame, state, &layout, &page);
     crate::secondary::draw_footer(frame, state, &layout, &page);
     let theme = &state.theme;
+    let paths = crate::presentation::path::PathDisplay::from_state(state);
     let area = layout.content;
     let filter = state.tools_screen.filter;
     let calls: Vec<&ToolCallBlock> = state
@@ -2264,7 +2609,21 @@ pub(crate) fn render_tools_screen(frame: &mut Frame, area: Rect, state: &mut App
             .duration_ms
             .map(|ms| format!("{ms}ms"))
             .unwrap_or_default();
-        let target = tool_summary_for(&block.name, &block.arguments, t);
+        // The row layout reserves cursor, status, meta and the tool name
+        // before the target; give the target exactly that room so a path
+        // middle-elides instead of being clipped with a second ellipsis.
+        let avail = list_width.saturating_sub(4);
+        let title_room = if dur.is_empty() {
+            avail
+        } else {
+            let meta_width = UnicodeWidthStr::width(dur.as_str());
+            let max_meta = (avail / 2).max(1);
+            avail.saturating_sub(meta_width.min(max_meta) + 2).max(1)
+        };
+        let name_prefix = format!("{} · ", block.name);
+        let target_room = title_room.saturating_sub(UnicodeWidthStr::width(name_prefix.as_str()));
+        let target =
+            tool_summary_for_width(&block.name, &block.arguments, t, &paths, Some(target_room));
         let label = if target.is_empty() || target == "{}" {
             block.name.clone()
         } else {
@@ -3202,24 +3561,33 @@ mod tests {
     }
 
     #[test]
-    fn tool_summary_compacts_absolute_project_paths() {
+    fn tool_summary_keeps_external_paths_absolute_without_a_workspace() {
         let read = tool_summary(
             "read",
             r#"{"path":"/Users/example/projects/sample-project/src/upstream/openaiCompatClient.ts","start_line":1,"end_line":20}"#,
         );
-        assert_eq!(read, "src/upstream/openaiCompatClient.ts:1-20");
+        assert_eq!(
+            read,
+            "/Users/example/projects/sample-project/src/upstream/openaiCompatClient.ts:1-20"
+        );
 
         let grep = tool_summary(
             "grep",
             r#"{"pattern":"retry","path":"/Users/example/projects/sample-project/test/upstream.retry.test.ts"}"#,
         );
-        assert_eq!(grep, r#""retry" 于 test/upstream.retry.test.ts"#);
+        assert_eq!(
+            grep,
+            r#""retry" 于 /Users/example/projects/sample-project/test/upstream.retry.test.ts"#
+        );
 
         let root_file = tool_summary(
             "read",
             r#"{"path":"/Users/example/projects/sample-project/package.json"}"#,
         );
-        assert_eq!(root_file, "package.json");
+        assert_eq!(
+            root_file,
+            "/Users/example/projects/sample-project/package.json"
+        );
     }
 
     /// A run_command call with no `program` is INVALID and the runtime
@@ -3312,7 +3680,10 @@ mod tests {
             "replace",
             r#"{"path":"/Users/example/projects/sample-project/test/doctor.test.ts","old":"before","new":"after"}"#,
         );
-        assert_eq!(summary, "test/doctor.test.ts");
+        assert_eq!(
+            summary,
+            "/Users/example/projects/sample-project/test/doctor.test.ts"
+        );
     }
 
     #[test]
@@ -3345,7 +3716,10 @@ mod tests {
             "apply_patch",
             r#"{"patch":"*** Begin Patch\n  *** Update File: /Users/example/projects/sample-project/src/doctor.ts\n@@\n-old\n+new\n*** End Patch"}"#,
         );
-        assert_eq!(summary, "src/doctor.ts");
+        assert_eq!(
+            summary,
+            "/Users/example/projects/sample-project/src/doctor.ts"
+        );
     }
 
     #[test]

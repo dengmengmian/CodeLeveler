@@ -2064,7 +2064,7 @@ async fn steer_mid_turn(
     events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>,
     content: &str,
     id: &MessageId,
-) -> leveler_client_protocol::ClientError {
+) -> Result<(), leveler_client_protocol::ClientError> {
     harness
         .client
         .send(ClientCommand::SubmitMessage {
@@ -2088,11 +2088,9 @@ async fn steer_mid_turn(
             session_id: harness.session.clone(),
             content: content.into(),
             message_id: Some(id.clone()),
-
             attachments: Vec::new(),
         })
         .await
-        .unwrap_err()
 }
 
 async fn assert_not_journaled(harness: &Harness, id: &MessageId) {
@@ -2123,7 +2121,9 @@ async fn a_mid_turn_slash_skill_request_is_refused_before_it_is_journaled() {
     approve_project_skill(harness._tmp.path(), "deploy");
     let mut events = harness.client.subscribe();
     let id = MessageId::new("mid-turn-slash-skill");
-    let error = steer_mid_turn(&harness, &mut events, "/deploy staging", &id).await;
+    let error = steer_mid_turn(&harness, &mut events, "/deploy staging", &id)
+        .await
+        .unwrap_err();
     let shown = error.to_string();
     assert!(
         shown.contains("/deploy") && shown.contains("任务运行中"),
@@ -2142,7 +2142,7 @@ async fn a_mid_turn_slash_skill_request_is_refused_before_it_is_journaled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_mid_turn_dollar_skill_mention_is_refused_before_it_is_journaled() {
+async fn a_mid_turn_dollar_token_is_journaled_as_plain_text() {
     let release = Arc::new(tokio::sync::Notify::new());
     let harness = harness(vec![
         MockResponse::GatedSse {
@@ -2157,13 +2157,16 @@ async fn a_mid_turn_dollar_skill_mention_is_refused_before_it_is_journaled() {
     approve_project_skill(harness._tmp.path(), "deploy");
     let mut events = harness.client.subscribe();
     let id = MessageId::new("mid-turn-dollar-skill");
-    let error = steer_mid_turn(&harness, &mut events, "please apply $deploy now", &id).await;
-    let shown = error.to_string();
-    assert!(
-        shown.contains("$deploy") && shown.contains("任务运行中"),
-        "the refusal must name the mention and the reason: {shown}"
-    );
-    assert_not_journaled(&harness, &id).await;
+    steer_mid_turn(&harness, &mut events, "please apply $deploy now", &id)
+        .await
+        .unwrap();
+    let db = harness.app.open_database().await.unwrap();
+    let row = leveler_storage::SessionInputRepository::new(&db)
+        .load(&harness.session, id.as_str())
+        .await
+        .unwrap()
+        .expect("the literal input is journaled");
+    assert_eq!(row.content, "please apply $deploy now");
     release.notify_one();
     wait_for_terminal(&mut events).await;
     let requests = harness._server.request_bodies().await;

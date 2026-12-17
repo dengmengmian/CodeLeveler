@@ -460,6 +460,7 @@ async fn run_model_round_observed_with<O: ModelRoundObserver>(
             attempt: retries,
             max_attempts: max_retries,
             delay_ms: wait.as_millis() as u64,
+            error: error.clone(),
         });
         // A silent retry re-sends the whole (often huge) request and looks
         // identical to a hang from the outside. Name it.
@@ -1851,14 +1852,20 @@ mod retry_decision_tests {
                 AgentEvent::ModelRetrying {
                     attempt,
                     max_attempts,
+                    error,
                     ..
-                } => Some((*attempt, *max_attempts)),
+                } => Some((*attempt, *max_attempts, error.kind)),
                 _ => None,
             })
             .collect();
         assert_eq!(retries.len(), 1, "exactly one retry is announced");
         assert_eq!(retries[0].0, 1, "the first retry is 1-based");
         assert_eq!(retries[0].1, MAX_RETRIES, "the bound travels with it");
+        assert_eq!(
+            retries[0].2,
+            ModelErrorKind::StreamInterrupted,
+            "the runtime's actual structured failure travels with the retry"
+        );
     }
 
     /// P0-4: nothing is requested after a cancel.

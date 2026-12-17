@@ -833,6 +833,17 @@
         "type"
       ],
       "properties": {
+        "kind": {
+          "description": "Structured activity class when the runtime knows one. Additive; absent on old runtimes and for ordinary activity labels.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiActivityKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "label": {
           "type": "string"
         },
@@ -888,6 +899,17 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "failure": {
+          "description": "Structured failure that triggered the retry. Additive; older runtimes omit it and clients fall back to a generic retry line.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UiFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "max_attempts": {
           "type": "integer",
@@ -6284,6 +6306,17 @@
             "type"
           ],
           "properties": {
+            "kind": {
+              "description": "Structured activity class when the runtime knows one. Additive; absent on old runtimes and for ordinary activity labels.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiActivityKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "label": {
               "type": "string"
             },
@@ -6339,6 +6372,17 @@
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
+            },
+            "failure": {
+              "description": "Structured failure that triggered the retry. Additive; older runtimes omit it and clients fall back to a generic retry line.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/UiFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "max_attempts": {
               "type": "integer",
@@ -9219,6 +9263,15 @@
               "format": "uint32",
               "minimum": 0.0
             },
+            "max_attempts": {
+              "description": "Total attempts the reconnect policy permits, when the transport knows it. Additive; older peers omit it.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
             "retry_in_ms": {
               "type": "integer",
               "format": "uint64",
@@ -10567,6 +10620,25 @@
       "description": "Identifies a tool call. Must be stable across streaming reassembly.",
       "type": "string"
     },
+    "TransportFault": {
+      "description": "A specific transport fault the stack could name structurally.\n\nKept apart from [`ModelErrorKind`] because several faults share one kind and one delivery truth: a refused socket and a DNS miss are both `ProviderUnavailable` / `NotSent`, but only the refused socket is a machine-local \"nothing is listening\" answer that will not change on a 30-second retry cadence. Never inferred from a message — a fault is only set when the underlying error carries a structured [`std::io::ErrorKind`].",
+      "oneOf": [
+        {
+          "description": "The TCP connection was refused (`ECONNREFUSED`): the host was reachable but nothing accepted the connection.",
+          "type": "string",
+          "enum": [
+            "connection_refused"
+          ]
+        },
+        {
+          "description": "The TCP connection was reset (`ECONNRESET`) after it was established.",
+          "type": "string",
+          "enum": [
+            "connection_reset"
+          ]
+        }
+      ]
+    },
     "UiActiveBackgroundTask": {
       "description": "One background process that is still lifecycle-active in the runtime.\n\nThis is a reconnect projection, not history. Terminal tasks never appear here even though the execution registry may retain their records for `get`/`wait`.",
       "type": "object",
@@ -10687,6 +10759,32 @@
           ]
         }
       }
+    },
+    "UiActivityKind": {
+      "description": "Structured class of a runtime activity label. Clients use this to choose status priority and localized wording without inspecting the free-text label. Additive; older producers omit it.",
+      "oneOf": [
+        {
+          "description": "Context compaction is running (summarizing the transcript).",
+          "type": "string",
+          "enum": [
+            "compaction"
+          ]
+        },
+        {
+          "description": "Automatic continuation after a transient failure is recovering work.",
+          "type": "string",
+          "enum": [
+            "recovery"
+          ]
+        },
+        {
+          "description": "Startup/background initialization is still in flight.",
+          "type": "string",
+          "enum": [
+            "initialization"
+          ]
+        }
+      ]
     },
     "UiAgentCapability": {
       "description": "The runtime capability class an agent runs under.",
@@ -11962,6 +12060,17 @@
         "summary": {
           "description": "A short, provider-agnostic one-line product explanation for the primary line (e.g. \"模型服务拒绝了当前请求。\"). Clients may override it with their own localization keyed on `category`.",
           "type": "string"
+        },
+        "transport_fault": {
+          "description": "The structured transport fault the stack could name (for example a refused connection). Additive; absent when the transport could not prove one.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransportFault"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

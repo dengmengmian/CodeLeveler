@@ -1482,7 +1482,7 @@ fn long_edits_remain_complete_by_default_and_fold_on_request() {
     assert!(
         folded
             .iter()
-            .any(|l| l.contains("first.rs") && l.contains("+80/-0")),
+            .any(|l| l.contains("first.rs") && l.contains("+80 −0")),
         "a folded edit is one row with its stats: {folded:?}"
     );
     assert!(
@@ -1509,7 +1509,7 @@ fn long_edits_remain_complete_by_default_and_fold_on_request() {
     assert!(
         after
             .iter()
-            .any(|l| l.contains("second.rs") && l.contains("+80/-0")),
+            .any(|l| l.contains("second.rs") && l.contains("+80 −0")),
         "the latest edit folded to its stat row: {after:?}"
     );
     reduce(

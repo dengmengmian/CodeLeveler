@@ -120,8 +120,9 @@ pub use skills::{
 pub use command::SteerAction;
 pub use event::{
     ChildContribution, ChildLimit, ChildOutcome, ChildStop, NotificationLevel, RecoveryStop,
-    RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind, RuntimeLinkState, UiChildAgent,
-    UiChildState, UiCommandStop, UiHistoryEntry, UiPendingSteer, UiTurnUsage, parse_runtime_event,
+    RuntimeEvent, RuntimeLinkFailure, RuntimeLinkFailureKind, RuntimeLinkState, UiActivityKind,
+    UiChildAgent, UiChildState, UiCommandStop, UiHistoryEntry, UiPendingSteer, UiTurnUsage,
+    parse_runtime_event,
 };
 pub use global_tasks::{
     UiGlobalTaskIndex, UiGlobalTaskSourceError, UiGlobalTaskSourceErrorKind, UiGlobalTaskSummary,

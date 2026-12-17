@@ -66,7 +66,7 @@ impl Frontmatter {
         (!collapsed.is_empty()).then_some(collapsed)
     }
 
-    /// Explicit user invocation (`/name`, `$name`) is allowed unless the
+    /// Explicit user invocation (`/name`) is allowed unless the
     /// package says otherwise.
     pub fn user_invocable(&self) -> bool {
         self.user_invocable.unwrap_or(true)

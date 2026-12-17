@@ -707,7 +707,8 @@ fn tool_group_3_expanding_restores_every_member() {
     assert!(text.contains("AGENTS.md"), "{rows:?}");
     assert!(text.contains("pricing"), "{rows:?}");
     assert!(
-        rows.iter().any(|l| l.starts_with('▾')),
+        rows.iter()
+            .any(|l| l.starts_with("● ") && l.contains("读取 2 次")),
         "the aggregate header stays open: {rows:?}"
     );
 }
@@ -734,7 +735,7 @@ fn tool_group_4_collapsing_returns_to_one_row() {
     );
     assert!(
         rows.iter()
-            .any(|l| l.starts_with('▸') && l.contains("读取 2 次")),
+            .any(|l| l.starts_with("● ") && l.contains("读取 2 次")),
         "{rows:?}"
     );
 }
@@ -1358,7 +1359,7 @@ fn single_explore_4_two_or_more_still_aggregate() {
     read_in_round(&mut s, "r2", "b.rs", 1);
     settle_group(&mut s);
     let text = text(&s);
-    assert!(text.contains("▸ ● 读取 2 次"), "{text}");
+    assert!(text.contains("● 读取 2 次"), "{text}");
     assert!(!text.contains("a.rs"), "members stay folded: {text}");
 }
 
@@ -1378,7 +1379,7 @@ fn single_explore_5_expanded_members_use_direct_rows() {
         .expect("a group");
     toggle_fold(&mut s, group);
     let text = text(&s);
-    assert!(text.contains("▾ ● 读取 1 次 · 搜索 1 次"), "{text}");
+    assert!(text.contains("● 读取 1 次 · 搜索 1 次"), "{text}");
     assert!(text.contains("● 读取 a.rs"), "{text}");
     assert!(text.contains("● 搜索 \"missing model\""), "{text}");
 }
@@ -1407,7 +1408,7 @@ fn narrow_explore_1_a_long_target_does_not_break_the_layout() {
     assert!(text.contains("● 读取 "), "{text}");
     let row = rows
         .iter()
-        .find(|l| l.trim_start().starts_with("● 读取 "))
+        .find(|l| l.trim_start().starts_with("● 读取 ") && !l.contains("读取 1 次"))
         .expect("the read row");
     assert!(
         row.contains('…'),

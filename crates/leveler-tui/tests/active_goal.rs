@@ -337,6 +337,7 @@ fn a_reconnecting_runtime_shows_the_resuming_mark() {
             attempt: 1,
             max_attempts: 3,
             delay_ms: 1000,
+            failure: None,
         }),
     );
     let screen = rendered(&mut state, 80, 12);
@@ -429,6 +430,7 @@ fn a_paused_turn_states_the_phase_and_drops_the_live_marker() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: Some(503),
                 retries: Some(3),
                 retryability: leveler_client_protocol::FailureRetryability::Safe,

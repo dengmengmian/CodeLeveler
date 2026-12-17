@@ -8,15 +8,17 @@
 //! Every case here drives the same [`reduce`] the live stream, the replay and
 //! the reconnect all use, so one fix covers all three paths.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use leveler_client_protocol::{
-    PlanStepStatus, RuntimeEvent, RuntimeStatus, SessionId, UiChildAgent, UiChildState,
-    UiHistoryEntry, UiPlan, UiPlanStep, UiSessionSnapshot,
+    FailureCategory, FailureDelivery, FailureRetryability, FailureSource, PlanStepStatus,
+    RuntimeEvent, RuntimeStatus, SessionId, UiChildAgent, UiChildState, UiFailure, UiHistoryEntry,
+    UiPlan, UiPlanStep, UiSessionSnapshot,
 };
 use leveler_tui::action::Action;
 use leveler_tui::multi_agent::ChildStatus;
 use leveler_tui::reducer::reduce;
+use leveler_tui::screen::Screen;
 use leveler_tui::state::{AppState, Boot};
 use leveler_tui::theme::Theme;
 use leveler_tui::transcript::TranscriptItem;
@@ -178,6 +180,67 @@ fn strip_has_activity_row(frame: &str, name: &str) -> bool {
     frame.lines().any(|l| l.contains(name) && l.contains('↗'))
 }
 
+fn click_at(s: &mut AppState, column: u16, row: u16) {
+    reduce(
+        s,
+        Action::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        }),
+    );
+}
+
+/// Click the input-area Plan entry the last frame actually painted.
+fn click_plan_bar(s: &mut AppState) {
+    let (row, x0, x1) = s
+        .plan_hit
+        .expect("the input-area Plan entry is actually visible");
+    click_at(s, x0 + (x1.saturating_sub(x0)).max(1) / 2, row);
+}
+
+/// Click the painted conversation row containing `needle`.
+fn click_conversation_row(s: &mut AppState, needle: &str, w: u16, h: u16) {
+    let frame = rendered(s, w, h);
+    let row = frame
+        .lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("`{needle}` not painted:\n{frame}")) as u16;
+    let (cx, _, _, _) = s.conv.rect.expect("conversation rect");
+    click_at(s, cx + 1, row);
+}
+
+fn failed_503() -> UiFailure {
+    UiFailure {
+        category: FailureCategory::Provider,
+        source: FailureSource::Provider,
+        provider: Some("mock".into()),
+        model: Some("mock-a".into()),
+        provider_code: Some("service_overloaded".into()),
+        request_id: None,
+        transport_fault: None,
+        status: Some(503),
+        retries: Some(2),
+        retryability: FailureRetryability::Safe,
+        delivery: FailureDelivery::NotSent,
+        summary: "service unavailable".into(),
+        detail: "overloaded".into(),
+    }
+}
+
+fn last_archived_plan(s: &AppState) -> &UiPlan {
+    s.transcript
+        .items()
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            TranscriptItem::Plan(plan) => Some(plan),
+            _ => None,
+        })
+        .expect("an archived plan")
+}
+
 fn plan(steps: &[(&str, PlanStepStatus)]) -> UiPlan {
     UiPlan {
         steps: steps
@@ -212,15 +275,43 @@ fn a_terminal_turn_moves_the_exact_partial_plan_into_history() {
     reduce(&mut s, Action::Runtime(RuntimeEvent::TurnCompleted));
 
     assert!(s.plan.is_none(), "terminal work cannot remain active");
+    let archived = last_archived_plan(&s);
+    assert_eq!(archived.steps.len(), 3, "exact declaration preserved");
+    assert_eq!(archived.steps[0].status, PlanStepStatus::Done);
+    assert_eq!(archived.steps[1].status, PlanStepStatus::Done);
+    assert_eq!(archived.steps[2].status, PlanStepStatus::Pending);
+    assert_eq!(archived.steps[2].description, "步骤三");
+
     let terminal = rendered(&mut s, 120, 40);
     assert!(
-        terminal.contains("步骤三"),
-        "final plan stays in history:\n{terminal}"
+        terminal.contains("○ 计划 2/3 · 最后记录 ↗"),
+        "terminal plan stays a compact last record:\n{terminal}"
+    );
+    assert_eq!(
+        terminal.matches("○ 计划 2/3 · 最后记录 ↗").count(),
+        1,
+        "the live entry and history never duplicate one plan:\n{terminal}"
     );
     assert!(
-        terminal.contains("2/3"),
-        "partial progress is not forged:\n{terminal}"
+        !terminal.contains("步骤三"),
+        "terminal history stays compact; steps live behind the detail entry:\n{terminal}"
     );
+    assert!(
+        s.plan_hit.is_some(),
+        "the tall frame paints the Plan entry:\n{terminal}"
+    );
+    click_plan_bar(&mut s);
+    assert_eq!(s.active_screen, Screen::Plan);
+    assert!(s.plan_detail_item.is_none());
+    let detail = rendered(&mut s, 120, 40);
+    for step in ["步骤一", "步骤二", "步骤三"] {
+        assert!(
+            detail.contains(step),
+            "the Plan detail shows the archived {step}:\n{detail}"
+        );
+    }
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
 
     ask(&mut s, "问题 B");
     assert!(
@@ -229,9 +320,31 @@ fn a_terminal_turn_moves_the_exact_partial_plan_into_history() {
     );
     let next = rendered(&mut s, 120, 40);
     assert!(
-        next.contains("步骤三"),
-        "Turn 1 history remains visible:\n{next}"
+        next.contains("○ 计划 2/3 · 最后记录 ↗"),
+        "Turn 1 history remains visible as its compact record:\n{next}"
     );
+    assert_eq!(
+        next.matches("○ 计划 2/3 · 最后记录 ↗").count(),
+        1,
+        "one historical entry, no duplicate:\n{next}"
+    );
+    assert!(
+        !next.contains("步骤三"),
+        "Turn 2 must not expand the old plan:\n{next}"
+    );
+    assert!(
+        s.plan_hit.is_none(),
+        "while Turn 2 has no plan the input entry is absent"
+    );
+    click_conversation_row(&mut s, "计划 2/3", 120, 40);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let old_detail = rendered(&mut s, 120, 40);
+    for step in ["步骤一", "步骤二", "步骤三"] {
+        assert!(
+            old_detail.contains(step),
+            "old plan detail shows {step}:\n{old_detail}"
+        );
+    }
 }
 
 #[test]
@@ -308,10 +421,48 @@ fn replay_archives_a_terminal_plan_without_making_it_live() {
         s.plan.is_none(),
         "history replay cannot populate active plan"
     );
+    let archived = last_archived_plan(&s);
+    assert_eq!(archived.steps.len(), 1);
+    assert_eq!(archived.steps[0].description, "历史步骤");
+    assert_eq!(archived.steps[0].status, PlanStepStatus::Running);
+
     let frame = rendered(&mut s, 120, 40);
     assert!(
-        frame.contains("历史步骤"),
-        "replay reconstructs plan history:\n{frame}"
+        frame.contains("○ 计划 0/1 · 最后记录 ↗"),
+        "replay keeps a compact historical record:\n{frame}"
+    );
+    assert!(
+        !frame.contains("历史步骤"),
+        "replay does not auto-expand steps:\n{frame}"
+    );
+    assert!(s.plan_hit.is_some(), "the tall frame paints the Plan entry");
+    click_plan_bar(&mut s);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 40);
+    assert!(
+        detail.contains("历史步骤"),
+        "the replayed plan detail is reachable:\n{detail}"
+    );
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
+
+    // Narrow: the input entry no longer fits, so the conversation's compact
+    // record becomes the one accessible entry — wrapped, never lost.
+    let narrow = rendered(&mut s, 12, 40);
+    assert!(
+        s.plan_hit.is_none(),
+        "narrow terminal hides the Plan bar:\n{narrow}"
+    );
+    assert!(
+        narrow.lines().any(|line| line.contains("计划")),
+        "the compact record wraps instead of disappearing:\n{narrow}"
+    );
+    click_conversation_row(&mut s, "计划", 12, 40);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 40);
+    assert!(
+        detail.contains("历史步骤"),
+        "the wrapped historical entry opens the same plan:\n{detail}"
     );
 }
 
@@ -341,14 +492,38 @@ fn failed_turn_archives_its_exact_plan_without_leaving_active_work() {
     );
 
     assert!(s.plan.is_none(), "a failed turn is terminal");
+    let archived = s
+        .transcript
+        .items()
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            TranscriptItem::Plan(plan) => Some(plan),
+            _ => None,
+        })
+        .expect("the failed turn's exact plan is archived");
+    assert_eq!(archived.steps.len(), 3, "exact declaration preserved");
+    assert_eq!(archived.steps[1].description, "失败步骤");
+    assert_eq!(archived.steps[2].description, "未开始");
     let frame = rendered(&mut s, 120, 40);
     assert!(
-        frame.contains("1/3"),
-        "failure does not forge progress:\n{frame}"
+        frame.contains("▸ ✗ 请求失败"),
+        "the terminal failure is visible:\n{frame}"
+    );
+    // A blocking failure owns the status area: the input-area Plan bar yields,
+    // and the conversation's compact record keeps the exact plan reachable.
+    assert!(
+        s.plan_hit.is_none(),
+        "the Plan bar yields to the blocking failure"
+    );
+    assert_eq!(
+        frame.matches("✕ 计划 1/3 · 执行失败 ↗").count(),
+        1,
+        "the failed plan keeps one compact historical entry:\n{frame}"
     );
     assert!(
-        frame.contains("失败步骤") && frame.contains("未开始"),
-        "the exact declaration remains historical:\n{frame}"
+        !frame.contains("失败步骤") && !frame.contains("未开始"),
+        "the failed plan stays compact until opened:\n{frame}"
     );
 }
 
@@ -381,13 +556,324 @@ fn historical_and_current_plans_render_on_separate_surfaces() {
     );
     let frame = rendered(&mut s, 120, 40);
     assert!(
-        frame.contains("旧计划步骤"),
-        "history plan missing:\n{frame}"
+        frame.contains("○ 计划 0/1 · 最后记录 ↗"),
+        "old plan stays a compact historical entry:\n{frame}"
     );
     assert!(
-        frame.contains("当前计划步骤"),
-        "active plan missing:\n{frame}"
+        frame.contains("● 计划 0/1 · 当前计划步骤 ↗"),
+        "current plan is the live input entry:\n{frame}"
     );
+    assert!(
+        !frame.contains("旧计划步骤"),
+        "history stays compact:\n{frame}"
+    );
+
+    // The historical entry opens the historical plan, never the live one.
+    click_conversation_row(&mut s, "○ 计划 0/1 · 最后记录", 120, 40);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let history_detail = rendered(&mut s, 120, 40);
+    assert!(history_detail.contains("旧计划步骤"), "{history_detail}");
+    assert!(!history_detail.contains("当前计划步骤"), "{history_detail}");
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
+
+    // The input-area entry opens the current plan, never the historical one.
+    rendered(&mut s, 120, 40);
+    assert!(s.plan_hit.is_some());
+    click_plan_bar(&mut s);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let current_detail = rendered(&mut s, 120, 40);
+    assert!(current_detail.contains("当前计划步骤"), "{current_detail}");
+    assert!(!current_detail.contains("旧计划步骤"), "{current_detail}");
+}
+
+#[test]
+fn retry_exhaustion_with_an_open_plan_keeps_one_accessible_history_entry() {
+    let mut s = opened();
+    ask(&mut s, "问题 A");
+    s.pending_submissions.clear();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan(&[
+                ("步骤一", PlanStepStatus::Done),
+                ("步骤二", PlanStepStatus::Pending),
+            ]),
+            created: false,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ModelRetrying {
+            attempt: 1,
+            max_attempts: 2,
+            delay_ms: 3_000,
+            failure: Some(failed_503()),
+        }),
+    );
+    let retrying = rendered(&mut s, 120, 40);
+    assert!(
+        retrying.contains("模型服务暂时不可用 (HTTP 503) · 重试 1/2"),
+        "retry row owns the status area:\n{retrying}"
+    );
+    assert!(
+        !retrying.contains("计划 1/2"),
+        "retrying hides the live plan:\n{retrying}"
+    );
+    assert!(s.plan.is_some(), "a retry does not destroy the live plan");
+    assert!(
+        s.plan_hit.is_none(),
+        "the Plan bar is hidden while retrying"
+    );
+
+    // Recovery restores the same plan once, from the same state.
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AssistantAttemptReset { message_id: None }),
+    );
+    let recovered = rendered(&mut s, 120, 40);
+    assert_eq!(
+        recovered.matches("● 计划 1/2").count(),
+        1,
+        "recovery restores one Plan entry:\n{recovered}"
+    );
+    assert!(s.plan_hit.is_some(), "{recovered}");
+
+    // Exhausted retries end in TurnFailed; the archived plan remains reachable.
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ModelRetrying {
+            attempt: 2,
+            max_attempts: 2,
+            delay_ms: 3_000,
+            failure: Some(failed_503()),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnFailed {
+            error: "HTTP 503".into(),
+            failure: Some(failed_503()),
+            recovery: None,
+        }),
+    );
+    assert!(s.plan.is_none());
+    assert_eq!(s.status, RuntimeStatus::Error);
+    let archived = last_archived_plan(&s);
+    assert_eq!(archived.steps.len(), 2);
+    assert_eq!(archived.steps[0].status, PlanStepStatus::Done);
+    assert_eq!(archived.steps[1].status, PlanStepStatus::Pending);
+
+    let failed = rendered(&mut s, 120, 40);
+    assert!(failed.contains("▸ ✗ 请求失败"), "{failed}");
+    assert!(
+        failed.contains("✕ 模型服务暂时不可用 (HTTP 503) · 已重试 2 次"),
+        "terminal failure keeps the real code and retry count in error red:\n{failed}"
+    );
+    assert_eq!(
+        failed.matches("○ 计划 1/2 · 最后记录 ↗").count(),
+        1,
+        "the historical entry replaces the hidden Plan bar:\n{failed}"
+    );
+    assert!(
+        !failed.contains("步骤一") && !failed.contains("步骤二"),
+        "no auto-expanded steps on failure:\n{failed}"
+    );
+    assert!(
+        s.plan_hit.is_none(),
+        "the blocking failure hides the input-area Plan bar"
+    );
+
+    // A late retry after the terminal cannot resurrect the retry state or
+    // change the single entry.
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ModelRetrying {
+            attempt: 2,
+            max_attempts: 2,
+            delay_ms: 3_000,
+            failure: Some(failed_503()),
+        }),
+    );
+    let after_late = rendered(&mut s, 120, 40);
+    assert!(
+        !after_late.contains("后重试"),
+        "late retry ignored:\n{after_late}"
+    );
+    assert_eq!(
+        after_late.matches("○ 计划 1/2 · 最后记录 ↗").count(),
+        1,
+        "{after_late}"
+    );
+
+    click_conversation_row(&mut s, "○ 计划 1/2 · 最后记录", 120, 40);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 40);
+    assert!(detail.contains("步骤一"), "{detail}");
+    assert!(detail.contains("步骤二"), "{detail}");
+}
+
+#[test]
+fn plan_dedupe_follows_the_actually_visible_entry_across_resize() {
+    let mut s = opened();
+    ask(&mut s, "问题 A");
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan(&[
+                ("步骤一", PlanStepStatus::Done),
+                ("步骤二", PlanStepStatus::Pending),
+            ]),
+            created: false,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "ended".into(),
+        }),
+    );
+
+    let tall = rendered(&mut s, 120, 40);
+    assert!(s.plan_hit.is_some(), "{tall}");
+    assert_eq!(tall.matches("○ 计划 1/2 · 最后记录 ↗").count(), 1, "{tall}");
+    assert!(!tall.contains("步骤一"), "{tall}");
+
+    // Short terminal: the bar does not fit; the scrollable conversation
+    // carries the compact entry that opens the same authoritative plan.
+    let short = rendered(&mut s, 120, 13);
+    assert!(
+        s.plan_hit.is_none(),
+        "short terminal hides the Plan bar:\n{short}"
+    );
+    s.conv.auto_scroll = false;
+    let mut found = None;
+    for scroll in 0..12 {
+        s.conv.scroll = scroll;
+        let frame = rendered(&mut s, 120, 13);
+        if frame.contains("○ 计划 1/2 · 最后记录 ↗") {
+            found = Some(frame);
+            break;
+        }
+    }
+    let short_frame =
+        found.unwrap_or_else(|| panic!("the compact plan record is never painted at height 13"));
+    assert_eq!(
+        short_frame.matches("○ 计划 1/2 · 最后记录 ↗").count(),
+        1,
+        "{short_frame}"
+    );
+    click_conversation_row(&mut s, "○ 计划 1/2 · 最后记录", 120, 13);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 40);
+    assert!(
+        detail.contains("步骤一") && detail.contains("步骤二"),
+        "{detail}"
+    );
+    reduce(&mut s, key(KeyCode::Esc));
+    s.conv.auto_scroll = true;
+
+    // Back to tall: the bar returns and no duplicate survives the cache.
+    let tall_again = rendered(&mut s, 120, 40);
+    assert!(s.plan_hit.is_some(), "{tall_again}");
+    assert_eq!(
+        tall_again.matches("○ 计划 1/2 · 最后记录 ↗").count(),
+        1,
+        "{tall_again}"
+    );
+
+    // Narrow terminal: the bar cannot fit its core; the wrapped conversation
+    // record is the one accessible entry.
+    let narrow = rendered(&mut s, 12, 40);
+    assert!(
+        s.plan_hit.is_none(),
+        "narrow terminal hides the Plan bar:\n{narrow}"
+    );
+    assert!(narrow.lines().any(|line| line.contains("计划")), "{narrow}");
+    click_conversation_row(&mut s, "计划", 12, 40);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 40);
+    assert!(
+        detail.contains("步骤一") && detail.contains("步骤二"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_paused_waiting_plan_is_shown_once_and_remains_accessible() {
+    let mut s = opened();
+    ask(&mut s, "阶段 1 完成后停下");
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan(&[
+                ("阶段一步骤", PlanStepStatus::Done),
+                ("阶段二步骤", PlanStepStatus::Pending),
+            ]),
+            created: false,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnPaused {
+            reason: "等待确认".into(),
+        }),
+    );
+    // Before the durable pause projection arrives the plan is neutral; the
+    // projection change alone must invalidate the cached conversation.
+    let neutral = rendered(&mut s, 120, 40);
+    assert!(neutral.contains("最后记录"), "{neutral}");
+    assert!(!neutral.contains("等待用户确认"), "{neutral}");
+
+    s.execution_goal = Some(leveler_client_protocol::UiExecutionTask {
+        goal_id: "g1".into(),
+        objective: "暂停目标".into(),
+        running: false,
+        user_paused: true,
+    });
+
+    let tall = rendered(&mut s, 120, 40);
+    assert!(s.plan_hit.is_some(), "{tall}");
+    assert_eq!(
+        tall.matches("等待用户确认").count(),
+        1,
+        "the waiting label is not duplicated in the conversation:\n{tall}"
+    );
+    assert_eq!(
+        tall.matches("○ 计划 1/2 · 等待用户确认 ↗").count(),
+        1,
+        "{tall}"
+    );
+    assert!(!tall.contains("阶段二步骤"), "{tall}");
+
+    // Short terminal: the waiting record moves to the conversation, once.
+    let short = rendered(&mut s, 120, 13);
+    assert!(s.plan_hit.is_none(), "{short}");
+    s.conv.auto_scroll = false;
+    let mut found = None;
+    for scroll in 0..12 {
+        s.conv.scroll = scroll;
+        let frame = rendered(&mut s, 120, 13);
+        if frame.contains("计划 1/2") && frame.contains("等待用户确认") {
+            found = Some(frame);
+            break;
+        }
+    }
+    let short_frame =
+        found.unwrap_or_else(|| panic!("the waiting plan record is never painted at height 13"));
+    assert_eq!(
+        short_frame.matches("等待用户确认").count(),
+        1,
+        "{short_frame}"
+    );
+    click_conversation_row(&mut s, "等待用户确认", 120, 13);
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 40);
+    assert!(detail.contains("阶段一步骤"), "{detail}");
+    assert!(detail.contains("阶段二步骤"), "{detail}");
 }
 
 /// The core regression: a child that reached its terminal in Turn 1 is not

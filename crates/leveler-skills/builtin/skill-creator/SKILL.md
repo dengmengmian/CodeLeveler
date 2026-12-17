@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create or improve a reusable Agent Skill from a procedure the user just worked out, or update an existing skill. Use when the user asks to "save this as a skill", "make this reusable", "turn this workflow into a skill", "$skill-creator", or to edit/refactor an existing skill. Covers whether a procedure deserves to be a skill, how to name it, how to write its trigger description, what belongs in SKILL.md vs scripts/ vs references/, project vs user scope, and how to avoid pinning temporary or secret context into a durable skill.
+description: Create or improve a reusable Agent Skill from a procedure the user just worked out, or update an existing skill. Use when the user asks to "save this as a skill", "make this reusable", "turn this workflow into a skill", "/skill-creator", or to edit/refactor an existing skill. Covers whether a procedure deserves to be a skill, how to name it, how to write its trigger description, what belongs in SKILL.md vs scripts/ vs references/, project vs user scope, and how to avoid pinning temporary or secret context into a durable skill.
 ---
 
 # Skill Creator
@@ -8,8 +8,8 @@ description: Create or improve a reusable Agent Skill from a procedure the user 
 You are turning a procedure into a durable Agent Skill: a directory with a
 `SKILL.md` (YAML frontmatter + Markdown body) and, when useful, bundled
 `scripts/` and `references/`. A skill is loaded on demand and injected into
-context when its name is mentioned (`$name`) or when its description clearly
-matches the task. Write for a future agent that has none of this conversation.
+context when the user invokes it with `/skill-name` or the model loads it based
+on its description. Write for a future agent that has none of this conversation.
 
 ## Decide whether it should be a skill
 

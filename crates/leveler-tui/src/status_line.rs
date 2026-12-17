@@ -524,10 +524,11 @@ pub(crate) fn status_strip_line(state: &AppState, width: usize, stats: bool) -> 
 }
 
 fn status_lines_with(state: &AppState, width: usize, stats: bool) -> Vec<Line<'static>> {
+    use crate::runtime_status::StatusFocus;
     let theme = &state.theme;
-    // Phase first: never paint a busy spinner while blocked on the user.
-    match status_phase(state) {
-        StatusPhase::AwaitingUser => {
+    let t = state.t();
+    match crate::runtime_status::status_focus(state) {
+        StatusFocus::AwaitingUser => {
             if let Some(overlay) = &state.overlay {
                 if matches!(
                     overlay,
@@ -535,23 +536,85 @@ fn status_lines_with(state: &AppState, width: usize, stats: bool) -> Vec<Line<'s
                         | crate::overlay::Overlay::Approval(_)
                 ) {
                     // The card IS the wait: it names the question (or the
-                    // command) and the keys that resolve it. A "等待审批" or
-                    // `… 询问 <question>` above it repeats a fact the card
-                    // already shows — and, for an approval, the busy activity
-                    // under it is that same fact a third time.
+                    // command) and the keys that resolve it. A status line above
+                    // it would repeat the same fact.
                     return vec![Line::from("")];
                 }
-                // Interrupting overlays: static waiting copy, no spinner.
-                // Pickers return None and fall through to the normal strip.
-                if let Some(hint) = overlay.status_hint(state.t()) {
+                if let Some(hint) = overlay.status_hint(t) {
                     return vec![Line::from(Span::styled(
-                        hint,
+                        truncate_to_width(hint, width),
                         Style::default().fg(theme.status.warning),
                     ))];
                 }
             }
+            // Any other user-blocked overlay owns the interaction; the normal
+            // runtime line yields instead of competing with it.
+            return vec![Line::from("")];
         }
-        StatusPhase::Busy | StatusPhase::Idle => {}
+        StatusFocus::LinkBlocked => {
+            let failure = match &state.link_status {
+                crate::state::RuntimeLinkView::Incompatible { failure }
+                | crate::state::RuntimeLinkView::Unavailable { failure } => failure,
+                _ => return vec![Line::from("")],
+            };
+            let body = crate::runtime_status::link_blocked_body(failure, t);
+            return exclusive_lines("✕ ", &body, theme.status.error, width);
+        }
+        StatusFocus::LinkReconnect => {
+            let crate::state::RuntimeLinkView::Reconnecting {
+                attempt,
+                max_attempts,
+                retry_at,
+            } = &state.link_status
+            else {
+                return vec![Line::from("")];
+            };
+            let remaining = retry_at
+                .saturating_duration_since(std::time::Instant::now())
+                .as_secs();
+            let body =
+                crate::runtime_status::link_reconnect_body(*attempt, *max_attempts, remaining, t);
+            let marker = status_marker(spinner_frame(state.tick));
+            return exclusive_lines(&marker, &body, theme.status.warning, width);
+        }
+        StatusFocus::ModelRetry => {
+            let Some(rc) = &state.reconnecting else {
+                return vec![Line::from("")];
+            };
+            let body = crate::runtime_status::retry_body(rc, t, std::time::Instant::now());
+            let marker = status_marker(spinner_frame(state.tick));
+            return exclusive_lines(&marker, &body, theme.status.warning, width);
+        }
+        StatusFocus::TurnFailed => {
+            let body = turn_failed_body(state, t);
+            return exclusive_lines("✕ ", &body, theme.status.error, width);
+        }
+        StatusFocus::Progress(kind) => {
+            let body = match kind {
+                leveler_client_protocol::UiActivityKind::Compaction => {
+                    t.compacting_context.to_string()
+                }
+                leveler_client_protocol::UiActivityKind::Recovery => state
+                    .activity
+                    .clone()
+                    .filter(|label| !label.trim().is_empty())
+                    .unwrap_or_else(|| t.startup_recovery_running_status.to_string()),
+                leveler_client_protocol::UiActivityKind::Initialization => {
+                    if state.startup_recovery_running {
+                        t.startup_recovery_running_status.to_string()
+                    } else {
+                        t.initializing.to_string()
+                    }
+                }
+            };
+            let marker = status_marker(spinner_frame(state.tick));
+            let text = truncate_to_width(&format!("{marker}{body}"), width);
+            return vec![Line::from(Span::styled(
+                text,
+                Style::default().fg(theme.status.info),
+            ))];
+        }
+        StatusFocus::Normal => {}
     }
     // Notices live on their own Notice Surface row above this strip (see
     // `workbench::render_notice`); never fold them into the status strip, so a
@@ -560,6 +623,44 @@ fn status_lines_with(state: &AppState, width: usize, stats: bool) -> Vec<Line<'s
         RuntimeStatus::Busy => vec![busy_status_line(state, width, stats)],
         RuntimeStatus::Error | RuntimeStatus::Idle => idle_status_lines(state),
     }
+}
+
+/// A blocking status row owns the whole area. The row is one logical line
+/// when it fits; a narrow terminal wraps it instead of dropping the reason,
+/// code, attempt count or countdown. Every wrapped row shares the semantic
+/// colour, and the left marker is the same animated glyph as the busy row.
+fn exclusive_lines(
+    marker: &str,
+    body: &str,
+    color: ratatui::style::Color,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let text = format!("{marker}{body}");
+    crate::render::wrap(&text, width.max(1))
+        .into_iter()
+        .map(|row| Line::from(Span::styled(row, Style::default().fg(color))))
+        .collect()
+}
+
+/// The terminal failure reason, its real available code and the count of other
+/// active issues. The failure block is the one record; this only presents its
+/// already-safe summary.
+fn turn_failed_body(state: &AppState, t: &crate::i18n::UiText) -> String {
+    let issues = crate::issue::issue_summary(state);
+    let base = state
+        .transcript
+        .last_failure_block()
+        .map(|block| block.summary.trim())
+        .filter(|summary| !summary.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| t.failure_title.to_string());
+    let rest = issues.total.saturating_sub(1);
+    let suffix = if rest > 0 {
+        format!(" +{rest}")
+    } else {
+        String::new()
+    };
+    format!("{base}{suffix}{}", crate::workbench::STRIP_ARROW)
 }
 
 /// The strip when this TUI is not driving a turn: the activity label if there
@@ -624,6 +725,11 @@ fn busy_status_line(state: &AppState, width: usize, stats: bool) -> Line<'static
     }
 
     let frame = SPINNER[(state.tick as usize) % SPINNER.len()];
+    let waiting_on_model = match wait.as_ref() {
+        Some(view) => view.kind == crate::wait_status::WaitKind::Model,
+        None => state.activity.is_none(),
+    };
+    let mut reconnected_confirmation = false;
     let label = match state.finalization_stage {
         Some(FinalizationStage::SettlingDependencies) => t.finalizing_dependencies.to_string(),
         Some(FinalizationStage::Review) => t.finalizing_review.to_string(),
@@ -634,38 +740,25 @@ fn busy_status_line(state: &AppState, width: usize, stats: bool) -> Line<'static
         // never print a bare "等待模型" when a more specific stage is known.
         // Only that word is replaced — a running command still owns the line.
         None => {
-            // A reconnect owns the line: the generic "waiting for model" would
-            // hide the one fact the user needs during a network blip. The
-            // countdown is the runtime's OWN announced delay, not a guess.
-            if let Some(rc) = state.reconnecting {
-                t.reconnecting
-                    .replace("{attempt}", &rc.attempt.to_string())
-                    .replace("{max}", &rc.max_attempts.to_string())
-                    .replace("{secs}", &rc.remaining_secs().to_string())
+            // The transport accepted a fresh attempt after a retry. Brief
+            // confirmation, then the normal streaming status returns. It
+            // only stands in for the GENERIC model wait: a running command
+            // or tool is the more specific fact and keeps the line.
+            if waiting_on_model
+                && state
+                    .reconnected_until
+                    .is_some_and(|at| at > std::time::Instant::now())
+            {
+                reconnected_confirmation = true;
+                t.reconnected.to_string()
             } else {
-                let waiting_on_model = match wait.as_ref() {
-                    Some(view) => view.kind == crate::wait_status::WaitKind::Model,
-                    None => state.activity.is_none(),
-                };
-                // The transport accepted a fresh attempt after a retry. Brief
-                // confirmation, then the normal streaming status returns. It
-                // only stands in for the GENERIC model wait: a running command
-                // or tool is the more specific fact and keeps the line.
-                if waiting_on_model
-                    && state
-                        .reconnected_until
-                        .is_some_and(|at| at > std::time::Instant::now())
-                {
-                    t.reconnected.to_string()
-                } else {
-                    match (waiting_on_model, state.transcript.is_thinking()) {
-                        (true, true) => t.thinking.to_string(),
-                        (true, false) => t.waiting_model.to_string(),
-                        (false, _) => state
-                            .activity
-                            .clone()
-                            .unwrap_or_else(|| t.waiting_model.to_string()),
-                    }
+                match (waiting_on_model, state.transcript.is_thinking()) {
+                    (true, true) => t.thinking.to_string(),
+                    (true, false) => t.waiting_model.to_string(),
+                    (false, _) => state
+                        .activity
+                        .clone()
+                        .unwrap_or_else(|| t.waiting_model.to_string()),
                 }
             }
         }
@@ -724,17 +817,17 @@ fn busy_status_line(state: &AppState, width: usize, stats: bool) -> Line<'static
         // At very narrow widths the first part itself is truncated.
         (rest, "")
     };
+    let semantic = if reconnected_confirmation {
+        theme.status.success
+    } else {
+        theme.status.info
+    };
     Line::from(vec![
         Span::styled(
             frame.to_string(),
-            Style::default()
-                .fg(theme.accent.primary)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(semantic).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            live.to_string(),
-            Style::default().fg(theme.accent.secondary),
-        ),
+        Span::styled(live.to_string(), Style::default().fg(semantic)),
         Span::styled(
             metrics.to_string(),
             Style::default().fg(theme.text.secondary),
@@ -770,11 +863,8 @@ fn blocked_wait_lines(
     );
     let rest = text.strip_prefix(marker).unwrap_or(&text);
     vec![Line::from(vec![
-        Span::styled(
-            marker.to_string(),
-            Style::default().fg(theme.accent.primary),
-        ),
-        Span::styled(rest.to_string(), Style::default().fg(theme.text.secondary)),
+        Span::styled(marker.to_string(), Style::default().fg(theme.status.info)),
+        Span::styled(rest.to_string(), Style::default().fg(theme.status.info)),
     ])]
 }
 
@@ -1328,7 +1418,7 @@ mod tests {
             .find(|span| span.content.contains("2s"))
             .expect("elapsed and token metrics");
 
-        assert_eq!(label.style.fg, Some(state.theme.accent.secondary));
+        assert_eq!(label.style.fg, Some(state.theme.status.info));
         assert_eq!(metrics.style.fg, Some(state.theme.text.secondary));
     }
 
@@ -2126,6 +2216,7 @@ mod tests {
             max_attempts: 10,
             delay: std::time::Duration::from_secs(4),
             retry_at: std::time::Instant::now() + std::time::Duration::from_secs(4),
+            failure: None,
         });
         let text = status_text(&state);
         assert!(text.contains("模型服务暂时不可用 · 重试 2/10 · "), "{text}");

@@ -50,8 +50,14 @@ pub(crate) fn map_reqwest_error(err: &reqwest::Error) -> ModelError {
         (ModelErrorKind::Transport, DeliveryState::Unknown)
     };
     let mut error = ModelError::new(kind, err.to_string()).with_delivery_state(delivery_state);
-    if err.is_connect() && connect_io_kind(err) == Some(std::io::ErrorKind::ConnectionRefused) {
-        error = error.with_transport_fault(leveler_model::TransportFault::ConnectionRefused);
+    match connect_io_kind(err) {
+        Some(std::io::ErrorKind::ConnectionRefused) if err.is_connect() => {
+            error = error.with_transport_fault(leveler_model::TransportFault::ConnectionRefused);
+        }
+        Some(std::io::ErrorKind::ConnectionReset) => {
+            error = error.with_transport_fault(leveler_model::TransportFault::ConnectionReset);
+        }
+        _ => {}
     }
     error
 }

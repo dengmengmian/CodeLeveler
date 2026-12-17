@@ -1,7 +1,7 @@
 //! Neutral events the kernel emits as a run progresses. A host maps these
 //! onto its own event vocabulary; the kernel never renders them.
 
-use leveler_model::{ContextAccounting, TokenUsage};
+use leveler_model::{ContextAccounting, ModelError, TokenUsage};
 
 /// What the loop observed. Deltas are token-level; tool events carry only a
 /// bounded preview, never a full payload.
@@ -51,6 +51,10 @@ pub enum AgentEvent {
         max_attempts: u32,
         /// How long the loop will wait before the next attempt.
         delay_ms: u64,
+        /// The typed failure that triggered this retry. Presentation derives
+        /// its description and structured error code from this; retry policy
+        /// never reads the event back.
+        error: ModelError,
     },
     /// A tool call is about to execute. `id` pairs it with the matching
     /// [`AgentEvent::ToolCallFinished`].

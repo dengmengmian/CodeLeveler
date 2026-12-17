@@ -154,10 +154,12 @@ impl From<AgentEvent> for EngineEvent {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             } => EngineEvent::ModelRetrying {
                 attempt,
                 max_attempts,
                 delay_ms,
+                error,
             },
             A::CommandProgress { label, elapsed_ms } => {
                 EngineEvent::CommandProgress { label, elapsed_ms }

@@ -417,6 +417,7 @@ fn shift(code: KeyCode) -> Action {
 fn busy() -> RuntimeEvent {
     RuntimeEvent::AgentActivity {
         label: "分析上下文".to_string(),
+        kind: None,
     }
 }
 

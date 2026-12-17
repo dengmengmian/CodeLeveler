@@ -467,6 +467,8 @@ pub enum AgentEvent {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
+        /// Typed failure that triggered the retry (presentation-only fact).
+        error: ModelError,
     },
     /// Heartbeat for a long-running command tool (spec: runtime observability).
     /// Emitted every few seconds while a `run_command`/`shell_command` is still
@@ -3971,8 +3973,7 @@ impl Executor {
         (!index.is_empty()).then_some((index, discovered))
     }
 
-    /// Resolve `$name` mentions and a leading `/name [args]` into a system
-    /// injection block, and record what the delivery actually did.
+    /// Deliver a leading slash skill command into the turn context.
     fn skill_turn_delivery(
         &self,
         request: &str,
@@ -3983,44 +3984,25 @@ impl Executor {
 
         let mut audit = leveler_skills::SkillDeliveryAudit::new();
         audit.discover(discovered, index_bytes);
-        let mentioned = leveler_skills::parse_skill_mentions(request);
-        // A delegated task is model-authored even when its transport role is
-        // User. Its text cannot authorize an explicit user-only command.
-        let slash = (self.depth == 0)
-            .then(|| leveler_skills::leading_skill_token(request))
-            .flatten();
-        audit.surface = match (slash.is_some(), !mentioned.is_empty()) {
-            (true, true) => SkillDeliverySurface::Mixed,
-            (true, false) => SkillDeliverySurface::Slash,
-            (false, true) => SkillDeliverySurface::Mention,
-            (false, false) => SkillDeliverySurface::IndexOnly,
-        };
-        let without_selection = |audit: leveler_skills::SkillDeliveryAudit| SkillTurnDelivery {
+        let without_selection = |audit| SkillTurnDelivery {
             selected: None,
             audit,
             references: Vec::new(),
         };
-        if audit.surface == SkillDeliverySurface::IndexOnly {
+        // A delegated task cannot authorize an explicit user-only command.
+        if self.depth != 0 || leveler_skills::leading_skill_token(request).is_none() {
             return without_selection(audit);
         }
-        // Explicit slash commands use the host's Skills availability and
-        // still go through command resolution and package trust. Mention
-        // exposure is independent, including when both forms appear together.
-        use crate::capability::CapabilityId;
-        let available = self
+        audit.surface = SkillDeliverySurface::Slash;
+        if self
             .capabilities
             .as_ref()
-            .is_none_or(|state| state.available(CapabilityId::Skills));
-        let mentions_allowed = if self.tool_context.policy.unrestricted_execution() {
-            available
-        } else {
-            self.capability_exposed(CapabilityId::Skills, true)
-        };
-        if !available || (slash.is_none() && !mentions_allowed) {
+            .is_some_and(|state| !state.available(crate::capability::CapabilityId::Skills))
+        {
             audit.block(SkillDeliveryFailure::CapabilityUnavailable);
             return without_selection(audit);
         }
-        // Built from this execution's own environment, so `$mention` and
+        // Built from this execution's own environment, so slash commands and
         // `save_skill` agree about where the user's skills live.
         let Some(root) = self
             .tool_context
@@ -4040,99 +4022,47 @@ impl Executor {
                 Some(root),
             ),
         );
-        let mut resolution = if mentions_allowed {
-            registry.resolve_mentions(request)
-        } else {
-            for name in &mentioned {
-                audit.record_failure(
-                    &format!("${name}"),
-                    name,
-                    SkillDeliveryFailure::CapabilityUnavailable,
-                );
-            }
-            leveler_skills::SkillMentionResolution::default()
+        let Some(command) =
+            registry.resolve_command_request(request, leveler_skills::RESERVED_SLASH_NAMES)
+        else {
+            return without_selection(audit);
         };
-        for name in &resolution.unknown {
-            audit.record_failure(&format!("${name}"), name, SkillDeliveryFailure::NotFound);
-        }
-        for invalid in &resolution.invalid {
-            audit.record_failure(
-                &format!("${}", invalid.name),
-                &invalid.name,
-                invalid.failure,
-            );
-        }
-        for detail in &resolution.loaded {
-            audit.record_loaded(&format!("${}", detail.name), detail);
-        }
-        // `/name [args]` is an explicit user invocation. The user message is
-        // left exactly as typed (including the slash and arguments); only the
-        // verified procedure body is added to the turn context. Resolution and
-        // loading go through the same registry as `$name` and `load_skill`.
-        if slash.is_some()
-            && let Some(command) =
-                registry.resolve_command_request(request, leveler_skills::RESERVED_SLASH_NAMES)
-        {
-            match (command.loaded, command.error) {
-                (Some(detail), _) => {
-                    audit.record_loaded(&command.token, &detail);
-                    if !resolution
-                        .loaded
-                        .iter()
-                        .any(|loaded| loaded.name == detail.name)
-                    {
-                        resolution.loaded.push(detail);
-                    }
-                }
-                (None, Some(error)) => {
-                    let name = command
-                        .command
-                        .as_ref()
-                        .map(|command| command.name.clone())
-                        .unwrap_or_else(|| command.token.trim_start_matches('/').to_string());
-                    let failure = command.failure.unwrap_or(SkillDeliveryFailure::Invalid);
-                    // The turn context must still tell the model why the
-                    // named procedure is absent, exactly as it did before the
-                    // audit existed.
-                    resolution
-                        .invalid
-                        .push(leveler_skills::SkillMentionFailure {
-                            name: name.clone(),
-                            reason: error,
-                            failure,
-                        });
-                    audit.record_failure(&command.token, &name, failure);
-                }
-                (None, None) => {}
+        let (name, result, references) = match (&command.loaded, &command.error) {
+            (Some(detail), _) => {
+                audit.record_loaded(&command.token, detail);
+                (
+                    detail.name.clone(),
+                    Ok(detail),
+                    detail.reference_grant.clone().into_iter().collect(),
+                )
             }
-        }
-        let text = leveler_skills::render_turn_injection(&resolution);
-        audit.finish(text.as_deref());
-        if let Some(text) = text {
-            let mut names: Vec<String> = resolution
-                .loaded
-                .iter()
-                .map(|detail| detail.name.clone())
-                .collect();
-            names.extend(resolution.unknown.iter().cloned());
-            names.extend(
-                resolution
-                    .invalid
-                    .iter()
-                    .map(|invalid| invalid.name.clone()),
-            );
-            let references = resolution
-                .loaded
-                .into_iter()
-                .filter_map(|detail| detail.reference_grant)
-                .collect();
-            SkillTurnDelivery {
-                selected: Some(SelectedSkills { names, text }),
-                audit,
-                references,
+            (None, Some(error)) => {
+                let name = command.command.as_ref().map_or_else(
+                    || command.token.trim_start_matches('/').to_string(),
+                    |command| command.name.clone(),
+                );
+                audit.record_failure(
+                    &command.token,
+                    &name,
+                    command.failure.unwrap_or(SkillDeliveryFailure::Invalid),
+                );
+                (
+                    name,
+                    Err((command.token.as_str(), error.as_str())),
+                    Vec::new(),
+                )
             }
-        } else {
-            without_selection(audit)
+            (None, None) => return without_selection(audit),
+        };
+        let text = leveler_skills::render_turn_injection(result);
+        audit.finish(Some(&text));
+        SkillTurnDelivery {
+            selected: Some(SelectedSkills {
+                names: vec![name],
+                text,
+            }),
+            audit,
+            references,
         }
     }
 

@@ -185,10 +185,12 @@ pub fn engine_event_to_agent(event: EngineEvent) -> Option<AgentEvent> {
             attempt,
             max_attempts,
             delay_ms,
+            error,
         } => AgentEvent::ModelRetrying {
             attempt,
             max_attempts,
             delay_ms,
+            error,
         },
 
         EngineEvent::PlanUpdated {

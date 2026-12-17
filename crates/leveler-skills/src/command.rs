@@ -10,7 +10,7 @@
 //! `user:help`), so `/help` can never be captured by a package.
 
 use crate::audit::{SkillDeliveryFailure, lookup_failure};
-use crate::name::{is_mentionable, validate_read_name};
+use crate::name::validate_read_name;
 use crate::registry::{
     SkillDetail, SkillEntry, SkillLookupError, SkillRegistry, SkillScope, SkillSource, SkillState,
 };
@@ -30,8 +30,6 @@ pub struct SkillCommand {
     pub advertised: String,
     /// Always `scope:name`; unambiguous even when the advertised form is bare.
     pub canonical: String,
-    /// Whether `$name` can spell this name. Dotted names are slash-only.
-    pub mentionable: bool,
 }
 
 impl SkillCommand {
@@ -219,7 +217,6 @@ impl SkillRegistry {
                 argument_hint: entry.argument_hint.clone(),
                 advertised,
                 canonical,
-                mentionable: is_mentionable(&entry.name),
             });
         }
         commands.sort_by(|a, b| a.advertised.cmp(&b.advertised));
@@ -385,7 +382,6 @@ fn command_for(entry: &SkillEntry, token: &str) -> Result<SkillCommand, SkillCom
                 entry.name.clone()
             },
             canonical: canonical_name(entry),
-            mentionable: is_mentionable(&entry.name),
         }),
         SkillState::Disabled { reason } => Err(SkillCommandError::Unavailable {
             token: token.to_string(),

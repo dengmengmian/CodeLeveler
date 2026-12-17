@@ -293,6 +293,7 @@ fn event_jsonl(event: AgentEvent) -> serde_json::Value {
             attempt,
             max_attempts,
             delay_ms,
+            ..
         } => serde_json::json!({
             "type": "model_retrying",
             "attempt": attempt,

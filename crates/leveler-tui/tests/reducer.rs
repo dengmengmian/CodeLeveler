@@ -1885,6 +1885,7 @@ fn ctrl_c_busy_cancels_once_then_quits() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     assert_eq!(s.status, RuntimeStatus::Busy);
@@ -1937,6 +1938,7 @@ fn turn_cancelled_clears_cancel_arms() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     reduce(&mut s, ctrl('c'));
@@ -2004,6 +2006,7 @@ fn terminal_failure_detail_uses_the_existing_safe_provider_text_projection() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: None,
                 retryability: FailureRetryability::Safe,
@@ -2096,6 +2099,7 @@ fn an_exhausted_failure_states_how_many_retries_were_spent() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: Some(10),
                 retryability: FailureRetryability::Safe,
@@ -2143,6 +2147,7 @@ fn a_withheld_automatic_retry_states_the_typed_reason() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: None,
                 retryability: FailureRetryability::Caution,
@@ -2194,6 +2199,7 @@ fn a_permanent_failure_does_not_offer_a_continue_hint() {
                 model: None,
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: Some(401),
                 retries: None,
                 retryability: FailureRetryability::Never,
@@ -2271,6 +2277,7 @@ fn a_local_configuration_failure_is_a_continuation_point_not_a_dead_task() {
                 model: Some("deepseek-flash".into()),
                 provider_code: None,
                 request_id: None,
+                transport_fault: None,
                 status: None,
                 retries: None,
                 retryability: FailureRetryability::Never,
@@ -2320,9 +2327,10 @@ fn model_retrying_is_ephemeral_not_a_transcript_item() {
             attempt: 2,
             max_attempts: 10,
             delay_ms: 1400,
+            failure: None,
         }),
     );
-    let rc = s.reconnecting.expect("the retry is live");
+    let rc = s.reconnecting.clone().expect("the retry is live");
     assert_eq!((rc.attempt, rc.max_attempts), (2, 10));
     assert_eq!(rc.delay, std::time::Duration::from_millis(1400));
     assert!(
@@ -4485,7 +4493,7 @@ fn slash_new_starts_a_fresh_session() {
 }
 
 /// Entry points closed by the command-surface closure. Each capability lives
-/// elsewhere: `/new` (was `/clear`), `/collab plan`, `$skill`, Ctrl+V,
+/// elsewhere: `/new` (was `/clear`), `/collab plan`, `/<skill-name>`, Ctrl+V,
 /// Ctrl+X Ctrl+E, Ctrl+T, Ctrl+C. `/skill` is not listed here: it is now the
 /// prefix of the `/skills` inspector, so Enter completes it rather than
 /// reporting it unknown. `/doctor` is no longer closed either: it opens the
@@ -9190,6 +9198,7 @@ fn busy_state() -> AppState {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     assert_eq!(s.status, RuntimeStatus::Busy);
@@ -9605,69 +9614,15 @@ fn slash_skill_name_is_an_explicit_command() {
 }
 
 #[test]
-fn dollar_popup_lists_skills_and_tab_completes_the_mention() {
+fn dollar_token_submits_verbatim_on_first_enter() {
     let dir = tempfile::tempdir().unwrap();
     write_project_skill(dir.path(), "code-review", "Review the change");
     let mut s = opened();
     s.repository = Some(dir.path().display().to_string());
 
     typed(&mut s, "请 $code");
-    let matches = leveler_tui::screen::visible_skill_popup(&s);
-    assert!(
-        matches
-            .iter()
-            .any(|(n, d)| n == "$code-review" && d.contains("Review")),
-        "popup must list skill: {matches:?}"
-    );
-    reduce(&mut s, key(KeyCode::Tab));
-    assert_eq!(s.composer.text(), "请 $code-review ");
-
-    typed(&mut s, "fix auth");
     let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::Submit { command: ClientCommand::SubmitMessage { content, .. }, .. }]
-                if content == "请 $code-review fix auth"
-        ),
-        "a $skill message is sent as typed: {effects:?}"
-    );
-}
-
-#[test]
-fn dollar_popup_enter_completes_instead_of_sending() {
-    let dir = tempfile::tempdir().unwrap();
-    write_project_skill(dir.path(), "code-review", "Review the change");
-    let mut s = opened();
-    s.repository = Some(dir.path().display().to_string());
-
-    typed(&mut s, "$code");
-    let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(s.composer.text(), "$code-review ");
-
-    // The completed mention is done: the popup closes and the next Enter sends.
-    assert!(leveler_tui::screen::visible_skill_popup(&s).is_empty());
-    let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(
-        matches!(
-            effects.as_slice(),
-            [Effect::Submit { command: ClientCommand::SubmitMessage { content, .. }, .. }]
-                if content.trim() == "$code-review"
-        ),
-        "second Enter must send the mention once: {effects:?}"
-    );
-}
-
-#[test]
-fn dollar_without_a_matching_skill_shows_no_popup() {
-    let dir = tempfile::tempdir().unwrap();
-    write_project_skill(dir.path(), "code-review", "Review the change");
-    let mut s = opened();
-    s.repository = Some(dir.path().display().to_string());
-
-    typed(&mut s, "costs $100");
-    assert!(leveler_tui::screen::visible_skill_popup(&s).is_empty());
+    assert_eq!(submitted_text(&effects).as_deref(), Some("请 $code"));
 }
 
 /// `$` in a shell escape is the shell's, and Enter must run the command.
@@ -9679,7 +9634,6 @@ fn dollar_in_a_shell_escape_is_not_a_skill_mention() {
     s.repository = Some(dir.path().display().to_string());
 
     typed(&mut s, "!echo $");
-    assert!(leveler_tui::screen::visible_skill_popup(&s).is_empty());
     let effects = reduce(&mut s, key(KeyCode::Enter));
     assert!(
         matches!(
@@ -9699,13 +9653,10 @@ fn a_skill_named_like_a_builtin_keeps_both() {
     let mut s = opened();
     s.repository = Some(dir.path().display().to_string());
 
-    typed(&mut s, "$hel");
-    assert!(
-        leveler_tui::screen::visible_skill_popup(&s)
-            .iter()
-            .any(|(n, _)| n == "$help"),
-        "$help must be offered"
-    );
+    typed(&mut s, "/hel");
+    let commands = leveler_tui::screen::visible_slash_popup(&s);
+    assert!(commands.iter().any(|(name, _)| name == "/help"));
+    assert!(commands.iter().any(|(name, _)| name == "/project:help"));
     s.composer.replace("/help");
     reduce(&mut s, key(KeyCode::Enter));
     assert_eq!(s.active_screen, Screen::Help, "/help stays the builtin");
@@ -11906,6 +11857,7 @@ fn older_terminal_plans_remain_as_compact_history_records() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "next".into(),
+            kind: None,
         }),
     );
     reduce(
@@ -11960,6 +11912,7 @@ fn each_historical_plan_row_opens_its_own_detail() {
                 &mut s,
                 Action::Runtime(RuntimeEvent::AgentActivity {
                     label: "next".into(),
+                    kind: None,
                 }),
             );
         }
@@ -12066,6 +12019,7 @@ fn a_wrapped_historical_plan_row_opens_its_detail_on_every_line() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "next".into(),
+            kind: None,
         }),
     );
     reduce(
@@ -12213,6 +12167,7 @@ fn the_next_turn_does_not_run_under_a_finished_tasks_plan() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "next".into(),
+            kind: None,
         }),
     );
     assert_eq!(s.status, RuntimeStatus::Busy);
@@ -12238,6 +12193,7 @@ fn the_next_turn_does_not_resurrect_an_incomplete_turns_plan() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "continue".into(),
+            kind: None,
         }),
     );
     assert!(s.plan.is_none());
@@ -19259,18 +19215,18 @@ fn a_skill_slash_command_while_busy_is_refused_and_the_draft_is_kept() {
         notification_text(&s)
     );
 
-    // The same gate covers a recognized `$skill` mention: text appended
-    // mid-turn is never run through mention resolution.
     s.notification = None;
     s.composer.replace("");
     typed(&mut s, "please run $deploy now");
     let effects = reduce(&mut s, key(KeyCode::Enter));
-    assert!(effects.is_empty(), "no steer may be sent: {effects:?}");
-    assert_eq!(s.composer.text(), "please run $deploy now");
     assert!(
-        notification_text(&s).contains("草稿"),
-        "{}",
-        notification_text(&s)
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Submit {
+                command: ClientCommand::SteerCurrentTurn { content, .. }, ..
+            } if content == "please run $deploy now"
+        )),
+        "{effects:?}"
     );
 }
 

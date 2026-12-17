@@ -221,11 +221,6 @@ fn every_consumer_path_resolves_the_same_winner() {
         registry.load_skill("rust-review").unwrap().body.trim(),
         "PROJECT"
     );
-    // $mention turn injection.
-    let resolution = registry.resolve_mentions("do $rust-review now");
-    assert_eq!(resolution.loaded.len(), 1);
-    assert_eq!(resolution.loaded[0].body.trim(), "PROJECT");
-    assert_eq!(resolution.loaded[0].name, summary.name);
 }
 
 #[test]
@@ -363,9 +358,6 @@ fn a_disabled_winner_does_not_fall_back_to_a_shadowed_copy() {
         registry.load_skill("release"),
         Err(SkillLookupError::Disabled { .. })
     ));
-    let mentions = registry.resolve_mentions("$release");
-    assert!(mentions.loaded.is_empty());
-    assert!(mentions.invalid.iter().any(|entry| entry.name == "release"));
 }
 
 /// An invalid project package shadows the builtin; a broken higher copy never
@@ -549,28 +541,6 @@ fn index_carries_no_body_and_load_does() {
     assert!(!index.contains("UNIQUE_BODY_42"), "{index}");
     let loaded = leveler_skills::render_skill_package(&registry.load_skill("pack").unwrap());
     assert!(loaded.contains("UNIQUE_BODY_42"));
-}
-
-#[test]
-fn mentions_resolve_through_the_registry() {
-    let fx = Fx::new();
-    write_skill(&fx.project, "deploy", "deploy", "Ship.", "DEPLOY_BODY");
-    let registry = fx.registry();
-    let resolution = registry.resolve_mentions("please use $deploy and $missing");
-    assert_eq!(resolution.loaded.len(), 1);
-    assert_eq!(resolution.loaded[0].name, "deploy");
-    assert_eq!(resolution.unknown, vec!["missing"]);
-}
-
-#[test]
-fn mentions_of_an_invalid_skill_are_reported_separately() {
-    let fx = Fx::new();
-    write_raw(&fx.project, "broken", b"---\nname: [oops\n---\nx\n");
-    let resolution = fx.registry().resolve_mentions("$broken");
-    assert!(resolution.loaded.is_empty());
-    assert!(resolution.unknown.is_empty());
-    assert_eq!(resolution.invalid.len(), 1);
-    assert_eq!(resolution.invalid[0].name, "broken");
 }
 
 #[test]

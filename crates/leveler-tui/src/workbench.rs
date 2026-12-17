@@ -239,6 +239,7 @@ fn join_detail(primary: Option<String>, history: Option<&str>) -> String {
 pub fn render_workbench(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
+        state.conv.plan_entry_visible = false;
         return;
     }
     state.theme.paint_canvas(frame, area);
@@ -288,7 +289,7 @@ pub fn render_workbench(frame: &mut Frame, state: &mut AppState) {
     let notice_rows: u16 = u16::from(state.notification.is_some());
     // Plan and runtime claim rows before the transcript gets its viewport.
     let strip = state_strip(state, workspace_inner.width as usize);
-    let strip_rows = u16::from(strip.is_some());
+    let strip_rows = strip.as_ref().map_or(0, |strip| strip.lines.len() as u16);
     let chrome_rows = strip_rows + attach_rows + pending_rows + live_rows + steer_rows;
     // One breathing row separates the roster from the context footer.
     let team_gap = u16::from(team_rows > 0);
@@ -303,9 +304,15 @@ pub fn render_workbench(frame: &mut Frame, state: &mut AppState) {
         + team_gap;
     // If the extra row and its input gap would squeeze existing chrome,
     // temporarily leave the plan out. Its hit is cleared by the same path.
-    let plan_line = (area.height >= base_rows + MIN_CONVERSATION_ROWS + 2)
-        .then(|| plan_row(state, workspace_inner.width as usize))
-        .flatten();
+    // A blocking focus owns the status area: plan progress and secondary
+    // chrome yield until it resolves, then return from the same state.
+    let plan_line = (area.height >= base_rows + MIN_CONVERSATION_ROWS + 2
+        && !crate::runtime_status::exclusive(state))
+    .then(|| plan_row(state, workspace_inner.width as usize))
+    .flatten();
+    // Publish the painted fact before the conversation is built so historical
+    // plan dedupe can never hide an entry whose replacement is not on screen.
+    state.conv.plan_entry_visible = plan_line.is_some();
     let plan_rows = u16::from(plan_line.is_some());
     // Breathing room around the input box: blank above only when live chrome
     // (the state strip / attachments / 待发送) sits on top of it; blank below
@@ -729,14 +736,38 @@ struct StripItem {
 }
 
 struct StateStrip {
-    line: Line<'static>,
-    hits: Vec<(StripTarget, u16, u16)>,
+    lines: Vec<Line<'static>>,
+    /// `(target, row_offset, x0, x1)` within the strip's painted block.
+    hits: Vec<(StripTarget, u16, u16, u16)>,
 }
 
-/// Fit the strip before reserving its row. Unpaintable entries take no space.
+/// Fit the strip before reserving its rows. Unpaintable entries take no space.
 fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
     if width == 0 {
         return None;
+    }
+    if crate::runtime_status::exclusive(state) {
+        // One blocking state owns the status area. Plan, background counts,
+        // active-issue counts and normal runtime stats are hidden until the
+        // blocking state ends; wrapped exclusive rows reserve their real
+        // height so nothing is clipped.
+        let lines = crate::status_line::status_lines(state, width);
+        let has_content = lines
+            .iter()
+            .any(|line| line.spans.iter().any(|span| !span.content.is_empty()));
+        if !has_content {
+            return None;
+        }
+        let mut hits = Vec::new();
+        if crate::runtime_status::status_focus(state)
+            == crate::runtime_status::StatusFocus::TurnFailed
+        {
+            let first_w = lines.first().map(Line::width).unwrap_or(0);
+            if first_w > 0 {
+                hits.push((StripTarget::Issue, 0, 0, first_w as u16));
+            }
+        }
+        return Some(StateStrip { lines, hits });
     }
 
     // Facts, each from its owner.
@@ -823,7 +854,7 @@ fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
 
     // Assemble in reading order: runtime, background, issues.
     let mut spans = runtime.spans;
-    let mut hits: Vec<(StripTarget, u16, u16)> = Vec::new();
+    let mut hits: Vec<(StripTarget, u16, u16, u16)> = Vec::new();
     let mut cursor = runtime_w;
     let mut first = true;
     for target in [StripTarget::Background, StripTarget::Issue] {
@@ -841,13 +872,16 @@ fn state_strip(state: &AppState, width: usize) -> Option<StateStrip> {
         }
         let x0 = cursor as u16;
         let x1 = x0.saturating_add(item.width as u16);
-        hits.push((item.target, x0, x1));
+        hits.push((item.target, 0, x0, x1));
         spans.extend(item.spans.iter().cloned());
         cursor += item.width;
         first = false;
     }
     let line = Line::from(spans);
-    (line.width() > 0).then_some(StateStrip { line, hits })
+    (line.width() > 0).then_some(StateStrip {
+        lines: vec![line],
+        hits,
+    })
 }
 
 fn render_state_strip(
@@ -859,14 +893,15 @@ fn render_state_strip(
     state.background_hit = None;
     state.issue_hit = None;
     if let Some(strip) = strip.filter(|_| area.width > 0 && area.height > 0) {
-        for (target, x0, x1) in strip.hits {
-            let hit = Some((area.y, area.x + x0, area.x + x1));
+        for (target, row, x0, x1) in strip.hits {
+            let row = row.min(area.height.saturating_sub(1));
+            let hit = Some((area.y + row, area.x + x0, area.x + x1));
             match target {
                 StripTarget::Background => state.background_hit = hit,
                 StripTarget::Issue => state.issue_hit = hit,
             }
         }
-        frame.render_widget(Paragraph::new(strip.line), area);
+        frame.render_widget(Paragraph::new(strip.lines), area);
     }
 }
 
@@ -1449,7 +1484,9 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &mut AppState) {
         state,
         (area.width as usize).saturating_sub(6),
     );
-    let usage = show_secondary
+    // Token/context gauges are secondary runtime stats: a blocking status owns
+    // the area and hides them without resetting the underlying state.
+    let usage = (!crate::runtime_status::exclusive(state) && show_secondary)
         .then(|| crate::status_line::footer_usage_line(state, width.saturating_sub(clock_w + GAP)))
         .flatten();
     let usage_w = usage.as_ref().map(Line::width).unwrap_or(0);
@@ -2089,8 +2126,16 @@ mod tests {
             })
             .collect();
         let body_row = row_of(&lines, "git push");
-        assert!(row_of(&lines, "plan 1/3") < body_row);
-        let footer_row = row_of(&lines, "29%/200k");
+        // Waiting for the user is exclusive: plan progress and token gauges
+        // yield while the approval card owns the interaction.
+        assert!(
+            !lines.iter().any(|row| row.contains("plan 1/3")),
+            "plan progress is hidden while awaiting approval: {lines:#?}"
+        );
+        assert!(
+            !lines.iter().any(|row| row.contains("29%/200k")),
+            "token gauges are hidden while awaiting approval: {lines:#?}"
+        );
         let roster_row = row_of(&lines, "agents running");
         // The live roster names the child's model round; the approval unit
         // above it must not carry a second, displacing status line.
@@ -2101,15 +2146,11 @@ mod tests {
             "{lines:#?}"
         );
         assert!(
-            body_row < footer_row,
-            "approval body renders above the footer"
+            body_row < roster_row,
+            "the roster must not wedge into the approval/composer unit: {lines:#?}"
         );
         assert!(
-            footer_row < roster_row,
-            "the roster must not wedge into the approval/composer unit"
-        );
-        assert!(
-            lines[body_row..footer_row]
+            lines[body_row..roster_row]
                 .iter()
                 .all(|l| !l.contains("agents running")),
             "no roster row between the approval body and the footer"
@@ -4457,13 +4498,20 @@ mod tests {
                     .insert("bg".into(), bg_running_task("work", 0));
             }
             let rows = screen_rows(&mut state, 80);
-            let (plan, _, _) = state.plan_hit.unwrap();
-            assert!(row_of(&rows, "Clarification probe?") > plan as usize);
-            assert!(rows.iter().filter(|row| row.contains("目标模式 ·")).count() == 0);
-            assert_eq!(
-                state.background_hit.map(|hit| hit.0),
-                background.then_some(plan + 1)
+            assert!(
+                state.plan_hit.is_none(),
+                "plan progress hides while awaiting clarification: {rows:#?}"
             );
+            assert!(
+                !rows.iter().any(|row| row.contains("计划 1/3")),
+                "{rows:#?}"
+            );
+            assert!(rows.iter().filter(|row| row.contains("目标模式 ·")).count() == 0);
+            assert!(
+                state.background_hit.is_none(),
+                "background count is secondary while awaiting the answer"
+            );
+            assert!(!rows.iter().any(|row| row.contains("后台 1")));
         }
     }
 

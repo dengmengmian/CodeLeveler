@@ -173,6 +173,11 @@ pub struct UiFailure {
     /// report against a vendor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// The structured transport fault the stack could name (for example a
+    /// refused connection). Additive; absent when the transport could not
+    /// prove one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_fault: Option<leveler_model::TransportFault>,
     /// HTTP status, when the failure had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,

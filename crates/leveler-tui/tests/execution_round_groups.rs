@@ -301,7 +301,7 @@ fn progress_prose_splits_visible_phases_and_ctrl_o_opens_only_the_latest() {
     assert_eq!(
         folded
             .iter()
-            .filter(|line| line.contains("▸ ● 读取"))
+            .filter(|line| line.starts_with("● 读取"))
             .count(),
         2,
         "{folded:?}"
@@ -462,7 +462,7 @@ fn a_running_mixed_round_counts_operations_without_an_outcome() {
         .find(|l| l.contains("正在执行 2 项"))
         .unwrap_or_else(|| panic!("the live mixed round counts operations: {t:?}"));
     assert!(
-        head.contains('▸'),
+        head.starts_with("● 正在"),
         "a live row wears the running mark: {head:?}"
     );
     assert!(
@@ -557,7 +557,7 @@ fn a_round_keeps_its_geometry_from_first_call_to_close() {
     let closed = lines(&s);
     let h_closed = closed
         .iter()
-        .position(|l| l.contains("▸") && l.contains("2 个命令"))
+        .position(|l| l.starts_with("● ") && l.contains("2 个命令"))
         .expect("the head states the outcome once closed");
     assert_eq!(
         h_run2, h_closed,

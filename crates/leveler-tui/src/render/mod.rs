@@ -1265,6 +1265,7 @@ fn child_detail_body(
         lines.push(section_line(t.activity_goal, theme));
         lines.push(detail_line(goal.to_string(), text, width));
     }
+    let paths = crate::presentation::path::PathDisplay::from_state(state);
     let settled = !matches!(
         summary.status,
         ActivityStatus::Running | ActivityStatus::Waiting
@@ -1288,7 +1289,7 @@ fn child_detail_body(
                 lines.push(detail_line(row, text, width));
             }
         }
-    } else if let Some(current) = child_current_line(child, state.locale, t) {
+    } else if let Some(current) = child_current_line(child, state.locale, t, &paths) {
         lines.push(Line::from(""));
         lines.push(section_line(t.activity_current, theme));
         lines.push(detail_line(current, text, width));
@@ -1301,6 +1302,7 @@ fn child_detail_body(
         theme,
         state.locale,
         t,
+        &paths,
         !settled,
         avail,
     );
@@ -1316,10 +1318,12 @@ fn child_current_line(
     child: &crate::multi_agent::ChildAgentView,
     locale: crate::i18n::Locale,
     t: &crate::i18n::UiText,
+    paths: &crate::presentation::path::PathDisplay,
 ) -> Option<String> {
     if let Some(call) = child.activity.last() {
         let action = crate::tool_cell::tool_action_label_for(&call.tool, locale);
-        let summary = crate::tool_cell::tool_summary_for(&call.tool, &call.arguments, t);
+        let summary =
+            crate::tool_cell::tool_summary_for_width(&call.tool, &call.arguments, t, paths, None);
         return Some(if summary.is_empty() {
             action
         } else {
@@ -1399,7 +1403,7 @@ fn content_width(width: usize) -> usize {
 pub(crate) use crate::tool_cell::tool_action_label;
 #[cfg(test)]
 pub(crate) use crate::tool_cell::tool_summary;
-pub(crate) use crate::tool_cell::tool_summary_for;
+pub(crate) use crate::tool_cell::tool_summary_for_width;
 
 mod footer;
 mod panes;
@@ -5028,6 +5032,7 @@ mod tests {
                     model: None,
                     provider_code: None,
                     request_id: None,
+                    transport_fault: None,
                     status: Some(400),
                     retries: None,
                     retryability: FailureRetryability::Never,
@@ -5075,7 +5080,10 @@ mod tests {
             .map(line_str)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined.contains("模型服务拒绝了当前请求。"), "{joined}");
+        assert!(
+            joined.contains("模型服务拒绝了当前请求 (HTTP 400)"),
+            "{joined}"
+        );
         assert!(joined.contains("moonshot · invalid_request"), "{joined}");
         assert!(
             joined.contains("flavored json schema"),
@@ -5113,6 +5121,7 @@ mod tests {
                     model: Some("k3".into()),
                     provider_code: Some("invalid_request".into()),
                     request_id: Some("req_live_1".into()),
+                    transport_fault: None,
                     status: Some(400),
                     retries: None,
                     retryability: FailureRetryability::Never,

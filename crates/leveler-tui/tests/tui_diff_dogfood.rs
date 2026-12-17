@@ -221,7 +221,7 @@ fn dogfood_clicking_the_edit_head_folds_and_reopens_it() {
     let heads: Vec<&String> = plain.iter().filter(|l| l.contains(PATH)).collect();
     assert_eq!(heads.len(), 1, "one row names the file: {plain:#?}");
     assert!(
-        heads[0].contains("+103/-0"),
+        heads[0].contains("+103 −0"),
         "the folded row states the totals: {:?}",
         heads[0]
     );
@@ -250,7 +250,7 @@ fn dogfood_ctrl_o_folds_the_latest_edit_only() {
     let folded = screen_dump(&mut s, 120, 60);
     dump("ctrl-o-folded-120x60.txt", &folded);
     assert_ne!(before, folded);
-    assert!(folded.contains("+20/-0"), "{folded}");
+    assert!(folded.contains("+20 −0"), "{folded}");
     reduce(
         &mut s,
         Action::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),

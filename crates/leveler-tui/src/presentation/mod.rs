@@ -5,4 +5,5 @@
 //! transcript items, or runtime types.
 
 pub mod disclosure;
+pub mod path;
 pub mod tokens;

@@ -305,7 +305,7 @@ impl BackgroundTaskChrome {
 /// it. `retry_at` is the wall-clock instant the next attempt will start, so the
 /// status line can count down to the ACTUAL delay the scheduler is using —
 /// never a second, guessed number.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Reconnecting {
     /// The retry about to happen (1-based).
     pub attempt: u32,
@@ -314,14 +314,59 @@ pub struct Reconnecting {
     pub delay: std::time::Duration,
     /// When the next attempt starts (`now + delay` at event time).
     pub retry_at: std::time::Instant,
+    /// Structured failure that triggered this retry, when the runtime sent
+    /// one. Presentation reads its typed category/code; it is never a second
+    /// error store.
+    pub failure: Option<leveler_client_protocol::UiFailure>,
 }
 
 impl Reconnecting {
     /// Whole seconds until the next attempt starts, saturating at zero.
     pub fn remaining_secs(&self) -> u64 {
-        self.retry_at
-            .saturating_duration_since(std::time::Instant::now())
-            .as_secs()
+        self.remaining_secs_at(std::time::Instant::now())
+    }
+
+    pub fn remaining_secs_at(&self, now: std::time::Instant) -> u64 {
+        self.retry_at.saturating_duration_since(now).as_secs()
+    }
+}
+
+/// Transport-level link state observed from the runtime connection. This is
+/// presentation state only: the transport owns the reconnect policy and the
+/// runtime owns the session lifecycle.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum RuntimeLinkView {
+    #[default]
+    Connected,
+    Reconnecting {
+        attempt: u32,
+        max_attempts: Option<u32>,
+        retry_at: std::time::Instant,
+    },
+    Incompatible {
+        failure: leveler_client_protocol::RuntimeLinkFailure,
+    },
+    Unavailable {
+        failure: leveler_client_protocol::RuntimeLinkFailure,
+    },
+}
+
+impl RuntimeLinkView {
+    pub fn remaining_secs(&self) -> u64 {
+        self.remaining_secs_at(std::time::Instant::now())
+    }
+
+    pub fn remaining_secs_at(&self, now: std::time::Instant) -> u64 {
+        match self {
+            Self::Reconnecting { retry_at, .. } => {
+                retry_at.saturating_duration_since(now).as_secs()
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
     }
 }
 
@@ -743,6 +788,14 @@ pub struct AppState {
     /// model wait and is cleared the moment a fresh attempt starts. Never a
     /// transcript item.
     pub reconnecting: Option<Reconnecting>,
+    /// Transport-level link state from `RuntimeLinkChanged`; cleared when the
+    /// link is re-established (reconnect/snapshot).
+    pub link_status: RuntimeLinkView,
+    /// Structured class of the current `activity` label, when the runtime
+    /// supplied one. Presentation-only priority fact; no second lifecycle.
+    pub activity_kind: Option<leveler_client_protocol::UiActivityKind>,
+    /// Startup/background recovery is still running in the runtime snapshot.
+    pub(crate) startup_recovery_running: bool,
     /// Set when a fresh attempt begins after at least one retry; the brief
     /// "Reconnected" confirmation expires at this instant. Never a transcript
     /// item.
@@ -888,9 +941,6 @@ pub struct AppState {
     /// Repository paths used by `@file` completion.
     pub file_candidates: Vec<String>,
     pub file_index_requested: bool,
-    /// Discovered skills as slash entries: `(name, description)`.
-    /// Refreshed when the repo changes or the user types `/`.
-    pub skill_catalog: Vec<(String, String)>,
     /// Skills addressable through the unified `/` completion, projected from
     /// the same registry the runtime loads. Only available, user-invocable
     /// entries: a refused request is diagnosed from a fresh registry at submit
@@ -1183,6 +1233,9 @@ impl AppState {
             activity: None,
             activity_elapsed_secs: None,
             reconnecting: None,
+            link_status: RuntimeLinkView::Connected,
+            activity_kind: None,
+            startup_recovery_running: false,
             reconnected_until: None,
             notification: None,
             startup_recovery_notice: None,
@@ -1244,7 +1297,6 @@ impl AppState {
             slash_popup_dismissed: false,
             file_candidates: Vec::new(),
             file_index_requested: false,
-            skill_catalog: Vec::new(),
             skill_commands: Vec::new(),
             skill_catalog_root: None,
             repository: None,

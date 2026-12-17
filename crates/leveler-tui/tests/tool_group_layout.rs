@@ -161,14 +161,11 @@ fn next_assistant(s: &mut AppState, id: &str) {
     );
 }
 
-/// The row index of the group's stage parent (`⋮` running / `▸` closed).
+/// The row index of the group's stage parent (the status-dot summary row).
 fn parent_row(lines: &[String]) -> usize {
     lines
         .iter()
-        .position(|l| {
-            let t = l.trim_start();
-            t.starts_with('\u{22ee}') || t.starts_with('\u{25b8}')
-        })
+        .position(|l| l.trim_start().starts_with('●'))
         .unwrap_or_else(|| panic!("no stage parent row: {lines:?}"))
 }
 
@@ -320,10 +317,10 @@ fn the_painted_screen_does_not_shift_when_the_group_closes() {
     // second, adjacent to the child it owns.
     // The receipt is one row from its first second, so the painted frame is
     // stable: settling changes the wording, never the geometry around it.
-    let receipt = |f: &[String]| screen_row(f, "▸ ● 正在执行 1 项 · 执行了 1 个命令");
+    let receipt = |f: &[String]| screen_row(f, "● 正在执行 1 项 · 执行了 1 个命令");
     assert_eq!(
         receipt(&f0),
-        screen_row(&f1, "▸ ● 正在执行 1 项 · 执行了 2 个命令"),
+        screen_row(&f1, "● 正在执行 1 项 · 执行了 2 个命令"),
         "t0 frame:\n{}\nt1 frame:\n{}",
         f0.join("\n"),
         f1.join("\n")
@@ -333,8 +330,8 @@ fn the_painted_screen_does_not_shift_when_the_group_closes() {
     let gap =
         |f: &[String], needle: &str| screen_row(f, needle) - screen_row(f, "❯ 先 check，再 test");
     assert_eq!(
-        gap(&f1, "▸ ● 正在执行 1 项 · 执行了 2 个命令"),
-        gap(&f2, "▸ ● 执行了 2 个命令"),
+        gap(&f1, "● 正在执行 1 项 · 执行了 2 个命令"),
+        gap(&f2, "● 执行了 2 个命令"),
         "the group gained a row at close:\nt1:\n{}\nt2:\n{}",
         f1.join("\n"),
         f2.join("\n")

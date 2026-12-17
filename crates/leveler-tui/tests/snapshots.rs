@@ -879,6 +879,7 @@ fn a_plan_transition_repaints_on_the_same_frame() {
         &mut state,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "run".into(),
+            kind: None,
         }),
     );
     reduce(&mut state, plan(P::Running, P::Pending, P::Pending));

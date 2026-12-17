@@ -3174,6 +3174,7 @@ mod transport {
                         link: RuntimeLinkState::Reconnecting {
                             attempt,
                             retry_in_ms: delay.as_millis() as u64,
+                            max_attempts: Some(policy.max_attempts),
                         },
                     });
                     if consecutive_failures >= policy.max_attempts {
@@ -3582,6 +3583,7 @@ mod transport {
                             link: RuntimeLinkState::Reconnecting {
                                 attempt,
                                 retry_in_ms: delay.as_millis() as u64,
+                                max_attempts: Some(policy.max_attempts),
                             },
                         });
                         if consecutive_failures >= policy.max_attempts {

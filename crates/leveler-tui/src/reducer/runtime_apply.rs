@@ -114,11 +114,34 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             settings,
         } => crate::settings::apply_loaded(state, &requester_session_id, &query_id, *settings),
         RuntimeEvent::RuntimeReady => {}
-        // Link-level facts (a terminal build conflict or an exhausted retry
-        // sequence) are rendered by the shells that own a connection surface.
-        // The terminal already states a build mismatch from
-        // `RuntimeBuildObserved`; there is no separate terminal page state.
-        RuntimeEvent::RuntimeLinkChanged { .. } => {}
+        RuntimeEvent::RuntimeLinkChanged { link } => {
+            // Transport link state outranks any in-flight model retry: the
+            // stream that carried that retry's lifecycle is gone, so keeping
+            // the old session countdown would show stale facts. Statistics and
+            // the plan are preserved for restoration after the link recovers.
+            use crate::state::RuntimeLinkView;
+            use leveler_client_protocol::RuntimeLinkState;
+            state.reconnecting = None;
+            state.reconnected_until = None;
+            state.link_status = match link {
+                RuntimeLinkState::Reconnecting {
+                    attempt,
+                    retry_in_ms,
+                    max_attempts,
+                } => RuntimeLinkView::Reconnecting {
+                    attempt,
+                    max_attempts,
+                    retry_at: std::time::Instant::now()
+                        + std::time::Duration::from_millis(retry_in_ms),
+                },
+                RuntimeLinkState::Incompatible { failure } => {
+                    RuntimeLinkView::Incompatible { failure }
+                }
+                RuntimeLinkState::Unavailable { failure } => {
+                    RuntimeLinkView::Unavailable { failure }
+                }
+            };
+        }
         RuntimeEvent::RuntimeBuildObserved { runtime_build } => {
             let was_mismatched = state.runtime_version_mismatch;
             observe_runtime_build(state, &runtime_build);
@@ -144,6 +167,8 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // have been replaced or been unverifiable. `Some(false)` proves
             // the process never changed, so its running work is untouched.
             let t = state.t();
+            state.link_status = crate::state::RuntimeLinkView::Connected;
+            state.reconnecting = None;
             observe_runtime_build(state, &runtime_build);
             clear_resolved_version_notice(state);
             let work_at_risk = if state.is_busy() {
@@ -528,6 +553,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         }
         RuntimeEvent::AssistantMessageStarted { message_id } => {
             mark_turn_busy(state);
+            clear_medium_activity(state);
             seal_analysis_segment(state);
             state.transcript.begin_assistant(message_id);
         }
@@ -555,12 +581,14 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
         RuntimeEvent::AssistantTextDelta { message_id, delta } => {
             mark_turn_busy(state);
             if !delta.trim().is_empty() {
+                clear_medium_activity(state);
                 state.model_processing_since = None;
             }
             state.transcript.append_assistant(&message_id, &delta);
         }
         RuntimeEvent::ReasoningStarted => {
             mark_turn_busy(state);
+            clear_medium_activity(state);
         }
         RuntimeEvent::ReasoningDelta { delta } => {
             mark_turn_busy(state);
@@ -597,14 +625,17 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // A command heartbeat belongs to the command that just ended. The
             // typed finalization stage now owns the status line and its clock.
             clear_activity(state);
+            state.activity_kind = None;
         }
-        RuntimeEvent::AgentActivity { label } => {
+        RuntimeEvent::AgentActivity { label, kind } => {
             mark_turn_busy(state);
             state.activity = Some(label);
+            state.activity_kind = kind;
             state.activity_elapsed_secs = None;
         }
         RuntimeEvent::CommandProgress { elapsed_ms, .. } => {
             mark_turn_busy(state);
+            clear_medium_activity(state);
             state.activity = Some(state.t().command_activity_running.to_string());
             state.activity_elapsed_secs = Some(elapsed_ms / 1000);
         }
@@ -612,6 +643,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             attempt,
             max_attempts,
             delay_ms,
+            failure,
         } => {
             // Connectivity belongs in ephemeral status, NOT the transcript: a
             // brief network blip must not spam the conversation. The retry
@@ -620,7 +652,22 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // with what the scheduler actually waits. Whatever streamed before
             // the blip is discarded by the retry's `AssistantAttemptReset`, so
             // no stale text lingers.
+            //
+            // A retry is only meaningful for an active turn on a connected
+            // link. A terminal event or a link break that already settled this
+            // attempt must not let a late event resurrect it or restart the
+            // turn's counters through `mark_turn_busy`.
+            if state.status != RuntimeStatus::Busy && state.pending_submissions.is_empty() {
+                return;
+            }
+            if !matches!(state.link_status, crate::state::RuntimeLinkView::Connected) {
+                return;
+            }
             mark_turn_busy(state);
+            state.activity_kind = None;
+            // The retried request is the current activity now; a previous
+            // tool/command label would be stale when the retry ends.
+            state.activity = None;
             state.model_processing_since = None;
             let delay = std::time::Duration::from_millis(delay_ms);
             state.reconnecting = Some(crate::state::Reconnecting {
@@ -628,6 +675,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 max_attempts,
                 delay,
                 retry_at: std::time::Instant::now() + delay,
+                failure,
             });
             state.reconnected_until = None;
             state.activity_elapsed_secs = None;
@@ -641,12 +689,15 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // no failure card is shown while recovery is in progress, and
             // the resumed window's events replace this label.
             mark_turn_busy(state);
+            state.reconnecting = None;
+            state.reconnected_until = None;
             let t = state.t();
             state.activity = Some(
                 t.goal_recovery_activity
                     .replacen("{}", &attempt.to_string(), 1)
                     .replacen("{}", &max_attempts.to_string(), 1),
             );
+            state.activity_kind = Some(leveler_client_protocol::UiActivityKind::Recovery);
             state.activity_elapsed_secs = None;
         }
         RuntimeEvent::GoalContinuationStopped {
@@ -656,6 +707,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // window; this event only says the runtime will not open another
             // empty one. The goal still owes its work, so this is a warning,
             // never a completion or a failure card.
+            clear_medium_activity(state);
             state.activity = None;
             state.activity_elapsed_secs = None;
             let t = state.t();
@@ -681,6 +733,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             answer_effect,
         } => {
             mark_turn_busy(state);
+            clear_medium_activity(state);
             state.model_processing_since = None;
             state.turn_tool_calls = state.turn_tool_calls.saturating_add(1);
             // Acting on the thought ends the reasoning segment: freeze what
@@ -690,7 +743,9 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // Commands have their full identity in the conversation row;
             // the footer reports their running state and clock once.
             let verb = crate::tool_taxonomy::presentation_label(&name, state.locale);
-            let target = crate::render::tool_summary_for(&name, &arguments, state.t());
+            let paths = crate::presentation::path::PathDisplay::from_state(state);
+            let target =
+                crate::render::tool_summary_for_width(&name, &arguments, state.t(), &paths, None);
             // A command owns its own clock from the moment it starts. Leaving
             // this `None` made the status line append the TURN's elapsed to the
             // command's name, so a `node --version` that ran 0.12s at turn
@@ -995,6 +1050,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             no_progress_streak,
         } => {
             mark_turn_busy(state);
+            clear_medium_activity(state);
             // Coarse chrome only — no tool dumps. Closing / thrash streaks
             // surface in the activity line so remote/local share one signal.
             if closing {
@@ -1501,6 +1557,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             }
         }
         RuntimeEvent::ContextCompacted { from, to } => {
+            clear_medium_activity(state);
             // The measured transcript was replaced. The runtime drops its own
             // accounting; the client must drop the snapshot AND the token
             // fallback so no pre-compaction figure survives the fold.
@@ -1694,6 +1751,7 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             state.notification = Some(Notification { level, message });
         }
         RuntimeEvent::StartupRecovery { recovery } => {
+            state.startup_recovery_running = recovery.running;
             apply_startup_recovery_event(state, &recovery);
         }
         RuntimeEvent::BtwStarted { question } => {
@@ -2322,14 +2380,15 @@ fn failure_summary(
     failure: &leveler_client_protocol::UiFailure,
     t: &crate::i18n::UiText,
 ) -> String {
-    match failure.retries.filter(|n| *n > 0) {
-        Some(n) => format!(
-            "{} · {}",
-            failure.summary,
-            t.failure_retried.replace("{n}", &n.to_string())
-        ),
-        None => failure.summary.clone(),
+    let mut summary = crate::runtime_status::failure_description(failure, t).to_string();
+    if let Some(code) = crate::runtime_status::failure_code(failure) {
+        summary.push_str(&format!(" ({code})"));
     }
+    if let Some(n) = failure.retries.filter(|n| *n > 0) {
+        summary.push_str(" · ");
+        summary.push_str(&t.failure_retried.replace("{n}", &n.to_string()));
+    }
+    summary
 }
 
 /// Muted machine subtitle for a failure: `provider · category_code` and the
@@ -2498,9 +2557,20 @@ fn turn_end_summary(state: &AppState, status: TurnEndStatus) -> Option<String> {
 /// half of it would leave a stale command elapsed on the status line.
 fn clear_activity(state: &mut AppState) {
     state.activity = None;
+    state.activity_kind = None;
     state.activity_elapsed_secs = None;
     state.reconnecting = None;
     state.reconnected_until = None;
+}
+
+/// End a medium-priority progress focus (compaction/recovery/initialization
+/// label) when normal execution events take over. Only the focus state is
+/// cleared: the turn clock, tool count, tokens and plan are preserved.
+fn clear_medium_activity(state: &mut AppState) {
+    if state.activity_kind.take().is_some() {
+        state.activity = None;
+        state.activity_elapsed_secs = None;
+    }
 }
 
 /// Retained background-output cap. The runtime caps its own log too; the
@@ -3027,7 +3097,6 @@ fn apply_meta(state: &mut AppState, session: &UiSessionSnapshot) {
         state.file_index_requested = false;
         // Skill slash catalog is rooted on the repo; drop cache so the next
         // `/` rescans project + user skills for the new workspace.
-        state.skill_catalog.clear();
         state.skill_commands.clear();
         state.skill_catalog_root = None;
     }
@@ -3464,6 +3533,23 @@ fn apply_session_with(
     if adoption == TranscriptAdoption::Replace {
         // Snapshots carry live tools, but no in-flight model attempt.
         state.model_processing_since = None;
+        // A snapshot does not carry transient retry or medium-progress facts;
+        // keeping a pre-break one would show a stale countdown/label forever
+        // after a resync. The runtime announces a live retry again.
+        state.reconnecting = None;
+        state.reconnected_until = None;
+        clear_medium_activity(state);
+        state.startup_recovery_running = session
+            .startup_recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.running);
+    }
+    if matches!(
+        state.link_status,
+        crate::state::RuntimeLinkView::Reconnecting { .. }
+    ) {
+        // A canonical snapshot proves the link is serving again.
+        state.link_status = crate::state::RuntimeLinkView::Connected;
     }
     apply_meta(state, &session);
     apply_startup_recovery(state, session.startup_recovery.as_ref(), adoption);

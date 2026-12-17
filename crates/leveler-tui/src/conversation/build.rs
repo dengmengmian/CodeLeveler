@@ -8,6 +8,7 @@
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+use crate::presentation::path::PathDisplay;
 use crate::render::{item_render, items_need_gap, sub_agent_tree_lines};
 use crate::state::AppState;
 use crate::transcript::TranscriptItem;
@@ -137,6 +138,10 @@ impl AppState {
                 })
                 .unwrap_or(0),
             question_card_open: self.question_card_open(),
+            workspace: self.repository.clone(),
+            home: PathDisplay::from_state(self).home_key().map(str::to_string),
+            plan_entry_visible: self.conv.plan_entry_visible,
+            plan_waiting: crate::workbench::plan_waiting_for_user_projection(self),
         };
         if let Some((k, lines, hits, commands, anchor, starts, sources, copy)) =
             self.conv.cache.borrow().as_ref()
@@ -196,6 +201,110 @@ impl AppState {
             .find(|(line, _)| *line == abs_line)
             .map(|(_, item)| *item)
     }
+
+    /// Resolve a painted line to a foldable tool-summary row. Receipt rows and
+    /// group disclosures resolve through the same hit tables clicks use, so a
+    /// hover hint can only appear where a click actually folds.
+    pub(crate) fn tool_summary_at(
+        &self,
+        width: usize,
+        abs_line: usize,
+    ) -> Option<crate::conversation::interaction::SummaryHit> {
+        let (_, hits, commands, _, _, _, _) = self.conversation_build(width);
+        if let Some(hit) = commands.iter().find(|hit| hit.line == abs_line) {
+            if !hit.receipt {
+                return None;
+            }
+            return self.receipt_summary_hit(abs_line, hit.item, hit.call);
+        }
+        let (_, item) = hits.iter().find(|(line, _)| *line == abs_line)?;
+        self.disclosure_summary_hit(abs_line, *item)
+    }
+
+    /// The tool summary the keyboard currently targets — the latest
+    /// execution, resolved through the same fold planner as `Ctrl+O`. Returns
+    /// `None` when the latest execution has no foldable tool-summary row (for
+    /// example a lone user shell or an edit whose head is not this summary).
+    pub(crate) fn keyboard_summary_at(
+        &self,
+        width: usize,
+    ) -> Option<crate::conversation::interaction::SummaryHit> {
+        let latest = self.transcript.last_execution_index()?;
+        let items = self.transcript.items();
+        let plan = plan_process_folds(items);
+        let owner = plan.owner.get(latest).copied().flatten();
+        let target_item = owner.map(|run| plan.runs[run].anchor).unwrap_or(latest);
+        let (_, hits, commands, _, _, _, _) = self.conversation_build(width);
+        if let Some(run) = owner {
+            let fold = &plan.runs[run];
+            if let Some(cmd) = commands
+                .iter()
+                .find(|hit| hit.receipt && hit.item == fold.anchor && hit.call == fold.anchor_call)
+                && let Some(hit) = self.receipt_summary_hit(cmd.line, cmd.item, cmd.call)
+            {
+                return Some(hit);
+            }
+        }
+        let (line, item) = hits.iter().find(|(_, item)| *item == target_item)?;
+        self.disclosure_summary_hit(*line, *item)
+    }
+
+    fn receipt_summary_hit(
+        &self,
+        line: usize,
+        item: usize,
+        call: usize,
+    ) -> Option<crate::conversation::interaction::SummaryHit> {
+        use crate::conversation::interaction::{SummaryHit, SummaryTarget};
+        let TranscriptItem::ToolGroup(group) = self.transcript.items().get(item)? else {
+            return None;
+        };
+        let call_id = &group.calls.get(call)?.id;
+        let items = self.transcript.items();
+        let plan = plan_process_folds(items);
+        let expanded = if let Some(fold) = plan
+            .runs
+            .iter()
+            .find(|fold| fold.anchor == item && fold.anchor_call == call)
+        {
+            let members: Vec<&crate::transcript::ToolCallBlock> = fold
+                .members
+                .iter()
+                .filter_map(|(i, c)| match items.get(*i) {
+                    Some(TranscriptItem::ToolGroup(group)) => group.calls.get(*c),
+                    _ => None,
+                })
+                .collect();
+            let default = crate::activity_stream::run_needs_attention(&members, self.elapsed_secs);
+            self.conv.process_fold_expanded_by_default(call_id, default)
+        } else {
+            // A receipt rendered inside an independent span keeps the explicit
+            // view-time fold state only; its default is collapsed.
+            self.conv.process_fold_expanded(call_id)
+        };
+        Some(SummaryHit {
+            line,
+            target: SummaryTarget::Receipt { item, call },
+            expanded,
+        })
+    }
+
+    fn disclosure_summary_hit(
+        &self,
+        line: usize,
+        item: usize,
+    ) -> Option<crate::conversation::interaction::SummaryHit> {
+        use crate::conversation::interaction::{SummaryHit, SummaryTarget};
+        let TranscriptItem::ToolGroup(group) = self.transcript.items().get(item)? else {
+            return None;
+        };
+        let expanded = process_run_open(self, item).unwrap_or_else(|| group.expanded());
+        Some(SummaryHit {
+            line,
+            target: SummaryTarget::Disclosure { item },
+            expanded,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -204,7 +313,7 @@ pub fn build_conversation_lines(state: &AppState, width: usize) -> Vec<Line<'sta
 }
 
 /// Build the conversation plus its disclosure hit rows: for every finished,
-/// non-edit tool group the FIRST emitted line is the clickable `▸/▾` header.
+/// non-edit tool group the FIRST emitted line is the clickable summary header.
 pub fn build_conversation_lines_with_hits(
     state: &AppState,
     width: usize,
@@ -275,6 +384,7 @@ fn build_conversation(
         );
     }
 
+    let paths = PathDisplay::from_state(state);
     let env = super::view::UnitEnv {
         width,
         theme_id: state.theme.id,
@@ -282,6 +392,8 @@ fn build_conversation(
         locale: state.locale,
         tools_expanded: state.tools_expanded,
         plan_waiting: crate::workbench::plan_waiting_for_user_projection(state),
+        workspace: paths.workspace_key().map(str::to_string),
+        home: paths.home_key().map(str::to_string),
     };
     // Take the previous per-item memo so unchanged units can be moved forward
     // instead of re-wrapped. The borrow is released before any rendering runs.
@@ -426,7 +538,7 @@ fn build_conversation(
             copy.extend(unit_copy.iter().cloned());
             new_units.push(super::view::CachedUnit {
                 items: unit_items,
-                env,
+                env: env.clone(),
                 lines,
                 hits: unit_hits,
                 commands: unit_commands,
@@ -446,12 +558,13 @@ fn build_conversation(
                     let base = out.len();
                     let mut rows = Vec::new();
                     let mut group_copy = Vec::new();
-                    out.extend(crate::activity_stream::render_activity(
+                    out.extend(crate::activity_stream::render_activity_with_paths(
                         group,
                         theme,
                         width,
                         state.locale,
                         t,
+                        &paths,
                         state.elapsed_secs,
                         state.approval_gated_call(),
                         state.focused_command(),
@@ -1024,7 +1137,6 @@ fn render_process_fold(
         theme,
         width,
         t,
-        expanded,
         state.elapsed_secs,
     ));
     sources.push(super::view::SourceSpan {
@@ -1065,6 +1177,7 @@ fn render_process_fold(
                 child_width,
                 state.locale,
                 t,
+                &PathDisplay::from_state(state),
                 state.elapsed_secs,
                 state.approval_gated_call(),
                 state.focused_command(),
@@ -1141,9 +1254,12 @@ fn push_historical_plan(
     out: &mut Vec<Line<'static>>,
 ) {
     let waiting_for_user = crate::workbench::plan_waiting_for_user_projection(state);
-    let shown_by_entry =
-        crate::workbench::open_plan(state).is_some_and(|open| std::ptr::eq(open, plan));
-    if !shown_by_entry || waiting_for_user {
+    // The input-area Plan entry substitutes for this history record ONLY when
+    // the frame actually painted it (the bar can be hidden by an exclusive
+    // status, short height or narrow width) and it is this exact plan.
+    let shown_by_entry = state.conv.plan_entry_visible
+        && crate::workbench::open_plan(state).is_some_and(|open| std::ptr::eq(open, plan));
+    if !shown_by_entry {
         crate::render::transcript_lines::historical_plan_lines_with_context(
             plan,
             &state.theme,
@@ -1244,12 +1360,13 @@ fn render_cacheable_unit(
             let mut rows = Vec::new();
             let mut group_copy = Vec::new();
             let base = out.len();
-            out.extend(crate::activity_stream::render_activity(
+            out.extend(crate::activity_stream::render_activity_with_paths(
                 group,
                 theme,
                 width,
                 state.locale,
                 t,
+                &PathDisplay::from_state(state),
                 0,
                 None,
                 None,
@@ -2399,9 +2516,7 @@ mod exploration_fold_tests {
     fn receipts(lines: &[String]) -> Vec<&String> {
         lines
             .iter()
-            .filter(|l| {
-                (l.starts_with('\u{25b8}') || l.starts_with('\u{25be}')) && !l.contains("编辑文件")
-            })
+            .filter(|l| l.starts_with("● ") && !l.contains("编辑文件"))
             .collect()
     }
 
@@ -2465,12 +2580,10 @@ mod exploration_fold_tests {
                 .any(|l| l.contains("old-a.rs") || l.contains("old-b.rs")),
             "{open:?}"
         );
-        assert_eq!(
-            receipts(&open)
-                .iter()
-                .filter(|l| l.starts_with('▾'))
-                .count(),
-            1
+        assert_eq!(receipts(&open).len(), 2);
+        assert!(
+            open.iter().all(|l| !l.contains('▸') && !l.contains('▾')),
+            "expanded receipts keep no permanent fold arrow: {open:?}"
         );
         crate::reducer::reduce(&mut s, ctrl_o);
         assert_eq!(render(&s), collapsed, "the same receipt closes again");
@@ -2499,7 +2612,7 @@ mod exploration_fold_tests {
         let lines = render(&s);
         let found = receipts(&lines);
         assert_eq!(found.len(), 1, "one aggregate receipt: {lines:#?}");
-        assert_eq!(found[0].trim_end(), "\u{25b8} ● 读取 2 次 \u{b7} 搜索 1 次");
+        assert_eq!(found[0].trim_end(), "● 读取 2 次 \u{b7} 搜索 1 次");
         assert!(
             !lines.iter().any(|l| l.contains("思考 ·")),
             "no Thought header while folded: {lines:#?}"
@@ -3624,7 +3737,7 @@ mod diff_default_tests {
         }
     }
 
-    /// The collapsed row is the ONE row the reader asked for: file + `+A/-R`.
+    /// The collapsed row is the ONE row the reader asked for: file + `+A −R`.
     #[test]
     fn a_folded_created_file_is_one_row_with_its_stats() {
         let mut s = state();
@@ -3653,7 +3766,7 @@ mod diff_default_tests {
             .iter()
             .find(|r| r.contains("cookies_test.go"))
             .expect("the folded head");
-        assert!(head_row.contains("+103/-0"), "{head_row}");
+        assert!(head_row.contains("+103 −0"), "{head_row}");
         assert!(!head_row.contains("expectLine"), "{head_row}");
         assert!(
             s.conversation_lines(80).len() < expanded - 100,
@@ -3670,7 +3783,7 @@ mod diff_default_tests {
     }
 
     /// A removal is just as complete: every `-` row, numbered from the old
-    /// file, with `+0/-N` stats.
+    /// file, with `+0 −N` stats.
     #[test]
     fn a_removed_file_paints_every_removal() {
         let mut s = state();
@@ -3694,7 +3807,7 @@ mod diff_default_tests {
         assert!(
             folded
                 .iter()
-                .any(|r| r.contains("dead.go") && r.contains("+0/-40")),
+                .any(|r| r.contains("dead.go") && r.contains("+0 −40")),
             "{folded:#?}"
         );
     }
@@ -4116,13 +4229,12 @@ mod diff_copy_tests {
         let item = s.transcript.items().len() - 1;
         let (start, _) = s.item_span(item, 80).expect("span");
         let (plain, layout) = s.conversation_plain(80);
-        let first_code = start + 2;
-        let second_code = first_code + 1;
-        assert!(
-            plain[first_code].contains("alpha beta"),
-            "{:?}",
-            plain[first_code]
-        );
+        let first_code = (start..plain.len())
+            .find(|row| plain[*row].contains("alpha beta"))
+            .expect("the first diff code row");
+        let second_code = (first_code + 1..plain.len())
+            .find(|row| plain[*row].contains("gamma delta"))
+            .expect("the second diff code row");
         let mut sel = TextSelection::default();
         // Column 2 is inside the `    ` lead + gutter decoration.
         sel.begin(TextPos {
@@ -4150,7 +4262,9 @@ mod diff_copy_tests {
         let item = s.transcript.items().len() - 1;
         let (start, _) = s.item_span(item, 80).expect("span");
         let (plain, layout) = s.conversation_plain(80);
-        let row = start + 2;
+        let row = (start..plain.len())
+            .find(|row| plain[*row].contains("alpha beta"))
+            .expect("the first diff code row");
         let indent = usize::from(layout[row].indent);
         assert_eq!(indent, 10, "the painted gutter width");
         let mut sel = TextSelection::default();

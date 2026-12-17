@@ -8,9 +8,8 @@
 /// picker cursors, popup selection, approval choices and clarification options
 /// all use it.
 ///
-/// Deliberately neither `›` (the composer/list cursor, which stays distinct so
-/// an open overlay cannot be confused with the composer prompt) nor `▸` (the
-/// folded half of the disclosure pair `▸`/`▾`, see [`super::disclosure`], which
-/// means "click to expand" — a different fact about a row than "the cursor is
-/// here").
+/// Deliberately not `›` (the composer/list cursor, which stays distinct so an
+/// open overlay cannot be confused with the composer prompt); tool-summary
+/// disclosures anchor on the status dot and reveal their expand/collapse hint
+/// only on hover or keyboard focus (see [`super::disclosure`]).
 pub const FOCUS_CURSOR: &str = "❯";

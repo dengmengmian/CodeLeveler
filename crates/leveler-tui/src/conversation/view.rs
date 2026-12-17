@@ -48,6 +48,20 @@ pub struct ConvKey {
     /// key because it paints a transcript ROW (§35): the running call's row
     /// stops restating the question while the card is asking it.
     pub(crate) question_card_open: bool,
+    /// The session workspace and user home used to simplify displayed paths.
+    /// Part of the key so a historical session or workspace switch never
+    /// reuses lines painted against another workspace.
+    pub(crate) workspace: Option<String>,
+    pub(crate) home: Option<String>,
+    /// Whether the last painted frame actually showed the input-area Plan
+    /// entry. Historical-plan dedupe keys on this painted fact, not on
+    /// `open_plan`: a status focus, short terminal or narrow width can hide
+    /// the bar, and the conversation entry must then take over.
+    pub(crate) plan_entry_visible: bool,
+    /// Whether the durable goal projection marks the plan as waiting for the
+    /// user. The history label reads it; part of the key so a pause change
+    /// rebuilds without a transcript edit.
+    pub(crate) plan_waiting: bool,
 }
 
 /// One memoized conversation build: cache key, wrapped lines, the disclosure
@@ -93,7 +107,7 @@ pub struct CommandHit {
 /// re-wrapped only when one of these changes or when the item itself changes.
 /// Live inputs (turn clock, approval, focus) are deliberately absent: a
 /// cacheable item never reads them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitEnv {
     pub width: usize,
     pub theme_id: crate::theme::ThemeId,
@@ -105,6 +119,9 @@ pub struct UnitEnv {
     /// pause that is set or released must re-wrap it — otherwise a released
     /// pause keeps claiming the user is still holding the work back.
     pub plan_waiting: bool,
+    /// Path-display base; changing it must re-render cached units.
+    pub(crate) workspace: Option<String>,
+    pub(crate) home: Option<String>,
 }
 
 /// A command row in unit-relative coordinates (resolved against the assembled
@@ -201,6 +218,18 @@ pub struct ConversationView {
     /// beat the default, and the default has to beat nothing.
     pub(crate) process_folds_closed:
         std::cell::RefCell<std::collections::HashSet<leveler_client_protocol::ToolCallId>>,
+    /// Pointer hover over a foldable tool summary. Temporary interaction
+    /// state only: validated against the current frame's projection at paint
+    /// time (see `interaction::SummaryHover`), never cached into the
+    /// conversation projection and never persisted.
+    pub(crate) summary_hover: Option<super::interaction::SummaryHover>,
+    /// Whether the Conversation region currently owns keyboard focus reached
+    /// through keyboard input (not a mouse click or wheel). Only keyboard
+    /// focus paints the summary disclosure hint; pointer hover is separate.
+    pub(crate) keyboard_focus: bool,
+    /// Whether the last painted workbench frame showed the input-area Plan
+    /// entry (see [`ConvKey::plan_entry_visible`]). Presentation state only.
+    pub(crate) plan_entry_visible: bool,
 }
 
 impl Default for ConversationView {
@@ -225,6 +254,9 @@ impl Default for ConversationView {
             item_cache: std::cell::RefCell::new(ItemLineCache::default()),
             process_folds: std::cell::RefCell::new(std::collections::HashSet::new()),
             process_folds_closed: std::cell::RefCell::new(std::collections::HashSet::new()),
+            summary_hover: None,
+            keyboard_focus: false,
+            plan_entry_visible: false,
         }
     }
 }

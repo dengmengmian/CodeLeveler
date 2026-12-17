@@ -1954,10 +1954,12 @@ fn link_report(link: &RuntimeLinkState) -> Value {
         RuntimeLinkState::Reconnecting {
             attempt,
             retry_in_ms,
+            max_attempts,
         } => json!({
             "state": "reconnecting",
             "attempt": attempt,
             "retry_in_ms": retry_in_ms,
+            "max_attempts": max_attempts,
         }),
         RuntimeLinkState::Incompatible { failure } => json!({
             "state": "incompatible",

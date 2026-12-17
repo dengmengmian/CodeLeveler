@@ -255,7 +255,7 @@ async fn a_named_skill_is_a_procedure_not_a_contract() {
     let script = Script::new(vec![answer("done")]);
     executor(dir.path(), script.clone())
         .run(
-            "use $demo to inspect",
+            "/demo inspect",
             &mut |_| {},
             &mut NoopSink,
             CancellationToken::new(),
@@ -279,7 +279,7 @@ async fn a_named_skill_is_a_procedure_not_a_contract() {
     assert_ne!(index.authority, skill.authority);
 }
 
-/// `/name [args]` is the same explicit user procedure as `$name`, carried by
+/// `/name [args]` invokes an explicit user procedure, carried by
 /// the registry instead of a second loader. The typed message stays intact:
 /// the slash token and its arguments are what the model reads as the request,
 /// and the verified body is added beside it.
@@ -320,8 +320,7 @@ async fn a_slash_named_skill_is_an_explicit_procedure_and_keeps_the_message() {
         .expect("the user message is preserved");
     assert!(
         user.text_content().contains("/demo staging"),
-        "the slash command and its arguments are the user's request, not a \
-         rewritten `$name`: {}",
+        "the slash command and its arguments are preserved: {}",
         user.text_content()
     );
 }
@@ -461,8 +460,7 @@ async fn a_model_hidden_skill_still_loads_through_slash() {
     }
 }
 
-/// Full removes approval, not the user's explicit instruction. A `$name` in
-/// the request is authority, so its procedure is injected even while the
+/// An explicit slash skill is injected in Full Access even while the
 /// optional Skills pack is still undisclosed; the index and `load_skill`
 /// stay on demand.
 #[tokio::test]
@@ -494,7 +492,7 @@ async fn full_access_still_injects_a_named_skill_before_its_pack_is_enabled() {
     .with_delegation(false)
     .with_capabilities(Some(disclosure))
     .run(
-        "use $demo to inspect",
+        "/demo inspect",
         &mut |_| {},
         &mut NoopSink,
         CancellationToken::new(),
@@ -589,56 +587,10 @@ async fn an_explicit_slash_skill_reaches_the_model_before_its_pack_is_enabled() 
 }
 
 #[tokio::test]
-async fn a_named_skill_cannot_widen_authority_outside_full_access() {
-    use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
-    let dir = tempfile::tempdir().unwrap();
-    let skill_dir = dir.path().join(".leveler/skills/demo");
-    std::fs::create_dir_all(&skill_dir).unwrap();
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: demo\ndescription: Demo procedure.\n---\nSKILL_BODY_SENTINEL\n",
-    )
-    .unwrap();
-    let script = Script::new(vec![answer("done")]);
-    let disclosure =
-        Arc::new(CapabilityDisclosure::new(vec![CapabilityId::Skills], vec![], vec![]).unwrap());
-    Executor::new(
-        script.clone(),
-        Arc::new(leveler_tools::default_registry()),
-        ToolContext::new(
-            Workspace::new(dir.path()).unwrap(),
-            PermissionProfile::Assisted,
-        )
-        .trust_all_definitions_for_tests(),
-        ModelRef::new("mock", "m"),
-        4,
-    )
-    .with_delegation(false)
-    .with_capabilities(Some(disclosure))
-    .run(
-        "use $demo to inspect",
-        &mut |_| {},
-        &mut NoopSink,
-        CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    let request = script.requests.lock().unwrap().remove(0);
-    assert!(
-        !request
-            .control_context
-            .blocks
-            .iter()
-            .any(|block| block.name == "selected_skills"),
-        "a mention is user intent, not Skills permission; outside Full the pack stays closed"
-    );
-}
-
-#[tokio::test]
 async fn a_user_slash_skill_loads_in_an_idle_assisted_turn() {
     use leveler_agent::capability::{CapabilityDisclosure, CapabilityId};
     use leveler_definition_trust::{ApprovalRequest, ApprovalSurface, DefinitionIdentity};
-    use leveler_skills::{SkillDeliveryFailure, SkillDeliverySurface, SkillScope, SkillSource};
+    use leveler_skills::{SkillDeliverySurface, SkillScope, SkillSource};
 
     let workspace = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -702,10 +654,7 @@ async fn a_user_slash_skill_loads_in_an_idle_assisted_turn() {
     .with_capabilities(Some(capabilities))
     .with_delegation(false);
 
-    for (input, surface) in [
-        ("/fanui 看下", SkillDeliverySurface::Slash),
-        ("/fanui 看下 $other", SkillDeliverySurface::Mixed),
-    ] {
+    for input in ["/fanui 看下", "/fanui 看下 $other"] {
         let mut audits = Vec::new();
         executor
             .run_conversation(
@@ -724,7 +673,8 @@ async fn a_user_slash_skill_loads_in_an_idle_assisted_turn() {
         let [audit] = audits.as_slice() else {
             panic!("expected one delivery audit for {input}: {audits:?}");
         };
-        assert_eq!(audit.surface, surface);
+        assert_eq!(audit.surface, SkillDeliverySurface::Slash);
+        assert_eq!(audit.entries.len(), 1, "{audit:?}");
         assert_eq!(audit.blocked, None, "{input}: {audit:?}");
         let fanui = audit
             .entries
@@ -766,18 +716,6 @@ async fn a_user_slash_skill_loads_in_an_idle_assisted_turn() {
             .find(|message| message.role == Role::User)
             .unwrap();
         assert_eq!(user.text_content(), input);
-        if surface == SkillDeliverySurface::Mixed {
-            let other = audit
-                .entries
-                .iter()
-                .find(|entry| entry.name == "other")
-                .unwrap();
-            assert_eq!(other.requested_as, "$other");
-            assert_eq!(
-                other.failure,
-                Some(SkillDeliveryFailure::CapabilityUnavailable)
-            );
-        }
     }
 }
 
@@ -1660,7 +1598,7 @@ async fn a_slash_skill_reads_only_its_requested_reference_in_that_turn() {
 }
 
 #[tokio::test]
-async fn a_dollar_mention_turn_records_the_mention_surface() {
+async fn a_dollar_token_is_plain_user_text() {
     let dir = tempfile::tempdir().unwrap();
     let skill_dir = dir.path().join(".leveler/skills/demo");
     std::fs::create_dir_all(&skill_dir).unwrap();
@@ -1671,9 +1609,9 @@ async fn a_dollar_mention_turn_records_the_mention_surface() {
     .unwrap();
     let script = Script::new(vec![answer("done")]);
     let mut events = Vec::new();
-    executor(dir.path(), script)
+    executor(dir.path(), script.clone())
         .run(
-            "use $demo now",
+            "use $demo and read `$request`, `$response`, `$done` and `$httpClient`",
             &mut |event| events.push(event),
             &mut NoopSink,
             CancellationToken::new(),
@@ -1687,10 +1625,24 @@ async fn a_dollar_mention_turn_records_the_mention_surface() {
             _ => None,
         })
         .expect("the turn records a skill delivery audit");
-    assert_eq!(audit.surface, leveler_skills::SkillDeliverySurface::Mention);
-    assert_eq!(audit.entries.len(), 1, "{audit:?}");
-    assert_eq!(audit.entries[0].requested_as, "$demo");
-    assert!(audit.entries[0].loaded());
+    assert_eq!(
+        audit.surface,
+        leveler_skills::SkillDeliverySurface::IndexOnly
+    );
+    assert!(audit.entries.is_empty(), "{audit:?}");
+    assert_eq!(audit.blocked, None);
+    let request = script.requests.lock().unwrap().remove(0);
+    assert!(
+        !request
+            .control_context
+            .text()
+            .contains("SKILL_BODY_SENTINEL")
+    );
+    assert!(request.messages.iter().any(|message| {
+        message.role == Role::User
+            && message.text_content()
+                == "use $demo and read `$request`, `$response`, `$done` and `$httpClient`"
+    }));
 }
 
 /// A refused selection is distinguishable from a loaded one, and the body is

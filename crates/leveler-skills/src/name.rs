@@ -2,7 +2,7 @@
 //!
 //! Two validators, because two different contracts meet here. A skill the user
 //! authors through CodeLeveler is written to a fresh directory and mentioned as
-//! `$name`, so it is held to a strict, portable shape. A skill another tool
+//! `/name`, so it is held to a strict, portable shape. A skill another tool
 //! installed is read where it already lives, so it only has to be a safe,
 //! referenceable directory name — rejecting it for a cosmetic difference would
 //! lose a package the user can already use.
@@ -48,7 +48,7 @@ pub fn validate_skill_name(name: &str) -> Result<(), String> {
 }
 
 /// The loose shape a discovered directory must have to be usable at all:
-/// a single, non-hidden, referenceable path component that a `$name` mention
+/// a single, non-hidden, referenceable path component that a slash command
 /// can be spelled from.
 pub fn validate_read_name(name: &str) -> Result<(), String> {
     let invalid = |why: &str| Err(format!("skill directory `{name}` is unusable: {why}"));
@@ -71,16 +71,6 @@ pub fn validate_read_name(name: &str) -> Result<(), String> {
         return invalid("it contains characters that cannot be referenced");
     }
     Ok(())
-}
-
-/// Whether `$name` can name this skill. A name with characters outside the
-/// mention alphabet (e.g. `.`) is still loadable by exact name, but not by
-/// `$mention`; the index and `/skills` are the place that difference surfaces.
-pub fn is_mentionable(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Whether `name` is a skill shipped with the binary; those cannot be edited or

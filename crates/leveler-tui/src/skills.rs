@@ -22,7 +22,7 @@ use ratatui::text::{Line, Span};
 use leveler_definition_trust::DefinitionTrustView;
 use leveler_skills::{
     PreferencesState, SkillRegistry, SkillRoots, SkillScope, SkillSource, SkillState,
-    is_mentionable, is_reserved_slash_name,
+    is_reserved_slash_name,
 };
 
 use crate::action::Effect;
@@ -138,7 +138,6 @@ pub struct SkillRow {
     pub location: Option<PathBuf>,
     pub user_invocable: bool,
     pub disable_model_invocation: bool,
-    pub mentionable: bool,
     /// `scope:name` + source of every definition this winner shadows.
     pub shadowed: Vec<String>,
     /// A definition exists and the page may toggle it.
@@ -223,7 +222,6 @@ pub fn rows(registry: &SkillRegistry) -> Vec<SkillRow> {
             location: entry.location.clone(),
             user_invocable: entry.user_invocable,
             disable_model_invocation: entry.disable_model_invocation,
-            mentionable: is_mentionable(&entry.name),
             shadowed: entry
                 .shadowed
                 .iter()
@@ -262,7 +260,6 @@ pub fn rows(registry: &SkillRegistry) -> Vec<SkillRow> {
             location: Some(untrusted.location.clone()),
             user_invocable: true,
             disable_model_invocation: false,
-            mentionable: is_mentionable(&untrusted.name),
             shadowed: Vec::new(),
             toggleable: false,
         });
@@ -293,7 +290,6 @@ pub fn rows(registry: &SkillRegistry) -> Vec<SkillRow> {
             location: Some(problem.location.clone()),
             user_invocable: false,
             disable_model_invocation: false,
-            mentionable: false,
             shadowed: Vec::new(),
             toggleable: false,
         });
@@ -413,27 +409,15 @@ pub(crate) fn classify_slash_skill_request(state: &AppState, text: &str) -> Slas
 /// A Skill request a running turn cannot deliver: steering appends plain text
 /// at the next model round and never rebuilds the skill injection, so the
 /// procedure would be silently lost. Returns the request as the user wrote it
-/// (`/deploy` or `$deploy`) for the notice.
+/// (`/deploy`) for the notice.
 pub(crate) fn mid_turn_skill_request(state: &AppState, text: &str) -> Option<String> {
+    let token = leveler_skills::leading_skill_token(text)?;
     let registry = registry_for(state)?;
-    if let Some(token) = leveler_skills::leading_skill_token(text) {
-        match registry.resolve_command(&token, leveler_skills::RESERVED_SLASH_NAMES) {
-            Ok(command) => return Some(format!("/{}", command.advertised)),
-            // Untrusted is still a Skill request: it needs a new-turn load
-            // and an authorization decision, neither of which a steer can
-            // carry.
-            Err(leveler_skills::SkillCommandError::Untrusted { name, .. }) => {
-                return Some(format!("/{name}"));
-            }
-            // Unknown and reserved tokens are ordinary prose here; disabled
-            // and model-only requests were refused before the busy branch.
-            Err(_) => {}
-        }
+    match registry.resolve_command(&token, leveler_skills::RESERVED_SLASH_NAMES) {
+        Ok(command) => Some(format!("/{}", command.advertised)),
+        Err(leveler_skills::SkillCommandError::Untrusted { name, .. }) => Some(format!("/{name}")),
+        Err(_) => None,
     }
-    leveler_skills::parse_skill_mentions(text)
-        .into_iter()
-        .find(|name| registry.get(name).is_some() || registry.untrusted_skill(name).is_some())
-        .map(|name| format!("${name}"))
 }
 
 /// Open the page. `/skills <query>` opens it with the query applied; repeating
@@ -1066,14 +1050,6 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &mut AppState) {
             &mut lines,
             t.skills.invoke,
             &format!("/{}", row.advertised),
-            theme,
-        );
-    }
-    if row.mentionable {
-        detail_line(
-            &mut lines,
-            t.skills.mention,
-            &format!("${}", row.name),
             theme,
         );
     }

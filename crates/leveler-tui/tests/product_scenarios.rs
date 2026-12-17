@@ -693,6 +693,7 @@ fn s03_long_task() {
         &mut s,
         Action::Runtime(RuntimeEvent::AgentActivity {
             label: "等待模型".into(),
+            kind: None,
         }),
     );
     dump(

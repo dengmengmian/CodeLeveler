@@ -660,6 +660,9 @@ pub enum EngineEvent {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
+        /// Typed failure that triggered the retry. Transient presentation
+        /// data: never persisted, never projected to public events.
+        error: leveler_model::ModelError,
     },
     /// The model replaced its structured plan (update_plan tool). Full list,
     /// not a delta; step text derives from the task/model output.
