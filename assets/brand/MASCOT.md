@@ -9,7 +9,8 @@ Reference screenshots are layout references, not image assets.
 user, derived from the same character. The PNG set carries a transparent
 surround so the icon sits on light and dark surfaces without a baked tile.
 
-The TUI embeds the original PNG at compile time and displays it using a native
+The TUI used to embed this PNG; it now embeds `codeleveler-tui-mark.png`
+(see "Desktop app icon" below) at compile time and displays it using a native
 terminal image protocol when the terminal is supported. It does not convert the
 illustration to colored character art. A small terminal, a monochrome theme, or
 an unsupported terminal uses the existing Level Mark instead.
@@ -32,5 +33,7 @@ on a user's Desktop folder. Do not bake a dark or light background into it.
 the "indent" level mark (`codeleveler-mark-indent.svg`) in white on a graphite
 tile, laid out on the macOS 1024 grid (824px tile, 100px margin). The
 `codeleveler-desktop-icon-{16…1024}.png` set is rendered from it and is what
-`package-desktop.mjs`, `package-windows.mjs` and the dev Dock icon use. The
-mascot app-icon set above stays for the README and the TUI.
+`package-desktop.mjs`, `package-windows.mjs` and the dev Dock icon use.
+`codeleveler-tui-mark.png` is the bare indent mark in one CodeLeveler Blue
+(no tile, transparent ground); the TUI welcome card shows it two rows tall,
+beside the name and tagline. The mascot set above stays for the README.
