@@ -437,6 +437,7 @@ pub(crate) fn confined_read_roots(
 /// over the user's toolchains. System tools (PowerShell, cmd, native Git)
 /// are already readable through the default package DACL; user-profile
 /// toolchains are outside the Windows read-confined seat's scope.
+#[cfg(windows)]
 pub(crate) fn confined_object_read_roots(
     task_roots: &[PathBuf],
     git_roots: &[PathBuf],
