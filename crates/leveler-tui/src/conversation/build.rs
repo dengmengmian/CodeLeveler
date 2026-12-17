@@ -522,6 +522,24 @@ fn build_conversation(
                     out.extend(lines);
                     copy.extend(rows);
                 }
+                TranscriptItem::Plan(plan) => {
+                    let base = out.len();
+                    push_historical_plan(state, plan, width, &mut out);
+                    // Every painted historical-plan row opens that plan's own
+                    // detail entry; wrapped rows are equally clickable.
+                    for line in base..out.len() {
+                        hits.push((line, idx));
+                    }
+                    // A plan summary is display-only history, not selectable
+                    // message body.
+                    copy.extend(std::iter::repeat_n(
+                        crate::selection::PlainRow {
+                            skip: true,
+                            ..Default::default()
+                        },
+                        out.len() - base,
+                    ));
+                }
                 _ => unreachable!("non-cacheable item handled above"),
             }
         }
@@ -1104,7 +1122,36 @@ fn memoizable_item(item: &TranscriptItem, state: &AppState) -> bool {
         // this, every earlier large result is re-wrapped on every frame of the
         // next command and a 10 MiB run becomes quadratic.
         TranscriptItem::UserShell(shell) => shell.status.is_terminal(),
+        // A historical plan's rendering reads the live input-area entry and the
+        // goal pause projection, so it is cheap but never memoized as static.
+        TranscriptItem::Plan(_) => false,
         _ => true,
+    }
+}
+
+/// The latest archived plan already has the input-area Plan entry (compact
+/// summary + full detail surface), so the conversation does not repeat it.
+/// Older plans keep a compact historical record, and an explicit user pause
+/// keeps that waiting record in the conversation so the ended turn is not
+/// unexplained.
+fn push_historical_plan(
+    state: &AppState,
+    plan: &leveler_client_protocol::UiPlan,
+    width: usize,
+    out: &mut Vec<Line<'static>>,
+) {
+    let waiting_for_user = crate::workbench::plan_waiting_for_user_projection(state);
+    let shown_by_entry =
+        crate::workbench::open_plan(state).is_some_and(|open| std::ptr::eq(open, plan));
+    if !shown_by_entry || waiting_for_user {
+        crate::render::transcript_lines::historical_plan_lines_with_context(
+            plan,
+            &state.theme,
+            width,
+            out,
+            state.t(),
+            waiting_for_user,
+        );
     }
 }
 
@@ -1236,15 +1283,7 @@ fn render_cacheable_unit(
             copy = rows;
         }
         TranscriptItem::Plan(plan) => {
-            let waiting_for_user = crate::workbench::plan_waiting_for_user_projection(state);
-            crate::render::transcript_lines::historical_plan_lines_with_context(
-                plan,
-                theme,
-                width,
-                &mut out,
-                t,
-                waiting_for_user,
-            );
+            push_historical_plan(state, plan, width, &mut out);
         }
         other => out.extend(item_render(other, theme, width, state.tools_expanded, t)),
     }
@@ -4188,8 +4227,19 @@ mod diff_copy_tests {
             running: false,
             user_paused: false,
         });
+        // A newer plan takes the input-area entry; the older plan remains as
+        // the compact neutral history record this assertion reads.
+        s.transcript.push_plan(UiPlan {
+            steps: vec![leveler_client_protocol::UiPlanStep {
+                index: 0,
+                description: "新计划".into(),
+                status: PlanStepStatus::Pending,
+            }],
+            state: Default::default(),
+        });
         let text = conversation(&s);
         assert!(text.contains("1/2"), "{text}");
         assert!(!text.contains("等待用户确认"), "{text}");
+        assert!(text.contains("最后记录"), "{text}");
     }
 }

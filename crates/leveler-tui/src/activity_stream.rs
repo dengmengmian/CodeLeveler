@@ -414,13 +414,14 @@ pub(crate) fn render_group_rows(
             }
             StreamUnit::Single(call) => {
                 let at = out.len();
+                let expanded = group.expanded() || call.expanded;
                 let lines = unit_lines(
                     call,
                     theme,
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    expanded,
                     1,
                     None,
                     now_elapsed_secs,
@@ -432,14 +433,14 @@ pub(crate) fn render_group_rows(
                 );
                 let unit_len = lines.len();
                 out.extend(lines);
-                push_expanded_detail(call, group.expanded(), theme, width, locale, t, &mut out);
+                push_expanded_detail(call, expanded, theme, width, locale, t, &mut out);
                 record_goal_refusal_copy(
                     copy,
                     call,
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    expanded,
                     1,
                     None,
                     None,
@@ -558,13 +559,14 @@ pub(crate) fn render_group_rows(
                         continue;
                     }
                     let at = out.len();
+                    let expanded = group.expanded() || call.expanded;
                     let lines = unit_lines(
                         call,
                         theme,
                         width,
                         locale,
                         t,
-                        group.expanded(),
+                        expanded,
                         1,
                         None,
                         now_elapsed_secs,
@@ -576,14 +578,14 @@ pub(crate) fn render_group_rows(
                     );
                     let unit_len = lines.len();
                     out.extend(lines);
-                    push_expanded_detail(call, group.expanded(), theme, width, locale, t, &mut out);
+                    push_expanded_detail(call, expanded, theme, width, locale, t, &mut out);
                     record_goal_refusal_copy(
                         copy,
                         call,
                         width,
                         locale,
                         t,
-                        group.expanded(),
+                        expanded,
                         1,
                         None,
                         Some(branch),
@@ -629,13 +631,14 @@ pub(crate) fn render_group_rows(
                 let total_ms: u64 = calls.iter().filter_map(|c| c.duration_ms).sum();
                 let duration = (total_ms >= 100).then_some(total_ms);
                 let at = out.len();
+                let expanded = group.expanded() || calls[0].expanded;
                 let lines = unit_lines(
                     calls[0],
                     theme,
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    expanded,
                     calls.len(),
                     duration,
                     // FailMerge is a finished failure group, never live-running.
@@ -649,22 +652,14 @@ pub(crate) fn render_group_rows(
                 );
                 let unit_len = lines.len();
                 out.extend(lines);
-                push_expanded_detail(
-                    calls[0],
-                    group.expanded(),
-                    theme,
-                    width,
-                    locale,
-                    t,
-                    &mut out,
-                );
+                push_expanded_detail(calls[0], expanded, theme, width, locale, t, &mut out);
                 record_goal_refusal_copy(
                     copy,
                     calls[0],
                     width,
                     locale,
                     t,
-                    group.expanded(),
+                    expanded,
                     calls.len(),
                     duration,
                     None,
@@ -1685,7 +1680,10 @@ pub(crate) fn is_conversation_visible(call: &ToolCallBlock) -> bool {
     // Silent tools (exploration probes, goal bookkeeping) stay out unless they
     // failed — a failure is always user-facing.
     match activity_visibility(&call.name, &call.arguments) {
-        ActivityVisibility::Silent => call.status == ToolStatus::Failed || call.supersedes_refusal,
+        ActivityVisibility::Silent => {
+            matches!(call.status, ToolStatus::Failed | ToolStatus::Unknown)
+                || call.supersedes_refusal
+        }
         ActivityVisibility::Normal | ActivityVisibility::Important => true,
     }
 }
@@ -2305,13 +2303,14 @@ fn push_run(
             continue;
         }
         let at = out.len();
+        let expanded = group.expanded() || call.expanded;
         out.extend(run_child_lines(
             call,
             theme,
             width,
             locale,
             t,
-            group.expanded(),
+            expanded,
             now_elapsed_secs,
             branch,
             awaits(call, awaiting_approval),
@@ -2319,7 +2318,7 @@ fn push_run(
         ));
         let unit_len = out.len() - at;
         let body = out.len();
-        push_expanded_detail(call, group.expanded(), theme, width, locale, t, out);
+        push_expanded_detail(call, expanded, theme, width, locale, t, out);
         let rail = child_rail(Some(branch));
         indent_onto_rail(&mut out[body..], &rail, theme);
         record_goal_refusal_copy(
@@ -2328,7 +2327,7 @@ fn push_run(
             width,
             locale,
             t,
-            group.expanded(),
+            expanded,
             1,
             None,
             Some(branch),
@@ -3091,9 +3090,13 @@ fn command_unit_lines(
         // reads as a one-line result.
         let (total, capped) = output_line_count(call);
         let hidden = total.saturating_sub(1);
+        let single_room = width.saturating_sub(UnicodeWidthStr::width(stem.as_str()));
+        let clipped = hidden == 0 && UnicodeWidthStr::width(note.as_str()) > single_room;
         let hint = if hidden > 0 {
             let n = format!("{hidden}{}", if capped { "+" } else { "" });
             format!(" {}", t.fold_more_lines_short.replace("{}", &n))
+        } else if clipped {
+            format!(" {}", t.failure_detail_expand_hint)
         } else {
             String::new()
         };
@@ -3576,34 +3579,48 @@ fn result_lines_for(
         } else {
             0
         };
+        let base_room = width.saturating_sub(stem_w + retry_w).max(1);
+        let more = preview_line_count(call).saturating_sub(1);
+        // A refusal whose reason sits behind a fold must say that the rest is
+        // there — including the guard kinds, whose note replaces the text
+        // (the detail is still reachable with Ctrl+O). Reserve the hint's own
+        // width from the summary row so the terminal cannot clip it away.
+        let hint = if !expanded && (!guard_denial || goal_refusal) {
+            if goal_refusal {
+                Some(format!(" {}", t.goal_refusal_expand_hint))
+            } else if more > 0 {
+                Some(format!(
+                    " {}",
+                    t.fold_more_lines_short.replace("{}", &more.to_string())
+                ))
+            } else if UnicodeWidthStr::width(note.as_str()) > base_room {
+                // One long error line (for example a runtime-safety refusal
+                // naming a task, session and recovery path) is still folded:
+                // the clipped summary must not read as the complete reason.
+                Some(format!(" {}", t.failure_detail_expand_hint))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let hint_w = hint
+            .as_deref()
+            .map(|hint| UnicodeWidthStr::width(hint))
+            .unwrap_or(0);
+        let room = base_room.saturating_sub(hint_w).max(1);
         let mut spans = vec![
             Span::styled(stem.clone(), Style::default().fg(theme.ink(Ink::Subtle))),
             Span::styled(
-                truncate_display(&note, width.saturating_sub(stem_w + retry_w).max(1)),
+                truncate_display(&note, room),
                 Style::default().fg(theme.ink(Ink::Settled)),
             ),
         ];
-        // A refusal whose reason sits behind a fold must say that the rest is
-        // there — including the guard kinds, whose note replaces the text
-        // (the detail is still reachable with Ctrl+O).
-        if !expanded && (!guard_denial || goal_refusal) {
-            let more = preview_line_count(call).saturating_sub(1);
-            if goal_refusal {
-                // The runtime's own refusal reason is one keypress away. Say
-                // so instead of a line count: the reason is the point.
-                spans.push(Span::styled(
-                    format!(" {}", t.goal_refusal_expand_hint),
-                    Style::default().fg(theme.ink(Ink::Meta)),
-                ));
-            } else if more > 0 {
-                spans.push(Span::styled(
-                    format!(
-                        " {}",
-                        t.fold_more_lines_short.replace("{}", &more.to_string())
-                    ),
-                    Style::default().fg(theme.ink(Ink::Meta)),
-                ));
-            }
+        if let Some(hint) = hint {
+            spans.push(Span::styled(
+                hint,
+                Style::default().fg(theme.ink(Ink::Meta)),
+            ));
         }
         if repeat > 1 {
             spans.push(Span::styled(
@@ -4135,11 +4152,7 @@ fn failed_one_line_summary(call: &ToolCallBlock, t: &UiText) -> Option<String> {
     // policy note) — those say how the command ran, never why it failed. A row
     // from before 1.10 keeps its `exit: N` line here.
     if is_shell_call(call) && call.exit_code.is_some() {
-        return call
-            .preview
-            .as_deref()
-            .and_then(shell_failure_line)
-            .map(|line| truncate_display(&line, 72));
+        return call.preview.as_deref().and_then(shell_failure_line);
     }
     let preview = call.preview.as_deref()?.trim();
     if preview.is_empty() {
@@ -4150,7 +4163,7 @@ fn failed_one_line_summary(call: &ToolCallBlock, t: &UiText) -> Option<String> {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or(preview);
-    Some(truncate_display(first, 72))
+    Some(first.to_string())
 }
 
 /// The line that says what went wrong in a failed command's preview: the
@@ -8219,6 +8232,51 @@ mod tests {
         assert!(
             !joined.contains("plan step") && !joined.contains("cannot"),
             "internal guard text must not leak: {joined}"
+        );
+    }
+
+    #[test]
+    fn a_failed_edit_exposes_its_full_error_when_expanded() {
+        let preview = "action not permitted: [runtime_safety.write_reservation_conflict] \
+background write reservation(s) host-1ebce58fb30c7c706e750f2960f46a45 (session \
+a5933b4e-dd7c-4bef-9980-113568a62772) still overlap this call. Use get_task or kill_task \
+with task_id \"host-1ebce58fb30c7c706e750f2960f46a45\".";
+        let mut c = call(
+            "edit",
+            r#"{"path":"crates/meshvia-gateway/Cargo.toml","old":"a","new":"b"}"#,
+            ToolStatus::Failed,
+        );
+        c.preview = Some(preview.into());
+        // A failed edit has no applied diff; its drawer starts closed.
+        c.expanded = false;
+        let g = group(vec![c.clone()]);
+        let collapsed = render_group_text(&g, 100, Locale::Zh).join("\n");
+        assert!(
+            collapsed.contains("Ctrl+O"),
+            "a clipped failure must name the expand affordance: {collapsed}"
+        );
+        assert!(
+            !collapsed.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+            "the collapsed summary stays one line: {collapsed}"
+        );
+
+        let mut opened = c;
+        opened.expanded = true;
+        let expanded = render_group_text(&group(vec![opened]), 100, Locale::Zh).join("\n");
+        // Wrapping may split a long id across rows; the complete text is what
+        // the expanded detail exposes.
+        let flat: String = expanded.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(
+            flat.contains("host-1ebce58fb30c7c706e750f2960f46a45"),
+            "the expanded detail names the conflicting task: {expanded}"
+        );
+        assert!(
+            flat.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+            "the expanded detail names the owning session: {expanded}"
+        );
+        assert!(
+            flat.contains("kill_task"),
+            "the expanded detail keeps the recovery tool: {expanded}"
         );
     }
 

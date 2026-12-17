@@ -437,6 +437,73 @@ fn a_replayed_session_hides_background_wait_polls() {
 }
 
 #[test]
+fn a_wait_task_outcome_survives_history_replay() {
+    use leveler_client_protocol::UiBackgroundTaskState;
+    let mut s = state();
+    let effects = open(&mut s, vec![message(UiRole::User, "等待任务")]);
+    let query_id = history_query(&effects).expect("history query");
+    let entries = vec![
+        entry(
+            10,
+            true,
+            RuntimeEvent::UserMessageAdded {
+                message: message(UiRole::User, "等待任务"),
+            },
+        ),
+        entry(
+            20,
+            false,
+            RuntimeEvent::ToolCallStarted {
+                id: ToolCallId::new("w1"),
+                name: "wait_task".into(),
+                arguments: r#"{"task_id":"bg-1"}"#.into(),
+                parallel: false,
+                model_step: None,
+                answer_effect: None,
+            },
+        ),
+        entry(
+            30,
+            false,
+            RuntimeEvent::ToolTaskOutcome {
+                id: ToolCallId::new("w1"),
+                outcome: UiBackgroundTaskState::Cancelled,
+            },
+        ),
+        entry(
+            40,
+            false,
+            RuntimeEvent::ToolCallCompleted {
+                id: ToolCallId::new("w1"),
+                ok: true,
+                preview: "status: killed\ntask_outcome: stopped".into(),
+                duration_ms: 20,
+                applied_diff: None,
+                exit_code: None,
+                stop: None,
+            },
+        ),
+        entry(50, false, RuntimeEvent::TurnAnswered),
+    ];
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionHistoryLoaded {
+            query_id: Some(query_id),
+            session_id: SessionId::new("s1"),
+            entries,
+            omitted_turns: 0,
+        }),
+    );
+    let call = s
+        .transcript
+        .tool_calls()
+        .into_iter()
+        .find(|c| c.id.as_str() == "w1")
+        .expect("replayed wait_task");
+    assert_eq!(call.status, crate::transcript::ToolStatus::Cancelled);
+}
+
+#[test]
 fn a_stale_or_foreign_history_answer_is_ignored() {
     let mut s = state();
     open(&mut s, vec![message(UiRole::User, "运行 soak")]);

@@ -163,6 +163,12 @@ function applyToolEvent(state, event) {
         answerEffect:event.answer_effect??'work',appliedDiff:null,batch,seq:event.seq??nextSeq++,
         ...(event.snapshotContext?{snapshotContext:true}:{live:true})});
     }
+  } else if (event.type === 'tool_task_outcome') {
+    // The structured task outcome is separate from the tool operation's ok
+    // flag. It arrives before the completion; keep both facts distinct.
+    if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
+    tool.taskOutcome = event.outcome;
+    return {...state,tools,nextSeq};
   } else if (event.type === 'tool_call_images') {
     // The runtime archived the bytes a tool returned; the event carries
     // content hashes, never the picture. A call that reported images but
@@ -175,7 +181,7 @@ function applyToolEvent(state, event) {
     if (!tool) {tool={id:event.id,name:'工具',arguments:'',status:'unknown',preview:'',appliedDiff:null,parallel:false,modelStep:null,answerEffect:'work',batch:null,live:true}; tools.push(tool);}
     delete tool.snapshotContext;
     tool.live = true;
-    if (event.type === 'tool_call_completed') Object.assign(tool,{status:toolStatusFromOutcome(event.ok,event.stop),preview:event.preview,exit_code:event.exit_code,appliedDiff:event.applied_diff??null});
+    if (event.type === 'tool_call_completed') Object.assign(tool,{status:toolStatusFromOutcome(event.ok,event.stop,tool.taskOutcome),preview:event.preview,exit_code:event.exit_code,appliedDiff:event.applied_diff??null});
     // A finished call no longer owns the live label (TUI clears activity on
     // the same event); the next progress event or the turn's clock takes over.
     if (event.type === 'tool_call_completed') return {...state,tools,nextSeq,activity:'',activityElapsedMs:null};

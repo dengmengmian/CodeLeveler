@@ -13,7 +13,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use leveler_execution::{BackgroundTaskRegistry, BackgroundTaskStatus, RiskLevel};
+use leveler_execution::{
+    BackgroundTaskOutcome, BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus,
+    RiskLevel,
+};
 
 use crate::tool::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -608,6 +611,7 @@ fn yielded_report(
         "elapsed_ms": snap.duration_ms,
         "next_cursor": observation.next_cursor,
         "log_remaining": observation.log_remaining,
+        "task_outcome": task_outcome_metadata(snap, false),
     }))
 }
 
@@ -675,6 +679,7 @@ fn readiness_report(
         "elapsed_ms": snap.duration_ms,
         "next_cursor": observation.next_cursor,
         "log_remaining": observation.log_remaining,
+        "task_outcome": task_outcome_metadata(snap, false),
     }))
 }
 
@@ -718,6 +723,53 @@ fn format_snap(snap: &leveler_execution::BackgroundTaskSnapshot) -> String {
 /// or a direct child that already exited non-zero while its descendants keep the
 /// group alive. A stopped or unobservable task has no result and returns `None`
 /// — a cancel is not a pass and not a failure of the command.
+/// The structured outcome of one observed task, kept separate from the tool
+/// operation's `is_error`.
+fn task_outcome(snap: &BackgroundTaskSnapshot, rejected: bool) -> BackgroundTaskOutcome {
+    if snap.command_already_failed() {
+        return BackgroundTaskOutcome::Failed;
+    }
+    match snap.status {
+        BackgroundTaskStatus::Running | BackgroundTaskStatus::Killing => {
+            BackgroundTaskOutcome::Running
+        }
+        BackgroundTaskStatus::Exited
+            if snap.exit_code == Some(0) && snap.signal.is_none() && !rejected =>
+        {
+            BackgroundTaskOutcome::Completed
+        }
+        BackgroundTaskStatus::Exited => BackgroundTaskOutcome::Failed,
+        BackgroundTaskStatus::Killed => BackgroundTaskOutcome::Stopped,
+        BackgroundTaskStatus::Unknown => BackgroundTaskOutcome::Unknown,
+    }
+}
+
+fn task_status_label(status: BackgroundTaskStatus) -> &'static str {
+    match status {
+        BackgroundTaskStatus::Running => "running",
+        BackgroundTaskStatus::Killing => "killing",
+        BackgroundTaskStatus::Exited => "exited",
+        BackgroundTaskStatus::Killed => "killed",
+        BackgroundTaskStatus::Unknown => "unknown",
+    }
+}
+
+/// The machine-readable task outcome carried in wait_task's metadata and
+/// projected through events and the client protocol. The tool result's
+/// `is_error` answers a different question (did the wait operation fail).
+fn task_outcome_metadata(snap: &BackgroundTaskSnapshot, rejected: bool) -> serde_json::Value {
+    serde_json::json!({
+        "state": task_outcome(snap, rejected),
+        "status": task_status_label(snap.status),
+        "exit_code": snap.exit_code,
+        "signal": snap.signal,
+    })
+}
+
+fn task_outcome_line(outcome: BackgroundTaskOutcome) -> String {
+    format!("\ntask_outcome: {}", outcome.as_str())
+}
+
 fn background_result(
     snap: &leveler_execution::BackgroundTaskSnapshot,
 ) -> Option<serde_json::Value> {
@@ -745,6 +797,7 @@ fn format_wait_delta(
     dropped_bytes: u64,
     next_cursor: u64,
     pending: bool,
+    outcome: Option<BackgroundTaskOutcome>,
 ) -> String {
     let status = match snap.status {
         BackgroundTaskStatus::Running => "running",
@@ -765,6 +818,9 @@ fn format_wait_delta(
             " exit_code: {:?} signal: {:?} duration_ms: {}",
             snap.exit_code, snap.signal, snap.duration_ms
         ));
+    }
+    if let Some(outcome) = outcome {
+        text.push_str(&task_outcome_line(outcome));
     }
     if dropped_bytes > 0 {
         text.push_str(&format!(
@@ -848,7 +904,9 @@ impl Tool for GetTaskTool {
 
     fn description(&self) -> &'static str {
         "Get status and recent log of a background task started with \
-         command(background=true)."
+         command(background=true). Accepts any task id it returned, including hosted \
+         `host-…` tasks; a task owned by another session requires the user's approval \
+         to inspect."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1001,7 +1059,8 @@ impl Tool for WaitTaskTool {
          Returns bounded new log and next_cursor; pass cursor to keep an independent \
          reader position. Without cursor, repeated calls use a shared incremental position. \
          timeout_seconds defaults to 600s (max 600s); expiry returns the current running \
-         status without cancelling the task. get_task reads the full retained log."
+         status without cancelling the task. get_task reads the full retained log. \
+         A task owned by another session requires the user's approval to wait on."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1202,16 +1261,19 @@ impl Tool for WaitTaskTool {
                     // stoppable, and it must not keep this turn waiting.
                     if snap.command_already_failed() {
                         let code = snap.exit_code.unwrap_or(1);
-                        let mut text = format_wait_delta(&snap, log, gap, next_cursor, pending);
+                        let outcome = task_outcome(&snap, false);
+                        let mut text =
+                            format_wait_delta(&snap, log, gap, next_cursor, pending, Some(outcome));
                         text.push_str(&format!(
-                            "\nThe command already exited with status {code}. Processes it left behind are still in its process group, so this task is still running and still stoppable. Handle this failure; do not wait for the task to end.\n"
+                            "\nThe command already exited with status {code}. Processes it left behind are still in its process group, so this task is still running and still stoppable. Handle this failure; do not wait for the task to end."
                         ));
-                        return Ok(ToolOutput::error(text).with_metadata(serde_json::json!({
+                        return Ok(ToolOutput::ok(text).with_metadata(serde_json::json!({
                             "exit_code": snap.exit_code,
                             "duration_ms": snap.duration_ms,
                             "next_cursor": next_cursor,
                             "log_remaining": pending,
                             "background_result": background_result(&snap),
+                            "task_outcome": task_outcome_metadata(&snap, false),
                         })));
                     }
                     // Interval elapsed (or a kill is in flight). Do not consume the
@@ -1228,10 +1290,10 @@ impl Tool for WaitTaskTool {
                             bytes_at_start,
                             expired,
                         ),
-                        None => format_wait_delta(&snap, log, gap, next_cursor, pending),
+                        None => format_wait_delta(&snap, log, gap, next_cursor, pending, None),
                     };
                     if text.is_empty() {
-                        text = format_wait_delta(&snap, log, gap, next_cursor, pending);
+                        text = format_wait_delta(&snap, log, gap, next_cursor, pending, None);
                     }
                     return Ok(ToolOutput::ok(text).with_metadata(serde_json::json!({
                         "exit_code": snap.exit_code,
@@ -1241,6 +1303,7 @@ impl Tool for WaitTaskTool {
                         "lifetime": snap.lifetime.as_str(),
                         "next_cursor": next_cursor,
                         "log_remaining": pending,
+                        "task_outcome": task_outcome_metadata(&snap, false),
                     })));
                 }
                 // The task is terminal, so the runtime already settled it when
@@ -1265,7 +1328,6 @@ impl Tool for WaitTaskTool {
                     Err(error) => return Ok(ToolOutput::error(error)),
                 };
 
-                let mut text = format_wait_delta(&snap, log, gap, next_cursor, pending);
                 let mut diagnostic = String::new();
                 if let Some(note) = settlement.as_ref().and_then(|s| s.note.as_deref()) {
                     diagnostic.push_str("\n[note] ");
@@ -1273,6 +1335,9 @@ impl Tool for WaitTaskTool {
                     diagnostic.push('\n');
                 }
                 let violation = settlement.as_ref().and_then(|s| s.violation.as_deref());
+                let outcome = task_outcome(&snap, violation.is_some());
+                let mut text =
+                    format_wait_delta(&snap, log, gap, next_cursor, pending, Some(outcome));
                 if let Some(violation) = violation {
                     diagnostic.push_str("\n[mutation rejected] ");
                     diagnostic.push_str(violation);
@@ -1285,16 +1350,14 @@ impl Tool for WaitTaskTool {
                     context.policy.tool_output_budget.saturating_sub(text.len()),
                 ));
 
-                let failed = snap.status != BackgroundTaskStatus::Exited
-                    || snap.exit_code.unwrap_or(1) != 0
-                    || violation.is_some();
-                let out = if failed {
-                    ToolOutput::error(text)
-                } else {
-                    ToolOutput::ok(text)
-                };
+                // The wait operation itself succeeded: it observed and
+                // reported a real task outcome. That outcome travels as
+                // structured metadata; `is_error` stays reserved for the
+                // wait failing to produce a trustworthy observation.
+                let out = ToolOutput::ok(text);
                 Ok(out.with_metadata(serde_json::json!({
                     "exit_code": snap.exit_code,
+                    "task_outcome": task_outcome_metadata(&snap, violation.is_some()),
                     "modified_files": report
                         .as_ref()
                         .map(|s| s.modified.clone())
@@ -1335,7 +1398,9 @@ impl Tool for KillTaskTool {
     }
 
     fn description(&self) -> &'static str {
-        "Terminate a background task (SIGTERM/kill). Safe if already exited."
+        "Terminate a background task (SIGTERM/kill). Safe if already exited. Accepts any \
+         task id returned by command(background=true), including hosted `host-…` tasks; \
+         stopping a task owned by another session requires the user's approval."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1856,11 +1921,17 @@ mod tests {
         .await
         .expect("a failed command must not wait out its leftover process group")
         .unwrap();
-        assert!(out.is_error, "{}", out.content);
-        assert_eq!(out.metadata["exit_code"], 1);
         assert!(
-            out.content.contains("exited"),
-            "the result names the command's exit: {}",
+            !out.is_error,
+            "observing a failed command is a successful wait operation: {}",
+            out.content
+        );
+        assert_eq!(out.metadata["exit_code"], 1);
+        assert_eq!(out.metadata["task_outcome"]["state"], "failed");
+        assert_eq!(out.metadata["task_outcome"]["status"], "running");
+        assert!(
+            out.content.contains("exited") && out.content.contains("task_outcome: failed"),
+            "the result names the command's failure: {}",
             out.content
         );
         let snap = reg.get(&id).await.expect("task retained");
@@ -2284,11 +2355,64 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            out.is_error,
-            "a non-zero exit must be an error: {}",
+            !out.is_error,
+            "wait_task succeeded in observing the task: {}",
             out.content
         );
         assert_eq!(out.metadata["exit_code"], 7);
+        assert_eq!(out.metadata["task_outcome"]["state"], "failed");
+        assert_eq!(out.metadata["task_outcome"]["status"], "exited");
+        assert_eq!(out.metadata["task_outcome"]["exit_code"], 7);
+        assert!(
+            out.content.contains("task_outcome: failed"),
+            "the model still sees the real task failure: {}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_task_observing_a_killed_task_reports_stopped_without_tool_error() {
+        let dir = scratch_repo();
+        let (ctx, reg, commands) = ctx_with_reg(dir.path());
+        let id = spawn_background(&commands, &ctx, "sleep 30").await;
+        reg.kill(&id).await.unwrap();
+        let out = WaitTaskTool::new(reg.clone())
+            .execute(
+                serde_json::json!({"task_id": id, "timeout_seconds": 10}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "an intentional stop observed by wait_task is a terminal fact, not a wait failure: {}",
+            out.content
+        );
+        assert_eq!(out.metadata["task_outcome"]["state"], "stopped");
+        assert_eq!(out.metadata["task_outcome"]["status"], "killed");
+        assert!(out.metadata["task_outcome"]["signal"].is_number());
+        assert!(
+            out.content.contains("status: killed") && out.content.contains("task_outcome: stopped"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_task_operation_errors_keep_is_error() {
+        let dir = scratch_repo();
+        let (ctx, reg, _commands) = ctx_with_reg(dir.path());
+        let out = WaitTaskTool::new(reg)
+            .execute(
+                serde_json::json!({"task_id": "missing-task", "timeout_seconds": 1}),
+                ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{}", out.content);
+        assert!(out.metadata["task_outcome"].is_null());
     }
 
     #[tokio::test]
@@ -2998,7 +3122,8 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert!(out.is_error);
+            assert!(!out.is_error, "{}", out.content);
+            assert_eq!(out.metadata["task_outcome"]["state"], "failed");
             assert!(
                 out.content.len() <= ctx.policy.tool_output_budget,
                 "settlement must not make the outer result cap discard consumed log: {}",
@@ -3063,7 +3188,8 @@ mod tests {
     /// `ok`, the parent synthesises a conclusion on top of a check that did not
     /// pass, and reports success it has not earned.
     #[tokio::test]
-    async fn a_failing_background_command_is_reported_as_an_error_with_its_exit_code() {
+    async fn a_failing_background_command_is_reported_as_a_failed_task_outcome_with_its_exit_code()
+    {
         let dir = scratch_repo();
         let (ctx, reg, commands) = ctx_with_reg(dir.path());
 
@@ -3105,8 +3231,8 @@ mod tests {
             .unwrap();
 
         assert!(
-            wait.is_error,
-            "a non-zero background exit must not read as success: {}",
+            !wait.is_error,
+            "the wait operation succeeded: {}",
             wait.content
         );
         assert_eq!(
@@ -3115,6 +3241,8 @@ mod tests {
             "the exit code has to reach the caller, not just the word 'failed': {:?}",
             wait.metadata
         );
+        assert_eq!(wait.metadata["task_outcome"]["state"], "failed");
+        assert_eq!(wait.metadata["task_outcome"]["exit_code"], 3);
     }
 
     #[tokio::test]
@@ -3334,10 +3462,11 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            wait.is_error,
-            "a failed command and its denied scope must fail wait: {}",
+            !wait.is_error,
+            "wait succeeded in observing the failed task: {}",
             wait.content
         );
+        assert_eq!(wait.metadata["task_outcome"]["state"], "failed");
         assert!(
             wait.content.contains("Operation not permitted")
                 || wait.content.contains("Permission denied")
@@ -3375,7 +3504,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(reread.is_error, "reading must not consume terminal failure");
+        assert!(
+            !reread.is_error,
+            "re-reading a failed task is still a successful wait operation"
+        );
+        assert_eq!(reread.metadata["task_outcome"]["state"], "failed");
         assert_ne!(reread.metadata["exit_code"], serde_json::json!(0));
         assert!(reread.metadata["workspace_snapshot"].is_null());
     }

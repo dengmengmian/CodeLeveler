@@ -30,6 +30,13 @@ fn render_event_text(event: AgentEvent) {
                 console::style("[network]").dim()
             );
         }
+        AgentEvent::ToolTaskOutcome { id, outcome, .. } => {
+            println!(
+                "  {} {id} task_outcome: {}",
+                console::style("•").yellow(),
+                console::style(outcome.as_str()).dim()
+            );
+        }
         // Archived tool images are a graphical surface; the terminal shows
         // the call's text result, which already says the image loaded.
         AgentEvent::ToolImages { .. } => {}
@@ -294,6 +301,16 @@ fn event_jsonl(event: AgentEvent) -> serde_json::Value {
         }),
         // Content hashes, not bytes: a telemetry consumer can see that a call
         // produced an image without receiving the picture itself.
+        AgentEvent::ToolTaskOutcome {
+            id,
+            outcome,
+            agent_id,
+        } => serde_json::json!({
+            "type": "tool_task_outcome",
+            "call_id": id,
+            "outcome": outcome.as_str(),
+            "agent_id": agent_id,
+        }),
         AgentEvent::ToolImages { id, images, error } => serde_json::json!({
             "type": "tool_images",
             "call_id": id,

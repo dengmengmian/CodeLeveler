@@ -263,6 +263,11 @@ pub struct UiToolAggregate {
     /// acknowledgement marker). Unknown is not failure and not success.
     #[serde(default)]
     pub unknown: u32,
+    /// Finished with a structured background-task outcome of stopped
+    /// (killed): the tool operation succeeded and the task was stopped, which
+    /// is neither a failure nor a successful task completion.
+    #[serde(default)]
+    pub cancelled: u32,
     /// `tool_call_started` with no matching `tool_call_finished`.
     #[serde(default)]
     pub unfinished: u32,

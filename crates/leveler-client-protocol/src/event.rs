@@ -583,6 +583,13 @@ pub enum RuntimeEvent {
         id: ToolCallId,
         timing: crate::UiToolTiming,
     },
+    /// Structured outcome of the background task a tool call observed
+    /// (`wait_task`). Separate from `ToolCallCompleted.ok`, which reports
+    /// whether the tool operation itself succeeded. Absent on legacy events.
+    ToolTaskOutcome {
+        id: ToolCallId,
+        outcome: crate::UiBackgroundTaskState,
+    },
     /// A tool call finished. `preview` is the runtime's truncated output;
     /// `duration_ms` is measured client-side.
     ToolCallCompleted {

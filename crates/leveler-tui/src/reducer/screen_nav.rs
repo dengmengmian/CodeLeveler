@@ -905,6 +905,7 @@ pub(crate) fn back(state: &mut AppState) -> Vec<Effect> {
 /// Leave a secondary page for the screen that opened it, or the conversation
 /// when it was opened from there.
 fn close_to_opener(state: &mut AppState) {
+    state.plan_detail_item = None;
     match state.detail_return.take() {
         Some(parent) => {
             state.active_screen = parent;
@@ -970,6 +971,20 @@ pub(super) fn open_review_report(state: &mut AppState, review_id: &str) -> Vec<E
 
 pub(super) fn open_plan_screen(state: &mut AppState) {
     if crate::workbench::open_plan(state).is_some() {
+        state.plan_detail_item = None;
+        state.active_screen = Screen::Plan;
+        state.screen_scroll = 0;
+    }
+}
+
+/// Open the Plan Detail page on one historical transcript plan. The item
+/// index names the existing transcript record; no plan data is duplicated.
+pub(super) fn open_historical_plan_screen(state: &mut AppState, item: usize) {
+    if matches!(
+        state.transcript.items().get(item),
+        Some(crate::transcript::TranscriptItem::Plan(_))
+    ) {
+        state.plan_detail_item = Some(item);
         state.active_screen = Screen::Plan;
         state.screen_scroll = 0;
     }
@@ -978,8 +993,12 @@ pub(super) fn open_plan_screen(state: &mut AppState) {
 /// The plan body a user confirms from the Plan page.
 ///
 /// The newest declared plan is the proposal; this does not infer a plan from
-/// model prose. `None` means there is nothing to confirm.
+/// model prose. `None` means there is nothing to confirm. Viewing a historical
+/// plan never confirms the newer hidden proposal.
 pub(super) fn plan_confirmation_text(state: &AppState) -> Option<String> {
+    if state.plan_detail_item.is_some() {
+        return None;
+    }
     let plan = state.plan.as_ref().or_else(|| {
         state
             .transcript
@@ -1062,6 +1081,7 @@ fn selected_child_cancel(state: &AppState) -> Option<leveler_client_protocol::Cl
 fn close_screen(state: &mut AppState) {
     state.active_screen = Screen::Conversation;
     state.screen_scroll = 0;
+    state.plan_detail_item = None;
     // Leaving a live read-only page ends the queries it owned: an answer that
     // arrives after the reader left must not be applied to a page nobody is
     // looking at, and must not leave the next open stuck in "loading".

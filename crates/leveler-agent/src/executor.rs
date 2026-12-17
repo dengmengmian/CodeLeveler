@@ -253,6 +253,17 @@ pub enum AgentEvent {
         /// intentionally unaffected.
         execution_status: Option<leveler_execution::ToolExecutionStatus>,
     },
+    /// Structured outcome of a background task observed by a lifecycle tool
+    /// (`wait_task`). This is the task's own state — running, completed,
+    /// failed, stopped, or unknown — and is deliberately separate from
+    /// [`AgentEvent::ToolResult`]'s `is_error`, which reports whether the tool
+    /// operation itself failed. Emitted before the matching `ToolResult` so a
+    /// projector can pair it with the completion.
+    ToolTaskOutcome {
+        id: String,
+        outcome: leveler_execution::BackgroundTaskOutcome,
+        agent_id: Option<String>,
+    },
     /// Images a tool result carried, archived so a client can show the same
     /// bytes the model saw. Emitted immediately after the matching
     /// [`AgentEvent::ToolResult`]; the refs are content hashes, never bytes.
@@ -4336,6 +4347,78 @@ mod ownership_authority_tests {
             leveler_model::ModelRef::new("mock", "m"),
             4,
         )
+    }
+
+    /// A foreign live write reservation is a task id this session does not
+    /// own, yet the refusal tells the model to call get_task/kill_task with
+    /// it. Those lifecycle tools must therefore be advertised on the next
+    /// request; a session with no task and no reservation keeps them hidden.
+    #[tokio::test]
+    async fn a_foreign_write_reservation_advertises_the_task_lifecycle_tools() {
+        use leveler_execution::{BackgroundTaskRegistry, WriteScope};
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let config = leveler_execution::execution_host::ExecutionHostConfig {
+            state_dir: state.path().join("host"),
+            repo_root: dir.path().to_path_buf(),
+            executable: std::path::PathBuf::from("unused-test-executable"),
+        };
+        std::fs::create_dir_all(config.semantic_dir()).unwrap();
+        let journal =
+            leveler_execution::host_settlement::SettlementJournal::open(&config.semantic_dir())
+                .unwrap();
+        let registry = Arc::new(
+            BackgroundTaskRegistry::with_environment(Arc::new(leveler_core::environment().clone()))
+                .with_execution_host(config),
+        );
+        let context = ToolContext::new(
+            leveler_execution::Workspace::new(dir.path()).unwrap(),
+            leveler_execution::PermissionProfile::Assisted,
+        )
+        .with_session_scope("current-session");
+        let build = |tasks: Option<Arc<BackgroundTaskRegistry>>| {
+            let exec = Executor::new(
+                Arc::new(NullRuntime),
+                Arc::new(leveler_tools::default_registry()),
+                context.clone(),
+                leveler_model::ModelRef::new("mock", "m"),
+                4,
+            );
+            let exec = match tasks {
+                Some(tasks) => exec.with_background_tasks(tasks),
+                None => exec,
+            };
+            exec.request_tool_definitions()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>()
+        };
+        let before = build(Some(registry.clone()));
+        assert!(
+            !before.iter().any(|name| name == "kill_task"),
+            "without tasks or reservations the lifecycle tools stay hidden: {before:?}"
+        );
+
+        // A foreign session admitted this reservation; this session owns nothing.
+        journal
+            .prepare_with_scope(
+                "host-foreign",
+                "other-session",
+                "parent",
+                None,
+                WriteScope::Workspace {
+                    root: dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        let after = build(Some(registry));
+        for expected in ["get_task", "wait_task", "kill_task"] {
+            assert!(
+                after.iter().any(|name| name == expected),
+                "{expected} must be advertised because the refusal can name the foreign task: {after:?}"
+            );
+        }
     }
 
     /// The six structured read-only tools have no model surface anywhere.

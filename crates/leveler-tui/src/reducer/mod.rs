@@ -1944,6 +1944,20 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Effect> {
                         return Vec::new();
                     }
                     Hit::Disclosure { item } => {
+                        // A historical plan row opens that exact plan's detail
+                        // page. Its item index came from the same painted hit
+                        // table as the lines, so a click cannot open a
+                        // different plan than the one under the pointer.
+                        if matches!(
+                            state.transcript.items().get(item),
+                            Some(crate::transcript::TranscriptItem::Plan(_))
+                        ) {
+                            interaction::clear_selection_drag(state);
+                            state.conv.selection.clear();
+                            state.workbench_focus = WorkbenchFocus::Plan;
+                            screen_nav::open_historical_plan_screen(state, item);
+                            return Vec::new();
+                        }
                         // A running user shell's header reserves its rightmost
                         // cells for the clickable stop label. This is a stop,
                         // not a fold; the rest of the header still toggles.

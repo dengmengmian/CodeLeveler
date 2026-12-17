@@ -578,3 +578,43 @@ test('a legacy snapshot without configured_model falls back to its model', async
   const legacy = sessionModelState({ model, status: 'idle' });
   assert.deepEqual(legacy.configured, model);
 });
+
+test('wait_task structured task outcome is distinct from the tool operation result', () => {
+  const started = { event: { type: 'tool_call_started', id: 'w1', name: 'wait_task', arguments: '{}' } };
+  const complete = { event: { type: 'tool_call_completed', id: 'w1', ok: true, preview: 'status: killed', exit_code: null, stop: null } };
+  const state = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'cancelled' } },
+    complete,
+  ]);
+  assert.equal(state.tools[0].status, 'cancelled');
+  assert.equal(state.tools[0].taskOutcome, 'cancelled');
+
+  const failed = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'failed' } },
+    complete,
+  ]);
+  assert.equal(failed.tools[0].status, 'failed');
+
+  const completed = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'completed' } },
+    complete,
+  ]);
+  assert.equal(completed.tools[0].status, 'success');
+
+  const unknown = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_task_outcome', id: 'w1', outcome: 'unknown' } },
+    complete,
+  ]);
+  assert.equal(unknown.tools[0].status, 'unknown');
+
+  // An operation error carries no task outcome and remains a failed call.
+  const operationError = projectSnapshot(snapshot, [
+    started,
+    { event: { type: 'tool_call_completed', id: 'w1', ok: false, preview: 'unknown task', exit_code: null, stop: null } },
+  ]);
+  assert.equal(operationError.tools[0].status, 'failed');
+});

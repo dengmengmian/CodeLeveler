@@ -434,6 +434,41 @@ fn eval_trend_reads_baseline_artifacts_and_reports_a_regression() {
 }
 
 #[test]
+fn background_commands_refuse_a_false_empty_inventory_from_the_sandbox_home() {
+    let home = scratch("sandbox-background");
+    for args in [
+        vec!["background", "list"],
+        vec!["background", "journal", "list"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_leveler"))
+            .args(&args)
+            .current_dir(home.join("ws"))
+            .env("HOME", &home)
+            .env("LEVELER_HOME", home.join("leveler"))
+            .env("LEVELER_SANDBOX_HOME", "1")
+            .env("LEVELER_LANG", "zh")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap_or_else(|err| panic!("could not run leveler {args:?}: {err}"));
+        let rendered = text(&output);
+        assert!(
+            !output.status.success(),
+            "a confined command cannot read host background state: {rendered}"
+        );
+        assert!(
+            rendered.contains("沙箱") || rendered.contains("sandbox"),
+            "the refusal must name the sandbox boundary: {rendered}"
+        );
+        assert!(
+            !rendered.contains("no background tasks")
+                && !rendered.contains("no pending write reservations"),
+            "an invisible host state is not an empty state: {rendered}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn background_journal_list_reports_no_pending_reservations_on_a_fresh_home() {
     let home = scratch("journal");
     let listed = leveler(&home, &["background", "journal", "list"]);

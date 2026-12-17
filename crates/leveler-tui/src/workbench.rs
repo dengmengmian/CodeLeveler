@@ -708,7 +708,7 @@ fn repo_basename(repo: &str) -> String {
 const STRIP_GAP: usize = 3;
 
 /// The plan's entry to the full Plan page, including its leading space.
-const STRIP_ARROW: &str = " ↗";
+pub(crate) const STRIP_ARROW: &str = " ↗";
 
 /// Below this the runtime's live state stops being readable; every claim
 /// leaves at least this much for it.
@@ -1019,6 +1019,29 @@ pub(crate) fn open_plan(state: &AppState) -> Option<&UiPlan> {
             }
             _ => None,
         })
+}
+
+/// The plan the Plan Detail page renders: an explicitly selected historical
+/// transcript plan, or the current/latest plan when no historical entry is
+/// open. The plan data is borrowed from its one owner, never copied.
+pub(crate) fn plan_detail_plan(state: &AppState) -> Option<&UiPlan> {
+    if let Some(index) = state.plan_detail_item {
+        return match state.transcript.items().get(index) {
+            Some(crate::transcript::TranscriptItem::Plan(plan)) => Some(plan),
+            _ => None,
+        };
+    }
+    state.plan.as_ref().or_else(|| {
+        state
+            .transcript
+            .items()
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                crate::transcript::TranscriptItem::Plan(plan) => Some(plan),
+                _ => None,
+            })
+    })
 }
 
 fn plan_row(state: &AppState, budget: usize) -> Option<Line<'static>> {

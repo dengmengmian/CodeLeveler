@@ -399,17 +399,7 @@ fn page_status(state: &AppState) -> Option<String> {
             Some(activity_status_label(summary.status, t).to_string())
         }
         Screen::Plan => {
-            let plan = state.plan.as_ref().or_else(|| {
-                state
-                    .transcript
-                    .items()
-                    .iter()
-                    .rev()
-                    .find_map(|item| match item {
-                        crate::transcript::TranscriptItem::Plan(plan) => Some(plan),
-                        _ => None,
-                    })
-            })?;
+            let plan = crate::workbench::plan_detail_plan(state)?;
             let (done, total) = crate::workbench::plan_done_total(plan);
             Some(
                 t.plan_n_done

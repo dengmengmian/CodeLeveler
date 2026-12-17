@@ -300,6 +300,15 @@ pub fn engine_event_to_agent(event: EngineEvent) -> Option<AgentEvent> {
             transcript_ordinal,
             verification,
         },
+        EngineEvent::ToolTaskOutcome {
+            call_id,
+            outcome,
+            agent_id,
+        } => AgentEvent::ToolTaskOutcome {
+            id: call_id,
+            outcome,
+            agent_id,
+        },
         EngineEvent::RunFinished { text } => AgentEvent::Finished(text),
         // Engine lifecycle & strategy events: persisted; engine-aware
         // consumers surface them directly.

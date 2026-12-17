@@ -1050,6 +1050,29 @@
       }
     },
     {
+      "description": "Structured outcome of the background task a tool call observed (`wait_task`). Separate from `ToolCallCompleted.ok`, which reports whether the tool operation itself succeeded. Absent on legacy events.",
+      "type": "object",
+      "required": [
+        "id",
+        "outcome",
+        "type"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/ToolCallId"
+        },
+        "outcome": {
+          "$ref": "#/definitions/UiBackgroundTaskState"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "tool_task_outcome"
+          ]
+        }
+      }
+    },
+    {
       "description": "A tool call finished. `preview` is the runtime's truncated output; `duration_ms` is measured client-side.",
       "type": "object",
       "required": [
@@ -6473,6 +6496,29 @@
               "type": "string",
               "enum": [
                 "tool_timing_updated"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Structured outcome of the background task a tool call observed (`wait_task`). Separate from `ToolCallCompleted.ok`, which reports whether the tool operation itself succeeded. Absent on legacy events.",
+          "type": "object",
+          "required": [
+            "id",
+            "outcome",
+            "type"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/ToolCallId"
+            },
+            "outcome": {
+              "$ref": "#/definitions/UiBackgroundTaskState"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "tool_task_outcome"
               ]
             }
           }
@@ -15785,6 +15831,13 @@
           "minimum": 0.0
         },
         "calls": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "cancelled": {
+          "description": "Finished with a structured background-task outcome of stopped (killed): the tool operation succeeded and the task was stopped, which is neither a failure nor a successful task completion.",
+          "default": 0,
           "type": "integer",
           "format": "uint32",
           "minimum": 0.0

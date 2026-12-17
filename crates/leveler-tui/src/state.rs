@@ -524,6 +524,10 @@ pub struct AppState {
     /// Active plan from the current run, if any. Terminal plans move into the
     /// transcript and never remain in this slot.
     pub plan: Option<UiPlan>,
+    /// Transcript item index of the historical plan opened in Plan Detail.
+    /// `None` selects the current/latest plan; the plan data itself stays in
+    /// the transcript item, so this is navigation state only.
+    pub plan_detail_item: Option<usize>,
     /// The report page's loaded review, if any. The durable review row is the
     /// authority; this is only the last response this client received.
     pub review_report: Option<UiReviewReport>,
@@ -1106,6 +1110,7 @@ impl AppState {
             tasks: crate::tasks::TasksState::default(),
             doctor: crate::doctor::DoctorState::default(),
             plan: None,
+            plan_detail_item: None,
             find: crate::find::FindState::default(),
             find_highlight: None,
             history_omitted_turns: 0,

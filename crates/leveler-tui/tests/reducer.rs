@@ -11814,6 +11814,370 @@ fn a_completed_turn_archives_the_open_plan_as_its_last_record() {
     assert_eq!(steps.iter().filter(|x| x.status == P::Done).count(), 5);
 }
 
+/// A terminal plan is a compact last record in the conversation: entering a
+/// terminal state must not auto-expand every step, while the input-area Plan
+/// entry still opens the complete authoritative plan.
+#[test]
+fn a_terminal_plan_stays_compact_and_its_detail_remains_reachable() {
+    use leveler_client_protocol::PlanStepStatus as P;
+    let mut s = busy_state();
+    let declared = UiPlan {
+        steps: (0..8)
+            .map(|i| UiPlanStep {
+                index: i,
+                description: format!("计划步骤 {}", i + 1),
+                status: if i == 0 { P::Running } else { P::Pending },
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: declared.clone(),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "无进展 · 连续拒绝后已停止".into(),
+        }),
+    );
+    assert_eq!(historical_plans(&s), vec![&declared]);
+
+    let screen = rendered(&mut s, 120, 40);
+    assert!(screen.contains("计划 0/8"), "{screen}");
+    assert!(screen.contains("最后记录"), "{screen}");
+    assert!(
+        !screen.contains("计划步骤 1"),
+        "a terminal plan must not expand its steps in the conversation: {screen}"
+    );
+    assert!(
+        !screen.contains("计划步骤 8"),
+        "no step list belongs to the terminal conversation block: {screen}"
+    );
+
+    // The existing Plan detail surface still reads the same authoritative plan.
+    s.active_screen = Screen::Plan;
+    let detail = rendered(&mut s, 120, 40);
+    for i in 1..=8 {
+        assert!(
+            detail.contains(&format!("计划步骤 {i}")),
+            "the Plan detail must show step {i}: {detail}"
+        );
+    }
+}
+
+/// Older terminal plans stay as compact history records; they are not lost
+/// when a later plan takes the input-area detail entry.
+#[test]
+fn older_terminal_plans_remain_as_compact_history_records() {
+    use leveler_client_protocol::PlanStepStatus as P;
+    let plan = |label: &str, statuses: &[P]| UiPlan {
+        steps: statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| UiPlanStep {
+                index: i,
+                description: format!("{label}步骤 {}", i + 1),
+                status: *status,
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    let mut s = busy_state();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan("旧计划", &[P::Done, P::Pending]),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "第一次结束".into(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AgentActivity {
+            label: "next".into(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: plan("新计划", &[P::Pending, P::Pending, P::Pending]),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "第二次结束".into(),
+        }),
+    );
+
+    assert_eq!(historical_plans(&s).len(), 2);
+    let screen = rendered(&mut s, 120, 50);
+    assert!(screen.contains("计划 1/2 · 最后记录"), "{screen}");
+    assert!(screen.contains("计划 0/3 · 最后记录"), "{screen}");
+    assert!(!screen.contains("旧计划步骤 1"), "{screen}");
+    assert!(!screen.contains("新计划步骤 1"), "{screen}");
+}
+
+/// Every historical plan row is its own detail entry: clicking an older plan
+/// opens that plan's complete steps, never the newest plan, and Esc returns.
+#[test]
+fn each_historical_plan_row_opens_its_own_detail() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use leveler_client_protocol::PlanStepStatus as P;
+    let plan = |label: &str, statuses: &[P]| UiPlan {
+        steps: statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| UiPlanStep {
+                index: i,
+                description: format!("{label}步骤 {}", i + 1),
+                status: *status,
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    let mut s = busy_state();
+    for (label, statuses) in [
+        ("旧A", &[P::Done, P::Pending][..]),
+        ("旧B", &[P::Pending, P::Pending, P::Pending][..]),
+        ("最新C", &[P::Done, P::Pending][..]),
+    ] {
+        if label != "旧A" {
+            reduce(
+                &mut s,
+                Action::Runtime(RuntimeEvent::AgentActivity {
+                    label: "next".into(),
+                }),
+            );
+        }
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::PlanUpdated {
+                plan: plan(label, statuses),
+                created: true,
+                call_id: None,
+            }),
+        );
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::TurnIncomplete {
+                reason: format!("{label}结束"),
+            }),
+        );
+    }
+    let screen = rendered(&mut s, 120, 50);
+    assert!(screen.contains("○ 计划 1/2 · 最后记录 ↗"), "{screen}");
+    assert!(screen.contains("○ 计划 0/3 · 最后记录 ↗"), "{screen}");
+    assert!(!screen.contains("旧A步骤 1"), "{screen}");
+    assert!(!screen.contains("旧B步骤 1"), "{screen}");
+    assert!(!screen.contains("最新C步骤 1"), "{screen}");
+
+    let click_row = |s: &mut AppState, needle: &str| {
+        let screen = rendered(s, 120, 50);
+        let row = screen
+            .lines()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle:?} in:\n{screen}")) as u16;
+        let (rect_x, _, _, _) = s.conv.rect.expect("conversation rect");
+        reduce(
+            s,
+            Action::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect_x + 2,
+                row,
+                modifiers: KeyModifiers::empty(),
+            }),
+        );
+    };
+
+    click_row(&mut s, "计划 1/2 · 最后记录");
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail_a = rendered(&mut s, 120, 40);
+    assert!(detail_a.contains("旧A步骤 1"), "{detail_a}");
+    assert!(detail_a.contains("旧A步骤 2"), "{detail_a}");
+    assert!(!detail_a.contains("旧B步骤 1"), "{detail_a}");
+    assert!(!detail_a.contains("最新C步骤 1"), "{detail_a}");
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
+
+    click_row(&mut s, "计划 0/3 · 最后记录");
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail_b = rendered(&mut s, 120, 40);
+    for i in 1..=3 {
+        assert!(detail_b.contains(&format!("旧B步骤 {i}")), "{detail_b}");
+    }
+    assert!(!detail_b.contains("旧A步骤 1"), "{detail_b}");
+    assert!(!detail_b.contains("最新C步骤 1"), "{detail_b}");
+    reduce(&mut s, key(KeyCode::Esc));
+    assert_eq!(s.active_screen, Screen::Conversation);
+
+    // The latest plan remains owned by the input-area entry, not duplicated
+    // in the conversation.
+    assert!(!rendered(&mut s, 120, 50).contains("最新C步骤 1"));
+}
+
+/// A wrapped historical-plan summary is clickable on every painted row, so a
+/// narrow terminal cannot hide a plan's detail entry.
+#[test]
+fn a_wrapped_historical_plan_row_opens_its_detail_on_every_line() {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use leveler_client_protocol::PlanStepStatus as P;
+    let long = |label: &str, count: usize| UiPlan {
+        steps: (0..count)
+            .map(|i| UiPlanStep {
+                index: i,
+                description: format!(
+                    "{label}步骤 {i} 很长很长的描述用于窄终端换行验证且不能截断丢失"
+                ),
+                status: P::Pending,
+            })
+            .collect(),
+        state: Default::default(),
+    };
+    let mut s = busy_state();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: long("旧计划", 2),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "旧结束".into(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::AgentActivity {
+            label: "next".into(),
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::PlanUpdated {
+            plan: long("新计划", 3),
+            created: true,
+            call_id: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::TurnIncomplete {
+            reason: "新结束".into(),
+        }),
+    );
+    let screen = rendered(&mut s, 16, 50);
+    let arrow_row = screen
+        .lines()
+        .position(|line| line.contains("↗"))
+        .unwrap_or_else(|| panic!("historical row missing:\n{screen}")) as u16;
+    let arrow_line = screen.lines().nth(arrow_row as usize).unwrap();
+    assert!(
+        !arrow_line.contains("计划"),
+        "the narrow row must wrap for this test:\n{screen}"
+    );
+    let (rect_x, _, _, _) = s.conv.rect.expect("conversation rect");
+    reduce(
+        &mut s,
+        Action::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect_x + 1,
+            row: arrow_row,
+            modifiers: KeyModifiers::empty(),
+        }),
+    );
+    assert_eq!(s.active_screen, Screen::Plan);
+    let detail = rendered(&mut s, 120, 50);
+    assert!(detail.contains("旧计划步骤 0"), "{detail}");
+    assert!(!detail.contains("新计划步骤 0"), "{detail}");
+}
+
+/// A failed edit's one-line error summary is collapsible: Ctrl+O opens the
+/// complete runtime refusal (including conflicting task identity and recovery
+/// guidance) and a second Ctrl+O closes it again.
+#[test]
+fn a_failed_edit_error_detail_opens_with_ctrl_o_and_closes_again() {
+    let mut s = busy_state();
+    let preview = "action not permitted: [runtime_safety.write_reservation_conflict] \
+background write reservation(s) host-1ebce58fb30c7c706e750f2960f46a45 (session \
+a5933b4e-dd7c-4bef-9980-113568a62772) still overlap this call. Use get_task, wait_task, or \
+kill_task with that exact task_id to inspect or stop it.";
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallStarted {
+            id: ToolCallId::new("edit-busy"),
+            name: "edit".into(),
+            arguments: r#"{"path":"crates/meshvia-gateway/Cargo.toml","old":"a","new":"b"}"#.into(),
+            parallel: false,
+            model_step: Some(1),
+            answer_effect: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallCompleted {
+            exit_code: None,
+            stop: None,
+            id: ToolCallId::new("edit-busy"),
+            ok: false,
+            preview: preview.into(),
+            duration_ms: 1,
+            applied_diff: None,
+        }),
+    );
+    s.transcript.push_note("sealed".into());
+
+    let collapsed = rendered(&mut s, 120, 40);
+    assert!(
+        collapsed.contains("Ctrl+O"),
+        "the clipped error names the expand affordance: {collapsed}"
+    );
+    assert!(
+        !collapsed.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+        "the collapsed summary keeps one line: {collapsed}"
+    );
+
+    let ctrl_o = ctrl('o');
+    reduce(&mut s, ctrl_o.clone());
+    let expanded = rendered(&mut s, 120, 40);
+    let flat: String = expanded.chars().filter(|ch| !ch.is_whitespace()).collect();
+    assert!(
+        flat.contains("host-1ebce58fb30c7c706e750f2960f46a45"),
+        "the expanded error names the conflicting task: {expanded}"
+    );
+    assert!(
+        flat.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+        "the expanded error names the owning session: {expanded}"
+    );
+    assert!(
+        flat.contains("kill_task"),
+        "the expanded error keeps the recovery tool: {expanded}"
+    );
+
+    reduce(&mut s, ctrl_o);
+    let closed = rendered(&mut s, 120, 40);
+    assert!(
+        !closed.contains("a5933b4e-dd7c-4bef-9980-113568a62772"),
+        "the second Ctrl+O returns to the compact summary: {closed}"
+    );
+}
+
 /// D2 / D3: the same holds for the two "done, with a caveat" outcomes.
 #[cfg(any())]
 #[test]

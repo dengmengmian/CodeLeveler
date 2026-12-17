@@ -444,3 +444,193 @@ fn a_start_adds_no_extra_layout_row() {
         );
     }
 }
+
+#[test]
+fn a_stopped_wait_task_outcome_is_not_a_failed_tool_row() {
+    use leveler_client_protocol::UiBackgroundTaskState as State;
+    let mut s = zh();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallStarted {
+            id: ToolCallId::new("wait-stopped"),
+            name: "wait_task".into(),
+            arguments: r#"{"task_id":"bg-1"}"#.into(),
+            parallel: false,
+            model_step: None,
+            answer_effect: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolTaskOutcome {
+            id: ToolCallId::new("wait-stopped"),
+            outcome: State::Cancelled,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallCompleted {
+            id: ToolCallId::new("wait-stopped"),
+            ok: true,
+            preview: "task_id: bg-1 status: killed next_cursor: 0 exit_code: None signal: Some(15) duration_ms: 10\ntask_outcome: stopped".into(),
+            duration_ms: 4,
+            applied_diff: None,
+            exit_code: None,
+            stop: None,
+        }),
+    );
+    assert_eq!(
+        s.transcript.tool_calls()[0].status,
+        leveler_tui::transcript::ToolStatus::Cancelled
+    );
+    let frame = rendered(&mut s, 100, 30);
+    assert!(
+        !frame.contains("失败"),
+        "stopped task is not a tool failure:\n{frame}"
+    );
+    assert!(
+        !frame.contains("等待后台任务"),
+        "a stopped silent wait row stays out of the conversation:\n{frame}"
+    );
+}
+
+#[test]
+fn a_failed_wait_task_outcome_is_visible_task_failure() {
+    use leveler_client_protocol::UiBackgroundTaskState as State;
+    let mut s = zh();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallStarted {
+            id: ToolCallId::new("wait-failed"),
+            name: "wait_task".into(),
+            arguments: r#"{"task_id":"bg-2"}"#.into(),
+            parallel: false,
+            model_step: None,
+            answer_effect: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolTaskOutcome {
+            id: ToolCallId::new("wait-failed"),
+            outcome: State::Failed,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallCompleted {
+            id: ToolCallId::new("wait-failed"),
+            ok: true,
+            preview:
+                "task_id: bg-2 status: exited exit_code: Some(7) signal: None\ntask_outcome: failed"
+                    .into(),
+            duration_ms: 4,
+            applied_diff: None,
+            exit_code: Some(7),
+            stop: None,
+        }),
+    );
+    assert_eq!(
+        s.transcript.tool_calls()[0].status,
+        leveler_tui::transcript::ToolStatus::Failed
+    );
+    let frame = rendered(&mut s, 100, 30);
+    assert!(
+        frame.contains("失败"),
+        "failed task stays user-facing:\n{frame}"
+    );
+}
+
+#[test]
+fn running_and_completed_wait_task_outcomes_stay_silent_success() {
+    use leveler_client_protocol::UiBackgroundTaskState as State;
+    for (id, outcome) in [
+        ("wait-running", State::Running),
+        ("wait-completed", State::Completed),
+    ] {
+        let mut s = zh();
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::ToolCallStarted {
+                id: ToolCallId::new(id),
+                name: "wait_task".into(),
+                arguments: r#"{"task_id":"bg-3"}"#.into(),
+                parallel: false,
+                model_step: None,
+                answer_effect: None,
+            }),
+        );
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::ToolTaskOutcome {
+                id: ToolCallId::new(id),
+                outcome,
+            }),
+        );
+        reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::ToolCallCompleted {
+                id: ToolCallId::new(id),
+                ok: true,
+                preview: "task_id: bg-3 status: running".into(),
+                duration_ms: 4,
+                applied_diff: None,
+                exit_code: None,
+                stop: None,
+            }),
+        );
+        assert_eq!(
+            s.transcript.tool_calls()[0].status,
+            leveler_tui::transcript::ToolStatus::Ok,
+            "{outcome:?}"
+        );
+        let frame = rendered(&mut s, 100, 30);
+        assert!(!frame.contains("失败"), "{outcome:?}:\n{frame}");
+        assert!(!frame.contains("等待后台任务"), "{outcome:?}:\n{frame}");
+    }
+}
+
+#[test]
+fn an_unknown_wait_task_outcome_is_visible_as_unknown() {
+    use leveler_client_protocol::UiBackgroundTaskState as State;
+    let mut s = zh();
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallStarted {
+            id: ToolCallId::new("wait-unknown"),
+            name: "wait_task".into(),
+            arguments: r#"{"task_id":"bg-4"}"#.into(),
+            parallel: false,
+            model_step: None,
+            answer_effect: None,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolTaskOutcome {
+            id: ToolCallId::new("wait-unknown"),
+            outcome: State::Unknown,
+        }),
+    );
+    reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::ToolCallCompleted {
+            id: ToolCallId::new("wait-unknown"),
+            ok: true,
+            preview: "task_id: bg-4 status: unknown".into(),
+            duration_ms: 4,
+            applied_diff: None,
+            exit_code: None,
+            stop: None,
+        }),
+    );
+    assert_eq!(
+        s.transcript.tool_calls()[0].status,
+        leveler_tui::transcript::ToolStatus::Unknown
+    );
+    let frame = rendered(&mut s, 100, 30);
+    assert!(
+        frame.contains("等待后台任务") || frame.contains("未知"),
+        "unknown task state stays visible:\n{frame}"
+    );
+}

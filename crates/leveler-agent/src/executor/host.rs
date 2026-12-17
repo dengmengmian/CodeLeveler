@@ -768,10 +768,13 @@ impl Executor {
             RuntimeSafetyCode::WriteReservationConflict,
             format!(
                 "background write reservation(s) {detail} still overlap this call and may still \
-                 be running or unsettled. Wait for the task to be proven finished (wait_task), \
-                 stop it (kill_task), or explicitly release a reservation whose process is gone \
-                 (`leveler background journal list`). An approval, auto-approval or Full mode \
-                 cannot replace that evidence."
+                 be running or unsettled. Use get_task, wait_task, or kill_task with that exact \
+                 task_id to inspect or stop it; controlling a task owned by another session \
+                 requires the user's approval, and a proven exit settles its reservation. A \
+                 reservation whose process is gone can only be released by the operator from \
+                 outside the sandboxed command environment (`leveler background journal list`). \
+                 No approval or permission rule can bypass this fence in this mode; a recovered \
+                 reservation with an unknown change set blocks every profile, including Full."
             ),
         ))
     }
@@ -6120,6 +6123,65 @@ mod authorize_tests {
         }
     }
 
+    /// The conflict refusal must hand the model facts it can act on: the
+    /// conflicting task identity and the task tools that accept it. An agent
+    /// command sandbox cannot see the operator's runtime home, so a CLI hint
+    /// alone is not a recovery path for the model.
+    #[tokio::test]
+    async fn a_live_foreign_reservation_names_the_task_and_the_recovery_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let (exec, _background, journal) = safety_executor(
+            dir.path(),
+            state.path(),
+            PermissionProfile::Assisted,
+            leveler_execution::PermissionContract::V2,
+            approver.clone(),
+            None,
+        );
+        journal
+            .prepare_with_scope(
+                "host-reserved",
+                "other-session",
+                "parent",
+                None,
+                leveler_execution::WriteScope::Workspace {
+                    root: dir.path().to_path_buf(),
+                },
+            )
+            .await
+            .unwrap();
+        let error = admit_call(&exec, write_call("notes.txt"))
+            .await
+            .expect_err("the foreign live reservation must refuse the write");
+        let AdmitError::Refused {
+            kind: RefusalKind::RuntimeSafety(code),
+            reason,
+            ..
+        } = error
+        else {
+            panic!("expected a runtime safety denial, got {error:?}");
+        };
+        assert_eq!(
+            code,
+            leveler_execution::RuntimeSafetyCode::WriteReservationConflict
+        );
+        assert!(reason.contains("host-reserved"), "{reason}");
+        assert!(reason.contains("other-session"), "{reason}");
+        assert!(reason.contains("get_task"), "{reason}");
+        assert!(reason.contains("kill_task"), "{reason}");
+        assert!(
+            reason.contains("outside the sandboxed command environment"),
+            "operator-only release must not read as an agent command: {reason}"
+        );
+        assert!(
+            !reason.contains("Full mode cannot replace"),
+            "Full runs alongside live reservations; the refusal must not claim otherwise: {reason}"
+        );
+        assert_eq!(approver.asks(), 0, "safety must not become a question");
+    }
+
     /// An unreadable semantic journal means no write ownership exists. That is
     /// not "no conflict": mutating calls fail closed in every mode and on every
     /// mutating surface, including Full and an external MCP server.
@@ -6225,6 +6287,37 @@ mod authorize_tests {
         admit_call(&exec, write_call("notes.txt"))
             .await
             .expect("a settled reservation releases its namespace");
+    }
+
+    /// A read-only background task declares `WriteScope::None`, so its
+    /// reservation must never fence a writer in the same workspace.
+    #[tokio::test]
+    async fn a_read_only_background_reservation_does_not_fence_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let approver = Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce));
+        let (exec, _background, journal) = safety_executor(
+            dir.path(),
+            state.path(),
+            PermissionProfile::Assisted,
+            leveler_execution::PermissionContract::V2,
+            approver.clone(),
+            None,
+        );
+        journal
+            .prepare_with_scope(
+                "host-readonly",
+                "other-session",
+                "parent",
+                None,
+                leveler_execution::WriteScope::None,
+            )
+            .await
+            .unwrap();
+        admit_call(&exec, write_call("notes.txt"))
+            .await
+            .expect("a read-only task has no write namespace to overlap");
+        assert_eq!(approver.asks(), 0);
     }
 
     /// A recovered reservation has no baseline, so its change set is unknown.

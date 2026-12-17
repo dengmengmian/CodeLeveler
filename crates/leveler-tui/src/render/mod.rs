@@ -2622,8 +2622,9 @@ fn render_plan_screen(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if body.width == 0 || body.height == 0 {
         return;
     }
-    let plan = latest_plan(state);
-    let lines = plan_detail_lines(plan, body.width as usize, theme, t, state.is_busy());
+    let plan = crate::workbench::plan_detail_plan(state);
+    let live = state.plan_detail_item.is_none() && state.is_busy();
+    let lines = plan_detail_lines(plan, body.width as usize, theme, t, live);
     render_scrolled(frame, body, state, lines);
 }
 

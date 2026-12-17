@@ -1084,6 +1084,28 @@ impl EventBridge {
                     answer_effect: Some(answer_effect),
                 });
             }
+            EngineEvent::ToolTaskOutcome {
+                agent_id: Some(_), ..
+            } => {}
+            EngineEvent::ToolTaskOutcome {
+                call_id,
+                outcome,
+                agent_id: None,
+            } => {
+                use leveler_client_protocol::UiBackgroundTaskState as State;
+                use leveler_execution::BackgroundTaskOutcome as Outcome;
+                let outcome = match outcome {
+                    Outcome::Running => State::Running,
+                    Outcome::Completed => State::Completed,
+                    Outcome::Failed => State::Failed,
+                    Outcome::Stopped => State::Cancelled,
+                    Outcome::Unknown => State::Unknown,
+                };
+                let _ = self.events.send(RuntimeEvent::ToolTaskOutcome {
+                    id: ToolCallId::new(call_id),
+                    outcome,
+                });
+            }
             EngineEvent::ToolCallFinished {
                 call_id: id,
                 name,
@@ -4541,6 +4563,42 @@ mod projection_equivalence {
             }
         }
         assert_eq!(completed, vec![("c2".to_string(), false)]);
+    }
+
+    /// A wait_task structured task outcome projects its own state before the
+    /// completion; a child-attributed outcome is not a top-level client row.
+    #[test]
+    fn a_wait_task_outcome_projects_with_its_structured_state() {
+        use leveler_client_protocol::{ToolCallId, UiBackgroundTaskState};
+        use leveler_execution::BackgroundTaskOutcome;
+        let (tx, mut rx) = broadcast::channel(16);
+        let mut bridge = EventBridge::new(tx);
+        bridge.forward(EngineEvent::ToolTaskOutcome {
+            call_id: "w1".into(),
+            outcome: BackgroundTaskOutcome::Stopped,
+            agent_id: None,
+        });
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert_eq!(
+            events,
+            vec![RuntimeEvent::ToolTaskOutcome {
+                id: ToolCallId::new("w1"),
+                outcome: UiBackgroundTaskState::Cancelled,
+            }]
+        );
+        bridge.forward(EngineEvent::ToolTaskOutcome {
+            call_id: "w2".into(),
+            outcome: BackgroundTaskOutcome::Failed,
+            agent_id: Some("child-1".into()),
+        });
+        let mut rest = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            rest.push(event);
+        }
+        assert!(rest.is_empty());
     }
 
     /// J12: each Goal work window owns its bridge, and a terminal closes that

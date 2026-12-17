@@ -1108,6 +1108,9 @@ pub struct UiText {
     /// Affordance for a folded closeout refusal. The runtime's own reason sits
     /// one keypress away; a bare line count does not say that.
     pub goal_refusal_expand_hint: &'static str,
+    /// Affordance for a failed row whose one-line summary is clipped or has
+    /// more lines: the full reason/task identity/recovery text is in Ctrl+O.
+    pub failure_detail_expand_hint: &'static str,
     /// The user's enumerated requirements are not all accounted for.
     pub goal_refused_scope: &'static str,
     /// `commit_task` while the runtime is binding the declaration. Committing a
@@ -3063,6 +3066,7 @@ static ZH: UiText = UiText {
     goal_refused_malformed: "目标未更新：提交的验收说明无法解析",
     goal_refused_evidence: "目标未更新：验收证据不成立",
     goal_refusal_expand_hint: "▸ 查看具体原因 · Ctrl+O",
+    failure_detail_expand_hint: "▸ 查看详情 · Ctrl+O",
     goal_refused_scope: "目标未更新：用户要求的条件尚未全部满足",
     goal_commit_running: "提交目标",
     goal_commit_done: "目标已提交",
@@ -5078,6 +5082,7 @@ static EN: UiText = UiText {
     goal_refused_malformed: "goal not updated: the verification fields could not be parsed",
     goal_refused_evidence: "goal not updated: the verification evidence does not hold",
     goal_refusal_expand_hint: "▸ see the reason · Ctrl+O",
+    failure_detail_expand_hint: "▸ view details · Ctrl+O",
     goal_refused_scope: "goal not updated: the user's stated requirements are not all met",
     goal_commit_running: "Committing goal",
     goal_commit_done: "Goal committed",

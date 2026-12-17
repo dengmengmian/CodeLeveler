@@ -727,6 +727,9 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 .transcript
                 .set_tool_timing(&id, Some(timing), Some(state.elapsed_secs));
         }
+        RuntimeEvent::ToolTaskOutcome { id, outcome } => {
+            state.transcript.set_tool_task_outcome(&id, outcome);
+        }
         RuntimeEvent::ToolCallCompleted {
             id,
             ok,
@@ -2955,6 +2958,7 @@ fn restore_history(
         .cloned()
         .collect();
     state.transcript.replace_with(scratch.transcript);
+    state.plan_detail_item = None;
     crate::image_preview::forget_sent_images(state);
     state.conv.reply_copy.reset_hits();
     state.conv.reply_copy.clear_feedback();
@@ -3739,6 +3743,7 @@ fn apply_session_with(
     // Rebuild the transcript from the session's persisted messages. Opening a
     // different session (or a lagged resync) replaces the current view.
     state.transcript.clear();
+    state.plan_detail_item = None;
     crate::image_preview::forget_sent_images(state);
     state.conv.reply_copy.reset_hits();
     state.conv.reply_copy.clear_feedback();

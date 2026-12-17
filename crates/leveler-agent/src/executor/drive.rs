@@ -890,14 +890,15 @@ impl Executor {
     fn candidate_tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut tools = self.projected_tool_registry().definitions();
         // Background-task lifecycle tools are useful only where a task record
-        // exists. They are a lifecycle of the command primitive, not an
-        // always-on capability: a session that never started a background
-        // process should not pay 3.6 KB of schema or carry three tools it
-        // cannot use. A contended registry lock cannot prove absence, so it
-        // keeps the tools advertised rather than stranding a live task.
+        // exists, OR where another session's live/unsettled writer holds a
+        // reservation in this workspace: the write refusal names that task id
+        // and asks for get_task/kill_task, so the model must be able to call
+        // them before owning a task itself. A contended registry lock cannot
+        // prove absence, so it keeps the tools advertised rather than stranding
+        // a live task.
         let has_background_tasks = match &self.background_tasks {
             Some(tasks) => tasks
-                .try_has_tasks_for_scope(self.tool_context.session_scope())
+                .try_may_need_lifecycle_tools(self.tool_context.session_scope())
                 .unwrap_or(true),
             None => false,
         };
@@ -4540,6 +4541,13 @@ impl Drive<'_> {
                 }
                 if let Some(task_id) = facts.terminal_task_id.as_ref() {
                     observed_terminal_tasks.push(task_id.clone());
+                }
+                if let Some(outcome) = facts.task_outcome {
+                    (self.observer)(AgentEvent::ToolTaskOutcome {
+                        id: job.admitted.call.id.as_str().to_string(),
+                        outcome,
+                        agent_id: self.executor.agent_id.clone(),
+                    });
                 }
                 if let Some(result) = facts.background_result.as_ref() {
                     self.register_background_result(
@@ -9825,6 +9833,13 @@ impl AgentHarness for Drive<'_> {
                 );
             }
             mark_web("result_ready", "pending");
+            if let Some(outcome) = command_facts.task_outcome {
+                (self.observer)(AgentEvent::ToolTaskOutcome {
+                    id: call.id.as_str().to_string(),
+                    outcome,
+                    agent_id: self.executor.agent_id.clone(),
+                });
+            }
             (self.observer)(AgentEvent::ToolResult {
                 exit_code: command_facts.exit_code,
                 stop: command_facts.stop,

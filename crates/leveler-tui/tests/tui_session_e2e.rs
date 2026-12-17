@@ -544,6 +544,7 @@ fn tui_trace_queries_durable_observatory_and_esc_returns() {
                     succeeded: 40,
                     failed: 0,
                     unknown: 0,
+                    cancelled: 0,
                     unfinished: 0,
                     total_ms: Some(1840),
                     avg_ms: Some(46),
