@@ -61,7 +61,7 @@ const iconSizes = [
   ['icon_512x512.png', 512], ['icon_512x512@2x.png', 1024],
 ];
 for (const [name, size] of iconSizes) {
-  const source = size <= 512 ? iconSource(`codeleveler-app-icon-${size}.png`) : iconSource('codeleveler-app-icon-512.png');
+  const source = iconSource(`codeleveler-desktop-icon-${size}.png`);
   run('sips', ['-z', String(size), String(size), source, '--out', path.join(iconset, name)]);
 }
 const icon = path.join(out, 'CodeLeveler.icns');

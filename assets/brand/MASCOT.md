@@ -25,3 +25,12 @@ layout correct without touching hard-coded ratios.
 
 Keep the original resource in the repository so packaged binaries do not depend
 on a user's Desktop folder. Do not bake a dark or light background into it.
+
+## Desktop app icon
+
+`codeleveler-desktop-icon.svg` is the desktop (Dock / Finder / Windows) icon:
+the "indent" level mark (`codeleveler-mark-indent.svg`) in white on a graphite
+tile, laid out on the macOS 1024 grid (824px tile, 100px margin). The
+`codeleveler-desktop-icon-{16…1024}.png` set is rendered from it and is what
+`package-desktop.mjs`, `package-windows.mjs` and the dev Dock icon use. The
+mascot app-icon set above stays for the README and the TUI.
