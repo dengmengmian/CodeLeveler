@@ -576,11 +576,15 @@ fn runtime_sigkill_recovered_task_is_observed_by_the_same_id() {
             // ---- P7: production tool surface reads the ORIGINAL id ----------
             let mut events_b = client_b.subscribe_session(&session);
             let completed = observe_wait_task(&client_b, &session, &mut events_b).await;
-            // Exit 7 is a real failing result, so the tool correctly reports
-            // `ok = false` while carrying the exact exit and output.
+            // The wait observation itself succeeded; exit 7 is carried as a
+            // failed task outcome in the preview/metadata, not as a tool error.
             assert!(
-                !completed.ok,
-                "a non-zero exit must not be reported as success: {completed:?}"
+                completed.ok,
+                "wait_task succeeded in observing the terminal task: {completed:?}"
+            );
+            assert!(
+                completed.preview.contains("task_outcome: failed"),
+                "the tool result must carry the failed task outcome: {completed:?}"
             );
             assert!(
                 completed.preview.contains(&task_id),
