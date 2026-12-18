@@ -96,6 +96,7 @@ fn render_event_text(event: AgentEvent) {
                 console::style("⋯").yellow()
             );
         }
+        AgentEvent::ContextCompaction { .. } => {}
         AgentEvent::ContextSnapshot { .. } => {}
         AgentEvent::PlanUpdated { steps, .. } => {
             println!("{} plan", console::style("☰").blue());
@@ -467,6 +468,9 @@ fn event_jsonl(event: AgentEvent) -> serde_json::Value {
         }),
         AgentEvent::Compacted { from, to } => serde_json::json!({
             "type": "compacted", "from": from, "to": to,
+        }),
+        AgentEvent::ContextCompaction { ledger } => serde_json::json!({
+            "type": "context_compaction", "ledger": ledger,
         }),
         AgentEvent::ContextSnapshot { messages, .. } => serde_json::json!({
             "type": "context_snapshot", "messages": messages,

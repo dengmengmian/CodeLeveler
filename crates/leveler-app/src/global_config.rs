@@ -3257,6 +3257,78 @@ completion_judge_timeout_seconds = 180
     }
 
     #[test]
+    fn explicit_context_limits_are_reported_as_declared() {
+        let toml = r#"
+            [providers.xfyun]
+            base_url = "https://example.invalid/v2"
+
+            [models."m"]
+            provider = "xfyun"
+            context_window = 65536
+            reliable_context = 24576
+        "#;
+        let bundle = toml::from_str::<GlobalConfig>(toml).unwrap().into_bundle();
+        assert_eq!(bundle.models[0].profile.limits.context_window, 65_536);
+        assert_eq!(bundle.models[0].profile.limits.reliable_context, 24_576);
+        assert_eq!(
+            bundle.models[0].profile.limits.limits_source,
+            leveler_model::ContextLimitSource::Declared
+        );
+    }
+
+    #[test]
+    fn one_sided_limits_report_which_side_was_defaulted() {
+        let window_only = r#"
+            [providers.xfyun]
+            base_url = "https://example.invalid/v2"
+
+            [models."m"]
+            provider = "xfyun"
+            context_window = 200000
+        "#;
+        let bundle = toml::from_str::<GlobalConfig>(window_only)
+            .unwrap()
+            .into_bundle();
+        assert_eq!(
+            bundle.models[0].profile.limits.limits_source,
+            leveler_model::ContextLimitSource::DefaultReliable
+        );
+
+        let reliable_only = r#"
+            [providers.xfyun]
+            base_url = "https://example.invalid/v2"
+
+            [models."m"]
+            provider = "xfyun"
+            reliable_context = 24576
+        "#;
+        let bundle = toml::from_str::<GlobalConfig>(reliable_only)
+            .unwrap()
+            .into_bundle();
+        assert_eq!(
+            bundle.models[0].profile.limits.limits_source,
+            leveler_model::ContextLimitSource::DefaultWindow
+        );
+    }
+
+    #[test]
+    fn a_zero_window_is_unknown_not_a_loader_default() {
+        let toml = r#"
+            [providers.xfyun]
+            base_url = "https://example.invalid/v2"
+
+            [models."m"]
+            provider = "xfyun"
+            context_window = 0
+        "#;
+        let bundle = toml::from_str::<GlobalConfig>(toml).unwrap().into_bundle();
+        assert_eq!(
+            bundle.models[0].profile.limits.limits_source,
+            leveler_model::ContextLimitSource::Unknown
+        );
+    }
+
+    #[test]
     fn empty_config_yields_empty_bundle() {
         let bundle = GlobalConfig::default().into_bundle();
         assert!(bundle.providers.is_empty());

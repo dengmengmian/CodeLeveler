@@ -13,10 +13,10 @@ use leveler_lifecycle::{
     VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
 };
 use leveler_model::{
-    CompactionRecord, ContentPart, ControlContext, FinishReason, Message, ModelError, ModelRef,
-    PromptAuthority, PromptSegment, PromptSource, ProtocolRepairKind, Role, RuntimeNoticeKind,
-    SegmentLifecycle, ToolCall, ToolResultContent, TranscriptOrigin,
-    scoped_rule_paths_in_legacy_system,
+    CompactionLedger, CompactionOutcome, CompactionRecord, CompactionTrigger, ContentPart,
+    ControlContext, FinishReason, Message, ModelError, ModelRef, PromptAuthority, PromptSegment,
+    PromptSource, ProtocolRepairKind, Role, RuntimeNoticeKind, SegmentLifecycle, ToolCall,
+    ToolResultContent, TranscriptOrigin, scoped_rule_paths_in_legacy_system,
 };
 use leveler_tools::{ParallelClass, ToolRegistry};
 
@@ -249,14 +249,6 @@ const MAX_NETWORK_PARALLEL: usize = 3;
 /// identical verdicts on the same facts means retrying is not the fix, so the
 /// run ends as incomplete and reports the gate's own words.
 const MAX_IDENTICAL_GATE_REFUSALS: u32 = 3;
-
-/// Tokens held back from each call's share of the remaining context capacity.
-/// The estimator deliberately prices message content only, not the per-message
-/// role framing or the JSON envelope a provider also counts (see
-/// `leveler_model::estimate`). This is a lower-bound allowance for that known
-/// omission, not a measured calibration; the provider's reported count is the
-/// authority once a request has been made.
-const TOOL_RESULT_FRAMING_ALLOWANCE: u64 = 256;
 
 /// The wall-clock point (on the same task-level axis as `max_duration`) at
 /// which a bounded run is asked to stop expanding and return what it has.
@@ -569,6 +561,9 @@ pub(crate) struct Drive<'a> {
     /// by what the failed fold would have reclaimed; the hard bound always
     /// retries, because there the fold is mandatory.
     soft_fold_retry_at: Option<u64>,
+    /// The last normal model request's id, so a compaction ledger can name the
+    /// request whose result pushed the context over the threshold.
+    last_round_request_id: Option<String>,
     /// The live-switch target whose request shape was written at the last
     /// request boundary, waiting for the physical request to actually start.
     /// Cleared when that request starts; never reported before then.
@@ -703,6 +698,11 @@ fn task_line(task: &leveler_execution::BackgroundTaskSnapshot) -> String {
     )
 }
 
+struct CompactionSummaryCall {
+    summary: Option<String>,
+    failure: Option<&'static str>,
+}
+
 struct CompactionObserver<'a, 'b> {
     drive: &'a mut Drive<'b>,
     rt: &'a mut LoopContext,
@@ -780,6 +780,56 @@ fn fold_requirement(
         u64::from(policy.pressure_threshold),
         policy.hard_capacity(),
     )
+}
+
+/// Estimator-space breakdown of a folded active context: summary breadcrumb,
+/// retained tail after the host control rows, and all tool results anywhere in
+/// the folded window. Values are estimates by construction (same estimator as
+/// the pressure decision), never provider measurements.
+fn compaction_breakdown(folded: &[Message]) -> (u64, u64, u64) {
+    let summary = folded
+        .iter()
+        .filter(|message| {
+            matches!(
+                message.origin,
+                Some(TranscriptOrigin::CompactionSummary { .. })
+            )
+        })
+        .map(leveler_model::estimate_message)
+        .sum();
+    let mut tool_estimate = leveler_model::TokenEstimate::new();
+    for message in folded {
+        for part in &message.content {
+            if matches!(part, ContentPart::ToolResult { .. }) {
+                tool_estimate.add_part(part);
+            }
+        }
+    }
+    let mut seen_summary = false;
+    let mut tail_start = folded.len();
+    for (index, message) in folded.iter().enumerate() {
+        if matches!(
+            message.origin,
+            Some(TranscriptOrigin::CompactionSummary { .. })
+        ) {
+            seen_summary = true;
+            continue;
+        }
+        if seen_summary {
+            let text = message.text_content();
+            if message.role == Role::System
+                && (text.starts_with(RETAINED_FACTS_MARKER)
+                    || text.starts_with(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)
+                    || text.starts_with(leveler_context::WORKING_SET_REFERENCES_MARKER))
+            {
+                continue;
+            }
+            tail_start = index;
+            break;
+        }
+    }
+    let tail = leveler_model::estimate_tokens(&folded[tail_start..]);
+    (summary, tail, tool_estimate.tokens())
 }
 
 /// Whether the post-tool round tail still runs after the compaction check.
@@ -1473,6 +1523,7 @@ impl Executor {
             last_actual_input_tokens: None,
             last_projected_reasoning_tokens: None,
             soft_fold_retry_at: None,
+            last_round_request_id: None,
             pending_switch_applied: None,
             measured_gap_model: None,
             compaction: compaction_record.clone(),
@@ -4130,18 +4181,15 @@ impl Drive<'_> {
     }
 
     /// Bytes one result in this batch may occupy so the NEXT request stays
-    /// inside the model's hard capacity.
+    /// inside the model's budget.
     ///
     /// The static per-model ceiling answers "how large may one result be?";
     /// this answers "how much room is actually left?" — the question T8 showed
     /// was missing. The room is split evenly across the batch's calls because
     /// their results arrive together in one request: one call must not consume
-    /// another's share.
-    ///
-    /// Bytes convert at the estimator's tool density (2/5), less a fixed
-    /// allowance for the per-message role framing and JSON envelope the
-    /// estimator deliberately does not price. With no hard capacity (a route
-    /// that declares no window) the static ceiling is the only honest bound.
+    /// another's share. The budget policy itself lives on
+    /// [`crate::coding::policy::ResolvedContextPolicy::tool_result_budget_bytes`]
+    /// so tool-result handling and fold pressure read the same threshold facts.
     fn tool_result_budget_bytes(
         &self,
         rt: &LoopContext,
@@ -4153,9 +4201,6 @@ impl Drive<'_> {
         if calls == 0 || !policy.folding_enabled() {
             return static_budget;
         }
-        let Some(capacity) = policy.hard_capacity() else {
-            return static_budget;
-        };
         let projected = leveler_model::RequestProjection::project_with_control_context(
             messages,
             &self.tools,
@@ -4166,14 +4211,7 @@ impl Drive<'_> {
         )
         .estimated_tokens();
         let base = self.projected_context_tokens(messages, projected);
-        let share = capacity.saturating_sub(base) / calls as u64;
-        let bytes = share
-            .saturating_sub(TOOL_RESULT_FRAMING_ALLOWANCE)
-            .saturating_mul(5)
-            / 2;
-        usize::try_from(bytes)
-            .unwrap_or(usize::MAX)
-            .clamp(leveler_tools::registry::MIN_TOOL_OUTPUT, static_budget)
+        policy.tool_result_budget_bytes(base, calls, static_budget)
     }
     /// Reconcile the scoped rule blocks with what is on disk right now.
     ///
@@ -4985,6 +5023,215 @@ impl Drive<'_> {
     /// Fold the in-memory transcript when the current context policy says the
     /// next request is over its boundary.
     ///
+    /// Project a candidate transcript exactly as the next request will be
+    /// sent (control context + tool schemas + history), anchored like the fold
+    /// decision itself. One measurement source for planning and gates.
+    fn projected_for_fold(&self, rt: &LoopContext, messages: &[Message]) -> u64 {
+        let projected = leveler_model::RequestProjection::project_with_control_context(
+            messages,
+            &self.tools,
+            self.policy.reasoning_replay,
+            self.policy.reasoning_retention,
+            &self.request_context(rt),
+            self.route_identity().as_ref(),
+        )
+        .estimated_tokens();
+        self.projected_context_tokens(messages, projected)
+    }
+
+    /// Run one compaction summary request through the auxiliary model budget,
+    /// accumulating its measured usage in the ledger. Task cancellation returns
+    /// `Err`; auxiliary failures are reported as a failure class so the caller
+    /// can apply the soft/hard contract.
+    async fn run_compaction_summary(
+        &mut self,
+        rt: &mut LoopContext,
+        runtime: &dyn leveler_model::ModelRuntime,
+        request: &leveler_model::ModelRequest,
+        cancellation: &tokio_util::sync::CancellationToken,
+        ledger: &mut CompactionLedger,
+    ) -> Result<CompactionSummaryCall, AgentError> {
+        ledger.compaction_request_id = Some(request.request_id.to_string());
+        if !super::auxiliary_budget_available(
+            self.executor.step_limits,
+            &self.progress,
+            request,
+            self.executor.pricing.as_ref(),
+        ) {
+            return Ok(CompactionSummaryCall {
+                summary: None,
+                failure: Some("no_budget"),
+            });
+        }
+        let remaining = self.executor.step_limits.max_duration.map(|duration| {
+            duration.saturating_sub(
+                self.epoch_duration_at_start
+                    .saturating_add(rt.run_started().elapsed()),
+            )
+        });
+        let reasoning_effort = request.reasoning_effort;
+        match super::run_auxiliary_round(
+            runtime,
+            request.clone(),
+            cancellation,
+            &mut CompactionObserver {
+                drive: self,
+                rt,
+                reasoning_effort,
+                request,
+            },
+            remaining,
+        )
+        .await
+        {
+            Ok(round) => {
+                let add = |slot: &mut Option<u64>, value: u64| {
+                    *slot = Some(slot.unwrap_or(0).saturating_add(value));
+                };
+                add(
+                    &mut ledger.compaction_input_tokens,
+                    round.usage.input_tokens,
+                );
+                add(
+                    &mut ledger.compaction_output_tokens,
+                    round.usage.output_tokens,
+                );
+                add(
+                    &mut ledger.compaction_cached_input_tokens,
+                    round.usage.cached_input_tokens,
+                );
+                if let Some(reasoning) = round.usage.reasoning_tokens {
+                    add(&mut ledger.compaction_reasoning_tokens, reasoning);
+                }
+                add(&mut ledger.compaction_latency_ms, round.latency_ms);
+                if let Some(cost) = round.cost_usd_micros {
+                    add(&mut ledger.compaction_cost_usd_micros, cost);
+                }
+                let summary = leveler_context::accepted_summary(&leveler_model::ModelResponse {
+                    request_id: leveler_core::RequestId::new(round.request_id),
+                    message: round.message,
+                    usage: round.usage,
+                    finish_reason: round.finish_reason,
+                })
+                .map(|summary| {
+                    // The fold replaces persisted history, so it is a
+                    // durable-adjacent projection: a credential shape or a
+                    // registered value the briefing paraphrased must not enter
+                    // the in-memory transcript through it.
+                    let session = self.executor.tool_context.session_scope();
+                    let (text, found) = leveler_core::sanitize_model_visible(&summary);
+                    if !found.is_empty() {
+                        leveler_core::register_session_secrets(session, &found);
+                    }
+                    leveler_core::scrub_registered_secrets(session, &text)
+                });
+                let failure = summary.is_none().then_some("rejected");
+                Ok(CompactionSummaryCall { summary, failure })
+            }
+            Err(AgentError::AuxiliaryBudgetUnavailable) => Ok(CompactionSummaryCall {
+                summary: None,
+                failure: Some("no_budget"),
+            }),
+            // The harness cancelled the AUXILIARY child token when its deadline
+            // elapsed; the task's own token is still live.
+            Err(AgentError::Cancelled) if !cancellation.is_cancelled() => {
+                Ok(CompactionSummaryCall {
+                    summary: None,
+                    failure: Some("timeout"),
+                })
+            }
+            Err(error) => {
+                if cancellation.is_cancelled() {
+                    return Err(error);
+                }
+                Ok(CompactionSummaryCall {
+                    summary: None,
+                    failure: Some(compaction_failure_class(&error)),
+                })
+            }
+        }
+    }
+
+    /// Deterministic facts + working-set row for a fold candidate, built before
+    /// the headroom measurement so the measured post-fold context is the one
+    /// actually committed (not a candidate that grows after the gate).
+    async fn fold_aux_row(
+        &mut self,
+        objective: &str,
+        previous_facts: Option<&str>,
+        elided: &[Message],
+        retained: &[Message],
+    ) -> Option<Message> {
+        let facts = retained_facts_after_fold(
+            self.executor.goal_binder().cloned(),
+            objective.to_string(),
+            self.plan_state.clone(),
+            self.progress.clone(),
+            self.verification_runs.clone(),
+        )
+        .await?;
+        Some(leveler_context::merge_facts_and_working_set(
+            facts,
+            elided,
+            retained,
+            &self.executor.tool_context.execution.file_state,
+            previous_facts,
+        ))
+    }
+
+    /// Soft-fold summary failure: keep the uncompacted context (still legal to
+    /// send), schedule the next attempt by growth, record the honest ledger
+    /// outcome and tell the UI the fold was skipped.
+    #[allow(clippy::too_many_arguments)]
+    fn soft_compaction_failure_early_return(
+        &mut self,
+        rt: &LoopContext,
+        mut ledger: CompactionLedger,
+        failure: &'static str,
+        context_tokens: u64,
+        requirement: FoldRequirement,
+        context_policy: &crate::coding::policy::ResolvedContextPolicy,
+        tail_budget: Option<u64>,
+        messages: &[Message],
+        keep_recent_messages: usize,
+        keep_recent_tokens: u64,
+        objective: &str,
+    ) -> Result<ContextFoldOutcome, AgentError> {
+        log_compaction_summary_failure(requirement, failure, context_tokens, context_policy, true);
+        if failure == "no_request" {
+            ledger.outcome = CompactionOutcome::Skipped;
+            ledger.after_tokens_estimated = context_tokens;
+            (self.observer)(AgentEvent::ContextCompaction {
+                ledger: Box::new(ledger),
+            });
+            return Ok(ContextFoldOutcome::EarlyReturn);
+        }
+        let retry_at = match tail_budget {
+            Some(_) => {
+                let folded_preview = compact_messages(
+                    messages,
+                    keep_recent_messages,
+                    keep_recent_tokens,
+                    None,
+                    Some(objective),
+                );
+                let folded_tokens = self.projected_for_fold(rt, &folded_preview);
+                let reclaim = context_tokens.saturating_sub(folded_tokens);
+                context_tokens.saturating_add(reclaim.max(1))
+            }
+            None => context_policy
+                .hard_capacity()
+                .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
+        };
+        self.soft_fold_retry_at = Some(retry_at);
+        ledger.outcome = CompactionOutcome::SummaryFailedKept;
+        ledger.after_tokens_estimated = context_tokens;
+        (self.observer)(AgentEvent::ContextCompaction {
+            ledger: Box::new(ledger),
+        });
+        Ok(ContextFoldOutcome::EarlyReturn)
+    }
+
     /// The same normal compaction mechanism serves the post-tool tail and a
     /// live model switch whose new route has a smaller window/threshold. It
     /// validates before committing: a fold that cannot fit leaves the
@@ -5065,23 +5312,50 @@ impl Drive<'_> {
                     )
                     .estimated_tokens()
                 });
-            let keep_recent_tokens = match tail_budget {
-                Some(budget) => budget.max(1),
-                None => {
-                    // The non-foldable base already reaches the threshold, so
-                    // this fold cannot reach low water — but it still removes
-                    // foldable history, so it RUNS (down to a one-token tail)
-                    // rather than skipping and overflowing. Reported so an
-                    // operator can see the profile is misdeclared.
-                    tracing::warn!(
-                        operation = "compaction",
-                        pressure_threshold = pressure,
-                        non_foldable_tokens = non_foldable_projected_tokens,
-                        "compaction has no low-water relief"
-                    );
-                    1
-                }
+            // R3 dynamic working-headroom contract: the retained tail budget
+            // is what remains below the threshold after the non-foldable base,
+            // the reserved summary budget and the data-driven required working
+            // headroom. This replaces the fixed half-split with a contract that
+            // scales with the transcript's real tool-batch distribution.
+            let objective_for_fold = self.objective.text().to_string();
+            let headroom_requirement = leveler_context::working_headroom_requirement(
+                messages,
+                non_foldable_projected_tokens,
+                pressure,
+                context_policy.hard_capacity(),
+                u64::from(self.max_output_tokens.max(1)),
+            );
+            let required_headroom = headroom_requirement.required_working_headroom_tokens;
+            // The working-headroom contract is enforceable only when the
+            // foldable budget can fund the reserved summary budget AND the
+            // required headroom. On tiny/misdeclared profiles (foldable budget
+            // at or below the summary reserve) no fold can manufacture headroom:
+            // keep the legacy tail budget, commit the best legal fold and
+            // record the structured `headroom_satisfied=false` /
+            // `fallback_reason` facts honestly instead of failing every fold.
+            let headroom_enforceable = headroom_requirement.dynamic_budget_tokens
+                > summary_budget.saturating_add(required_headroom);
+            let keep_recent_tokens = if context_policy.folding_enabled() && headroom_enforceable {
+                headroom_requirement
+                    .dynamic_budget_tokens
+                    .saturating_sub(summary_budget)
+                    .saturating_sub(required_headroom)
+                    .max(1)
+            } else {
+                tail_budget.map(|budget| budget.max(1)).unwrap_or(1)
             };
+            if tail_budget.is_none() {
+                // The non-foldable base already reaches the threshold, so this
+                // fold cannot reach low water — but it still removes foldable
+                // history, so it RUNS (down to a one-token tail) rather than
+                // skipping and overflowing.
+                tracing::warn!(
+                    operation = "compaction",
+                    pressure_threshold = pressure,
+                    non_foldable_tokens = non_foldable_projected_tokens,
+                    "compaction has no low-water relief"
+                );
+            }
             tracing::info!(
                 operation = "compaction",
                 pressure_threshold = pressure,
@@ -5092,6 +5366,30 @@ impl Drive<'_> {
                 recent_tail_budget = keep_recent_tokens,
                 "context fold sized from the projected request"
             );
+            let mut ledger = CompactionLedger::new(
+                CompactionTrigger::from_fold(requirement),
+                CompactionOutcome::Skipped,
+            );
+            ledger.model_step = Some(rt.model_steps());
+            ledger.through_ordinal = self.sink.watermark().await.ok().flatten();
+            ledger.messages_before = Some(before);
+            ledger.triggering_request_id = self.last_round_request_id.clone();
+            ledger.model_window_tokens = (context_policy.context_window > 0)
+                .then(|| u64::from(context_policy.context_window));
+            ledger.reliable_context_tokens = (context_policy.quality_boundary > 0)
+                .then(|| u64::from(context_policy.quality_boundary));
+            ledger.limits_source = self.policy.context_policy.limits_source;
+            ledger.input_capacity_tokens = context_policy.hard_capacity();
+            ledger.hard_capacity_tokens = context_policy.hard_capacity();
+            ledger.soft_threshold_tokens = pressure;
+            ledger.low_water_tokens = tail_budget.map(|budget| {
+                non_foldable_projected_tokens
+                    .saturating_add(summary_budget)
+                    .saturating_add(budget)
+            });
+            ledger.before_tokens_estimated = context_tokens;
+            ledger.non_foldable_tokens_estimated = non_foldable_projected_tokens;
+            ledger.provider_input_tokens_before = self.last_actual_input_tokens;
             // Name this extra round trip so the UI shows "compacting…" instead
             // of a bare "waiting for model" during the summary call.
             (self.observer)(AgentEvent::AdvisoryStarted {
@@ -5113,176 +5411,153 @@ impl Drive<'_> {
                     .await;
             }
             let runtime = self.executor.runtime.clone();
-            // A compaction briefing is an auxiliary model call, not the
-            // conversation the person authorized. Re-project its input through
-            // the session secret boundary so a value the model already saw (or
-            // the person explicitly disclosed for one input) is not re-sent to
-            // a provider by a context re-projection.
-            let summary_input =
-                registered_scrubbed_messages(self.executor.tool_context.session_scope(), messages);
-            let usage_anchor = self
-                .context_usage_anchor
-                .lock()
-                .ok()
-                .and_then(|guard| *guard);
-            let request = leveler_context::summary_request(
-                runtime.as_ref(),
-                &self.model,
-                crate::ModelCallKind::Compaction.default_reasoning_effort(),
-                &summary_input,
+            let previous_facts: Option<String> = messages
+                .iter()
+                .find(|message| is_retained_facts_row(message))
+                .map(Message::text_content);
+            // Level 0: shrink recoverable large tool results inside the retained
+            // tail BEFORE selecting the fold cut, so an atomic assistant + tool
+            // batch no longer forces the tail over the headroom target.
+            let mut working_messages: Vec<Message> = messages.clone();
+            let mut shrunk_results: u32 = 0;
+            let mut fallback_reasons: Vec<String> = Vec::new();
+            let mut level1_span = leveler_context::compaction_span(
+                &working_messages,
                 keep_recent_messages,
                 keep_recent_tokens,
-                self.max_output_tokens,
-                usage_anchor.as_ref(),
-            )
-            .await;
-            // A briefing is advisory. Whether its absence is fatal depends on
-            // WHY the fold was attempted, not on the error: over the quality
-            // boundary the uncompacted history is still legal to send, so the
-            // task continues; over the hard capacity it is not.
-            let mut summary: Option<String> = None;
-            let mut summary_failure: Option<&'static str> = None;
-            if let Some(request) = request {
-                if !super::auxiliary_budget_available(
-                    self.executor.step_limits,
-                    &self.progress,
-                    &request,
-                    self.pricing.as_ref(),
-                ) {
-                    summary_failure = Some("no_budget");
-                } else {
-                    let remaining = self.executor.step_limits.max_duration.map(|duration| {
-                        duration.saturating_sub(
-                            self.epoch_duration_at_start
-                                .saturating_add(rt.run_started().elapsed()),
-                        )
-                    });
-                    let reasoning_effort = request.reasoning_effort;
-                    match super::run_auxiliary_round(
-                        runtime.as_ref(),
-                        request.clone(),
-                        &cancellation,
-                        &mut CompactionObserver {
-                            drive: self,
-                            rt,
-                            reasoning_effort,
-                            request: &request,
-                        },
-                        remaining,
-                    )
-                    .await
-                    {
-                        Ok(round) => {
-                            summary =
-                                leveler_context::accepted_summary(&leveler_model::ModelResponse {
-                                    request_id: leveler_core::RequestId::new(round.request_id),
-                                    message: round.message,
-                                    usage: round.usage,
-                                    finish_reason: round.finish_reason,
-                                })
-                                .map(|summary| {
-                                    // The fold replaces persisted history, so
-                                    // it is a durable-adjacent projection: a
-                                    // credential shape or a registered value
-                                    // the briefing paraphrased must not enter
-                                    // the in-memory transcript through it.
-                                    let session = self.executor.tool_context.session_scope();
-                                    let (text, found) =
-                                        leveler_core::sanitize_model_visible(&summary);
-                                    if !found.is_empty() {
-                                        leveler_core::register_session_secrets(session, &found);
-                                    }
-                                    leveler_core::scrub_registered_secrets(session, &text)
-                                });
-                            if summary.is_none() {
-                                summary_failure = Some("rejected");
-                            }
-                        }
-                        Err(AgentError::AuxiliaryBudgetUnavailable) => {
-                            summary_failure = Some("no_budget");
-                        }
-                        // The harness cancelled the AUXILIARY child token when
-                        // its deadline elapsed; the task's own token is still
-                        // live. A real task cancellation is NOT this case and
-                        // propagates below.
-                        Err(AgentError::Cancelled) if !cancellation.is_cancelled() => {
-                            summary_failure = Some("timeout");
-                        }
-                        Err(error) => {
-                            if cancellation.is_cancelled() {
-                                return Err(error);
-                            }
-                            summary_failure = Some(compaction_failure_class(&error));
-                        }
+            );
+            if let Some((_, tail_start)) = level1_span {
+                // Never shrink the newest complete exchange: those tool results
+                // are the model's active working set for the next round, and
+                // real-provider validation showed replacing them with
+                // references causes repeated re-reads. Only older retained
+                // results may be folded to references.
+                let shrink_end =
+                    leveler_context::complete_exchange_units(&working_messages[tail_start..])
+                        .last()
+                        .map(|(start, _, _)| tail_start + *start)
+                        .unwrap_or(working_messages.len());
+                if shrink_end > tail_start {
+                    let (count, saved) = leveler_context::shrink_recoverable_results(
+                        &mut working_messages[..shrink_end],
+                        tail_start,
+                        keep_recent_tokens,
+                        &self.executor.tool_context.execution.file_state,
+                    );
+                    if count > 0 {
+                        shrunk_results = count;
+                        fallback_reasons.push(format!("level0_shrunk_{count}"));
+                        tracing::info!(
+                            operation = "compaction",
+                            shrunk_results = count,
+                            shrink_reclaimed_tokens = saved,
+                            "older recoverable tool results shrunk before fold selection"
+                        );
+                        level1_span = leveler_context::compaction_span(
+                            &working_messages,
+                            keep_recent_messages,
+                            keep_recent_tokens,
+                        );
                     }
                 }
-            } else {
+            }
+            // A tail-keep fold with a foldable middle is always worth
+            // attempting: if the active working set cannot satisfy the
+            // working-headroom target, the candidate below still commits as a
+            // legal best-effort fold and records `insufficient_headroom`
+            // instead of being replaced by a destructive full replace.
+            let level1_feasible = match &level1_span {
+                Some(_) => true,
+                None => {
+                    fallback_reasons.push("tail_keep_no_foldable_middle".to_string());
+                    false
+                }
+            };
+            let mut summary: Option<String> = None;
+            let mut summary_failure: Option<&'static str> = None;
+            if !level1_feasible && requirement == FoldRequirement::Soft && !headroom_enforceable {
+                // Legacy unenforceable-profile path: old behavior reported
+                // "no_request" when the transcript had no foldable middle.
                 summary_failure = Some("no_request");
             }
+            if level1_feasible && let Some((head_end, tail_start)) = level1_span {
+                // A compaction briefing is an auxiliary model call, not the
+                // conversation the person authorized. Re-project its input
+                // through the session secret boundary so a value the model
+                // already saw is not re-sent by a context re-projection.
+                let scrubbed_elided = registered_scrubbed_messages(
+                    self.executor.tool_context.session_scope(),
+                    &working_messages[head_end..tail_start],
+                );
+                let usage_anchor = self
+                    .context_usage_anchor
+                    .lock()
+                    .ok()
+                    .and_then(|guard| *guard);
+                let request = leveler_context::summary_request_for_scope(
+                    runtime.as_ref(),
+                    &self.model,
+                    crate::ModelCallKind::Compaction.default_reasoning_effort(),
+                    &scrubbed_elided,
+                    leveler_context::SummaryScope::History,
+                    self.max_output_tokens,
+                    usage_anchor.as_ref(),
+                )
+                .await;
+                if let Some(request) = request {
+                    match self
+                        .run_compaction_summary(
+                            rt,
+                            runtime.as_ref(),
+                            &request,
+                            &cancellation,
+                            &mut ledger,
+                        )
+                        .await
+                    {
+                        Ok(call) => {
+                            summary = call.summary;
+                            summary_failure = call.failure;
+                        }
+                        Err(error) => {
+                            ledger.outcome = CompactionOutcome::Cancelled;
+                            ledger.after_tokens_estimated = context_tokens;
+                            (self.observer)(AgentEvent::ContextCompaction {
+                                ledger: Box::new(ledger),
+                            });
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    summary_failure = Some("no_request");
+                }
+            }
             if let Some(failure) = summary_failure {
+                if requirement == FoldRequirement::Soft {
+                    return self.soft_compaction_failure_early_return(
+                        rt,
+                        ledger,
+                        failure,
+                        context_tokens,
+                        requirement,
+                        &context_policy,
+                        tail_budget,
+                        &working_messages,
+                        keep_recent_messages,
+                        keep_recent_tokens,
+                        &objective_for_fold,
+                    );
+                }
+                // Hard-required: fall through and fold MECHANICALLY (no model
+                // briefing). The capacity gate below proves the result is
+                // sendable before the fold is committed.
                 log_compaction_summary_failure(
                     requirement,
                     failure,
                     context_tokens,
                     &context_policy,
-                    requirement == FoldRequirement::Soft,
+                    false,
                 );
-                if requirement == FoldRequirement::Soft {
-                    // A briefing was never requested: the transcript had no
-                    // foldable middle yet (or the route cannot fit a summary),
-                    // so no model call was spent. Re-check next round — the
-                    // middle appears as the transcript grows — and only put a
-                    // briefing that actually failed on the retry schedule.
-                    if failure == "no_request" {
-                        return Ok(ContextFoldOutcome::EarlyReturn);
-                    }
-                    // The uncompacted history is still legal to send. A
-                    // briefing nobody could produce must not cost the task —
-                    // nor may it cost one model call per round for the rest of
-                    // the turn. The next attempt is due once the transcript
-                    // has grown by what this fold would have reclaimed without
-                    // a briefing, so a retry only happens when there is a
-                    // fold's worth of new history to justify it.
-                    let retry_at = match tail_budget {
-                        Some(_) => {
-                            let folded_preview = compact_messages(
-                                messages,
-                                keep_recent_messages,
-                                keep_recent_tokens,
-                                None,
-                                Some(self.objective.text()),
-                            );
-                            let folded_projected =
-                                leveler_model::RequestProjection::project_with_control_context(
-                                    &folded_preview,
-                                    &self.tools,
-                                    self.policy.reasoning_replay,
-                                    self.policy.reasoning_retention,
-                                    &self.request_context(rt),
-                                    self.route_identity().as_ref(),
-                                )
-                                .estimated_tokens();
-                            let folded_tokens =
-                                self.projected_context_tokens(&folded_preview, folded_projected);
-                            let reclaim = context_tokens.saturating_sub(folded_tokens);
-                            context_tokens.saturating_add(reclaim.max(1))
-                        }
-                        // The fold cannot reach the quality boundary even after
-                        // eliding everything it can: a soft retry at this size
-                        // has nothing new to act on. Wait for the hard bound,
-                        // where the fold is mandatory and retries regardless;
-                        // with no declared capacity nothing can make it
-                        // mandatory, so the briefing is not retried this turn.
-                        None => context_policy
-                            .hard_capacity()
-                            .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
-                    };
-                    self.soft_fold_retry_at = Some(retry_at);
-                    return Ok(ContextFoldOutcome::EarlyReturn);
-                }
-                // Hard-required: fall through and fold MECHANICALLY (no model
-                // briefing). The capacity check below proves the result is
-                // sendable before the fold is committed.
             }
             // Long-goal P3: before old context is folded away, the host
             // cuts a durable checkpoint and hands back its context block
@@ -5291,9 +5566,13 @@ impl Drive<'_> {
             // round instead of dropping continuity (fail closed); the
             // fold retries at the next boundary.
             let mut fold_permitted = true;
+            let mut checkpoint_used = false;
             if let Some(port) = &self.executor.compaction_checkpoint {
                 match port.checkpoint_before_compaction(summary.as_deref()).await {
-                    Ok(Some(block)) => summary = Some(block),
+                    Ok(Some(block)) => {
+                        summary = Some(block);
+                        checkpoint_used = true;
+                    }
                     Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(
@@ -5306,23 +5585,371 @@ impl Drive<'_> {
             }
             // Build the fold as a CANDIDATE. The live transcript, the
             // divergence flag, and the fold record stay untouched until the
-            // capacity gate below has proven the candidate sendable: a fold
-            // that cannot fit must leave no state behind, so the failure path
-            // is validate-before-commit, never mutate-then-fail. (This is the
-            // same ordering `assemble_measured` uses for the engine entry.)
-            let mut candidate = fold_permitted.then(|| {
-                compact_messages(
-                    messages,
-                    keep_recent_messages,
-                    keep_recent_tokens,
-                    summary.as_deref(),
-                    Some(self.objective.text()),
-                )
-            });
+            // headroom and capacity gates below have proven the candidate
+            // sendable: a fold that cannot fit must leave no state behind.
+            let mut candidate: Option<Vec<Message>> = None;
+            let mut candidate_strategy = leveler_model::CompactionStrategy::Unknown;
+            let mut insufficient_headroom_outcome = false;
+            let mut soft_prefix_failure: Option<&'static str> = None;
+            if fold_permitted {
+                // Level 1: Level-0 shrink already applied to the retained tail;
+                // tail keep must meet the dynamic working-headroom contract.
+                if level1_feasible && let Some((head_end, tail_start)) = level1_span {
+                    let mut out = compact_messages(
+                        &working_messages,
+                        keep_recent_messages,
+                        keep_recent_tokens,
+                        summary.as_deref(),
+                        Some(&objective_for_fold),
+                    );
+                    if let Some(aux_row) = self
+                        .fold_aux_row(
+                            &objective_for_fold,
+                            previous_facts.as_deref(),
+                            &messages[head_end..tail_start],
+                            &messages[tail_start..],
+                        )
+                        .await
+                    {
+                        leveler_context::insert_folded_aux_row(&mut out, aux_row);
+                    }
+                    leveler_context::append_preserved_typed_rows(&mut out, messages);
+                    if let Some(note) =
+                        leveler_context::incomplete_tool_exchange_note(messages, &out)
+                    {
+                        out.push(note);
+                    }
+                    let post = self.projected_for_fold(rt, &out);
+                    let eval = headroom_requirement.evaluate(post);
+                    // A tail-keep candidate is accepted whenever the request
+                    // stays legal. On an enforceable profile a missed
+                    // working-headroom target is recorded structurally as
+                    // `insufficient_headroom`; it does not justify escalating
+                    // to a destructive split/full replace that would drop the
+                    // active working set.
+                    let accepted = eval.hard_capacity_ok;
+                    if accepted {
+                        if !eval.satisfied {
+                            fallback_reasons.push("insufficient_headroom".to_string());
+                            if headroom_enforceable {
+                                insufficient_headroom_outcome = true;
+                            }
+                        }
+                        candidate = Some(out);
+                        candidate_strategy = leveler_model::CompactionStrategy::TailKeep;
+                    } else {
+                        fallback_reasons.push("tail_keep_over_hard_capacity".to_string());
+                    }
+                }
+                // Level 2 (explicit degraded path): when Level 1 misses the
+                // working-headroom contract and the retained tail holds more
+                // than one complete exchange unit, move the older units into a
+                // turn-prefix summary and re-cut at a safe assistant boundary.
+                if candidate.is_none()
+                    && requirement == FoldRequirement::Soft
+                    && headroom_enforceable
+                    && !checkpoint_used
+                    && let Some((head_end, tail_start)) = level1_span
+                    && let Some(base_summary) = summary.clone()
+                {
+                    let units =
+                        leveler_context::complete_exchange_units(&working_messages[tail_start..]);
+                    if units.len() >= 2 {
+                        'l2: for unit in units.iter().skip(1) {
+                            let kept_start = tail_start + unit.0;
+                            let kept_est =
+                                leveler_context::estimate_tokens(&working_messages[kept_start..]);
+                            if kept_est.saturating_add(non_foldable_projected_tokens)
+                                > pressure.saturating_sub(required_headroom)
+                            {
+                                // Even the newest complete unit alone leaves no
+                                // headroom: further trimming cannot help.
+                                break 'l2;
+                            }
+                            let dropped = registered_scrubbed_messages(
+                                self.executor.tool_context.session_scope(),
+                                &working_messages[tail_start..kept_start],
+                            );
+                            let usage_anchor = self
+                                .context_usage_anchor
+                                .lock()
+                                .ok()
+                                .and_then(|guard| *guard);
+                            let Some(request) = leveler_context::summary_request_for_scope(
+                                runtime.as_ref(),
+                                &self.model,
+                                crate::ModelCallKind::Compaction.default_reasoning_effort(),
+                                &dropped,
+                                leveler_context::SummaryScope::TurnPrefix,
+                                self.max_output_tokens,
+                                usage_anchor.as_ref(),
+                            )
+                            .await
+                            else {
+                                continue 'l2;
+                            };
+                            match self
+                                .run_compaction_summary(
+                                    rt,
+                                    runtime.as_ref(),
+                                    &request,
+                                    &cancellation,
+                                    &mut ledger,
+                                )
+                                .await
+                            {
+                                Ok(call) => {
+                                    if let Some(prefix) = call.summary {
+                                        let merged = format!(
+                                            "{base_summary}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix}"
+                                        );
+                                        let mut out = leveler_context::compact_messages_at_span(
+                                            &working_messages,
+                                            head_end,
+                                            kept_start,
+                                            Some(&merged),
+                                            Some(&objective_for_fold),
+                                        );
+                                        if let Some(aux_row) = self
+                                            .fold_aux_row(
+                                                &objective_for_fold,
+                                                previous_facts.as_deref(),
+                                                &messages[head_end..kept_start],
+                                                &messages[kept_start..],
+                                            )
+                                            .await
+                                        {
+                                            leveler_context::insert_folded_aux_row(
+                                                &mut out, aux_row,
+                                            );
+                                        }
+                                        leveler_context::append_preserved_typed_rows(
+                                            &mut out, messages,
+                                        );
+                                        if let Some(note) =
+                                            leveler_context::incomplete_tool_exchange_note(
+                                                messages, &out,
+                                            )
+                                        {
+                                            out.push(note);
+                                        }
+                                        let post = self.projected_for_fold(rt, &out);
+                                        let eval = headroom_requirement.evaluate(post);
+                                        if eval.satisfied && eval.hard_capacity_ok {
+                                            candidate = Some(out);
+                                            candidate_strategy =
+                                                leveler_model::CompactionStrategy::InTurnSplit;
+                                            fallback_reasons.push(
+                                                "in_turn_split_after_tail_keep_headroom_insufficient"
+                                                    .to_string(),
+                                            );
+                                            break 'l2;
+                                        }
+                                        fallback_reasons.push(
+                                            "in_turn_split_headroom_insufficient".to_string(),
+                                        );
+                                    } else {
+                                        soft_prefix_failure = call.failure;
+                                        break 'l2;
+                                    }
+                                }
+                                Err(error) => {
+                                    ledger.outcome = CompactionOutcome::Cancelled;
+                                    ledger.after_tokens_estimated = context_tokens;
+                                    (self.observer)(AgentEvent::ContextCompaction {
+                                        ledger: Box::new(ledger),
+                                    });
+                                    return Err(error);
+                                }
+                            }
+                        }
+                    }
+                }
+                if candidate.is_none()
+                    && let Some(failure) = soft_prefix_failure
+                {
+                    self.soft_fold_retry_at = Some(context_tokens.saturating_add(1));
+                    log_compaction_summary_failure(
+                        requirement,
+                        failure,
+                        context_tokens,
+                        &context_policy,
+                        true,
+                    );
+                    ledger.outcome = CompactionOutcome::SummaryFailedKept;
+                    ledger.after_tokens_estimated = context_tokens;
+                    ledger.strategy = candidate_strategy;
+                    ledger.fallback_reason =
+                        (!fallback_reasons.is_empty()).then(|| fallback_reasons.join("; "));
+                    (self.observer)(AgentEvent::ContextCompaction {
+                        ledger: Box::new(ledger),
+                    });
+                    return Ok(ContextFoldOutcome::EarlyReturn);
+                }
+                // Level 3: typed full replace fallback. Whole-conversation
+                // summary through the fitted/lossy input ladder, then typed
+                // reconstruction preserving runtime rows, user intent, image
+                // identity and incomplete-exchange state.
+                if candidate.is_none()
+                    && (headroom_enforceable || requirement == FoldRequirement::HardRequired)
+                {
+                    let mut l3_summary = if checkpoint_used {
+                        summary.clone()
+                    } else {
+                        None
+                    };
+                    if l3_summary.is_none() && summary_failure.is_none() {
+                        let scrubbed = registered_scrubbed_messages(
+                            self.executor.tool_context.session_scope(),
+                            messages,
+                        );
+                        let input = leveler_context::full_replace_summary_input(&scrubbed);
+                        let tool_tokens = leveler_model::estimate_tool_definitions(&self.tools);
+                        let fit_budget = u64::from(context_policy.context_window)
+                            .saturating_sub(leveler_context::FOLD_FULL_REPLACE_RESERVE_TOKENS)
+                            .saturating_sub(tool_tokens);
+                        let (fitted, stage) =
+                            leveler_context::fit_briefing_to_budget(input, fit_budget);
+                        let usage_anchor = self
+                            .context_usage_anchor
+                            .lock()
+                            .ok()
+                            .and_then(|guard| *guard);
+                        let request = leveler_context::summary_request_for_scope(
+                            runtime.as_ref(),
+                            &self.model,
+                            crate::ModelCallKind::Compaction.default_reasoning_effort(),
+                            &fitted,
+                            leveler_context::SummaryScope::FullReplace,
+                            self.max_output_tokens,
+                            usage_anchor.as_ref(),
+                        )
+                        .await;
+                        match request {
+                            Some(request) => {
+                                match self
+                                    .run_compaction_summary(
+                                        rt,
+                                        runtime.as_ref(),
+                                        &request,
+                                        &cancellation,
+                                        &mut ledger,
+                                    )
+                                    .await
+                                {
+                                    Ok(call) => {
+                                        if let Some(text) = call.summary {
+                                            l3_summary = Some(text);
+                                            fallback_reasons
+                                                .push(format!("full_replace_input_{stage}"));
+                                        } else if requirement == FoldRequirement::Soft {
+                                            return self.soft_compaction_failure_early_return(
+                                                rt,
+                                                ledger,
+                                                call.failure.unwrap_or("rejected"),
+                                                context_tokens,
+                                                requirement,
+                                                &context_policy,
+                                                tail_budget,
+                                                messages,
+                                                keep_recent_messages,
+                                                keep_recent_tokens,
+                                                &objective_for_fold,
+                                            );
+                                        } else if summary_failure.is_none() {
+                                            summary_failure = call.failure;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        ledger.outcome = CompactionOutcome::Cancelled;
+                                        ledger.after_tokens_estimated = context_tokens;
+                                        (self.observer)(AgentEvent::ContextCompaction {
+                                            ledger: Box::new(ledger),
+                                        });
+                                        return Err(error);
+                                    }
+                                }
+                            }
+                            None => {
+                                if requirement == FoldRequirement::Soft {
+                                    return self.soft_compaction_failure_early_return(
+                                        rt,
+                                        ledger,
+                                        "no_request",
+                                        context_tokens,
+                                        requirement,
+                                        &context_policy,
+                                        tail_budget,
+                                        messages,
+                                        keep_recent_messages,
+                                        keep_recent_tokens,
+                                        &objective_for_fold,
+                                    );
+                                }
+                                if summary_failure.is_none() {
+                                    summary_failure = Some("no_request");
+                                }
+                            }
+                        }
+                    }
+                    let facts = retained_facts_after_fold(
+                        self.executor.goal_binder().cloned(),
+                        objective_for_fold.clone(),
+                        self.plan_state.clone(),
+                        self.progress.clone(),
+                        self.verification_runs.clone(),
+                    )
+                    .await;
+                    if let Some(facts) = facts {
+                        let objective_opt = (!objective_for_fold.trim().is_empty())
+                            .then_some(objective_for_fold.as_str());
+                        let measure =
+                            |msgs: &[leveler_model::Message]| self.projected_for_fold(rt, msgs);
+                        let (out, _tail_included) = leveler_context::typed_full_replace_with_facts(
+                            messages,
+                            l3_summary.as_deref(),
+                            objective_opt,
+                            facts,
+                            previous_facts.as_deref(),
+                            &self.executor.tool_context.execution.file_state,
+                            pressure,
+                            required_headroom,
+                            context_policy.hard_capacity(),
+                            &measure,
+                        );
+                        let post = self.projected_for_fold(rt, &out);
+                        let eval = headroom_requirement.evaluate(post);
+                        let legal = eval.hard_capacity_ok;
+                        if legal && eval.satisfied {
+                            candidate = Some(out);
+                            candidate_strategy =
+                                leveler_model::CompactionStrategy::TypedFullReplace;
+                        } else if legal
+                            && (requirement == FoldRequirement::HardRequired
+                                || post < context_tokens)
+                        {
+                            // Best effort keeps the request legal and strictly
+                            // smaller, but the working-headroom contract is not
+                            // met: report it structurally instead of pretending
+                            // success or looping.
+                            candidate = Some(out);
+                            candidate_strategy =
+                                leveler_model::CompactionStrategy::TypedFullReplace;
+                            insufficient_headroom_outcome = true;
+                            fallback_reasons.push("insufficient_headroom".to_string());
+                        } else {
+                            insufficient_headroom_outcome = true;
+                            fallback_reasons.push("insufficient_headroom".to_string());
+                        }
+                    } else {
+                        fallback_reasons.push("no_deterministic_facts".to_string());
+                    }
+                }
+            }
             // Record the fold as estimated tokens so the accounting can show
             // `before → after → reclaimed` without the TUI deriving it from a
             // second transcript. With no candidate this measures the unchanged
-            // history, which is what the gate must judge when the checkpoint
+            // history, which is what the gates must judge when the checkpoint
             // port refused the fold.
             let candidate_slice = candidate.as_deref().unwrap_or(&messages[..]);
             let candidate_projected =
@@ -5338,14 +5965,12 @@ impl Drive<'_> {
             let mut after_tokens =
                 self.projected_context_tokens(candidate_slice, candidate_projected);
             // Deterministic recovery. A short transcript can be over the hard
-            // capacity while NOTHING is foldable: T8 had five messages, one of
-            // them a single huge tool result, so `compaction_span` found no
-            // middle and the mechanical fold was a no-op. An offloaded result
-            // names the path to its full content, so the oldest previews can be
-            // reduced to their references without losing anything recoverable.
-            // Message count, roles and call ids stay untouched, so the tool
-            // exchange stays paired. The gate below still decides whether the
-            // reduced transcript is sendable.
+            // capacity while NOTHING is foldable: an offloaded result names the
+            // path to its full content, so previews can be reduced to their
+            // references without losing anything recoverable. Message count,
+            // roles and call ids stay untouched, so the tool exchange stays
+            // paired. The gate below still decides whether the reduced
+            // transcript is sendable.
             if requirement == FoldRequirement::HardRequired
                 && let Some(capacity) = context_policy.hard_capacity()
                 && after_tokens > capacity
@@ -5380,7 +6005,7 @@ impl Drive<'_> {
                 }
             }
             // Hard-required: a legal context is mandatory. If neither the model
-            // briefing nor the mechanical fold brought the request under the
+            // briefing nor the staged fallbacks brought the request under the
             // model's hard capacity, fail explicitly BEFORE the fold is
             // committed. The same gate covers a checkpoint port that refused
             // the fold: then the candidate is the unchanged context and it is
@@ -5389,46 +6014,72 @@ impl Drive<'_> {
                 && let Some(capacity) = context_policy.hard_capacity()
                 && after_tokens > capacity
             {
+                ledger.outcome = CompactionOutcome::InsufficientHeadroom;
+                ledger.strategy = candidate_strategy;
+                ledger.fallback_reason = Some("insufficient_headroom".to_string());
+                ledger.after_tokens_estimated = after_tokens;
+                ledger.reclaimed_tokens_estimated = context_tokens.saturating_sub(after_tokens);
+                let (summary_est, tail_est, tool_est) =
+                    compaction_breakdown(candidate.as_deref().unwrap_or(&messages[..]));
+                ledger.summary_tokens_estimated = summary_est;
+                ledger.retained_tail_tokens_estimated = tail_est;
+                ledger.tool_results_tokens_estimated = tool_est;
+                let final_headroom = headroom_requirement.evaluate(after_tokens);
+                ledger.required_working_headroom_tokens =
+                    Some(final_headroom.required_working_headroom_tokens);
+                ledger.post_compaction_headroom_tokens = Some(final_headroom.post_headroom_tokens);
+                ledger.typical_tool_batch_tokens = Some(final_headroom.typical_tool_batch_tokens);
+                ledger.typical_output_tokens = Some(final_headroom.typical_output_tokens);
+                ledger.headroom_satisfied = Some(final_headroom.satisfied);
+                ledger.covered_tool_batches = Some(final_headroom.covered_tool_batches);
+                (self.observer)(AgentEvent::ContextCompaction {
+                    ledger: Box::new(ledger),
+                });
                 return Err(AgentError::ContextManagementFailure(format!(
                     "compaction could not fit the request into the model's hard context \
-                     capacity: projected {after_tokens} tokens, capacity {capacity}"
+                     capacity: projected {after_tokens} tokens, capacity {capacity} \
+                     (insufficient_headroom)"
                 )));
             }
             // The candidate cleared the gate (or no gate applied): commit it.
-            if let Some(mut folded) = candidate {
-                // A fold inside the turn has no assembled_prior pass. Insert
-                // the same deterministic facts block here, replacing any
-                // earlier one, so the next round cannot see only the summary.
-                let facts = retained_facts_after_fold(
-                    self.executor.goal_binder().cloned(),
-                    self.objective.text().to_string(),
-                    self.plan_state.clone(),
-                    self.progress.clone(),
-                    self.verification_runs.clone(),
-                )
-                .await;
-                if let Some(facts) = facts {
-                    folded.retain(|message| {
-                        !message
-                            .text_content()
-                            .contains("## Retained execution facts")
-                    });
-                    let at = folded
-                        .iter()
-                        .position(|message| {
-                            message
-                                .text_content()
-                                .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
-                        })
-                        .map(|index| index + 1)
-                        .unwrap_or(0);
-                    folded.insert(at, facts);
-                }
+            if let Some(folded) = candidate {
+                let (summary_est, tail_est, tool_est) = compaction_breakdown(&folded);
+                ledger.messages_after = Some(folded.len());
                 *messages = folded;
                 self.context_diverged = true;
                 // The fold cycle restarts from the folded size; the previous
                 // provider measurement described the pre-fold context.
-                self.soft_fold_retry_at = None;
+                let reclaimed = context_tokens.saturating_sub(after_tokens);
+                if requirement == FoldRequirement::Soft && reclaimed == 0 {
+                    // A committed fold that released nothing has made no
+                    // progress on the very same history; do not re-brief the
+                    // identical context every round. Wait for the hard bound,
+                    // where the fold is mandatory. A fold that reclaimed real
+                    // tokens is progress even when the fixed prefix still
+                    // leaves the request over the soft target: suppressing the
+                    // next natural fold would let the live context balloon
+                    // and raise total tokens/cost (observed in real A/B).
+                    self.soft_fold_retry_at = Some(
+                        context_policy
+                            .hard_capacity()
+                            .map_or(u64::MAX, |capacity| capacity.saturating_add(1)),
+                    );
+                } else if requirement == FoldRequirement::Soft
+                    && insufficient_headroom_outcome
+                    && candidate_strategy == leveler_model::CompactionStrategy::TypedFullReplace
+                {
+                    // Best-effort full replace: its summary is the whole
+                    // conversation, so wait for real growth (or hard capacity)
+                    // before paying for another whole-conversation summary.
+                    // A best-effort tail-keep fold (L1) made real progress by
+                    // eliding the middle; delaying the next fold by the
+                    // reclaimed amount let the live context climb from the
+                    // threshold toward the window, inflating every request and
+                    // shrinking the output budget (real-provider failures).
+                    self.soft_fold_retry_at = Some(context_tokens.saturating_add(reclaimed.max(1)));
+                } else {
+                    self.soft_fold_retry_at = None;
+                }
                 if let Ok(mut slot) = self.context_usage_anchor.lock() {
                     *slot = None;
                 }
@@ -5439,6 +6090,33 @@ impl Drive<'_> {
                         trigger: Some(requirement),
                     });
                 }
+                let final_headroom = headroom_requirement.evaluate(after_tokens);
+                ledger.strategy = candidate_strategy;
+                ledger.fallback_reason = if fallback_reasons.is_empty() {
+                    None
+                } else {
+                    Some(fallback_reasons.join("; "))
+                };
+                ledger.shrunk_results = (shrunk_results > 0).then_some(shrunk_results);
+                ledger.required_working_headroom_tokens =
+                    Some(final_headroom.required_working_headroom_tokens);
+                ledger.post_compaction_headroom_tokens = Some(final_headroom.post_headroom_tokens);
+                ledger.typical_tool_batch_tokens = Some(final_headroom.typical_tool_batch_tokens);
+                ledger.typical_output_tokens = Some(final_headroom.typical_output_tokens);
+                ledger.headroom_satisfied = Some(final_headroom.satisfied);
+                ledger.covered_tool_batches = Some(final_headroom.covered_tool_batches);
+                ledger.outcome = if insufficient_headroom_outcome {
+                    CompactionOutcome::InsufficientHeadroom
+                } else if summary_failure.is_some() {
+                    CompactionOutcome::SummaryFailedMechanical
+                } else {
+                    CompactionOutcome::Committed
+                };
+                ledger.after_tokens_estimated = after_tokens;
+                ledger.reclaimed_tokens_estimated = reclaimed;
+                ledger.summary_tokens_estimated = summary_est;
+                ledger.retained_tail_tokens_estimated = tail_est;
+                ledger.tool_results_tokens_estimated = tool_est;
                 tracing::info!(
                     operation = "compaction",
                     pressure_threshold = pressure,
@@ -5448,9 +6126,45 @@ impl Drive<'_> {
                     summary_budget,
                     recent_tail_budget = keep_recent_tokens,
                     projected_after = after_tokens,
-                    tokens_freed = context_tokens.saturating_sub(after_tokens),
+                    tokens_freed = reclaimed,
                     "context fold committed"
                 );
+                (self.observer)(AgentEvent::ContextCompaction {
+                    ledger: Box::new(ledger),
+                });
+            } else {
+                let final_headroom = headroom_requirement.evaluate(after_tokens);
+                ledger.strategy = candidate_strategy;
+                ledger.fallback_reason = if fallback_reasons.is_empty() {
+                    None
+                } else {
+                    Some(fallback_reasons.join("; "))
+                };
+                ledger.shrunk_results = (shrunk_results > 0).then_some(shrunk_results);
+                ledger.required_working_headroom_tokens =
+                    Some(final_headroom.required_working_headroom_tokens);
+                ledger.post_compaction_headroom_tokens = Some(final_headroom.post_headroom_tokens);
+                ledger.typical_tool_batch_tokens = Some(final_headroom.typical_tool_batch_tokens);
+                ledger.typical_output_tokens = Some(final_headroom.typical_output_tokens);
+                ledger.headroom_satisfied = Some(final_headroom.satisfied);
+                ledger.covered_tool_batches = Some(final_headroom.covered_tool_batches);
+                ledger.outcome = if fold_permitted && insufficient_headroom_outcome {
+                    CompactionOutcome::InsufficientHeadroom
+                } else if fold_permitted {
+                    CompactionOutcome::Skipped
+                } else {
+                    CompactionOutcome::Failed
+                };
+                ledger.after_tokens_estimated = after_tokens;
+                ledger.reclaimed_tokens_estimated = context_tokens.saturating_sub(after_tokens);
+                ledger.messages_after = Some(messages.len());
+                let (summary_est, tail_est, tool_est) = compaction_breakdown(&messages[..]);
+                ledger.summary_tokens_estimated = summary_est;
+                ledger.retained_tail_tokens_estimated = tail_est;
+                ledger.tool_results_tokens_estimated = tool_est;
+                (self.observer)(AgentEvent::ContextCompaction {
+                    ledger: Box::new(ledger),
+                });
             }
             if self.executor.hook_runner.has_lifecycle() {
                 self.executor
@@ -5546,6 +6260,7 @@ impl AgentHarness for Drive<'_> {
         // what we sent was replayed thinking?" could only be answered by
         // reconstructing the request offline.
         record.projected_reasoning_tokens = self.last_projected_reasoning_tokens;
+        self.last_round_request_id = Some(attempt.request_id.clone());
         self.progress.has_unpriced_model_attempt |= record.cost_usd_micros.is_none();
         let reservation = self.budget_reservation.take();
         if let Err(error) = self.persist_request(record).await {
@@ -6085,10 +6800,22 @@ impl AgentHarness for Drive<'_> {
                     ));
                     return Ok(Flow::NextRound);
                 }
-                if text.trim().is_empty()
-                    || self.length_continuations >= MAX_LENGTH_CONTINUATIONS
-                    || !has_next_model_step
-                {
+                if text.trim().is_empty() {
+                    // The round hit the completion limit before producing any
+                    // visible text. Reasoning tokens share the completion
+                    // allowance, so a reasoning-heavy request can consume the
+                    // whole budget and return finish_reason=length with empty
+                    // text. No continuation was attempted (there is nothing to
+                    // continue); say exactly that instead of blaming a bounded
+                    // retry loop that never ran.
+                    return Err(AgentError::Model(ModelError::new(
+                        leveler_model::ModelErrorKind::Truncated,
+                        "model output hit the token limit before producing visible text; \
+                         the completion budget was exhausted (hidden reasoning tokens count \
+                         against it)",
+                    )));
+                }
+                if self.length_continuations >= MAX_LENGTH_CONTINUATIONS || !has_next_model_step {
                     return Err(AgentError::Model(ModelError::new(
                         leveler_model::ModelErrorKind::Truncated,
                         "model output remained truncated after bounded continuation attempts",

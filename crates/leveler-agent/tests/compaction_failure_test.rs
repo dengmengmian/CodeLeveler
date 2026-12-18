@@ -594,12 +594,30 @@ async fn a_successful_compaction_still_folds() {
     .expect("turn");
 
     assert_eq!(outcome.stop_reason, StopReason::Answered);
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, AgentEvent::Compacted { .. })),
-        "a produced briefing must still commit a fold"
+    // This fixture's soft threshold sits below the fixed prefix, so the fold
+    // it commits is count-equal and makes no token progress; the no-progress
+    // guard stops the old repeat-every-round loop. The fold itself still
+    // commits, which the structured ledger and folded snapshot prove.
+    let committed = events.iter().any(|event| match event {
+        AgentEvent::ContextCompaction { ledger } => {
+            ledger.outcome == leveler_model::CompactionOutcome::Committed
+        }
+        _ => false,
+    });
+    assert!(committed, "a produced briefing must still commit a fold");
+    assert_eq!(
+        runtime.summary_requests(),
+        1,
+        "a fold that made no progress must not re-brief on every later round"
     );
+    assert!(events.iter().any(|event| match event {
+        AgentEvent::ContextSnapshot { messages, .. } => messages.iter().any(|message| {
+            message
+                .text_content()
+                .contains(COMPACTION_BREADCRUMB_MARKER)
+        }),
+        _ => false,
+    }));
 }
 
 /// A fold that elides real history but leaves the message COUNT unchanged is
@@ -643,6 +661,20 @@ async fn a_count_equal_fold_is_recorded_in_its_snapshot_not_the_notice() {
             .any(|event| matches!(event, AgentEvent::Compacted { .. })),
         "the count did not shrink, so the count-spelled notice must not claim it did"
     );
+    let ledger = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ContextCompaction { ledger } => Some((**ledger).clone()),
+            _ => None,
+        })
+        .find(|ledger| ledger.outcome == leveler_model::CompactionOutcome::Committed)
+        .expect("a count-equal fold still emits its structured ledger fact");
+    assert_eq!(ledger.trigger, leveler_model::CompactionTrigger::Soft);
+    assert_eq!(ledger.outcome, leveler_model::CompactionOutcome::Committed);
+    assert!(
+        ledger.reclaimed_tokens_estimated > 0,
+        "the fold released real context: {ledger:?}"
+    );
     let folded = events
         .iter()
         .find_map(|event| match event {
@@ -663,5 +695,586 @@ async fn a_count_equal_fold_is_recorded_in_its_snapshot_not_the_notice() {
                 ContentPart::ToolResult { result }
                     if result.content.contains("padding line for compaction pressure")))),
         "the elided round's result really left the active surface: {folded:?}"
+    );
+}
+
+fn parallel_reads(index: usize, paths: &[&str]) -> ModelResponse {
+    let calls = paths
+        .iter()
+        .enumerate()
+        .map(|(offset, path)| ContentPart::ToolCall {
+            call: ToolCall {
+                id: ToolCallId::new(format!("read-{index}-{offset}")),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": path}),
+            },
+        })
+        .collect();
+    ModelResponse {
+        request_id: RequestId::generate(),
+        message: Message::from_parts(Role::Assistant, calls, None),
+        finish_reason: FinishReason::ToolCalls,
+        usage: TokenUsage::default(),
+    }
+}
+
+fn soft_room_policy(threshold: u32) -> ResolvedContextPolicy {
+    ResolvedContextPolicy {
+        context_window: 1_000_000,
+        quality_boundary: threshold,
+        output_limit: 1_000,
+        safety_margin: 1_000,
+        min_output_tokens: 0,
+        pressure_threshold: threshold,
+        soft_percent: 100,
+        retention: ContextRetentionPolicy {
+            keep_recent_messages: 2,
+            keep_recent_tokens: 0,
+        },
+        limits_source: Default::default(),
+        max_input_tokens: None,
+    }
+}
+
+/// Parallel reads share the remaining SOFT headroom, are paged with a
+/// continuation marker instead of being dumped whole, and a fold that follows
+/// records structured working-set references (path/line window/version) in the
+/// deterministic facts row without adding a message or replaying content.
+#[tokio::test]
+async fn parallel_reads_share_soft_headroom_and_fold_keeps_working_set_references() {
+    let dir = workspace();
+    // Large enough that the 16 KiB soft floor still pages it.
+    let big: String = (0..2500)
+        .map(|i| format!("line {i} of the fixture\n"))
+        .collect();
+    for name in [
+        "big_a.txt",
+        "big_b.txt",
+        "big_c.txt",
+        "big_d.txt",
+        "big_e.txt",
+        "big_f.txt",
+    ] {
+        std::fs::write(dir.path().join(name), &big).unwrap();
+    }
+    // Each round reads a different pair, so the fold after a later round folds
+    // the earlier pairs away while the newest pair stays visible in the tail.
+    let script = vec![
+        parallel_reads(0, &["big_a.txt", "big_b.txt"]),
+        parallel_reads(1, &["big_c.txt", "big_d.txt"]),
+        parallel_reads(2, &["big_e.txt", "big_f.txt"]),
+        answer("done"),
+    ];
+    let runtime = CompactionRuntime::new(script, Summary::Produced);
+    let mut events = Vec::new();
+    let outcome = executor(
+        dir.path(),
+        runtime.clone(),
+        soft_room_policy(9_200),
+        StepLimits::default(),
+    )
+    .run(
+        "read both large files",
+        &mut |event| events.push(event),
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("turn");
+
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    let requests = runtime.main_requests();
+    let read_requests: Vec<_> = requests
+        .iter()
+        .filter(|request| {
+            request.messages.iter().any(|message| {
+                message.content.iter().any(
+                    |part| matches!(part, ContentPart::ToolCall { call } if call.name == "read"),
+                )
+            })
+        })
+        .collect();
+    assert!(!read_requests.is_empty());
+    let mut saw_paged = false;
+    for request in &read_requests {
+        for message in &request.messages {
+            for part in &message.content {
+                if let ContentPart::ToolResult { result } = part
+                    && result.content.contains("truncated: lines")
+                {
+                    saw_paged = true;
+                }
+            }
+        }
+        // Pairing stays intact: every tool call has its result in the same
+        // projection, and no result is orphaned.
+        let calls: std::collections::HashSet<_> = request
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|part| match part {
+                ContentPart::ToolCall { call } => Some(call.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let results: std::collections::HashSet<_> = request
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|part| match part {
+                ContentPart::ToolResult { result } => Some(result.call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(results.is_subset(&calls), "orphan tool result in request");
+    }
+    assert!(
+        saw_paged,
+        "the soft-headroom budget must page a large read instead of dumping it whole"
+    );
+    let committed_count = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                AgentEvent::ContextCompaction { ledger }
+                    if ledger.outcome == leveler_model::CompactionOutcome::Committed
+            )
+        })
+        .count();
+    assert!(
+        committed_count >= 2,
+        "a committed fold that reclaimed tokens must not suppress the next \
+         over-threshold fold (got {committed_count} committed folds)"
+    );
+    let facts_with_working_set = events.iter().any(|event| match event {
+        AgentEvent::ContextSnapshot { messages, .. } => messages.iter().any(|message| {
+            let text = message.text_content();
+            text.starts_with("## Retained execution facts")
+                && text.contains(leveler_context::WORKING_SET_REFERENCES_MARKER)
+                && text.contains("big_a.txt")
+                && text.contains("lines ")
+                && text.contains("unchanged since read")
+        }),
+        _ => false,
+    });
+    assert!(
+        facts_with_working_set,
+        "the folded facts row must carry structured working-set references"
+    );
+}
+
+/// R3 final policy: a soft fold never replaces the newest complete exchange's
+/// tool results with references (active working set continuity). When keeping
+/// that exchange leaves the post-fold context below the data-driven
+/// working-headroom target, the legal fold commits and the ledger records the
+/// structured `insufficient_headroom` outcome instead of pretending success.
+#[tokio::test]
+async fn r3_soft_fold_preserves_active_exchange_and_records_structured_headroom_shortfall() {
+    let dir = workspace();
+    let big: String = (0..2500)
+        .map(|i| format!("line {i} of the fixture\n"))
+        .collect();
+    for name in [
+        "big_a.txt",
+        "big_b.txt",
+        "big_c.txt",
+        "big_d.txt",
+        "big_e.txt",
+        "big_f.txt",
+    ] {
+        std::fs::write(dir.path().join(name), &big).unwrap();
+    }
+    let script = vec![
+        parallel_reads(0, &["big_a.txt", "big_b.txt"]),
+        parallel_reads(1, &["big_c.txt", "big_d.txt"]),
+        parallel_reads(2, &["big_e.txt", "big_f.txt"]),
+        parallel_reads(3, &["big_a.txt", "big_c.txt"]),
+        answer("done"),
+    ];
+    let runtime = CompactionRuntime::new(script, Summary::Produced);
+    let mut events = Vec::new();
+    let outcome = executor(
+        dir.path(),
+        runtime.clone(),
+        soft_room_policy(36_000),
+        StepLimits::default(),
+    )
+    .run(
+        "read both large files",
+        &mut |event| events.push(event),
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("turn");
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    let ledgers: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ContextCompaction { ledger } => Some((**ledger).clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ledgers
+            .iter()
+            .filter(|l| l.outcome == leveler_model::CompactionOutcome::InsufficientHeadroom)
+            .count(),
+        3,
+        "every over-threshold round commits a best-effort soft fold with structured headroom shortfall: {ledgers:?}"
+    );
+    assert_eq!(
+        ledgers
+            .iter()
+            .filter_map(|l| l.model_step)
+            .collect::<Vec<_>>(),
+        vec![2, 3, 4],
+        "a best-effort L1 fold must not delay the next over-threshold soft fold: {ledgers:?}"
+    );
+    for ledger in &ledgers {
+        assert_eq!(ledger.strategy, leveler_model::CompactionStrategy::TailKeep);
+        assert_eq!(
+            ledger.shrunk_results, None,
+            "the active exchange's results are not replaced by references"
+        );
+        let required = ledger
+            .required_working_headroom_tokens
+            .expect("requirement");
+        let post = ledger
+            .post_compaction_headroom_tokens
+            .expect("post headroom");
+        assert!(required > 0);
+        assert!(post < required, "headroom {post} < required {required}");
+        assert_eq!(ledger.headroom_satisfied, Some(false));
+        assert!(
+            ledger
+                .fallback_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("insufficient_headroom")),
+            "structured insufficient_headroom fallback recorded: {:?}",
+            ledger.fallback_reason
+        );
+        assert!(
+            ledger.covered_tool_batches.is_some(),
+            "covered typical-batch count is recorded honestly"
+        );
+        assert!(
+            ledger.retained_tail_tokens_estimated > 0,
+            "the retained active exchange is accounted for"
+        );
+    }
+    // Pairing stays intact and the active read content stays visible (no
+    // folded/saved reference replacing it).
+    let mut saw_full_content = false;
+    for request in runtime.main_requests() {
+        let calls: std::collections::HashSet<_> = request
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|part| match part {
+                ContentPart::ToolCall { call } => Some(call.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let results: std::collections::HashSet<_> = request
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|part| match part {
+                ContentPart::ToolResult { result } => Some(result.call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(results.is_subset(&calls), "orphan tool result in request");
+        for message in &request.messages {
+            for part in &message.content {
+                if let ContentPart::ToolResult { result } = part {
+                    assert!(
+                        !result.content.contains("[read result folded:"),
+                        "active tool result was replaced by a reference: {}",
+                        result.content.chars().take(80).collect::<String>()
+                    );
+                    if result.content.contains("truncated: lines") {
+                        saw_full_content = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        saw_full_content,
+        "the active read content remains visible after the fold"
+    );
+}
+
+/// R3: when a profile's foldable budget cannot fund the headroom contract
+/// (non-foldable base already at/over the threshold, or foldable budget at or
+/// below the summary reserve), the runtime commits the best legal fold but
+/// records the structured `headroom_satisfied = false` and
+/// `fallback_reason = insufficient_headroom` facts instead of looping or
+/// claiming success.
+#[tokio::test]
+async fn r3_unenforceable_headroom_is_reported_structurally_without_looping() {
+    let dir = workspace();
+    let mut script = rounds(6);
+    script.push(answer("done"));
+    let runtime = CompactionRuntime::new(script, Summary::Produced);
+    let mut events = Vec::new();
+    executor(
+        dir.path(),
+        runtime.clone(),
+        soft_policy(),
+        StepLimits::default(),
+    )
+    .run(
+        "investigate the source",
+        &mut |event| events.push(event),
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("turn");
+    let ledgers: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ContextCompaction { ledger } => Some((**ledger).clone()),
+            _ => None,
+        })
+        .collect();
+    let meaningful: Vec<_> = ledgers
+        .iter()
+        .filter(|l| l.outcome != leveler_model::CompactionOutcome::Skipped)
+        .collect();
+    assert_eq!(
+        meaningful.len(),
+        1,
+        "no-progress guard prevents repeated real folds: {ledgers:?}"
+    );
+    let ledger = meaningful[0];
+    assert_eq!(ledger.headroom_satisfied, Some(false));
+    assert_eq!(
+        ledger.fallback_reason.as_deref(),
+        Some("insufficient_headroom"),
+        "structured insufficient_headroom fact is recorded"
+    );
+    assert!(ledger.required_working_headroom_tokens.is_some());
+    assert!(ledger.post_compaction_headroom_tokens.is_some());
+    assert_eq!(runtime.summary_requests(), 1);
+}
+
+/// R3: when the newest exchange unit is dominated by non-shrinkable content
+/// (a large assistant message) and cannot meet the headroom contract, the
+/// staged fallback escalates to the typed full replace: the unit is summarized,
+/// typed head/anchor facts are rebuilt, pairing stays intact and the ledger
+/// records `typed_full_replace`.
+#[tokio::test]
+async fn r3_unshrinkable_unit_escalates_to_typed_full_replace() {
+    let dir = workspace();
+    let huge = "reasoning text that cannot be shrunk by Level 0 ".repeat(4_000);
+    let huge_response = ModelResponse {
+        request_id: RequestId::generate(),
+        message: Message::from_parts(
+            Role::Assistant,
+            vec![
+                ContentPart::Text { text: huge },
+                ContentPart::ToolCall {
+                    call: ToolCall {
+                        id: ToolCallId::new("read-after-huge"),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"path": "src/lib.rs"}),
+                    },
+                },
+            ],
+            None,
+        ),
+        finish_reason: FinishReason::ToolCalls,
+        usage: TokenUsage::default(),
+    };
+    let runtime = CompactionRuntime::new(vec![huge_response, answer("done")], Summary::Produced);
+    let mut events = Vec::new();
+    let outcome = executor(
+        dir.path(),
+        runtime.clone(),
+        soft_room_policy(40_000),
+        StepLimits::default(),
+    )
+    .run(
+        "investigate the source",
+        &mut |event| events.push(event),
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("turn");
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    let ledger = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ContextCompaction { ledger }
+                if ledger.outcome != leveler_model::CompactionOutcome::Skipped =>
+            {
+                Some((**ledger).clone())
+            }
+            _ => None,
+        })
+        .expect("a typed fallback fold is recorded");
+    assert_eq!(
+        ledger.strategy,
+        leveler_model::CompactionStrategy::TypedFullReplace,
+        "ledger: {ledger:?}"
+    );
+    assert_eq!(
+        ledger.outcome,
+        leveler_model::CompactionOutcome::Committed,
+        "ledger: {ledger:?}"
+    );
+    assert_eq!(ledger.headroom_satisfied, Some(true));
+    assert!(
+        ledger
+            .fallback_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("tail_keep")),
+        "lower-level fallback reason recorded: {:?}",
+        ledger.fallback_reason
+    );
+    assert!(runtime.summary_requests() >= 1);
+    let folded = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentEvent::ContextSnapshot { messages, .. } => Some(messages.clone()),
+            _ => None,
+        })
+        .expect("folded snapshot");
+    assert!(
+        folded
+            .iter()
+            .any(|m| m.text_content().contains(COMPACTION_BREADCRUMB_MARKER))
+    );
+    assert!(
+        folded
+            .iter()
+            .any(|m| m.text_content().starts_with("## Retained execution facts"))
+    );
+    assert!(
+        !folded.iter().any(|m| {
+            m.text_content()
+                .contains("reasoning text that cannot be shrunk")
+        }),
+        "the huge reasoning was summarized, not replayed"
+    );
+}
+
+/// R3 final policy (after real-provider validation): a soft fold must never
+/// replace the newest complete exchange's tool results with references. Those
+/// results are the model's active working set for the next round; shrinking
+/// them caused re-read loops in real sessions. Keeping the active exchange can
+/// leave the post-fold context below the dynamic working-headroom target; the
+/// runtime then commits the legal fold and records the structured
+/// `insufficient_headroom` outcome instead of escalating to split/full replace.
+#[tokio::test]
+async fn r3_soft_fold_preserves_active_exchange_and_reports_insufficient_headroom() {
+    let dir = workspace();
+    let big: String = (0..2500)
+        .map(|i| format!("line {i} of the fixture\n"))
+        .collect();
+    for name in [
+        "big_a.txt",
+        "big_b.txt",
+        "big_c.txt",
+        "big_d.txt",
+        "big_e.txt",
+        "big_f.txt",
+    ] {
+        std::fs::write(dir.path().join(name), &big).unwrap();
+    }
+    let script = vec![
+        parallel_reads(0, &["big_a.txt", "big_b.txt", "big_c.txt"]),
+        parallel_reads(1, &["big_d.txt", "big_e.txt", "big_f.txt"]),
+        parallel_reads(2, &["big_a.txt", "big_c.txt", "big_e.txt"]),
+        parallel_reads(3, &["big_b.txt", "big_d.txt", "big_f.txt"]),
+        answer("done"),
+    ];
+    let runtime = CompactionRuntime::new(script, Summary::Produced);
+    let mut events = Vec::new();
+    let outcome = executor(
+        dir.path(),
+        runtime.clone(),
+        soft_room_policy(24_576),
+        StepLimits::default(),
+    )
+    .run(
+        "read the fixture files",
+        &mut |event| events.push(event),
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("turn");
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    let ledgers: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ContextCompaction { ledger } => Some((**ledger).clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!ledgers.is_empty(), "threshold crossed: {ledgers:?}");
+    let insufficient: Vec<_> = ledgers
+        .iter()
+        .filter(|l| l.outcome == leveler_model::CompactionOutcome::InsufficientHeadroom)
+        .collect();
+    assert!(
+        !insufficient.is_empty(),
+        "keeping the active exchange must be reported as insufficient_headroom: {ledgers:?}"
+    );
+    for ledger in &insufficient {
+        assert_eq!(
+            ledger.strategy,
+            leveler_model::CompactionStrategy::TailKeep,
+            "ledger: {ledger:?}"
+        );
+        assert_eq!(ledger.headroom_satisfied, Some(false), "ledger: {ledger:?}");
+        assert!(
+            ledger
+                .fallback_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("insufficient_headroom")),
+            "fallback reason: {:?}",
+            ledger.fallback_reason
+        );
+        assert!(
+            ledger.post_compaction_headroom_tokens.unwrap()
+                < ledger.required_working_headroom_tokens.unwrap()
+        );
+    }
+    // The newest exchange's results are never replaced by folded references.
+    let mut saw_active_content = false;
+    for request in runtime.main_requests() {
+        for message in &request.messages {
+            for part in &message.content {
+                if let ContentPart::ToolResult { result } = part {
+                    let id = result.call_id.as_str();
+                    if id.starts_with("read-2-") || id.starts_with("read-3-") {
+                        assert!(
+                            !result.content.contains("[read result folded:"),
+                            "active exchange result {id} was replaced by a reference"
+                        );
+                        assert!(
+                            !result.content.contains("tool output saved:"),
+                            "active exchange result {id} was replaced by a saved reference"
+                        );
+                    }
+                    if id.starts_with("read-2-") && result.content.contains("truncated: lines") {
+                        saw_active_content = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        saw_active_content,
+        "the active exchange's read content stays visible to the model"
     );
 }

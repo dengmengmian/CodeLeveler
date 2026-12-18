@@ -1511,8 +1511,12 @@ async fn a_smaller_window_switch_compacts_with_the_normal_mechanism() {
         "the folded request carries the normal compaction breadcrumb"
     );
     assert!(
-        !bodies[3].contains("BIG1-MARKER"),
+        !bodies[3].contains("alpha beta gamma delta epsilon zeta eta theta alpha beta gamma"),
         "the older tool result was folded out, not silently kept in full"
+    );
+    assert!(
+        bodies[3].contains("preview: L1 BIG1-MARKER"),
+        "the folded file's bounded preview keeps its first line, not the full content"
     );
     assert!(
         bodies[3].contains("BIG2-MARKER"),

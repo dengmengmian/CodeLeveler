@@ -366,6 +366,12 @@ impl RawTranscript {
                             summary.as_deref(),
                             active_objective,
                         );
+                        leveler_context::append_preserved_typed_rows(&mut folded, &base);
+                        if let Some(note) =
+                            leveler_context::incomplete_tool_exchange_note(&base, &folded)
+                        {
+                            folded.push(note);
+                        }
                         let mut projected = measure(&folded);
                         // A retained tool result can keep the fold over
                         // capacity with nothing left to elide. When that
@@ -403,13 +409,19 @@ impl RawTranscript {
                         if summarizer.is_some() && summary.is_none() {
                             (base, false, false)
                         } else {
-                            let folded = leveler_context::compact_messages(
+                            let mut folded = leveler_context::compact_messages(
                                 &base,
                                 keep_recent,
                                 keep_recent_tokens,
                                 summary.as_deref(),
                                 active_objective,
                             );
+                            leveler_context::append_preserved_typed_rows(&mut folded, &base);
+                            if let Some(note) =
+                                leveler_context::incomplete_tool_exchange_note(&base, &folded)
+                            {
+                                folded.push(note);
+                            }
                             let changed = folded != base;
                             (folded, changed, changed)
                         }

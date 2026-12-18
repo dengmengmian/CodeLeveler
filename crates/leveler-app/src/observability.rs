@@ -632,6 +632,19 @@ fn project_event(rec: &EventRecord, ev: &EngineEvent) -> Option<UiObservationRow
             "info".into(),
             vec![],
         ),
+        EngineEvent::ContextCompaction { ledger } => (
+            ObservationClass::System,
+            "compaction ledger".into(),
+            format!(
+                "{} → {} ({} reclaimed, {})",
+                ledger.before_tokens_estimated,
+                ledger.after_tokens_estimated,
+                ledger.reclaimed_tokens_estimated,
+                ledger.trigger.as_str()
+            ),
+            "info".into(),
+            vec![("Compaction".into(), ledger.compaction_id.clone())],
+        ),
         EngineEvent::UserShellStarted { command, .. } => (
             ObservationClass::Shell,
             "user shell".into(),

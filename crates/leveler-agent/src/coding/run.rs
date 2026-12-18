@@ -1636,10 +1636,32 @@ impl CodingRuntime {
         // The retained tail is sized from the same projected accounting the
         // threshold uses, so a pre-request fold also lands at low water instead
         // of back on the threshold.
-        let (tail_budget, _non_foldable) = policy
+        let (tail_budget, non_foldable) = policy
             .context_policy
             .retention_budget_from_projection(&raw.messages, measure);
-        let keep_recent_tokens = tail_budget.unwrap_or(1).max(1);
+        // R3 dynamic working-headroom target on the resume fold, matching the
+        // drive: only enforce when the foldable budget can fund the summary
+        // reserve plus the data-driven required headroom; otherwise keep the
+        // legacy low-water budget.
+        let headroom = leveler_context::working_headroom_requirement(
+            &raw.messages,
+            non_foldable,
+            u64::from(policy.context_policy.pressure_threshold),
+            policy.context_policy.hard_capacity(),
+            u64::from(policy.max_output_tokens.max(1)),
+        );
+        let enforceable = headroom.dynamic_budget_tokens
+            > leveler_context::COMPACTION_SUMMARY_BUDGET_TOKENS
+                .saturating_add(headroom.required_working_headroom_tokens);
+        let keep_recent_tokens = if enforceable {
+            headroom
+                .dynamic_budget_tokens
+                .saturating_sub(leveler_context::COMPACTION_SUMMARY_BUDGET_TOKENS)
+                .saturating_sub(headroom.required_working_headroom_tokens)
+                .max(1)
+        } else {
+            tail_budget.unwrap_or(1).max(1)
+        };
         let context = raw
             .assemble_measured(
                 log,

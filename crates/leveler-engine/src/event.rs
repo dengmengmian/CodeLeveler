@@ -507,6 +507,13 @@ pub enum EngineEvent {
         from: usize,
         to: usize,
     },
+    /// Structured durable ledger for one compaction attempt. Local-only
+    /// diagnostic fact: it carries no prompt/tool content, only counts,
+    /// provenance and measured usage. The user-facing notice stays
+    /// [`EngineEvent::Compacted`].
+    ContextCompaction {
+        ledger: leveler_model::CompactionLedger,
+    },
     /// Replay-only: the deleted adaptive-context ladder recorded a climb of
     /// the fold threshold here. Old logs carry these rows; nothing writes one
     /// any more, and the fold threshold no longer moves during a task.
@@ -1194,6 +1201,8 @@ impl EngineEvent {
             // Harness round-attribution fact: persisted locally for eval and
             // audit; no remote peer needs it, so it stays local.
             | EngineEvent::RuntimeInjection { .. }
+            // Local-only compaction ledger (counts/provenance/usage).
+            | EngineEvent::ContextCompaction { .. }
             // Carries the checkpoint payload (paths, plan wording) — local.
             | EngineEvent::GoalCheckpointCreated { .. }
             | EngineEvent::RequirementReady { .. }
@@ -1234,6 +1243,9 @@ impl EngineEvent {
     /// the domain event, so sensitive fields cannot be accidentally retained.
     /// Returning `None` is the deny-by-default path.
     pub fn public_projection(&self) -> Option<PublicEvent> {
+        if matches!(self, EngineEvent::ContextCompaction { .. }) {
+            return None;
+        }
         Some(match self {
             EngineEvent::TaskStarted { sandbox, kind, .. } => PublicEvent::TaskStarted {
                 sandbox: *sandbox,
@@ -1289,6 +1301,7 @@ impl EngineEvent {
                 from: *from,
                 to: *to,
             },
+            EngineEvent::ContextCompaction { .. } => return None,
             EngineEvent::ApprovalRequested { id, .. } => {
                 PublicEvent::ApprovalRequested { id: id.clone() }
             }
@@ -2075,5 +2088,61 @@ mod turn_usage_tests {
     fn an_absent_cache_measurement_stays_absent() {
         let usage = TurnUsage::from_records(&[row(ModelCallKind::Round, 10, 1, None)]);
         assert_eq!(usage.cached_input_tokens, None);
+    }
+}
+
+#[cfg(test)]
+mod compaction_ledger_event_tests {
+    use super::*;
+
+    #[test]
+    fn a_compaction_ledger_round_trips_through_the_event_log() {
+        let mut ledger = leveler_model::CompactionLedger::new(
+            leveler_model::CompactionTrigger::Soft,
+            leveler_model::CompactionOutcome::Committed,
+        );
+        ledger.model_step = Some(7);
+        ledger.through_ordinal = Some(98);
+        ledger.triggering_request_id = Some("req-trigger".into());
+        ledger.compaction_request_id = Some("req-compact".into());
+        ledger.model_window_tokens = Some(131_072);
+        ledger.reliable_context_tokens = Some(65_536);
+        ledger.limits_source = leveler_model::ContextLimitSource::DefaultBoth;
+        ledger.hard_capacity_tokens = Some(125_952);
+        ledger.soft_threshold_tokens = 65_536;
+        ledger.low_water_tokens = Some(39_000);
+        ledger.before_tokens_estimated = 67_625;
+        ledger.after_tokens_estimated = 38_600;
+        ledger.reclaimed_tokens_estimated = 29_025;
+        ledger.non_foldable_tokens_estimated = 13_926;
+        ledger.summary_tokens_estimated = 1_800;
+        ledger.retained_tail_tokens_estimated = 22_311;
+        ledger.tool_results_tokens_estimated = 19_814;
+        ledger.provider_input_tokens_before = Some(62_966);
+        ledger.compaction_input_tokens = Some(28_292);
+        ledger.compaction_output_tokens = Some(2_941);
+        ledger.compaction_cached_input_tokens = Some(0);
+        ledger.compaction_reasoning_tokens = Some(1_018);
+        ledger.compaction_latency_ms = Some(19_161);
+        ledger.compaction_cost_usd_micros = Some(4_747);
+
+        let event = EngineEvent::ContextCompaction {
+            ledger: ledger.clone(),
+        };
+        let (tag, payload) = event.to_row().unwrap();
+        assert_eq!(tag, "context_compaction");
+        let decoded = EngineEvent::from_payload(&payload).unwrap();
+        assert_eq!(decoded, event);
+        assert!(decoded.public_projection().is_none());
+        assert_eq!(decoded.data_class(), DataClass::LocalOnly);
+    }
+
+    #[test]
+    fn legacy_compacted_rows_still_deserialize_unchanged() {
+        let legacy = r#"{"type":"compacted","payload":{"from":58,"to":17}}"#;
+        assert_eq!(
+            EngineEvent::from_payload(legacy).unwrap(),
+            EngineEvent::Compacted { from: 58, to: 17 }
+        );
     }
 }

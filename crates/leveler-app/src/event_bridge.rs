@@ -1227,6 +1227,9 @@ impl EventBridge {
                     to: to as u32,
                 });
             }
+            // Durable operator/audit ledger; the user-facing notice above
+            // stays the concise count-spelled fact.
+            EngineEvent::ContextCompaction { .. } => {}
             // Reachable again under the canonical projection: the legacy
             // shim dropped this durable fact before the arm could run.
             EngineEvent::ContextExpanded {

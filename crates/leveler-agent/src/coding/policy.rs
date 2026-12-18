@@ -246,6 +246,20 @@ impl ContextRetentionPolicy {
 /// refactor.
 const RETENTION_TAIL_DIVISOR: u64 = 2;
 
+/// Fixed per-result allowance for role framing and JSON envelope the
+/// estimator deliberately does not price. Matches the executor's existing
+/// tool-result budget arithmetic so both layers share one fact.
+pub(crate) const TOOL_RESULT_FRAMING_ALLOWANCE: u64 = 256;
+
+/// Soft-pressure tool-result floor. The soft threshold is a growth target, not
+/// a truncation line: chopping every result into a minimum-size slice turns
+/// one read into a page storm (more rounds, more requests, more tokens). While
+/// the request is below the soft threshold the batch shares the remaining room,
+/// but never below this per-result floor (or the configured static cap when it
+/// is smaller). A result that still does not fit is paged/externalized by the
+/// tool's own recoverable mechanism, not silently dropped.
+const TOOL_RESULT_SOFT_FLOOR_BYTES: usize = 20 * 1024;
+
 impl Default for ResolvedContextPolicy {
     fn default() -> Self {
         Self {
@@ -452,6 +466,54 @@ impl ResolvedContextPolicy {
         self.hard_capacity()
             .map(|capacity| capacity.saturating_sub(u64::from(self.pressure_threshold)))
             .unwrap_or(0)
+    }
+
+    /// Per-result byte budget for one tool batch of `calls` calls, derived from
+    /// the SAME projected base the fold decision uses.
+    ///
+    /// While the request is below the soft threshold, the batch shares the
+    /// remaining room up to it: a single read/grep must not spend the whole
+    /// headroom and force a fold next round. Once the request is already at or
+    /// over the soft threshold, a fold is due before the next request can be
+    /// sent, so further truncation buys no headroom — the hard capacity is the
+    /// only bound in that state. The static per-model ceiling still caps every
+    /// result, and the floor keeps a useful diagnostic/preview marker.
+    pub fn tool_result_budget_bytes(
+        &self,
+        base_tokens: u64,
+        calls: usize,
+        static_budget: usize,
+    ) -> usize {
+        if calls == 0 || !self.folding_enabled() {
+            return static_budget;
+        }
+        let Some(capacity) = self.hard_capacity() else {
+            return static_budget;
+        };
+        let soft = u64::from(self.pressure_threshold);
+        let target = if base_tokens <= soft { soft } else { capacity };
+        let share = target.saturating_sub(base_tokens) / calls as u64;
+        let bytes = share
+            .saturating_sub(TOOL_RESULT_FRAMING_ALLOWANCE)
+            .saturating_mul(5)
+            / 2;
+        // The soft floor only protects against a paging storm below the
+        // pressure target. It must never authorize a result larger than the
+        // room left below HARD capacity: near the hard bound the request is
+        // already unsafe to send, and a floor-sized result would make it
+        // illegal instead of letting the fold/capacity gate act.
+        let hard_share = capacity.saturating_sub(base_tokens) / calls as u64;
+        let hard_bytes = hard_share
+            .saturating_sub(TOOL_RESULT_FRAMING_ALLOWANCE)
+            .saturating_mul(5)
+            / 2;
+        let soft_floor = static_budget
+            .min(TOOL_RESULT_SOFT_FLOOR_BYTES)
+            .max(leveler_tools::registry::MIN_TOOL_OUTPUT.min(static_budget));
+        let floor = soft_floor.min(usize::try_from(hard_bytes).unwrap_or(usize::MAX));
+        usize::try_from(bytes)
+            .unwrap_or(usize::MAX)
+            .clamp(floor, static_budget)
     }
 
     /// The completion allowance THIS request may ask for, from its estimated
@@ -1502,6 +1564,98 @@ mod tests {
                 .unwrap_err()
                 .constraint,
             leveler_model::OutputBudgetConstraint::ProviderInputLimit
+        );
+    }
+
+    #[test]
+    fn tool_result_budget_shares_the_soft_headroom_before_it_spends_hard_capacity() {
+        let policy = ResolvedContextPolicy::resolve(&limits(131_072, 65_536, 8_192), 0, 0, 95);
+        assert_eq!(policy.pressure_threshold, 65_536);
+        let static_budget = 48 * 1024;
+
+        // 40k base, 3 parallel calls: each call gets one third of the 25,536
+        // tokens left below the soft threshold, not a third of the 85,952
+        // tokens left below hard capacity.
+        let soft_bound = policy.tool_result_budget_bytes(40_000, 3, static_budget);
+        let share_tokens = (65_536 - 40_000) / 3;
+        let expected = ((share_tokens - super::TOOL_RESULT_FRAMING_ALLOWANCE) * 5 / 2) as usize;
+        assert_eq!(soft_bound, expected);
+        assert!(soft_bound < static_budget, "soft headroom must bind");
+        let hard_bound = {
+            let share = (policy.hard_capacity().unwrap() - 40_000) / 3;
+            ((share - super::TOOL_RESULT_FRAMING_ALLOWANCE) * 5 / 2) as usize
+        };
+        assert!(soft_bound < hard_bound);
+
+        // One call may use the whole soft headroom, still capped by the
+        // static per-result ceiling.
+        assert_eq!(
+            policy.tool_result_budget_bytes(40_000, 1, static_budget),
+            static_budget
+        );
+
+        // Near the soft threshold the floor keeps a useful page size — the
+        // soft target must not turn one read into a storm of tiny pages.
+        let near = policy.tool_result_budget_bytes(60_000, 3, static_budget);
+        assert_eq!(near, 20 * 1024, "soft floor holds near the threshold");
+        assert!(near >= leveler_tools::registry::MIN_TOOL_OUTPUT);
+
+        // Already over the soft threshold: a fold is due before the next
+        // request, so the hard capacity is the only bound (no extra chop).
+        let over = policy.tool_result_budget_bytes(70_000, 3, static_budget);
+        assert!(over > soft_bound);
+        assert!(over <= static_budget);
+
+        // Even when the soft room is gone, the floor (not the 1 KiB minimum)
+        // bounds a result so a read still returns a usable page.
+        assert_eq!(
+            policy.tool_result_budget_bytes(65_536, 4, static_budget),
+            20 * 1024
+        );
+        // A configured static cap below the floor still wins.
+        assert_eq!(
+            policy.tool_result_budget_bytes(65_536, 4, 4 * 1024),
+            4 * 1024
+        );
+    }
+
+    #[test]
+    fn the_soft_floor_never_breaches_hard_capacity() {
+        let policy = ResolvedContextPolicy::resolve(&limits(65_536, 24_576, 8_192), 0, 0, 95);
+        let capacity = policy.hard_capacity().unwrap();
+        assert_eq!(capacity, 60_416);
+        let static_budget = 48 * 1024;
+
+        // 512 tokens of room below hard capacity, split across 3 calls. The
+        // 20 KiB soft floor must not inflate each result past that room.
+        let base = capacity - 512;
+        let budget = policy.tool_result_budget_bytes(base, 3, static_budget);
+        let hard_bytes =
+            ((512u64 / 3).saturating_sub(super::TOOL_RESULT_FRAMING_ALLOWANCE) * 5 / 2) as usize;
+        assert!(
+            budget <= hard_bytes,
+            "budget {budget} exceeds the hard-capacity share {hard_bytes}"
+        );
+        let added_tokens = 3 * (budget as u64 * 2).div_ceil(5);
+        assert!(
+            base + added_tokens <= capacity,
+            "a floor-sized result pushes the request past hard capacity: {} > {capacity}",
+            base + added_tokens
+        );
+
+        // Six thousand tokens of hard room: the floor still cannot spend it.
+        let base = capacity - 6_000;
+        let budget = policy.tool_result_budget_bytes(base, 3, static_budget);
+        let share_bytes =
+            ((6_000u64 / 3).saturating_sub(super::TOOL_RESULT_FRAMING_ALLOWANCE) * 5 / 2) as usize;
+        assert!(budget <= share_bytes);
+        let added_tokens = 3 * (budget as u64 * 2).div_ceil(5);
+        assert!(base + added_tokens <= capacity);
+
+        // Away from hard capacity the soft floor still protects a useful page.
+        assert_eq!(
+            policy.tool_result_budget_bytes(20_000, 3, static_budget),
+            20 * 1024
         );
     }
 }

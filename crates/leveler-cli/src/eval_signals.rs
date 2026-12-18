@@ -483,6 +483,7 @@ impl SignalCollector {
                 }
             }
             AgentEvent::Compacted { .. } => self.signals.compactions += 1,
+            AgentEvent::ContextCompaction { .. } => {}
             AgentEvent::RuntimeInjection {
                 kind,
                 model_step,

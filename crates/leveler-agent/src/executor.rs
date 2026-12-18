@@ -339,6 +339,13 @@ pub enum AgentEvent {
     /// The in-memory transcript was auto-compacted to fit the context window,
     /// shrinking from `from` to `to` messages.
     Compacted { from: usize, to: usize },
+    /// Structured durable facts for one compaction attempt (committed, kept,
+    /// failed, cancelled, or skipped). Separate from the count-spelled
+    /// [`Self::Compacted`] notice so a count-equal fold or a failed attempt is
+    /// still auditable without claiming a count change.
+    ContextCompaction {
+        ledger: Box<leveler_model::CompactionLedger>,
+    },
     /// The model updated its structured plan via the `update_plan` tool. The
     /// full step list replaces any previous plan (not a delta).
     PlanUpdated {

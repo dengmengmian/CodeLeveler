@@ -258,10 +258,24 @@ impl Tool for ReadTool {
             .execution
             .file_state
             .record_identity(&lexical, &path);
-        context
-            .execution
-            .file_state
-            .record_fingerprint(&path, read.observation.fingerprint);
+        let first_line = read
+            .lines
+            .first()
+            .map(|(number, _)| *number)
+            .unwrap_or(input.start_line.unwrap_or(1));
+        let last_line = read
+            .lines
+            .last()
+            .map(|(number, _)| *number)
+            .unwrap_or(first_line);
+        context.execution.file_state.record_read(
+            &path,
+            read.observation.fingerprint,
+            read.observation.total_lines,
+            read.observation.file_bytes,
+            first_line,
+            last_line,
+        );
 
         if is_memory {
             // Memory files are small and capped by the policy; the snapshot

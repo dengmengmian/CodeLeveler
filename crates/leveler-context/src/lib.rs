@@ -14,12 +14,23 @@ pub mod rules;
 pub mod symbols;
 
 pub use compaction::{
-    ACTIVE_OBJECTIVE_MARKER, COMPACT_KEEP_RECENT, COMPACTION_SUMMARY_BUDGET_TOKENS,
-    FoldRequirement, accepted_summary, compact_messages, compaction_span, estimate_tokens,
-    objective_pin_message, retention_tail_budget, round_boundary, shrink_externalized_results,
-    summary_request, transcript_has_objective_pin,
+    ACTIVE_OBJECTIVE_MARKER, COMPACT_FULL_REPLACE_PROMPT, COMPACT_KEEP_RECENT,
+    COMPACT_TURN_PREFIX_PROMPT, COMPACTION_SUMMARY_BUDGET_TOKENS, CompactionHeadroom,
+    FOLD_FULL_REPLACE_RESERVE_TOKENS, FoldRequirement, HEADROOM_SAFETY_DENOMINATOR,
+    HEADROOM_SAFETY_NUMERATOR, MIN_CONTINUABLE_TOOL_ROUNDS, SummaryScope,
+    WORKING_SET_REFERENCES_MARKER, accepted_summary, append_preserved_typed_rows, compact_messages,
+    compact_messages_at_span, compaction_span, complete_exchange_units, estimate_tokens,
+    fit_briefing_to_budget, full_replace_summary_input, incomplete_tool_exchange_note,
+    insert_folded_aux_row, latest_complete_exchange, merge_facts_and_working_set,
+    objective_pin_message, preserved_typed_rows, retention_tail_budget, round_boundary,
+    shrink_externalized_results, shrink_recoverable_results, summary_request,
+    summary_request_for_scope, transcript_has_objective_pin, typed_full_replace,
+    typed_full_replace_with_facts, typed_replace_aux_row, working_headroom_requirement,
+    working_set_references, working_set_references_with_previous,
 };
-pub use guard::{ContentFingerprint, FileStateTracker, Staleness};
+pub use guard::{
+    ContentFingerprint, FileObservationStatus, FileReadObservation, FileStateTracker, Staleness,
+};
 pub use repo_map::RepositoryMap;
 pub use rules::{
     LoadedRuleSet, MAX_RULE_BYTES, ProjectInstruction, READ_PROJECT_RULES_TOOL, RuleDeliveryAudit,

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Incremental fingerprint for streamed file reads.
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +33,43 @@ impl ContentFingerprint {
     /// Final stable 64-bit value.
     pub fn finish(self) -> u64 {
         self.0
+    }
+}
+
+/// One structured file-read observation recorded by the `read` tool.
+///
+/// This is a fact about what the model was shown (path, line window, file
+/// version) — never file content. A fold can reference it so the model knows
+/// what it already read and whether the file still matches that version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileReadObservation {
+    pub path: PathBuf,
+    pub fingerprint: u64,
+    pub total_lines: usize,
+    pub file_bytes: u64,
+    pub start_line: usize,
+    pub end_line: usize,
+    /// Monotonic observation order within this process; larger is newer.
+    pub sequence: u64,
+}
+
+/// Whether a file still matches the version a read observation recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileObservationStatus {
+    Unchanged,
+    Changed,
+    Removed,
+    Unavailable,
+}
+
+impl FileObservationStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged since read",
+            Self::Changed => "changed since read (old content is stale; re-read current file)",
+            Self::Removed => "removed or unavailable since read (re-read if needed)",
+            Self::Unavailable => "version unavailable in this process (re-read to confirm)",
+        }
     }
 }
 
@@ -65,6 +102,9 @@ pub struct FileStateTracker {
     /// is an unknown version, and the writer must read it again first. New
     /// files are still creatable; a fresh process keeps the old behavior.
     require_observation: AtomicBool,
+    /// Structured read facts for the working-set reference row.
+    observations: Mutex<HashMap<PathBuf, FileReadObservation>>,
+    next_observation_sequence: AtomicU64,
 }
 
 /// What the tracker knows about a path's current contents.
@@ -128,6 +168,68 @@ impl FileStateTracker {
         }
     }
 
+    /// Record one structured `read` observation: the file version and the
+    /// line window the model was shown. Keeps the write guard's fingerprint
+    /// in sync through [`Self::record_fingerprint`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_read(
+        &self,
+        path: &Path,
+        fingerprint: u64,
+        total_lines: usize,
+        file_bytes: u64,
+        start_line: usize,
+        end_line: usize,
+    ) {
+        self.record_fingerprint(path, fingerprint);
+        let sequence = self
+            .next_observation_sequence
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        self.observations.lock().unwrap().insert(
+            path.to_path_buf(),
+            FileReadObservation {
+                path: path.to_path_buf(),
+                fingerprint,
+                total_lines,
+                file_bytes,
+                start_line,
+                end_line,
+                sequence,
+            },
+        );
+    }
+
+    /// Structured read facts recorded in this process, newest last.
+    pub fn observations(&self) -> Vec<FileReadObservation> {
+        let mut out: Vec<FileReadObservation> = self
+            .observations
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        out.sort_by_key(|observation| observation.sequence);
+        out
+    }
+
+    /// Compare the current on-disk bytes with the version this observation
+    /// recorded. Reads the file again; callers use it at fold boundaries, not
+    /// per round. A missing/unreadable file is reported honestly, never as
+    /// unchanged.
+    pub fn observation_status(&self, observation: &FileReadObservation) -> FileObservationStatus {
+        match std::fs::read(&observation.path) {
+            Ok(bytes) if Self::fingerprint(&bytes) == observation.fingerprint => {
+                FileObservationStatus::Unchanged
+            }
+            Ok(_) => FileObservationStatus::Changed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                FileObservationStatus::Removed
+            }
+            Err(_) => FileObservationStatus::Unavailable,
+        }
+    }
+
     /// Bind the path the model requested to the canonical object its read
     /// resolved to. A later write through the same request path must resolve
     /// to the same object; a symlink or parent swap is a changed file.
@@ -154,6 +256,7 @@ impl FileStateTracker {
     pub fn forget(&self, path: &Path) {
         self.seen.lock().unwrap().remove(path);
         self.metadata.lock().unwrap().remove(path);
+        self.observations.lock().unwrap().remove(path);
         self.identities
             .lock()
             .unwrap()
@@ -292,5 +395,42 @@ mod tests {
             t.staleness(Path::new("a.rs"), b"totally different"),
             Staleness::Unchanged
         );
+    }
+
+    #[test]
+    fn read_observations_record_the_version_and_detect_drift() {
+        let dir =
+            std::env::temp_dir().join(format!("leveler-guard-observation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let fingerprint = FileStateTracker::fingerprint(b"one\ntwo\nthree\n");
+        let t = FileStateTracker::default();
+        t.record_read(&path, fingerprint, 3, 14, 1, 2);
+        let observations = t.observations();
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].start_line, 1);
+        assert_eq!(observations[0].end_line, 2);
+        assert_eq!(observations[0].total_lines, 3);
+        assert_eq!(
+            t.observation_status(&observations[0]),
+            FileObservationStatus::Unchanged
+        );
+
+        std::fs::write(&path, "one\nchanged\nthree\n").unwrap();
+        assert_eq!(
+            t.observation_status(&observations[0]),
+            FileObservationStatus::Changed,
+            "a changed file must invalidate the earlier read version"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            t.observation_status(&observations[0]),
+            FileObservationStatus::Removed
+        );
+        t.forget(&path);
+        assert!(t.observations().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

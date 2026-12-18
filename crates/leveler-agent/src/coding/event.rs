@@ -147,6 +147,7 @@ impl From<AgentEvent> for EngineEvent {
             },
             A::ContextUsage { accounting } => EngineEvent::ContextUsage { accounting },
             A::Compacted { from, to } => EngineEvent::Compacted { from, to },
+            A::ContextCompaction { ledger } => EngineEvent::ContextCompaction { ledger: *ledger },
             A::AdvisoryStarted { kind } => EngineEvent::AdvisoryStarted {
                 kind: kind.as_key().to_string(),
             },

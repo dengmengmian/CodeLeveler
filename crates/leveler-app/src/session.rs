@@ -174,6 +174,9 @@ pub fn engine_event_to_agent(event: EngineEvent) -> Option<AgentEvent> {
             reasoning_tokens,
         },
         EngineEvent::Compacted { from, to } => AgentEvent::Compacted { from, to },
+        EngineEvent::ContextCompaction { ledger } => AgentEvent::ContextCompaction {
+            ledger: Box::new(ledger),
+        },
         EngineEvent::AdvisoryStarted { kind } => AgentEvent::AdvisoryStarted {
             // Unknown keys (older/newer logs) degrade to the audit label.
             kind: AdvisoryKind::from_key(&kind).unwrap_or(AdvisoryKind::ContextCompaction),

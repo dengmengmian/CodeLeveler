@@ -5807,6 +5807,53 @@ async fn length_finished_tool_call_is_never_executed() {
 }
 
 #[tokio::test]
+async fn a_length_finished_round_with_no_visible_text_names_the_output_budget_honestly() {
+    let dir = std::env::temp_dir().join(format!("leveler-length-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A reasoning-heavy route can spend the whole completion allowance on
+    // hidden reasoning and return finish_reason=length with no visible text.
+    // No continuation was ever attempted; the error must say what actually
+    // happened rather than claim a bounded retry loop failed.
+    let runtime = Arc::new(MockRuntime::new(vec![assistant_text_finished(
+        "",
+        FinishReason::Length,
+    )]));
+    let executor = Executor::new(
+        runtime,
+        Arc::new(default_registry()),
+        ToolContext::new(Workspace::new(&dir).unwrap(), PermissionProfile::Assisted)
+            .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        4,
+    );
+    let error = executor
+        .run(
+            "answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    let message = match error {
+        leveler_agent::AgentError::Model(ref error) => {
+            assert_eq!(error.kind, leveler_model::ModelErrorKind::Truncated);
+            error.message.clone()
+        }
+        other => panic!("unexpected error: {other:?}"),
+    };
+    assert!(
+        message.contains("before producing visible text"),
+        "the error must name an exhausted output budget: {message}"
+    );
+    assert!(
+        !message.contains("continuation attempts"),
+        "no continuation was attempted, so the message must not claim one: {message}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn content_filtered_text_is_not_reported_as_completed() {
     let dir = std::env::temp_dir().join(format!("leveler-content-filter-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -157,6 +157,13 @@ pub const COMPACTION_SUMMARY_BUDGET_TOKENS: u64 = 2_048;
 /// room to grow before it re-crosses the same threshold. Conservative by
 /// design: the point is to avoid a fold every round or two, not to tune a
 /// precise constant.
+///
+/// A real A/B at a 24k reliable context showed that lowering this to 3 did
+/// not help: the smaller verbatim tail forced the model to re-read the files
+/// the previous fold had dropped, which re-triggered folds and exploded the
+/// read count (21 compactions / 90 reads vs 4 / 17). Keeping the half-split
+/// is deliberate — a smaller tail is only safe with an experiment proving the
+/// recovery path is cheaper than the re-reads it causes.
 const LOW_WATER_DIVISOR: u64 = 2;
 
 /// The verbatim tail budget a fold should keep, from the ONE projected-request
@@ -554,6 +561,386 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
     Some(Message::text(Role::System, body))
 }
 
+/// Marker for the deterministic row listing structured file-read facts and
+/// externalized tool-output references from earlier work. It carries metadata
+/// only — never file content — so the model knows what it already read and
+/// where recoverable output lives without replaying stale content.
+pub const WORKING_SET_REFERENCES_MARKER: &str =
+    "## Files read earlier (now folded; unchanged unless marked otherwise)";
+
+const MAX_WORKING_SET_FILE_ENTRIES: usize = 8;
+const MAX_WORKING_SET_SAVED_REFS: usize = 3;
+const MAX_WORKING_SET_CHARS: usize = 1_400;
+
+/// Collect the `read` tool's path arguments from a transcript slice. The
+/// argument is a structured tool fact (`read { path }`), never inferred from
+/// shell text.
+fn read_paths_in(messages: &[Message]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for message in messages {
+        for part in &message.content {
+            if let ContentPart::ToolCall { call } = part
+                && call.name == "read"
+                && let Some(path) = call.arguments.get("path").and_then(|value| value.as_str())
+                && !paths.iter().any(|existing| existing == path)
+            {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths
+}
+
+/// Whether a recorded absolute observation path is the file named by a tool
+/// `path` argument. Relative arguments are resolved by component suffix (the
+/// observation path is rooted in the session workspace); an absolute argument
+/// must match exactly or after resolving the platform's `/tmp` symlink form.
+fn observation_matches_argument(observed: &std::path::Path, argument: &str) -> bool {
+    let argument = std::path::Path::new(argument);
+    if argument.is_absolute() {
+        if observed == argument {
+            return true;
+        }
+        // The observation path is canonical; compare canonical forms rather
+        // than string suffixes, which would falsely match a different root
+        // ending in the same components (e.g. `/x/a/b` vs `/a/b`).
+        return std::fs::canonicalize(argument)
+            .map(|canonical| canonical == observed)
+            .unwrap_or(false);
+    }
+    observed.ends_with(argument)
+}
+
+/// Build the deterministic working-set reference row from structured tool
+/// facts: `read` observations (path, line window, version fingerprint, current
+/// staleness) for files whose contents the fold removes, plus externalized
+/// tool-result references from the elided messages. Files still present
+/// verbatim in the retained tail are omitted — listing them beside a "folded"
+/// row made the model re-read content it could still see. Shell output with no
+/// structured source is not guessed at; only a saved reference the tool itself
+/// emitted is listed.
+pub fn working_set_references(
+    elided_messages: &[Message],
+    retained_messages: &[Message],
+    file_state: &crate::guard::FileStateTracker,
+) -> Option<Message> {
+    working_set_references_with_previous(elided_messages, retained_messages, file_state, None)
+}
+
+/// Re-validate one persisted working-set file entry against the file's current
+/// bytes. Returns the refreshed line when the entry has the structured shape
+/// this module writes; malformed or older free-text lines are ignored rather
+/// than guessed at.
+fn refreshed_carried_entry(line: &str) -> Option<String> {
+    let body = line.strip_prefix("- ")?;
+    // Five fields for a pre-preview entry; six when a bounded preview follows
+    // the status. `splitn(6, ...)` keeps any ` | ` inside the preview text.
+    let parts: Vec<&str> = body.splitn(6, " | ").collect();
+    if !(5..=6).contains(&parts.len()) {
+        return None;
+    }
+    let identifier = parts[3].strip_prefix("identifier ")?;
+    let fingerprint = u64::from_str_radix(identifier, 16).ok()?;
+    let status = match std::fs::read(parts[0]) {
+        Ok(bytes) if crate::guard::FileStateTracker::fingerprint(&bytes) == fingerprint => {
+            crate::guard::FileObservationStatus::Unchanged
+        }
+        Ok(_) => crate::guard::FileObservationStatus::Changed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::guard::FileObservationStatus::Removed
+        }
+        Err(_) => crate::guard::FileObservationStatus::Unavailable,
+    };
+    let mut refreshed = format!(
+        "- {} | {} | {} | identifier {} | {}",
+        parts[0],
+        parts[1],
+        parts[2],
+        identifier,
+        status.label()
+    );
+    if let Some(preview) = parts.get(5) {
+        refreshed.push_str(" | ");
+        if status != crate::guard::FileObservationStatus::Unchanged
+            && let Some(text) = preview.strip_prefix("preview: ")
+        {
+            refreshed.push_str("previous read preview (stale): ");
+            refreshed.push_str(text);
+        } else {
+            refreshed.push_str(preview);
+        }
+    }
+    Some(refreshed)
+}
+
+/// Persisted working-set entries from an earlier deterministic facts row
+/// (notably the only surviving read facts after a process resume, where the
+/// in-memory `FileStateTracker` starts empty). Each entry is re-validated
+/// against current disk bytes before it is re-emitted; stale versions are
+/// never presented as current file facts.
+fn previous_working_set_entries(previous_facts: &str) -> Vec<(String, String)> {
+    let mut inside = false;
+    let mut entries = Vec::new();
+    for line in previous_facts.lines() {
+        if line.starts_with(WORKING_SET_REFERENCES_MARKER) {
+            inside = true;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if line.starts_with("Saved tool outputs (") || line.starts_with("## ") {
+            break;
+        }
+        if !line.starts_with("- ") {
+            continue;
+        }
+        if let Some(refreshed) = refreshed_carried_entry(line) {
+            let path = refreshed
+                .strip_prefix("- ")
+                .and_then(|body| body.split(" | ").next())
+                .unwrap_or_default()
+                .to_string();
+            entries.push((path, refreshed));
+        }
+    }
+    entries
+}
+
+/// Bound on the preview text one folded read may contribute to the facts row.
+const MAX_WORKING_SET_PREVIEW_CHARS: usize = 120;
+/// At most this many heading-like lines form a preview outline.
+const MAX_WORKING_SET_PREVIEW_LINES: usize = 3;
+
+/// Parse a `read` tool result's line-numbered rendering into `(line, text)`
+/// pairs. Only rows in the tool's own `N│text` shape qualify; a saved-output
+/// reference line or paging footer carries no anchor and is ignored.
+fn read_result_lines(content: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for raw in content.lines() {
+        let Some((number, text)) = raw.split_once('\u{2502}') else {
+            continue;
+        };
+        let Ok(number) = number.trim().parse::<usize>() else {
+            continue;
+        };
+        out.push((number, text.to_string()));
+    }
+    out
+}
+
+/// Bounded preview of the exact content an elided read showed: the heading
+/// lines with their source line numbers when the text has any, else its first
+/// non-empty line. The preview is real text, not a summary, and is bounded so
+/// repeating the facts row every round stays cheap.
+fn read_preview_text(content: &str) -> Option<String> {
+    let lines = read_result_lines(content);
+    if lines.is_empty() {
+        return None;
+    }
+    let headings: Vec<&(usize, String)> = lines
+        .iter()
+        .filter(|(_, text)| {
+            let trimmed = text.trim_start();
+            trimmed.starts_with('#') && !trimmed.trim_start_matches('#').trim().is_empty()
+        })
+        .take(MAX_WORKING_SET_PREVIEW_LINES)
+        .collect();
+    let chosen: Vec<&(usize, String)> = if headings.is_empty() {
+        lines
+            .iter()
+            .find(|(_, text)| !text.trim().is_empty())
+            .into_iter()
+            .collect()
+    } else {
+        headings
+    };
+    if chosen.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for (index, (number, text)) in chosen.iter().enumerate() {
+        if index > 0 {
+            out.push_str("; ");
+        }
+        let clean: String = text
+            .trim()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        out.push_str(&format!("L{number} {clean}"));
+    }
+    if out.chars().count() > MAX_WORKING_SET_PREVIEW_CHARS {
+        out = out
+            .chars()
+            .take(MAX_WORKING_SET_PREVIEW_CHARS - 1)
+            .collect::<String>();
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// Pair each elided `read` path with a bounded preview of the result the model
+/// was shown for it. Only structured `read` tool calls/results qualify.
+fn read_previews_in(messages: &[Message]) -> Vec<(String, String)> {
+    use std::collections::HashMap;
+    let mut call_paths: HashMap<String, String> = HashMap::new();
+    for message in messages {
+        for part in &message.content {
+            if let ContentPart::ToolCall { call } = part
+                && call.name == "read"
+                && let Some(path) = call.arguments.get("path").and_then(|value| value.as_str())
+            {
+                call_paths.insert(call.id.as_str().to_string(), path.to_string());
+            }
+        }
+    }
+    let mut previews = Vec::new();
+    for message in messages {
+        for part in &message.content {
+            if let ContentPart::ToolResult { result } = part
+                && let Some(path) = call_paths.get(result.call_id.as_str())
+                && let Some(preview) = read_preview_text(&result.content)
+            {
+                previews.push((path.clone(), preview));
+            }
+        }
+    }
+    previews
+}
+
+/// Like [`working_set_references`], but also carries forward persisted
+/// structured file entries from an earlier facts row when this process has no
+/// in-memory observation for that path (resume). Carried entries are
+/// re-validated against the file on disk before being listed.
+pub fn working_set_references_with_previous(
+    elided_messages: &[Message],
+    retained_messages: &[Message],
+    file_state: &crate::guard::FileStateTracker,
+    previous_facts: Option<&str>,
+) -> Option<Message> {
+    let retained_reads = read_paths_in(retained_messages);
+    let observations = file_state.observations();
+    let previews = read_previews_in(elided_messages);
+    let mut seen_paths: Vec<String> = Vec::new();
+    let mut file_lines: Vec<String> = observations
+        .iter()
+        .rev()
+        .filter(|observation| {
+            !retained_reads
+                .iter()
+                .any(|argument| observation_matches_argument(&observation.path, argument))
+        })
+        .take(MAX_WORKING_SET_FILE_ENTRIES)
+        .map(|observation| {
+            let status = file_state.observation_status(observation);
+            seen_paths.push(observation.path.display().to_string());
+            let mut line = format!(
+                "- {} | lines {}-{} of {} | {} bytes | identifier {:016x} | {}",
+                observation.path.display(),
+                observation.start_line,
+                observation.end_line,
+                observation.total_lines,
+                observation.file_bytes,
+                observation.fingerprint,
+                status.label()
+            );
+            if let Some((_, preview)) = previews
+                .iter()
+                .rev()
+                .find(|(argument, _)| observation_matches_argument(&observation.path, argument))
+            {
+                if status == crate::guard::FileObservationStatus::Unchanged {
+                    line.push_str(" | preview: ");
+                } else {
+                    line.push_str(" | previous read preview (stale): ");
+                }
+                line.push_str(preview);
+            }
+            line
+        })
+        .collect();
+    file_lines.reverse();
+    if let Some(previous) = previous_facts {
+        for (path, line) in previous_working_set_entries(previous) {
+            if file_lines.len() >= MAX_WORKING_SET_FILE_ENTRIES {
+                break;
+            }
+            if seen_paths.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            if retained_reads
+                .iter()
+                .any(|argument| observation_matches_argument(std::path::Path::new(&path), argument))
+            {
+                continue;
+            }
+            seen_paths.push(path);
+            file_lines.push(line);
+        }
+    }
+
+    let mut saved: Vec<String> = Vec::new();
+    for message in elided_messages {
+        for part in &message.content {
+            if let ContentPart::ToolResult { result } = part
+                && result
+                    .content
+                    .starts_with(leveler_model::tool_output::TOOL_OUTPUT_SAVED_PREFIX)
+                && let Some(line) = result.content.lines().next()
+                && !saved.iter().any(|existing| existing == line)
+            {
+                saved.push(line.to_string());
+            }
+        }
+    }
+    if saved.len() > MAX_WORKING_SET_SAVED_REFS {
+        let skip = saved.len() - MAX_WORKING_SET_SAVED_REFS;
+        saved.drain(0..skip);
+    }
+    if file_lines.is_empty() && saved.is_empty() {
+        return None;
+    }
+    let build = |files: &[String], saved: &[String]| -> String {
+        let mut body = String::from(WORKING_SET_REFERENCES_MARKER);
+        body.push_str(
+            "\nThe handoff summary above (when present) records the key findings from these \
+             files; files marked unchanged are still on disk at the listed paths. Do not \
+             re-read a whole file just because it appears here; open only a specific line \
+             range when exact wording is needed. A changed or removed file's earlier content \
+             is stale.\n",
+        );
+        for line in files {
+            body.push_str(line);
+            body.push('\n');
+        }
+        if !saved.is_empty() {
+            body.push_str(
+                "Saved tool outputs (full content at the recorded path; page with read):\n",
+            );
+            for line in saved {
+                body.push_str("- ");
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        body
+    };
+    let mut body = build(&file_lines, &saved);
+    while body.len() > MAX_WORKING_SET_CHARS && !file_lines.is_empty() {
+        file_lines.remove(0);
+        body = build(&file_lines, &saved);
+    }
+    while body.len() > MAX_WORKING_SET_CHARS && !saved.is_empty() {
+        saved.remove(0);
+        body = build(&file_lines, &saved);
+    }
+    if file_lines.is_empty() && saved.is_empty() {
+        return None;
+    }
+    Some(Message::text(Role::System, body))
+}
+
 /// Marker for the host-pinned active objective re-injected after compaction.
 /// Marks the host-pinned objective block so a fold can recognise and
 /// replace its own previous injection instead of stacking a second one.
@@ -636,6 +1023,25 @@ pub fn compact_messages(
         }
         return messages.to_vec();
     };
+    compact_messages_at_span(messages, head_end, tail_start, summary, active_objective)
+}
+
+/// Fold at an explicit, already-validated `(head_end, tail_start)` span.
+///
+/// The caller owns span selection (e.g. Level 2 drops older retained batches);
+/// this function builds the breadcrumb, objective pin, carried rows and tail
+/// exactly like [`compact_messages`].
+pub fn compact_messages_at_span(
+    messages: &[Message],
+    head_end: usize,
+    tail_start: usize,
+    summary: Option<&str>,
+    active_objective: Option<&str>,
+) -> Vec<Message> {
+    let pin = active_objective
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(objective_pin_message);
     // A retained real user message already carrying the exact objective does
     // not need a second copy as a host pin. The pin is for an objective whose
     // original message left the active window.
@@ -850,37 +1256,35 @@ pub(crate) fn summary_prompt_for(to_summarize: &[Message]) -> &'static str {
     }
 }
 
-/// Replace pictures in the briefing input with a text marker.
+/// Prepare summarization input: replace pictures with an identity marker and
+/// keep all other content (reasoning and tool results) verbatim, matching R2's
+/// briefing semantics. Real-provider samples showed that clipping tool results
+/// to a fixed budget makes the summary report "truncated in the briefing /
+/// must re-read", while omitting reasoning removes analysis the final answers
+/// rely on; both degrade end-to-end quality/efficiency.
 ///
-/// The briefing is a cost-bounded summarization pass; re-sending image bytes
-/// there is repeated injection of the same evidence, and a summary's prose is
-/// not the picture itself. The message identity survives in the marker and in
-/// the carry row the fold writes.
+/// The source transcript is untouched.
 pub fn briefing_input(messages: &[Message]) -> Vec<Message> {
     messages
         .iter()
         .map(|message| {
-            if !message
-                .content
-                .iter()
-                .any(|part| matches!(part, ContentPart::Image { .. }))
-            {
-                return message.clone();
-            }
-            let mut redacted = message.clone();
-            redacted.content = redacted
-                .content
-                .into_iter()
-                .map(|part| match part {
-                    ContentPart::Image { .. } => ContentPart::Text {
+            let mut out = Message {
+                origin: message.origin.clone(),
+                role: message.role,
+                content: Vec::with_capacity(message.content.len()),
+                route: message.route.clone(),
+            };
+            for part in &message.content {
+                match part {
+                    ContentPart::Image { .. } => out.content.push(ContentPart::Text {
                         text: "[image omitted from the briefing; the original message and its \
                                media-store object remain in the durable transcript]"
                             .to_string(),
-                    },
-                    other => other,
-                })
-                .collect();
-            redacted
+                    }),
+                    other => out.content.push(other.clone()),
+                }
+            }
+            out
         })
         .collect()
 }
@@ -927,7 +1331,85 @@ pub async fn summary_request(
     usage_anchor: Option<&leveler_model::ContextUsageAnchor>,
 ) -> Option<leveler_model::ModelRequest> {
     let summary_messages = briefing_messages(messages, keep_recent, keep_recent_tokens)?;
+    build_summary_request(
+        runtime,
+        model,
+        reasoning_effort,
+        summary_messages,
+        resolved_max_output_tokens,
+        usage_anchor,
+    )
+    .await
+}
 
+/// Which handoff instruction a summarization request carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryScope {
+    /// A fold of the elided middle (fresh or an update of a prior briefing).
+    History,
+    /// The earlier batches of a split turn, summarized separately (Level 2).
+    TurnPrefix,
+    /// Whole-conversation fallback for typed full replace (Level 3).
+    FullReplace,
+}
+
+/// Stable instruction for the split-turn / turn-prefix summary (Pi-inspired).
+pub const COMPACT_TURN_PREFIX_PROMPT: &str = "The messages above are earlier context from an ongoing conversation. \
+     Later messages are stored separately and do not need to be reconstructed.\n\
+     Create a concise checkpoint of the user's request and the progress shown above.\n\
+     ## Original Request\n[What did the user ask for?]\n\
+     ## Progress So Far\n- [Key decisions and work completed in these messages]\n\
+     ## Context Needed to Continue\n- [Information from these messages needed to understand the later work]\n\
+     Only summarize information explicitly present above. Do not infer or recreate later messages.\n\
+     Reply with ONLY the checkpoint.";
+
+/// Instruction for the whole-conversation summary used by the typed
+/// full-replace fallback.
+pub const COMPACT_FULL_REPLACE_PROMPT: &str = "The messages above are a conversation to summarize. \
+     Create a structured context checkpoint summary that another LLM will use to continue the work. \
+     Preserve the user's goal and constraints, progress, key decisions and rationale, verification \
+     evidence, failed approaches, real file paths and symbols, and concrete next steps. \
+     Runtime-owned facts (goal, plan, permissions, background tasks, attachments) are preserved \
+     separately by the harness and must not be invented. Reply with ONLY the summary.";
+
+/// Build a summarization request over an explicit message slice (already
+/// selected by the caller) with the given scope instruction.
+#[allow(clippy::too_many_arguments)]
+pub async fn summary_request_for_scope(
+    runtime: &dyn leveler_model::ModelRuntime,
+    model: &leveler_model::ModelRef,
+    reasoning_effort: Option<leveler_model::ReasoningEffort>,
+    messages: &[Message],
+    scope: SummaryScope,
+    resolved_max_output_tokens: u32,
+    usage_anchor: Option<&leveler_model::ContextUsageAnchor>,
+) -> Option<leveler_model::ModelRequest> {
+    let mut summary_messages = briefing_input(messages);
+    let prompt = match scope {
+        SummaryScope::History => summary_prompt_for(messages),
+        SummaryScope::TurnPrefix => COMPACT_TURN_PREFIX_PROMPT,
+        SummaryScope::FullReplace => COMPACT_FULL_REPLACE_PROMPT,
+    };
+    summary_messages.push(Message::text(Role::User, prompt));
+    build_summary_request(
+        runtime,
+        model,
+        reasoning_effort,
+        summary_messages,
+        resolved_max_output_tokens,
+        usage_anchor,
+    )
+    .await
+}
+
+async fn build_summary_request(
+    runtime: &dyn leveler_model::ModelRuntime,
+    model: &leveler_model::ModelRef,
+    reasoning_effort: Option<leveler_model::ReasoningEffort>,
+    summary_messages: Vec<Message>,
+    resolved_max_output_tokens: u32,
+    usage_anchor: Option<&leveler_model::ContextUsageAnchor>,
+) -> Option<leveler_model::ModelRequest> {
     let profile = runtime.profile(model).await.ok()?;
     let reasoning_effort =
         leveler_model::resolve_reasoning_effort(reasoning_effort, &profile.reasoning).effective;
@@ -2553,4 +3035,1817 @@ mod long_message_projection_tests {
         assert_eq!(head_end, 2);
         assert_eq!(tail_start, msgs.len() - 4);
     }
+}
+
+#[cfg(test)]
+mod working_set_reference_tests {
+    use super::*;
+    use crate::guard::FileStateTracker;
+
+    #[test]
+    fn working_set_references_list_structured_read_facts_and_saved_outputs() {
+        let dir = std::env::temp_dir().join(format!("leveler-working-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("script.py");
+        let content = b"line one\nline two\nline three\n";
+        std::fs::write(&path, content).unwrap();
+        let tracker = FileStateTracker::default();
+        tracker.record_read(
+            &path,
+            FileStateTracker::fingerprint(content),
+            3,
+            content.len() as u64,
+            1,
+            2,
+        );
+        let saved = leveler_model::tool_output::saved_reference(
+            "/state/artifacts/abc.txt",
+            "deadbeef",
+            200_000,
+        );
+        let messages = vec![Message {
+            origin: None,
+            role: Role::Tool,
+            content: vec![ContentPart::ToolResult {
+                result: leveler_model::ToolResultContent {
+                    call_id: leveler_core::ToolCallId::new("c1"),
+                    content: format!("{saved}\npreview only"),
+                    is_error: false,
+                },
+            }],
+            route: None,
+        }];
+        let row = working_set_references(&messages, &[], &tracker).expect("reference row");
+        let text = row.text_content();
+        assert!(text.starts_with(WORKING_SET_REFERENCES_MARKER));
+        assert!(text.contains("script.py"));
+        assert!(text.contains("lines 1-2 of 3"));
+        assert!(text.contains("unchanged since read"));
+        assert!(text.contains("/state/artifacts/abc.txt"));
+        assert!(text.contains("sha256:deadbeef"));
+        assert!(
+            !text.contains("line one"),
+            "the reference row must not replay file content: {text}"
+        );
+
+        std::fs::write(&path, b"line one\nCHANGED\nline three\n").unwrap();
+        let changed = working_set_references(&messages, &[], &tracker).unwrap();
+        assert!(changed.text_content().contains("changed since read"));
+        std::fs::remove_file(&path).unwrap();
+        let removed = working_set_references(&messages, &[], &tracker).unwrap();
+        assert!(removed.text_content().contains("removed or unavailable"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_structured_facts_means_no_working_set_row() {
+        let tracker = FileStateTracker::default();
+        assert!(working_set_references(&[], &[], &tracker).is_none());
+    }
+
+    #[test]
+    fn working_set_references_omit_files_still_visible_in_the_retained_tail() {
+        let dir =
+            std::env::temp_dir().join(format!("leveler-working-set-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folded = dir.join("folded.txt");
+        let tail = dir.join("tail.txt");
+        std::fs::write(&folded, b"old content\n").unwrap();
+        std::fs::write(&tail, b"visible content\n").unwrap();
+        let tracker = FileStateTracker::default();
+        tracker.record_read(
+            &folded,
+            FileStateTracker::fingerprint(b"old content\n"),
+            1,
+            12,
+            1,
+            1,
+        );
+        tracker.record_read(
+            &tail,
+            FileStateTracker::fingerprint(b"visible content\n"),
+            1,
+            16,
+            1,
+            1,
+        );
+
+        let read_call = |path: &str| Message {
+            origin: None,
+            role: Role::Assistant,
+            content: vec![ContentPart::ToolCall {
+                call: leveler_model::ToolCall {
+                    id: leveler_core::ToolCallId::new("c"),
+                    name: "read".into(),
+                    arguments: serde_json::json!({ "path": path }),
+                },
+            }],
+            route: None,
+        };
+        let elided = vec![read_call(&folded.to_string_lossy())];
+        let retained = vec![read_call(&tail.to_string_lossy())];
+        let row = working_set_references(&elided, &retained, &tracker).expect("row");
+        let text = row.text_content();
+        assert!(text.contains("folded.txt"), "folded file missing: {text}");
+        assert!(
+            !text.contains("tail.txt"),
+            "file still in the retained tail must not be listed as folded: {text}"
+        );
+        assert!(
+            !text.contains("NOT replayed"),
+            "row must not tell the model its visible content is gone: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absolute_tail_paths_do_not_suffix_match_a_different_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-working-set-absolute-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let observed = dir.join("__leveler_abs_guard_test__/a/b/target.txt");
+        std::fs::create_dir_all(observed.parent().unwrap()).unwrap();
+        let content = b"content\n";
+        std::fs::write(&observed, content).unwrap();
+        let tracker = FileStateTracker::default();
+        tracker.record_read(
+            &observed,
+            FileStateTracker::fingerprint(content),
+            1,
+            content.len() as u64,
+            1,
+            1,
+        );
+        let retained = vec![Message {
+            origin: None,
+            role: Role::Assistant,
+            content: vec![ContentPart::ToolCall {
+                call: leveler_model::ToolCall {
+                    id: leveler_core::ToolCallId::new("c"),
+                    name: "read".into(),
+                    arguments: serde_json::json!({
+                        "path": "/__leveler_abs_guard_test__/a/b/target.txt"
+                    }),
+                },
+            }],
+            route: None,
+        }];
+        let row = working_set_references(&[], &retained, &tracker)
+            .expect("observed file is folded, not hidden by a same-suffix absolute arg");
+        assert!(row.text_content().contains("target.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn read_exchange(path: &str, result_content: &str, call_id: &str) -> Vec<Message> {
+        vec![
+            Message {
+                origin: None,
+                role: Role::Assistant,
+                content: vec![ContentPart::ToolCall {
+                    call: leveler_model::ToolCall {
+                        id: leveler_core::ToolCallId::new(call_id),
+                        name: "read".into(),
+                        arguments: serde_json::json!({ "path": path }),
+                    },
+                }],
+                route: None,
+            },
+            Message {
+                origin: None,
+                role: Role::Tool,
+                content: vec![ContentPart::ToolResult {
+                    result: leveler_model::ToolResultContent {
+                        call_id: leveler_core::ToolCallId::new(call_id),
+                        content: result_content.to_string(),
+                        is_error: false,
+                    },
+                }],
+                route: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn working_set_references_carry_a_bounded_preview_from_the_folded_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-working-set-preview-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("guide.md");
+        let content = b"Intro line\n# Section A\nbody\n# Section B\nmore\n";
+        std::fs::write(&path, content).unwrap();
+        let tracker = FileStateTracker::default();
+        tracker.record_read(
+            &path,
+            FileStateTracker::fingerprint(content),
+            5,
+            content.len() as u64,
+            1,
+            5,
+        );
+        let rendered = "     1\u{2502}Intro line\n     2\u{2502}# Section A\n     3\u{2502}body\n     4\u{2502}# Section B\n     5\u{2502}more\n";
+        let elided = read_exchange(&path.to_string_lossy(), rendered, "c1");
+        let row = working_set_references(&elided, &[], &tracker).expect("row");
+        let text = row.text_content();
+        assert!(
+            text.contains("preview:"),
+            "the folded read carries no bounded preview: {text}"
+        );
+        assert!(
+            text.contains("L2 # Section A") && text.contains("L4 # Section B"),
+            "the preview does not carry the outline anchors: {text}"
+        );
+        assert!(
+            !text.contains("body"),
+            "non-heading body lines must not be previewed: {text}"
+        );
+        assert!(row.text_content().len() <= MAX_WORKING_SET_CHARS + 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn working_set_preview_is_marked_stale_after_the_file_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-working-set-preview-stale-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("guide.txt");
+        let content = b"# Old heading\nold body\n";
+        std::fs::write(&path, content).unwrap();
+        let tracker = FileStateTracker::default();
+        tracker.record_read(
+            &path,
+            FileStateTracker::fingerprint(content),
+            2,
+            content.len() as u64,
+            1,
+            2,
+        );
+        let rendered = "     1\u{2502}# Old heading\n     2\u{2502}old body\n";
+        let elided = read_exchange(&path.to_string_lossy(), rendered, "c1");
+        std::fs::write(&path, b"# New heading\nnew body\n").unwrap();
+        let row = working_set_references(&elided, &[], &tracker).expect("row");
+        let text = row.text_content();
+        assert!(text.contains("changed since read"), "{text}");
+        assert!(
+            text.contains("previous read preview (stale): L1 # Old heading"),
+            "the old preview must be labelled stale, not presented as current: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_persisted_preview_survives_resume_and_is_revalidated() {
+        let dir = std::env::temp_dir().join(format!(
+            "leveler-working-set-preview-resume-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("resumed.txt");
+        let content = b"# Heading\nbody\n";
+        std::fs::write(&path, content).unwrap();
+        let fingerprint = FileStateTracker::fingerprint(content);
+        let previous = format!(
+            "{WORKING_SET_REFERENCES_MARKER}\n- {} | lines 1-2 of 2 | {} bytes | identifier {fingerprint:016x} | unchanged since read | preview: L1 # Heading\n",
+            path.display(),
+            content.len()
+        );
+        let tracker = FileStateTracker::default();
+        let row = working_set_references_with_previous(&[], &[], &tracker, Some(&previous))
+            .expect("persisted entry carried after resume");
+        let text = row.text_content();
+        assert!(text.contains("preview: L1 # Heading"), "{text}");
+        std::fs::write(&path, b"# Changed\nbody\n").unwrap();
+        let changed =
+            working_set_references_with_previous(&[], &[], &tracker, Some(&previous)).unwrap();
+        let text = changed.text_content();
+        assert!(text.contains("changed since read"), "{text}");
+        assert!(text.contains("stale"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persisted_working_set_entries_are_revalidated_after_resume() {
+        let dir =
+            std::env::temp_dir().join(format!("leveler-working-set-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("resumed.txt");
+        let content = b"one\ntwo\n";
+        std::fs::write(&path, content).unwrap();
+        let fingerprint = FileStateTracker::fingerprint(content);
+        let previous = format!(
+            "## Retained execution facts (deterministic, not the model summary)\nTask objective: x\n\n{WORKING_SET_REFERENCES_MARKER}\nThe handoff summary above (when present) records the key findings from these files.\n- {} | lines 1-2 of 2 | {} bytes | identifier {fingerprint:016x} | unchanged since read\n",
+            path.display(),
+            content.len()
+        );
+        // A fresh process has no in-memory read observation.
+        let tracker = FileStateTracker::default();
+        let row = working_set_references_with_previous(&[], &[], &tracker, Some(&previous))
+            .expect("persisted entry carried after resume");
+        let text = row.text_content();
+        assert!(text.contains("resumed.txt"), "{text}");
+        assert!(text.contains("unchanged since read"), "{text}");
+
+        std::fs::write(&path, b"one\nCHANGED\n").unwrap();
+        let changed =
+            working_set_references_with_previous(&[], &[], &tracker, Some(&previous)).unwrap();
+        assert!(
+            changed.text_content().contains("changed since read"),
+            "{}",
+            changed.text_content()
+        );
+        std::fs::remove_file(&path).unwrap();
+        let removed =
+            working_set_references_with_previous(&[], &[], &tracker, Some(&previous)).unwrap();
+        assert!(removed.text_content().contains("removed or unavailable"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ============================================================================
+// R3: headroom contract, Level 0 recoverable shrink, typed full replace
+// ============================================================================
+
+/// Minimum number of typical tool batches the post-compaction request must be
+/// able to absorb before the next fold. Two batches plus one normal model
+/// output are the working-headroom floor; the replay also reports coverage of
+/// three batches.
+pub const MIN_CONTINUABLE_TOOL_ROUNDS: u64 = 2;
+/// Safety factor applied to the working-headroom estimate (5/4 = 1.25).
+pub const HEADROOM_SAFETY_NUMERATOR: u64 = 5;
+pub const HEADROOM_SAFETY_DENOMINATOR: u64 = 4;
+/// Reserve kept below the context window for the full-replace summary prompt
+/// and its output (grok-build's 32,768-token summary reserve, shared here).
+pub const FOLD_FULL_REPLACE_RESERVE_TOKENS: u64 = 32_768;
+
+/// Structured post-compaction working-headroom assessment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionHeadroom {
+    pub pressure_threshold_tokens: u64,
+    pub hard_capacity_tokens: Option<u64>,
+    pub non_foldable_tokens: u64,
+    pub dynamic_budget_tokens: u64,
+    pub typical_tool_batch_tokens: u64,
+    pub typical_output_tokens: u64,
+    pub min_continuable_rounds: u64,
+    pub raw_required_tokens: u64,
+    pub required_working_headroom_tokens: u64,
+    pub post_tokens: u64,
+    pub post_headroom_tokens: u64,
+    pub satisfied: bool,
+    pub hard_capacity_ok: bool,
+    pub covered_tool_batches: u64,
+}
+
+fn headroom_percentile(values: &[u64], num: u64, den: u64) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let index = ((sorted.len() as u64 * num).div_ceil(den).max(1) as usize)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    Some(sorted[index])
+}
+
+fn tool_result_batch_samples(messages: &[Message]) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        let opens_batch = messages[index].role == Role::Assistant
+            && messages[index]
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::ToolCall { .. }));
+        if opens_batch {
+            let mut next = index + 1;
+            let mut tokens = 0u64;
+            while next < messages.len() && messages[next].role == Role::Tool {
+                tokens += leveler_model::estimate_message(&messages[next]);
+                next += 1;
+            }
+            if tokens > 0 {
+                out.push(tokens);
+            }
+            index = next;
+        } else {
+            index += 1;
+        }
+    }
+    out
+}
+
+fn assistant_output_samples(messages: &[Message]) -> Vec<u64> {
+    messages
+        .iter()
+        .filter(|message| message.role == Role::Assistant)
+        .filter_map(|message| {
+            let mut total = 0u64;
+            for part in &message.content {
+                match part {
+                    ContentPart::Text { text } | ContentPart::Reasoning { text } => {
+                        total += leveler_model::estimate_text(text);
+                    }
+                    ContentPart::SignedReasoning { text, .. } => {
+                        total += leveler_model::estimate_text(text);
+                    }
+                    _ => {}
+                }
+            }
+            (total > 0).then_some(total)
+        })
+        .collect()
+}
+
+/// Derive the required working headroom from the transcript's observed tool
+/// result batch distribution and assistant output sizes. No fixed token
+/// constant is tied to a model: every quantity is a fraction of the resolved
+/// foldable budget or a percentile of the live transcript.
+pub fn working_headroom_requirement(
+    messages: &[Message],
+    non_foldable_tokens: u64,
+    pressure_threshold_tokens: u64,
+    hard_capacity_tokens: Option<u64>,
+    effective_output_budget_tokens: u64,
+) -> CompactionHeadroom {
+    let dynamic = pressure_threshold_tokens.saturating_sub(non_foldable_tokens);
+    let typical_batch =
+        headroom_percentile(&tool_result_batch_samples(messages), 3, 4).unwrap_or(dynamic / 6);
+    let typical_output = headroom_percentile(&assistant_output_samples(messages), 1, 2)
+        .unwrap_or(dynamic / 16)
+        .min(effective_output_budget_tokens.max(1));
+    let raw_required = if dynamic == 0 {
+        0
+    } else {
+        MIN_CONTINUABLE_TOOL_ROUNDS
+            .saturating_mul(typical_batch)
+            .saturating_add(typical_output)
+            .saturating_mul(HEADROOM_SAFETY_NUMERATOR)
+            .div_ceil(HEADROOM_SAFETY_DENOMINATOR)
+    };
+    let required = raw_required.min(dynamic / 2);
+    CompactionHeadroom {
+        pressure_threshold_tokens,
+        hard_capacity_tokens,
+        non_foldable_tokens,
+        dynamic_budget_tokens: dynamic,
+        typical_tool_batch_tokens: typical_batch,
+        typical_output_tokens: typical_output,
+        min_continuable_rounds: MIN_CONTINUABLE_TOOL_ROUNDS,
+        raw_required_tokens: raw_required,
+        required_working_headroom_tokens: required,
+        post_tokens: 0,
+        post_headroom_tokens: 0,
+        satisfied: false,
+        hard_capacity_ok: true,
+        covered_tool_batches: 0,
+    }
+}
+
+impl CompactionHeadroom {
+    /// Assess a concrete post-fold projected request against this requirement.
+    pub fn evaluate(mut self, post_tokens: u64) -> Self {
+        let threshold = self.pressure_threshold_tokens;
+        self.post_tokens = post_tokens;
+        self.post_headroom_tokens = threshold.saturating_sub(post_tokens);
+        self.satisfied = self.dynamic_budget_tokens > 0
+            && post_tokens <= threshold
+            && self.post_headroom_tokens >= self.required_working_headroom_tokens;
+        self.hard_capacity_ok = self
+            .hard_capacity_tokens
+            .is_none_or(|capacity| post_tokens <= capacity);
+        self.covered_tool_batches = if self.typical_tool_batch_tokens == 0 {
+            0
+        } else {
+            self.post_headroom_tokens / self.typical_tool_batch_tokens
+        };
+        self
+    }
+}
+
+fn fold_tool_call_paths(messages: &[Message]) -> std::collections::HashMap<String, String> {
+    let mut paths = std::collections::HashMap::new();
+    for message in messages {
+        for part in &message.content {
+            if let ContentPart::ToolCall { call } = part
+                && call.name == "read"
+                && let Some(path) = call.arguments.get("path").and_then(|value| value.as_str())
+            {
+                paths.insert(call.id.as_str().to_string(), path.to_string());
+            }
+        }
+    }
+    paths
+}
+
+/// Level 0: replace recoverable large tool results inside the retained tail
+/// (`messages[start_index..]`) with compact, recoverable references until the
+/// retained tail estimate fits `target_tail_tokens`.
+///
+/// Only two result shapes are eligible:
+/// - an already-externalized result (`[tool output saved: ...]` or elision
+///   marker) reduced to its reference line;
+/// - a `read` result whose recorded file observation still matches the bytes
+///   on disk (`unchanged since read`) reduced to path / line range / byte count
+///   / fingerprint / bounded preview / exact `read(...)` recovery arguments.
+///
+/// Stale, changed, removed, unavailable or unrecoverable results are left
+/// verbatim: their content is the only copy the model can see. Message count,
+/// roles and call ids never change, so tool call/result pairing is preserved.
+pub fn shrink_recoverable_results(
+    messages: &mut [Message],
+    start_index: usize,
+    target_tail_tokens: u64,
+    file_state: &crate::guard::FileStateTracker,
+) -> (u32, u64) {
+    if start_index >= messages.len() {
+        return (0, 0);
+    }
+    let call_paths = fold_tool_call_paths(messages);
+    let observations = file_state.observations();
+    let before = estimate_tokens(&messages[start_index..]);
+    let mut shrunk = 0u32;
+    loop {
+        if estimate_tokens(&messages[start_index..]) <= target_tail_tokens {
+            break;
+        }
+        let mut changed = false;
+        'scan: for message in messages[start_index..].iter_mut() {
+            for part_index in 0..message.content.len() {
+                let (call_id, content) = match &message.content[part_index] {
+                    ContentPart::ToolResult { result } => {
+                        (result.call_id.as_str().to_string(), result.content.clone())
+                    }
+                    _ => continue,
+                };
+                let replacement = if let Some(reference) =
+                    leveler_model::tool_output::reference_only(&content)
+                {
+                    Some(reference)
+                } else if let Some(path) = call_paths.get(&call_id) {
+                    observations.iter().rev().find_map(|observation| {
+                        if !observation_matches_argument(&observation.path, path) {
+                            return None;
+                        }
+                        if file_state.observation_status(observation)
+                            != crate::guard::FileObservationStatus::Unchanged
+                        {
+                            return None;
+                        }
+                        if read_result_lines(&content).is_empty() {
+                            return None;
+                        }
+                        let preview = read_preview_text(&content).unwrap_or_else(|| "L1 …".into());
+                        Some(format!(
+                            "[read result folded: {} | lines {}-{} of {} | {} bytes | identifier {:016x} | unchanged since read | preview: {} | recover: read(path=\"{}\", start_line={}, end_line={})]",
+                            observation.path.display(),
+                            observation.start_line,
+                            observation.end_line,
+                            observation.total_lines,
+                            observation.file_bytes,
+                            observation.fingerprint,
+                            preview,
+                            observation.path.display(),
+                            observation.start_line,
+                            observation.end_line
+                        ))
+                    })
+                } else {
+                    None
+                };
+                let Some(replacement) = replacement else {
+                    continue;
+                };
+                if replacement.len() >= content.len() {
+                    continue;
+                }
+                if let ContentPart::ToolResult { result } = &mut message.content[part_index] {
+                    result.content = replacement;
+                }
+                shrunk += 1;
+                changed = true;
+                break 'scan;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let after = estimate_tokens(&messages[start_index..]);
+    (shrunk, before.saturating_sub(after))
+}
+
+/// A complete assistant tool-call exchange unit: `(start, end_exclusive,
+/// estimated_tokens)`. Only units whose calls all have matching results (and
+/// all results belong to the assistant's calls) are reported.
+pub fn complete_exchange_units(messages: &[Message]) -> Vec<(usize, usize, u64)> {
+    let mut units = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        let calls: Vec<String> = if messages[index].role == Role::Assistant {
+            messages[index]
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    ContentPart::ToolCall { call } => Some(call.id.as_str().to_string()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !calls.is_empty() {
+            let mut end = index + 1;
+            while end < messages.len() && messages[end].role == Role::Tool {
+                end += 1;
+            }
+            let mut results: Vec<String> = Vec::new();
+            let mut unmatched = false;
+            for message in &messages[index + 1..end] {
+                for part in &message.content {
+                    match part {
+                        ContentPart::ToolResult { result } => {
+                            let id = result.call_id.as_str().to_string();
+                            if !calls.contains(&id) {
+                                unmatched = true;
+                            }
+                            results.push(id);
+                        }
+                        _ => unmatched = true,
+                    }
+                }
+            }
+            let complete = !unmatched
+                && calls.len() == results.len()
+                && calls.iter().all(|call| results.contains(call));
+            if complete {
+                units.push((index, end, estimate_tokens(&messages[index..end])));
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    units
+}
+
+/// The newest complete assistant+tool exchange unit, when the transcript ends
+/// with one (no trailing user/assistant text after it).
+pub fn latest_complete_exchange(messages: &[Message]) -> Option<(usize, usize)> {
+    complete_exchange_units(messages)
+        .last()
+        .copied()
+        .map(|(start, end, _)| (start, end))
+        .filter(|(_, end)| *end == messages.len())
+}
+
+/// A fold control row the summarizer/typed builder must not treat as ordinary
+/// conversation (deterministic facts/working-set/carried rows, prior summary).
+fn is_fold_control_row(message: &Message) -> bool {
+    let text = message.text_content();
+    matches!(
+        message.origin,
+        Some(TranscriptOrigin::CompactionSummary { .. })
+    ) || text.contains("## Retained execution facts")
+        || text.starts_with(WORKING_SET_REFERENCES_MARKER)
+        || text.starts_with(CARRIED_USER_MESSAGES_MARKER)
+        || text.starts_with(CARRIED_IMAGES_MARKER)
+}
+
+/// Conversation rows for the Level 3 whole-conversation summary, with fold
+/// control rows removed and image identities redacted; reasoning and tool
+/// results are kept verbatim (bounded by fit_briefing_to_budget in the caller).
+pub fn full_replace_summary_input(messages: &[Message]) -> Vec<Message> {
+    let conversation: Vec<Message> = messages
+        .iter()
+        .filter(|message| !is_fold_control_row(message))
+        .cloned()
+        .collect();
+    briefing_input(&conversation)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BriefingDensity {
+    Text,
+    Tool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClippableKind {
+    Text,
+    Reasoning,
+    ToolResult,
+}
+
+/// Fixed, visible marker placed into briefing content the budget had to clip.
+/// The summarizer therefore always learns that its input is partial; a silently
+/// shortened transcript would make it claim facts it never saw.
+const BRIEFING_LOSS_MARKER: &str = "[... content truncated to fit the compaction window ...]";
+/// Parts at or below this estimated cost are kept whole while the pool allows;
+/// clipping a tiny note to one word would lose its meaning for no gain.
+const BRIEFING_SMALL_PART_TOKENS: u64 = 64;
+
+struct ClippablePart {
+    message: usize,
+    part: usize,
+    kind: ClippableKind,
+    /// Estimated tokens of the clippable content itself.
+    cost: u64,
+    /// Cost of the elision marker wrapped in its separators.
+    marker_cost: u64,
+}
+
+fn string_tokens(text: &str, density: BriefingDensity) -> u64 {
+    let mut estimate = leveler_model::TokenEstimate::new();
+    match density {
+        BriefingDensity::Text => estimate.add_text(text),
+        BriefingDensity::Tool => estimate.add_tool(text),
+    }
+    estimate.tokens()
+}
+
+fn text_loss_marker() -> String {
+    format!("\n{BRIEFING_LOSS_MARKER}")
+}
+
+fn tool_loss_marker() -> String {
+    format!("\n{BRIEFING_LOSS_MARKER}\n")
+}
+
+fn prefix_chars(text: &str, chars: usize) -> &str {
+    if chars == 0 {
+        return "";
+    }
+    match text.char_indices().nth(chars) {
+        Some((byte, _)) => &text[..byte],
+        None => text,
+    }
+}
+
+fn suffix_chars(text: &str, keep: usize) -> &str {
+    let total = text.chars().count();
+    if keep == 0 {
+        return "";
+    }
+    if keep >= total {
+        return text;
+    }
+    match text.char_indices().nth(total - keep) {
+        Some((byte, _)) => &text[byte..],
+        None => "",
+    }
+}
+
+fn max_prefix_chars(text: &str, budget: u64, density: BriefingDensity) -> usize {
+    let mut lo = 0usize;
+    let mut hi = text.chars().count();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if string_tokens(prefix_chars(text, mid), density) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn max_suffix_chars(text: &str, budget: u64, density: BriefingDensity) -> usize {
+    let mut lo = 0usize;
+    let mut hi = text.chars().count();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if string_tokens(suffix_chars(text, mid), density) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// Clip prose (text / reasoning) to the highest-priority head that fits
+/// `alloc` tokens together with the loss marker.
+fn clip_text_head(text: &str, alloc: u64, density: BriefingDensity) -> String {
+    if string_tokens(text, density) <= alloc {
+        return text.to_string();
+    }
+    let marker = text_loss_marker();
+    let marker_cost = string_tokens(&marker, density);
+    if alloc < marker_cost {
+        return BRIEFING_LOSS_MARKER.to_string();
+    }
+    let head_chars = max_prefix_with_marker(text, &marker, alloc, density);
+    format!("{}{marker}", prefix_chars(text, head_chars))
+}
+
+fn max_prefix_with_marker(text: &str, marker: &str, alloc: u64, density: BriefingDensity) -> usize {
+    let mut lo = 0usize;
+    let mut hi = text.chars().count();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let candidate = format!("{}{marker}", prefix_chars(text, mid));
+        if string_tokens(&candidate, density) <= alloc {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// Clip a tool result keeping both its head and its tail: page headers carry
+/// the first rows and the footer carries the line-count / paging state the
+/// resumed model needs, so trimming from the head alone loses the summary's
+/// most actionable fact.
+fn clip_tool_result(text: &str, alloc: u64) -> String {
+    if string_tokens(text, BriefingDensity::Tool) <= alloc {
+        return text.to_string();
+    }
+    let marker = tool_loss_marker();
+    let marker_cost = string_tokens(&marker, BriefingDensity::Tool);
+    if alloc < marker_cost {
+        return BRIEFING_LOSS_MARKER.to_string();
+    }
+    let content_budget = alloc.saturating_sub(marker_cost).saturating_sub(2);
+    let head_budget = content_budget / 2;
+    let tail_budget = content_budget - head_budget;
+    let total_chars = text.chars().count();
+    let mut head_chars = max_prefix_chars(text, head_budget, BriefingDensity::Tool);
+    let mut tail_chars = max_suffix_chars(text, tail_budget, BriefingDensity::Tool);
+    loop {
+        if head_chars + tail_chars >= total_chars {
+            head_chars = max_prefix_chars(text, content_budget, BriefingDensity::Tool);
+            tail_chars = 0;
+        }
+        let candidate = format!(
+            "{}{marker}{}",
+            prefix_chars(text, head_chars),
+            suffix_chars(text, tail_chars)
+        );
+        if string_tokens(&candidate, BriefingDensity::Tool) <= alloc || head_chars == 0 {
+            return candidate;
+        }
+        head_chars = head_chars.saturating_sub((head_chars / 8).max(1));
+    }
+}
+
+/// Clip one content part in place within `alloc` tokens. Structured identity
+/// fields (tool-call id/name/arguments, tool-result call_id/is_error, signed
+/// reasoning signature, image parts) stay untouched so tool pairing and replay
+/// contracts cannot be broken by briefing adaptation.
+fn clip_part(part: &mut ContentPart, alloc: u64) -> bool {
+    let before = part.clone();
+    match part {
+        ContentPart::Text { text } => {
+            *text = clip_text_head(text, alloc, BriefingDensity::Text);
+        }
+        ContentPart::Reasoning { text } => {
+            *text = clip_text_head(text, alloc, BriefingDensity::Text);
+        }
+        ContentPart::RedactedReasoning { data } => {
+            *data = clip_text_head(data, alloc, BriefingDensity::Text);
+        }
+        ContentPart::SignedReasoning { text, .. } => {
+            *text = clip_text_head(text, alloc, BriefingDensity::Text);
+        }
+        ContentPart::ToolResult { result } => {
+            result.content = clip_tool_result(&result.content, alloc);
+        }
+        _ => {}
+    }
+    *part != before
+}
+
+/// Measure the structural (non-clippable) cost of a chunk and list its
+/// clippable parts in message order.
+fn analyze_chunk(chunk: &[(usize, Message)]) -> (u64, Vec<ClippablePart>) {
+    let mut structural = leveler_model::TokenEstimate::new();
+    let mut parts = Vec::new();
+    let text_marker_cost = string_tokens(&text_loss_marker(), BriefingDensity::Text);
+    let tool_marker_cost = string_tokens(&tool_loss_marker(), BriefingDensity::Tool);
+    for (message_index, (_, message)) in chunk.iter().enumerate() {
+        for (part_index, part) in message.content.iter().enumerate() {
+            match part {
+                ContentPart::Text { text } => parts.push(ClippablePart {
+                    message: message_index,
+                    part: part_index,
+                    kind: ClippableKind::Text,
+                    cost: string_tokens(text, BriefingDensity::Text),
+                    marker_cost: text_marker_cost,
+                }),
+                ContentPart::Reasoning { text } => parts.push(ClippablePart {
+                    message: message_index,
+                    part: part_index,
+                    kind: ClippableKind::Reasoning,
+                    cost: string_tokens(text, BriefingDensity::Text),
+                    marker_cost: text_marker_cost,
+                }),
+                ContentPart::RedactedReasoning { data } => parts.push(ClippablePart {
+                    message: message_index,
+                    part: part_index,
+                    kind: ClippableKind::Reasoning,
+                    cost: string_tokens(data, BriefingDensity::Text),
+                    marker_cost: text_marker_cost,
+                }),
+                ContentPart::SignedReasoning { text, signature } => {
+                    // The signature is opaque replay metadata, not prose: it
+                    // stays structural and untouched.
+                    structural.add_text(signature);
+                    parts.push(ClippablePart {
+                        message: message_index,
+                        part: part_index,
+                        kind: ClippableKind::Reasoning,
+                        cost: string_tokens(text, BriefingDensity::Text),
+                        marker_cost: text_marker_cost,
+                    });
+                }
+                ContentPart::ToolResult { result } => parts.push(ClippablePart {
+                    message: message_index,
+                    part: part_index,
+                    kind: ClippableKind::ToolResult,
+                    cost: string_tokens(&result.content, BriefingDensity::Tool),
+                    marker_cost: tool_marker_cost,
+                }),
+                other => structural.add_part(other),
+            }
+        }
+    }
+    (structural.tokens(), parts)
+}
+
+/// Fit the newest oversized chunk (or a single protected user row) into
+/// `budget_tokens`. Every part keeps its structure; prose and tool results are
+/// clipped from their full text to budget-proportional excerpts with visible
+/// loss markers. Small parts stay whole; large parts share the remaining pool
+/// proportionally, tool results first when even the marker floor is tight.
+fn clip_chunk_to_budget(
+    chunk: &[(usize, Message)],
+    budget_tokens: u64,
+) -> (Vec<(usize, Message)>, bool) {
+    let (structural, parts) = analyze_chunk(chunk);
+    if structural > budget_tokens {
+        return (Vec::new(), true);
+    }
+    let mut out: Vec<(usize, Message)> = chunk.to_vec();
+    let usable = budget_tokens - structural;
+    let safety = 4u64.min(usable / 8);
+    let mut pool = usable.saturating_sub(safety);
+    let mut allocations = vec![0u64; parts.len()];
+    let mut large: Vec<usize> = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if part.cost <= BRIEFING_SMALL_PART_TOKENS && part.cost <= pool {
+            allocations[index] = part.cost;
+            pool -= part.cost;
+        } else {
+            large.push(index);
+        }
+    }
+    let mut funded: Vec<usize> = Vec::new();
+    if !large.is_empty() {
+        let total_marker: u64 = large.iter().map(|&index| parts[index].marker_cost).sum();
+        if pool >= total_marker {
+            for &index in &large {
+                allocations[index] = parts[index].marker_cost;
+            }
+            pool -= total_marker;
+            funded = large;
+        } else {
+            // Not enough room for every marker: tool results (the newest
+            // execution facts) first, then assistant text, then reasoning.
+            let mut priority: Vec<usize> = large.clone();
+            priority.sort_by_key(|&index| {
+                let rank = match parts[index].kind {
+                    ClippableKind::ToolResult => 0u8,
+                    ClippableKind::Text => 1,
+                    ClippableKind::Reasoning => 2,
+                };
+                (rank, index)
+            });
+            for index in priority {
+                if parts[index].marker_cost <= pool {
+                    allocations[index] = parts[index].marker_cost;
+                    pool -= parts[index].marker_cost;
+                    funded.push(index);
+                }
+            }
+        }
+        let total_cost: u64 = funded.iter().map(|&index| parts[index].cost).sum();
+        if total_cost > 0 && total_cost <= pool {
+            for &index in &funded {
+                allocations[index] = parts[index].cost;
+            }
+        } else if total_cost > 0 && pool > 0 {
+            for &index in &funded {
+                let share = pool.saturating_mul(parts[index].cost) / total_cost;
+                allocations[index] = allocations[index].saturating_add(share);
+            }
+        }
+    }
+    let mut clipped = false;
+    for (index, meta) in parts.iter().enumerate() {
+        let part = &mut out[meta.message].1.content[meta.part];
+        if clip_part(part, allocations[index]) {
+            clipped = true;
+        }
+    }
+    (out, clipped)
+}
+
+fn chunk_indexed(items: &[(usize, Message)]) -> Vec<Vec<(usize, Message)>> {
+    let mut chunks = Vec::new();
+    let mut index = 0;
+    while index < items.len() {
+        if items[index].1.role == Role::Assistant
+            && items[index]
+                .1
+                .content
+                .iter()
+                .any(|part| matches!(part, ContentPart::ToolCall { .. }))
+        {
+            let mut end = index + 1;
+            while end < items.len() && items[end].1.role == Role::Tool {
+                end += 1;
+            }
+            chunks.push(items[index..end].to_vec());
+            index = end;
+        } else {
+            chunks.push(vec![items[index].clone()]);
+            index += 1;
+        }
+    }
+    chunks
+}
+
+/// A user-authored row or task anchor: the person's task and constraints.
+/// Host notices and fold control rows are not protected briefing content.
+fn is_protected_briefing_row(message: &Message) -> bool {
+    !is_fold_control_row(message) && (is_user_authored(message) || is_task_anchor(message))
+}
+
+/// Fit the Level 3 summary input into `budget_tokens` under the briefing
+/// information-protection contract:
+///
+/// 1. User-authored rows / the task anchor are protected and kept verbatim
+///    whenever the remaining budget allows. An oversized newest chunk can
+///    never silently crowd them out.
+/// 2. The newest non-fitting chunk is clipped from its full text to
+///    budget-proportional excerpts (head for prose, head+tail for tool results)
+///    with a visible loss marker; its tool calls stay paired with results.
+/// 3. Older chunks are dropped whole only after the newer context was fitted;
+///    the output never starts with an orphan tool result.
+/// 4. When the budget cannot hold even the protected task, the function
+///    degrades observably to a marked excerpt and returns
+///    `lossy_protected_clipped` instead of pretending the input is complete.
+///
+/// Stages: `verbatim` (everything fit), `verbatim_fitted` (whole older turns
+/// dropped, no content clipped), `lossy` (content clipped/dropped under
+/// budget), `lossy_protected_clipped` (protected task itself exceeded budget).
+pub fn fit_briefing_to_budget(
+    messages: Vec<Message>,
+    budget_tokens: u64,
+) -> (Vec<Message>, &'static str) {
+    if estimate_tokens(&messages) <= budget_tokens {
+        return (messages, "verbatim");
+    }
+    let protected_rows: Vec<(usize, Message)> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| is_protected_briefing_row(message))
+        .map(|(index, message)| (index, message.clone()))
+        .collect();
+    let protected_messages: Vec<Message> = protected_rows
+        .iter()
+        .map(|(_, message)| message.clone())
+        .collect();
+    let protected_tokens = estimate_tokens(&protected_messages);
+    let mut remaining = budget_tokens;
+    let mut kept: Vec<(usize, Message)> = Vec::new();
+    let mut protected_clipped = false;
+    if protected_tokens <= remaining {
+        kept.extend(protected_rows.iter().cloned());
+        remaining -= protected_tokens;
+    } else {
+        // The task anchor is paid first; the newest constraints come next.
+        let mut order: Vec<usize> = Vec::with_capacity(protected_rows.len());
+        if !protected_rows.is_empty() {
+            order.push(0);
+            for index in (1..protected_rows.len()).rev() {
+                order.push(index);
+            }
+        }
+        for index in order {
+            let (original_index, message) = &protected_rows[index];
+            let cost = estimate_tokens(std::slice::from_ref(message));
+            if cost <= remaining {
+                kept.push((*original_index, message.clone()));
+                remaining -= cost;
+            } else {
+                protected_clipped = true;
+                if remaining > 0 {
+                    let (fitted, _) =
+                        clip_chunk_to_budget(&[(*original_index, message.clone())], remaining);
+                    if let Some((index, clipped_message)) = fitted.first() {
+                        let cost = estimate_tokens(std::slice::from_ref(clipped_message));
+                        if cost <= remaining {
+                            kept.push((*index, clipped_message.clone()));
+                            remaining -= cost;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let others: Vec<(usize, Message)> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| !is_protected_briefing_row(message))
+        .map(|(index, message)| (index, message.clone()))
+        .collect();
+    let chunks = chunk_indexed(&others);
+    let mut clipped_any = false;
+    let mut dropped_any = false;
+    for chunk in chunks.iter().rev() {
+        let chunk_messages: Vec<Message> =
+            chunk.iter().map(|(_, message)| message.clone()).collect();
+        let cost = estimate_tokens(&chunk_messages);
+        if cost <= remaining {
+            kept.extend(chunk.iter().cloned());
+            remaining -= cost;
+            continue;
+        }
+        dropped_any = true;
+        if remaining == 0 {
+            // Older history is dropped whole: no content was clipped.
+            break;
+        }
+        let (fitted, was_clipped) = clip_chunk_to_budget(chunk, remaining);
+        if fitted.is_empty() {
+            clipped_any = true;
+        } else {
+            kept.extend(fitted);
+            if was_clipped {
+                clipped_any = true;
+            }
+        }
+        break;
+    }
+    kept.sort_by_key(|(index, _)| *index);
+    let mut out: Vec<Message> = kept.into_iter().map(|(_, message)| message).collect();
+    while out
+        .first()
+        .is_some_and(|message| message.role == Role::Tool)
+    {
+        out.remove(0);
+    }
+    let stage = if protected_clipped {
+        "lossy_protected_clipped"
+    } else if clipped_any {
+        "lossy"
+    } else if dropped_any || out.len() < messages.len() {
+        "verbatim_fitted"
+    } else {
+        "verbatim"
+    };
+    (out, stage)
+}
+
+fn typed_row_has_tool_results(message: &Message) -> bool {
+    message
+        .content
+        .iter()
+        .any(|part| matches!(part, ContentPart::ToolResult { .. }))
+}
+
+fn typed_row_text(message: &Message) -> String {
+    message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result.content.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Typed System note used when a typed row carrying ToolResult parts cannot be
+/// kept with its owning assistant call and sibling results.
+fn typed_tool_result_note(message: &Message) -> Message {
+    let header = match &message.origin {
+        Some(TranscriptOrigin::BackgroundTaskResults { task_ids }) => format!(
+            "## Terminal background task results (typed) — tasks {}",
+            task_ids.join(", ")
+        ),
+        _ => "## Tool results preserved as a typed note".to_string(),
+    };
+    Message {
+        origin: message.origin.clone(),
+        role: Role::System,
+        content: vec![ContentPart::Text {
+            text: format!("{header}\n{}", typed_row_text(message)),
+        }],
+        route: None,
+    }
+}
+
+/// Preserve a typed row together with the assistant tool call and sibling tool
+/// results it depends on, or downgrade it to a typed System note. A preserved
+/// ToolResult alone would be an orphan the provider rejects.
+fn pairing_closed_rows(active: &[Message], message: &Message) -> Vec<Message> {
+    if !typed_row_has_tool_results(message) {
+        return vec![message.clone()];
+    }
+    let result_ids: Vec<String> = message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::ToolResult { result } => Some(result.call_id.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    let owner_index = active.iter().position(|candidate| {
+        candidate.role == Role::Assistant
+            && candidate.content.iter().any(|part| match part {
+                ContentPart::ToolCall { call } => {
+                    result_ids.iter().any(|id| id == call.id.as_str())
+                }
+                _ => false,
+            })
+    });
+    let Some(owner_index) = owner_index else {
+        return vec![typed_tool_result_note(message)];
+    };
+    let owner_calls: std::collections::HashSet<String> = active[owner_index]
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::ToolCall { call } => Some(call.id.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    let complete = owner_calls.iter().all(|call_id| {
+        active.iter().any(|candidate| {
+            candidate.content.iter().any(|part| match part {
+                ContentPart::ToolResult { result } => result.call_id.as_str() == call_id,
+                _ => false,
+            })
+        })
+    });
+    if !complete {
+        return vec![typed_tool_result_note(message)];
+    }
+    let mut rows = Vec::new();
+    for candidate in active {
+        if candidate == &active[owner_index] {
+            rows.push(candidate.clone());
+            continue;
+        }
+        if candidate.content.iter().any(|part| match part {
+            ContentPart::ToolResult { result } => owner_calls.contains(result.call_id.as_str()),
+            _ => false,
+        }) {
+            rows.push(candidate.clone());
+        }
+    }
+    rows
+}
+
+fn is_standing_typed_origin(origin: Option<&TranscriptOrigin>) -> bool {
+    match origin {
+        Some(TranscriptOrigin::RuntimeNotice { notice }) => matches!(
+            notice,
+            RuntimeNoticeKind::GoalCheckpoint
+                | RuntimeNoticeKind::ObjectivePin
+                | RuntimeNoticeKind::CrashRecovery
+                | RuntimeNoticeKind::PreviousTurnStop
+                | RuntimeNoticeKind::GoalRecovery
+                | RuntimeNoticeKind::ChildSettlement
+                | RuntimeNoticeKind::ChildRedelivery
+                | RuntimeNoticeKind::ChildResumed
+                | RuntimeNoticeKind::ChildLost
+                | RuntimeNoticeKind::ChildRecovery
+                | RuntimeNoticeKind::ReviewStarted
+                | RuntimeNoticeKind::ReviewSettled
+                | RuntimeNoticeKind::BackgroundTaskResult
+                | RuntimeNoticeKind::SideQuestion
+                | RuntimeNoticeKind::ForeignSessionImport
+                | RuntimeNoticeKind::LoadedImage
+                | RuntimeNoticeKind::ChildTask
+        ),
+        Some(TranscriptOrigin::BackgroundTaskResults { .. }) => true,
+        _ => false,
+    }
+}
+
+/// Typed standing rows that must survive a fold instead of being flattened
+/// into the model summary or silently elided. Rows already present in `already`
+/// are skipped; a row carrying ToolResults stays pairing-closed.
+pub fn preserved_typed_rows(messages: &[Message], already: &[Message]) -> Vec<Message> {
+    let mut rows: Vec<Message> = Vec::new();
+    for message in messages {
+        let keep = is_standing_typed_origin(message.origin.as_ref())
+            || (message.role == Role::System
+                && message
+                    .text_content()
+                    .starts_with("## Incomplete tool exchanges"));
+        if !keep || already.contains(message) {
+            continue;
+        }
+        for row in pairing_closed_rows(messages, message) {
+            if !rows.contains(&row) && !already.contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
+    rows
+}
+
+/// Insert preserved typed rows after the fold breadcrumb (or at the front when
+/// no breadcrumb exists). Returns how many rows were added.
+pub fn append_preserved_typed_rows(folded: &mut Vec<Message>, active: &[Message]) -> usize {
+    let rows = preserved_typed_rows(active, folded);
+    let count = rows.len();
+    let at = folded
+        .iter()
+        .position(|message| {
+            matches!(
+                message.origin,
+                Some(TranscriptOrigin::CompactionSummary { .. })
+            )
+        })
+        .map(|index| index + 1)
+        .unwrap_or(folded.len());
+    for (offset, row) in rows.into_iter().enumerate() {
+        folded.insert((at + offset).min(folded.len()), row);
+    }
+    count
+}
+
+fn unmatched_tool_exchanges(messages: &[Message]) -> (Vec<(String, String)>, Vec<String>) {
+    let mut calls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut results: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for message in messages {
+        for part in &message.content {
+            match part {
+                ContentPart::ToolCall { call } => {
+                    calls.insert(call.id.as_str().to_string(), call.name.clone());
+                }
+                ContentPart::ToolResult { result } => {
+                    results.insert(result.call_id.as_str().to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut unmatched_calls: Vec<(String, String)> = calls
+        .iter()
+        .filter(|(id, _)| !results.contains(*id))
+        .map(|(id, name)| (id.clone(), name.clone()))
+        .collect();
+    unmatched_calls.sort();
+    let mut unmatched_results: Vec<String> = results
+        .iter()
+        .filter(|id| !calls.contains_key(*id))
+        .cloned()
+        .collect();
+    unmatched_results.sort();
+    (unmatched_calls, unmatched_results)
+}
+
+/// Typed System note for incomplete tool exchanges that a fold removed from
+/// the active transcript. Returns `None` when the input has none, or when every
+/// unmatched call/result still appears verbatim in `out`.
+pub fn incomplete_tool_exchange_note(messages: &[Message], out: &[Message]) -> Option<Message> {
+    let (unmatched_calls, unmatched_results) = unmatched_tool_exchanges(messages);
+    if unmatched_calls.is_empty() && unmatched_results.is_empty() {
+        return None;
+    }
+    let out_call_ids: std::collections::HashSet<String> = out
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|part| match part {
+            ContentPart::ToolCall { call } => Some(format!("call:{}", call.id.as_str())),
+            ContentPart::ToolResult { result } => {
+                Some(format!("result:{}", result.call_id.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    let lost_calls: Vec<&(String, String)> = unmatched_calls
+        .iter()
+        .filter(|(id, _)| !out_call_ids.contains(&format!("call:{id}")))
+        .collect();
+    let lost_results: Vec<&String> = unmatched_results
+        .iter()
+        .filter(|id| !out_call_ids.contains(&format!("result:{id}")))
+        .collect();
+    if lost_calls.is_empty() && lost_results.is_empty() {
+        return None;
+    }
+    let mut text = String::from("## Incomplete tool exchanges at compaction (not replayed)\n");
+    for (id, name) in lost_calls {
+        text.push_str(&format!(
+            "- {id} ({name}): no tool result was recorded; the call was not replayed.\n"
+        ));
+    }
+    for id in lost_results {
+        text.push_str(&format!(
+            "- result {id}: no matching tool call was recorded; the result was not replayed.\n"
+        ));
+    }
+    Some(Message::text(Role::System, text))
+}
+
+/// Level 3: rebuild the active transcript from typed facts plus a
+/// whole-conversation summary. Does not flatten typed runtime rows, user
+/// messages, image identities or incomplete-exchange state into a plain text
+/// summary. `aux_row` is the caller-prepared deterministic facts + working-set
+/// row (runtime-owned facts, already bounded). The caller may append the newest
+/// complete exchange unit afterwards only when the headroom contract allows.
+pub fn typed_full_replace(
+    messages: &[Message],
+    summary: Option<&str>,
+    objective: Option<&str>,
+    aux_row: Option<Message>,
+) -> Vec<Message> {
+    let head_end = messages
+        .iter()
+        .position(is_task_anchor)
+        .or_else(|| {
+            messages
+                .iter()
+                .position(|message| message.role == Role::User)
+        })
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let mut out: Vec<Message> = Vec::new();
+
+    // 1. Head: leading system rows + verbatim task anchor.
+    for message in &messages[..head_end] {
+        if is_fold_control_row(message) {
+            continue;
+        }
+        if message.role == Role::System || is_task_anchor(message) {
+            out.push(message.clone());
+        }
+    }
+    if out.is_empty()
+        && let Some(anchor) = messages.iter().find(|message| is_task_anchor(message))
+    {
+        out.push(anchor.clone());
+    }
+
+    // 2. Objective pin when the objective text is not already retained in the
+    //    head (or pinned by a preserved ObjectivePin row).
+    if let Some(objective) = objective.map(str::trim).filter(|text| !text.is_empty()) {
+        let normalized = normalize_carried_text(objective);
+        let retained = out.iter().any(|message| {
+            (is_user_authored(message)
+                && normalize_carried_text(message.text_content().trim()) == normalized)
+                || (message.role == Role::User
+                    && message.text_content().contains(ACTIVE_OBJECTIVE_MARKER)
+                    && message.text_content().contains(objective))
+        });
+        if !retained {
+            out.push(objective_pin_message(objective));
+        }
+    }
+
+    // 3. Scoped system rules carried from the middle.
+    let mut carried_system: Vec<Message> = Vec::new();
+    for message in messages {
+        if message.role == Role::System
+            && !is_fold_control_row(message)
+            && !out.contains(message)
+            && !message
+                .text_content()
+                .starts_with("## Incomplete tool exchanges")
+        {
+            carried_system.push(message.clone());
+        }
+    }
+    out.extend(carried_system);
+
+    // 4. Breadcrumb / carrier summary, preserving delivered background task ids.
+    let mut delivered_background_tasks: Vec<String> = Vec::new();
+    for message in messages {
+        if let Some(origin) = &message.origin {
+            for task_id in origin.delivered_background_task_ids() {
+                if !delivered_background_tasks.contains(task_id) {
+                    delivered_background_tasks.push(task_id.clone());
+                }
+            }
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    for message in messages {
+        for part in &message.content {
+            if let ContentPart::ToolCall { call } = part
+                && let Some(path) = call.arguments.get("path").and_then(|value| value.as_str())
+                && !files.contains(&path.to_string())
+            {
+                files.push(path.to_string());
+            }
+        }
+    }
+    files.truncate(20);
+    let files_note = if files.is_empty() {
+        String::new()
+    } else {
+        format!(" Files referenced: {}.", files.join(", "))
+    };
+    let retained_conversation = out
+        .iter()
+        .filter(|message| messages.contains(message))
+        .count();
+    let elided = messages.len().saturating_sub(retained_conversation);
+    let body = match summary {
+        Some(summary) => format!(
+            "[Earlier context was compacted to fit the window: {elided} steps elided.{files_note}]\n\n\
+             Earlier conversation history was compacted. {elided} steps were elided.\n\
+             The following summary was generated from the elided history and may omit details.\n\
+             Where it disagrees with execution facts the runtime retains, those facts are \
+             authoritative.\n\
+             {summary}\n"
+        ),
+        None => format!(
+            "[Earlier context was compacted to fit the window: {elided} steps elided.{files_note} \
+             Summarization was unavailable. Some earlier details are no longer available \
+             in the active context.]"
+        ),
+    };
+    let breadcrumb = Message {
+        origin: Some(TranscriptOrigin::CompactionSummary {
+            delivered_background_tasks,
+        }),
+        role: Role::User,
+        content: vec![ContentPart::Text { text: body }],
+        route: None,
+    };
+    out.push(breadcrumb);
+
+    // 5. Deterministic facts + working set (runtime-owned facts; built by the
+    //    caller because working-set fingerprint validation is host state).
+    if let Some(row) = aux_row {
+        out.push(row);
+    }
+
+    // 6. Carried user messages + image identities not visible in the head.
+    out.retain(|message| {
+        !message
+            .text_content()
+            .starts_with(CARRIED_USER_MESSAGES_MARKER)
+    });
+    if let Some(row) = carried_user_messages(messages, &out) {
+        out.push(row);
+    }
+
+    // 7. Preserved typed standing rows (pairing-closed).
+    for row in preserved_typed_rows(messages, &out) {
+        out.push(row);
+    }
+
+    // 8. Incomplete tool exchanges: record a typed note instead of leaving an
+    //    orphan or silently dropping the state.
+    if let Some(note) = incomplete_tool_exchange_note(messages, &out) {
+        out.push(note);
+    }
+    out
+}
+
+/// Build the deterministic facts + working-set row for a full replace, using
+/// the same bounded reference format as a tail-keep fold. `retained_messages`
+/// are the messages that remain verbatim in the rebuilt output (head, and any
+/// tail the caller appends).
+pub fn typed_replace_aux_row(
+    elided_messages: &[Message],
+    retained_messages: &[Message],
+    file_state: &crate::guard::FileStateTracker,
+    previous_facts: Option<&str>,
+    facts: Message,
+) -> Message {
+    merge_facts_and_working_set(
+        facts,
+        elided_messages,
+        retained_messages,
+        file_state,
+        previous_facts,
+    )
+}
+
+#[cfg(test)]
+mod r3_headroom_replay_checks {
+    use super::*;
+
+    #[test]
+    fn headroom_requirement_is_data_driven_and_capped() {
+        let mut messages = vec![Message::user_input("task")];
+        for index in 0..2 {
+            messages.push(Message {
+                origin: None,
+                role: Role::Assistant,
+                content: vec![ContentPart::ToolCall {
+                    call: leveler_model::ToolCall {
+                        id: leveler_core::ToolCallId::new(format!("c{index}")),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"path": "a.rs"}),
+                    },
+                }],
+                route: None,
+            });
+            messages.push(Message {
+                origin: None,
+                role: Role::Tool,
+                content: vec![ContentPart::ToolResult {
+                    result: leveler_model::ToolResultContent {
+                        call_id: leveler_core::ToolCallId::new(format!("c{index}")),
+                        content: "x".repeat(2_000),
+                        is_error: false,
+                    },
+                }],
+                route: None,
+            });
+        }
+        let requirement =
+            working_headroom_requirement(&messages, 6_000, 24_576, Some(60_416), 16_384);
+        assert!(requirement.typical_tool_batch_tokens > 0);
+        assert!(requirement.required_working_headroom_tokens > 0);
+        assert!(
+            requirement.required_working_headroom_tokens <= requirement.dynamic_budget_tokens / 2
+        );
+        let satisfied = requirement.evaluate(12_000);
+        assert!(satisfied.satisfied);
+        let unsatisfied = requirement.evaluate(24_000);
+        assert!(!unsatisfied.satisfied);
+    }
+}
+
+/// Merge the runtime-owned facts row with the deterministic working-set
+/// section (files read, stale validation, saved output references).
+pub fn merge_facts_and_working_set(
+    facts: Message,
+    elided: &[Message],
+    retained: &[Message],
+    file_state: &crate::guard::FileStateTracker,
+    previous_facts: Option<&str>,
+) -> Message {
+    let mut facts = facts;
+    if let Some(section) =
+        working_set_references_with_previous(elided, retained, file_state, previous_facts)
+        && let Some(ContentPart::Text { text }) = facts.content.first_mut()
+    {
+        text.push_str("\n\n");
+        text.push_str(&section.text_content());
+    }
+    facts
+}
+
+/// Insert the deterministic facts + working-set row after the fold breadcrumb,
+/// replacing any earlier facts row. Returns the previous facts-row text before
+/// replacement so a later fold can carry its revalidated entries forward.
+pub fn insert_folded_aux_row(folded: &mut Vec<Message>, row: Message) {
+    folded.retain(|message| {
+        !message
+            .text_content()
+            .contains("## Retained execution facts")
+    });
+    let at = folded
+        .iter()
+        .position(|message| {
+            matches!(
+                message.origin,
+                Some(TranscriptOrigin::CompactionSummary { .. })
+            )
+        })
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    folded.insert(at.min(folded.len()), row);
+}
+
+fn typed_replace_head_rows(messages: &[Message]) -> Vec<Message> {
+    let head_end = messages
+        .iter()
+        .position(is_task_anchor)
+        .or_else(|| {
+            messages
+                .iter()
+                .position(|message| message.role == Role::User)
+        })
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let mut rows: Vec<Message> = Vec::new();
+    for message in &messages[..head_end] {
+        if is_fold_control_row(message) {
+            continue;
+        }
+        if message.role == Role::System || is_task_anchor(message) {
+            rows.push(message.clone());
+        }
+    }
+    if rows.is_empty()
+        && let Some(anchor) = messages.iter().find(|message| is_task_anchor(message))
+    {
+        rows.push(anchor.clone());
+    }
+    rows
+}
+
+/// Level 3 with deterministic aux row and optional minimal working tail.
+///
+/// Builds the typed replacement using `facts` and a working-set filtered
+/// against the retained head; appends the newest complete exchange unit only
+/// when `measure` shows the result still leaves `required_headroom_tokens`
+/// below `threshold_tokens` and fits `hard_capacity_tokens`. `previous_facts`
+/// comes from an existing facts row so resumed working-set entries can be
+/// revalidated and carried.
+#[allow(clippy::too_many_arguments)]
+pub fn typed_full_replace_with_facts(
+    messages: &[Message],
+    summary: Option<&str>,
+    objective: Option<&str>,
+    facts: Message,
+    previous_facts: Option<&str>,
+    file_state: &crate::guard::FileStateTracker,
+    threshold_tokens: u64,
+    required_headroom_tokens: u64,
+    hard_capacity_tokens: Option<u64>,
+    measure: &dyn Fn(&[Message]) -> u64,
+) -> (Vec<Message>, bool) {
+    let head = typed_replace_head_rows(messages);
+    let headrows: Vec<Message> = head
+        .iter()
+        .filter(|m| !is_fold_control_row(m))
+        .cloned()
+        .collect();
+    let aux_head = merge_facts_and_working_set(
+        facts.clone(),
+        messages,
+        &headrows,
+        file_state,
+        previous_facts,
+    );
+    let mut output = typed_full_replace(messages, summary, objective, Some(aux_head));
+    let tail = latest_complete_exchange(messages);
+    let mut tail_included = false;
+    if let Some((start, end)) = tail {
+        let mut with_tail = output.clone();
+        with_tail.extend(messages[start..end].iter().cloned());
+        let post = measure(&with_tail);
+        let within_threshold = post <= threshold_tokens.saturating_sub(required_headroom_tokens);
+        let within_hard = hard_capacity_tokens.is_none_or(|cap| post <= cap);
+        if within_threshold && within_hard {
+            // Rebuild the working set against head + tail so files visible in
+            // the retained tail are not listed as folded.
+            let mut retained = headrows;
+            retained.extend(messages[start..end].iter().cloned());
+            let aux = merge_facts_and_working_set(
+                facts.clone(),
+                messages,
+                &retained,
+                file_state,
+                previous_facts,
+            );
+            output = typed_full_replace(messages, summary, objective, Some(aux));
+            let post = measure(&output);
+            if post <= threshold_tokens.saturating_sub(required_headroom_tokens)
+                && hard_capacity_tokens.is_none_or(|cap| post <= cap)
+            {
+                // Keep the tail only after the rebuilt measurement also fits.
+                let mut with_tail = output.clone();
+                with_tail.extend(messages[start..end].iter().cloned());
+                if with_tail != output {
+                    output = with_tail;
+                    tail_included = true;
+                }
+            } else {
+                // Auxiliary rebuild changed the cost; fall back to the head-only
+                // output built above.
+                output = typed_full_replace(
+                    messages,
+                    summary,
+                    objective,
+                    Some(merge_facts_and_working_set(
+                        facts.clone(),
+                        messages,
+                        &typed_replace_head_rows(messages),
+                        file_state,
+                        previous_facts,
+                    )),
+                );
+            }
+        }
+    }
+    (output, tail_included)
 }

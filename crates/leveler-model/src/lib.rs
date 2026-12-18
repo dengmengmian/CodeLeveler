@@ -15,6 +15,7 @@
 pub mod attempt;
 pub use attempt::ModelAttempt;
 pub mod authority;
+pub mod compaction_ledger;
 pub mod context_accounting;
 pub mod context_budget;
 pub mod error;
@@ -39,6 +40,10 @@ pub use authority::{
     InstructionPrecedence, OriginClass, PromptAuthority, PromptSource, ProtocolRepairKind,
     RuntimeNoticeKind, SegmentLifecycle, SegmentProvenance, TranscriptAuthority, TranscriptOrigin,
     classify_transcript_origin, legacy_system_authority, scoped_rule_paths_in_legacy_system,
+};
+pub use compaction_ledger::{
+    CompactionEstimateScope, CompactionLedger, CompactionOutcome, CompactionStrategy,
+    CompactionTrigger,
 };
 pub use context_accounting::{
     COMPACTION_BREADCRUMB_MARKER, CompactionRecord, ContextAccounting, ContextCategory,
