@@ -460,8 +460,9 @@ impl ResolvedContextPolicy {
         &self,
         estimated_input_tokens: u64,
     ) -> Result<u32, leveler_model::OutputBudgetShortfall> {
-        leveler_model::effective_output_budget(
+        leveler_model::effective_output_budget_with_input_limit(
             self.context_window,
+            self.max_input_tokens,
             estimated_input_tokens,
             self.output_limit,
             self.safety_margin,
