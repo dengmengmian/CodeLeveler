@@ -1,6 +1,6 @@
 # Kimi K3 — previous-generation flagship coding model (Kimi Code model id: k3).
 # Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
-# RETIRING: Kimi Code docs state k3 (and k3-256k) will be removed from Kimi Code
+# RETIRED: Kimi Code docs state k3 (and k3-256k) was removed from Kimi Code
 # Plan at 2026-12-18 20:00 (UTC+8). Kept for existing configs; not recommended.
 # Context up to 1M (Allegretto+); Moderato caps at 256k.
 # Reasoning: low | high | max; vendor default high on Kimi Code; CodeLeveler
@@ -38,7 +38,7 @@ evidence:
     - "https://www.kimi.com/code/docs/kimi-code/models"
   verified_at: "2026-12-18"
   model_version: "K3"
-  lifecycle: "deprecated"
+  lifecycle: "retired"
   retires_at: "2026-12-18T20:00:00+08:00"
   declared:
     - "Kimi Code docs: k3 is retiring from Kimi Code Plan at 2026-12-18 20:00 UTC+8"

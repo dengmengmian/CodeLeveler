@@ -1391,10 +1391,10 @@ limits:
     }
 
     #[test]
-    fn bundled_kimi_catalog_marks_retiring_models_and_forced_thinking() {
+    fn bundled_kimi_catalog_marks_retired_models_and_forced_thinking() {
         for id in ["k3", "k3-256k"] {
             let evidence = profile_evidence("kimi", id);
-            assert_eq!(evidence.lifecycle.as_deref(), Some("deprecated"), "{id}");
+            assert_eq!(evidence.lifecycle.as_deref(), Some("retired"), "{id}");
             assert_eq!(
                 evidence.retires_at.as_deref(),
                 Some("2026-12-18T20:00:00+08:00"),

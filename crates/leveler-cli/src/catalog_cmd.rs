@@ -2974,7 +2974,15 @@ fn print_summary(
         }
     };
     println!("{}", Line::heading(heading));
-    println!("  status: {}", run.status());
+    // `validate` reports the deterministic integrity gate only; release
+    // policy and surveillance belong to `check`. Its status must match the
+    // structured JSON gate result, not the combined release disposition.
+    let status = if validation_only {
+        run.integrity_status()
+    } else {
+        run.status()
+    };
+    println!("  status: {status}");
     if !validation_only {
         println!("  integrity: {}", run.integrity_status());
         println!(
@@ -4353,6 +4361,11 @@ mod tests {
     fn validate_rejects_deprecated_and_retired_recommendations() {
         let repo = fixture_repo();
         edit_file(
+            &repo.path().join("configs/models/k3-256k.yaml"),
+            "lifecycle: \"retired\"",
+            "lifecycle: \"deprecated\"",
+        );
+        edit_file(
             &repo.path().join("configs/providers/kimi.yaml"),
             "suggested_model: k3.1-pro",
             "suggested_model: k3-256k",
@@ -4362,7 +4375,7 @@ mod tests {
             validation
                 .blocks
                 .iter()
-                .any(|block| block.contains("recommends deprecated model")),
+                .any(|block| block.contains("recommends deprecated model `k3-256k`")),
             "deprecated recommendation must fail: {:?}",
             validation.blocks
         );
@@ -4387,71 +4400,77 @@ mod tests {
     #[test]
     fn validate_checks_retires_at_format_and_blocks_overdue_lifecycle() {
         let repo = fixture_repo();
-        edit_file(
-            &repo.path().join("configs/models/k3.yaml"),
-            "retires_at: \"2026-12-18T20:00:00+08:00\"",
-            "retires_at: \"2026-12-18 20:00\"",
-        );
-        let validation = validate_repo(repo.path());
-        assert!(
-            validation
-                .blocks
-                .iter()
-                .any(|block| block.contains("retires_at is not an RFC 3339")),
-            "bad retires_at must block: {:?}",
-            validation.blocks
-        );
-
-        let repo = fixture_repo();
-        edit_file(
-            &repo.path().join("configs/models/k3.yaml"),
-            "retires_at: \"2026-12-18T20:00:00+08:00\"",
-            "retires_at: \"2020-01-01T00:00:00+00:00\"",
-        );
-        let validation = validate_repo(repo.path());
-        assert!(
-            validation
-                .blocks
-                .iter()
-                .any(|block| block.contains("update it to `retired`")),
-            "passed retirement time without lifecycle update must fail: {:?}",
-            validation.blocks
-        );
-    }
-
-    #[test]
-    fn kimi_lifecycle_is_deprecated_before_retires_at_and_fails_after_it() {
-        let repo = fixture_repo();
         let before = DateTime::parse_from_rfc3339("2026-12-18T19:59:59+08:00")
             .unwrap()
             .with_timezone(&Utc);
+        let at = DateTime::parse_from_rfc3339("2026-12-18T20:00:00+08:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        let after = DateTime::parse_from_rfc3339("2026-12-18T20:00:01+08:00")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // The checked-in k3 presets crossed their retirement instant and are
+        // retired, so the gate passes before, at and after the cutoff.
+        for now in [before, at, after] {
+            let validation = validate_repo_at(repo.path(), now);
+            assert!(
+                !validation
+                    .blocks
+                    .iter()
+                    .any(|block| block.contains("retirement time")),
+                "retired presets must not trip the retirement gate at {now}: {:?}",
+                validation.blocks
+            );
+        }
+
+        // A deprecated model stays valid strictly before the cutoff and fails
+        // at and after the exact retirement instant (`retires_at <= now`).
+        let repo = fixture_repo();
+        for file in ["k3.yaml", "k3-256k.yaml"] {
+            edit_file(
+                &repo.path().join("configs/models").join(file),
+                "lifecycle: \"retired\"",
+                "lifecycle: \"deprecated\"",
+            );
+        }
         let validation = validate_repo_at(repo.path(), before);
         assert!(
             !validation
                 .blocks
                 .iter()
                 .any(|block| block.contains("retirement time")),
-            "before the cutoff the deprecated lifecycle is current: {:?}",
+            "before the cutoff deprecated is current: {:?}",
             validation.blocks
         );
-        let after = DateTime::parse_from_rfc3339("2026-12-18T20:00:01+08:00")
-            .unwrap()
-            .with_timezone(&Utc);
+        for now in [at, after] {
+            let validation = validate_repo_at(repo.path(), now);
+            for id in ["k3", "k3-256k"] {
+                assert!(
+                    validation.blocks.iter().any(|block| {
+                        block.contains(&format!("model `{id}` retirement time"))
+                            && block.contains("update it to `retired`")
+                    }),
+                    "at/after the cutoff {id} stale lifecycle must fail: {:?}",
+                    validation.blocks
+                );
+            }
+        }
+
+        // Malformed retirement timestamps never pass.
+        let repo = fixture_repo();
+        edit_file(
+            &repo.path().join("configs/models/k3.yaml"),
+            "retires_at: \"2026-12-18T20:00:00+08:00\"",
+            "retires_at: \"2026-12-18 20:00\"",
+        );
         let validation = validate_repo_at(repo.path(), after);
         assert!(
-            validation.blocks.iter().any(|block| {
-                block.contains("model `k3` retirement time")
-                    && block.contains("update it to `retired`")
-            }),
-            "after the cutoff a stale lifecycle must fail the integrity gate: {:?}",
-            validation.blocks
-        );
-        assert!(
-            validation.blocks.iter().any(|block| {
-                block.contains("model `k3-256k` retirement time")
-                    && block.contains("update it to `retired`")
-            }),
-            "{:?}",
+            validation
+                .blocks
+                .iter()
+                .any(|block| block.contains("retires_at is not an RFC 3339")),
+            "bad retires_at must block: {:?}",
             validation.blocks
         );
     }
