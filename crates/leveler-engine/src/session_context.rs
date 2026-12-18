@@ -18,6 +18,24 @@ use crate::engine::{PriorMerge, merge_prior_messages_measured};
 use crate::log::EventLog;
 use crate::{EngineError, EngineEvent};
 
+/// Metrics of the last briefing call a summarizer attempted, when it reports
+/// them. The engine lifecycle owns the fold decision; this provenance lets
+/// the compaction ledger record the same measured facts the in-turn path does.
+#[derive(Debug, Clone, Default)]
+pub struct SummaryCallMetrics {
+    /// A briefing request was actually built and attempted.
+    pub attempted: bool,
+    /// The response was accepted as a summary (complete, non-empty, tool-free).
+    pub accepted: bool,
+    pub request_id: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub latency_ms: Option<u64>,
+    pub cost_usd_micros: Option<u64>,
+}
+
 /// Produces the model handoff briefing for messages about to be folded away.
 /// [`RawTranscript::assemble`] asks for one only after merging the latest
 /// snapshot with its tail still leaves the context over threshold — so a
@@ -55,6 +73,12 @@ pub trait ContextSummarizer: Send + Sync {
         keep_recent: usize,
         keep_recent_tokens: u64,
     ) -> Result<Option<String>, EngineError>;
+
+    /// Measured facts of the last summary call this summarizer attempted.
+    /// Default `None` for scripted summarizers that report nothing.
+    fn summary_metrics(&self) -> Option<SummaryCallMetrics> {
+        None
+    }
 }
 
 /// The parsed transcript of a session, in ordinal order.
@@ -166,6 +190,14 @@ pub struct SessionContext {
     pub folded: bool,
     /// Transcript watermark at assembly time (`raw.len()`).
     through_ordinal: u64,
+    /// Why the merged transcript was folded (None = it fit).
+    pub fold_requirement: FoldRequirement,
+    /// Measured request tokens of the merged transcript before the fold.
+    pub before_tokens_estimated: u64,
+    /// In-memory message count before the fold.
+    pub messages_before: usize,
+    /// In-memory message count after the fold.
+    pub messages_after: usize,
 }
 
 impl RawTranscript {
@@ -306,11 +338,16 @@ impl RawTranscript {
         let snapshot = log.latest_context_snapshot(None).await?;
         let (prior, _) =
             merge_prior_messages_measured(self.messages, self.offset, snapshot, threshold, measure);
+        let prior_len = prior.len();
         Ok(SessionContext {
             prior,
             compacted: false,
             folded: false,
             through_ordinal,
+            fold_requirement: FoldRequirement::None,
+            before_tokens_estimated: 0,
+            messages_before: prior_len,
+            messages_after: prior_len,
         })
     }
 
@@ -332,6 +369,9 @@ impl RawTranscript {
         let through_ordinal = self.stored_len();
         let raw_offset = self.offset;
         let snapshot = log.latest_context_snapshot(None).await?;
+        let mut fold_requirement = FoldRequirement::None;
+        let mut before_tokens_estimated = 0u64;
+        let mut messages_before = self.messages.len();
         let (prior, compacted, folded) = match merge_prior_messages_measured(
             self.messages,
             raw_offset,
@@ -345,6 +385,9 @@ impl RawTranscript {
                 // request's pressure decides what a failed briefing costs.
                 let requirement =
                     FoldRequirement::classify(base_tokens, quality_threshold, hard_capacity);
+                fold_requirement = requirement;
+                before_tokens_estimated = base_tokens;
+                messages_before = base.len();
                 let summary = match summarizer {
                     Some(summarizer) => {
                         summarizer
@@ -429,11 +472,16 @@ impl RawTranscript {
                 }
             }
         };
+        let messages_after = prior.len();
         Ok(SessionContext {
             prior,
             compacted,
             folded,
             through_ordinal,
+            fold_requirement,
+            before_tokens_estimated,
+            messages_before,
+            messages_after,
         })
     }
 }
@@ -442,10 +490,21 @@ impl SessionContext {
     /// The snapshot event a caller persists when `compacted` is set: the
     /// assembled context, watermarked at the transcript length it supersedes.
     pub fn snapshot_event(&self) -> EngineEvent {
+        self.snapshot_event_with(self.prior.clone())
+    }
+
+    /// Snapshot event carrying the final assembled messages (for example the
+    /// same fold plus a refreshed deterministic facts row).
+    pub fn snapshot_event_with(&self, messages: Vec<leveler_model::Message>) -> EngineEvent {
         EngineEvent::ContextSnapshot {
-            messages: self.prior.clone(),
+            messages,
             through_ordinal: Some(self.through_ordinal),
         }
+    }
+
+    /// Transcript watermark this assembly supersedes.
+    pub fn through_ordinal(&self) -> u64 {
+        self.through_ordinal
     }
 }
 

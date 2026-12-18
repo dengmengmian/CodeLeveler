@@ -102,6 +102,13 @@ pub trait ModelRuntime: Send + Sync {
     fn route_identity(&self, _model: &ModelRef) -> Option<RouteIdentity> {
         None
     }
+
+    /// The resolved configuration generation that produced `model`'s profile,
+    /// when this runtime knows it. Diagnostic provenance for the compaction
+    /// ledger; scripted/test runtimes honestly report `None`.
+    fn config_generation(&self, _model: &ModelRef) -> Option<u64> {
+        None
+    }
 }
 
 /// Synthesize a normalized event stream from an assembled response — the ONE

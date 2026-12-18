@@ -5754,6 +5754,112 @@ async fn length_finished_text_is_continued_before_the_turn_finishes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A reasoning model can spend the whole output allowance on internal
+/// reasoning and end with finish_reason=length and no visible text. That is
+/// the same recoverable truncation as a partially written answer, not an
+/// instant turn failure: the bounded continuation chance applies before the
+/// turn is reported truncated.
+#[tokio::test]
+async fn length_finished_reasoning_only_response_is_continued_before_failing() {
+    let dir = std::env::temp_dir().join(format!(
+        "leveler-length-reasoning-only-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut reasoning_only = assistant_reasoning_then_text("thinking used the whole budget", "");
+    reasoning_only.finish_reason = FinishReason::Length;
+    let runtime = Arc::new(MockRuntime::new(vec![
+        reasoning_only,
+        assistant_text("complete answer"),
+    ]));
+    let executor = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        ToolContext::new(Workspace::new(&dir).unwrap(), PermissionProfile::Assisted)
+            .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        4,
+    );
+
+    let outcome = executor
+        .run(
+            "give a complete answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let requests = runtime.recorded_requests();
+    assert_eq!(requests.len(), 2, "one bounded continuation request");
+    assert!(
+        requests[1]
+            .messages
+            .last()
+            .is_some_and(|message| message.text_content().contains("no visible content")),
+        "the continuation nudge must state why it was sent: {:?}",
+        requests[1].messages.last()
+    );
+    assert!(
+        !requests[1].messages.iter().any(|message| {
+            message.role == Role::Assistant && message.text_content().trim().is_empty()
+        }),
+        "the reasoning-only response is not replayed as an empty assistant message"
+    );
+    assert_eq!(outcome.final_text.trim(), "complete answer");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn reasoning_only_length_continuations_are_bounded() {
+    let dir = std::env::temp_dir().join(format!(
+        "leveler-length-reasoning-bound-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let reasoning_only = || {
+        let mut response = assistant_reasoning_then_text("thinking only", "");
+        response.finish_reason = FinishReason::Length;
+        response
+    };
+    let runtime = Arc::new(MockRuntime::new(vec![
+        reasoning_only(),
+        reasoning_only(),
+        reasoning_only(),
+    ]));
+    let executor = Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        ToolContext::new(Workspace::new(&dir).unwrap(), PermissionProfile::Assisted)
+            .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        8,
+    );
+
+    let error = executor
+        .run(
+            "give a complete answer",
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        leveler_agent::AgentError::Model(ref error)
+            if error.kind == leveler_model::ModelErrorKind::Truncated
+    ));
+    assert_eq!(
+        runtime.recorded_requests().len(),
+        3,
+        "initial attempt plus two bounded continuations, never unbounded retries"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[tokio::test]
 async fn length_finished_tool_call_is_never_executed() {
     let dir = std::env::temp_dir().join(format!("leveler-length-tool-{}", std::process::id()));
@@ -5802,53 +5908,6 @@ async fn length_finished_tool_call_is_never_executed() {
             .iter()
             .any(|event| matches!(event, AgentEvent::ToolCall { .. })),
         "a length-truncated call must never reach the tool executor: {events:?}"
-    );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[tokio::test]
-async fn a_length_finished_round_with_no_visible_text_names_the_output_budget_honestly() {
-    let dir = std::env::temp_dir().join(format!("leveler-length-empty-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // A reasoning-heavy route can spend the whole completion allowance on
-    // hidden reasoning and return finish_reason=length with no visible text.
-    // No continuation was ever attempted; the error must say what actually
-    // happened rather than claim a bounded retry loop failed.
-    let runtime = Arc::new(MockRuntime::new(vec![assistant_text_finished(
-        "",
-        FinishReason::Length,
-    )]));
-    let executor = Executor::new(
-        runtime,
-        Arc::new(default_registry()),
-        ToolContext::new(Workspace::new(&dir).unwrap(), PermissionProfile::Assisted)
-            .trust_all_definitions_for_tests(),
-        ModelRef::new("mock", "m"),
-        4,
-    );
-    let error = executor
-        .run(
-            "answer",
-            &mut |_| {},
-            &mut NoopSink,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    let message = match error {
-        leveler_agent::AgentError::Model(ref error) => {
-            assert_eq!(error.kind, leveler_model::ModelErrorKind::Truncated);
-            error.message.clone()
-        }
-        other => panic!("unexpected error: {other:?}"),
-    };
-    assert!(
-        message.contains("before producing visible text"),
-        "the error must name an exhausted output budget: {message}"
-    );
-    assert!(
-        !message.contains("continuation attempts"),
-        "no continuation was attempted, so the message must not claim one: {message}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

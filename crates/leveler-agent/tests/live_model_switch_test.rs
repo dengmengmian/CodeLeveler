@@ -106,6 +106,44 @@ impl Tool for NoopTool {
     }
 }
 
+/// A safe tool whose result is large enough to push a small route over its
+/// fold threshold immediately after a live switch adopts it.
+struct BigTool;
+
+#[async_trait]
+impl Tool for BigTool {
+    fn name(&self) -> &str {
+        "big"
+    }
+
+    fn description(&self) -> &str {
+        "test-only large-output tool"
+    }
+
+    fn requires_workspace(&self) -> bool {
+        false
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+
+    fn risk(&self) -> RiskLevel {
+        RiskLevel::Safe
+    }
+
+    async fn execute(
+        &self,
+        _input: serde_json::Value,
+        _context: ToolContext,
+        _cancellation: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::ok(
+            "large tool payload line for compaction pressure\n".repeat(800),
+        ))
+    }
+}
+
 struct ScriptRuntime {
     responses: Mutex<VecDeque<ModelResponse>>,
     requests: Mutex<Vec<ModelRef>>,
@@ -335,6 +373,7 @@ fn executor_with_runtime(
         executions: fixture.gate_executions.clone(),
     }));
     registry.register(Arc::new(NoopTool));
+    registry.register(Arc::new(BigTool));
     let base = Executor::new(
         runtime,
         Arc::new(registry),
@@ -551,4 +590,66 @@ async fn a_newer_commit_during_profile_resolution_supersedes_the_adopted_older_s
         "only the newest committed selection is reported applied"
     );
     assert!(fixture.rejected.lock().unwrap().is_empty());
+}
+
+/// Switching from a large-window model to a small-window model folds the
+/// existing context under the NEW route's resolved policy before the new
+/// route's request is sent, and the fold is visible as a ledger fact naming
+/// that route.
+#[tokio::test]
+async fn switch_to_a_smaller_window_folds_under_the_new_route_and_records_a_ledger() {
+    let fixture = fixture(vec![
+        call("c-big", "big"),
+        call("c-noop", "noop"),
+        call("c-gate", "switch_gate"),
+        answer("SUMMARY: big output was inspected"),
+        answer("done on b"),
+    ]);
+    fixture.runtime.set_b_limits(32_000, 12_000, 1_024);
+    let mut events = Vec::new();
+    let outcome = executor(&fixture, |executor| executor)
+        .run(
+            "inspect the big output",
+            &mut |event| events.push(event),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("the switched turn completes after folding for the smaller route");
+    assert_eq!(outcome.stop_reason, StopReason::Answered);
+    assert!(outcome.final_text.contains("done on b"), "{outcome:?}");
+    assert_eq!(
+        fixture.runtime.request_models(),
+        vec!["mock/a", "mock/a", "mock/a", "mock/b", "mock/b"],
+        "three requests on a, then the briefing and folded request on b"
+    );
+    assert_eq!(*fixture.applied.lock().unwrap(), vec!["mock/b"]);
+    let ledger = events
+        .iter()
+        .find_map(|event| match event {
+            leveler_agent::AgentEvent::ContextCompaction { ledger }
+                if ledger.outcome == leveler_model::CompactionOutcome::Committed =>
+            {
+                Some((**ledger).clone())
+            }
+            _ => None,
+        })
+        .expect("the live-switch fold emitted its structured ledger");
+    assert_eq!(ledger.trigger, leveler_model::CompactionTrigger::Soft);
+    assert_eq!(ledger.provider.as_deref(), Some("mock"));
+    assert_eq!(ledger.model.as_deref(), Some("b"));
+    assert_eq!(ledger.model_window_tokens, Some(32_000));
+    assert_eq!(ledger.reliable_context_tokens, Some(12_000));
+    assert_eq!(ledger.soft_threshold_tokens, 12_000);
+    assert!(ledger.reclaimed_tokens_estimated > 0, "{ledger:?}");
+    assert!(
+        ledger
+            .messages_before
+            .is_some_and(|before| before > ledger.messages_after.unwrap_or(before)),
+        "the fold really shrank the active message count: {ledger:?}"
+    );
+    assert!(
+        ledger.model_step.is_some(),
+        "the fold records its model-step boundary: {ledger:?}"
+    );
 }

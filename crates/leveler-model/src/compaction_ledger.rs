@@ -127,6 +127,21 @@ pub struct CompactionLedger {
     /// Model-step ordinal at the fold boundary, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_step: Option<u32>,
+    /// Provider whose resolved profile produced the budget policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Model id whose resolved profile produced the budget policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Generation of the resolved configuration/registry this policy used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_generation: Option<u64>,
+    /// Completion allowance resolved for the request at the fold boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_budget_tokens: Option<u64>,
+    /// Short machine-readable note for a non-committed outcome (diagnostic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// Transcript watermark the folded active context covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through_ordinal: Option<u64>,
@@ -233,6 +248,11 @@ impl CompactionLedger {
             outcome,
             estimate_scope: CompactionEstimateScope::ProjectedRequest,
             model_step: None,
+            provider: None,
+            model: None,
+            config_generation: None,
+            output_budget_tokens: None,
+            detail: None,
             through_ordinal: None,
             messages_before: None,
             messages_after: None,

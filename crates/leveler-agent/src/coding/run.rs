@@ -330,6 +330,54 @@ struct CompactionFactsInput<'a> {
 /// facts come from durable owners (goal row, plan/progress events, verification
 /// runs, tool-event dangling calls, background registry) and are re-derived
 /// every time, so a fold cannot silently drop them or make an old one linger.
+/// Estimator-space breakdown of a folded transcript: summary breadcrumb,
+/// retained tail after the deterministic host rows, and all tool results.
+fn folded_compaction_breakdown(folded: &[Message]) -> (u64, u64, u64) {
+    let summary = folded
+        .iter()
+        .filter(|message| {
+            matches!(
+                message.origin,
+                Some(leveler_model::TranscriptOrigin::CompactionSummary { .. })
+            )
+        })
+        .map(leveler_model::estimate_message)
+        .sum();
+    let mut tool_estimate = leveler_model::TokenEstimate::new();
+    for message in folded {
+        for part in &message.content {
+            if matches!(part, leveler_model::ContentPart::ToolResult { .. }) {
+                tool_estimate.add_part(part);
+            }
+        }
+    }
+    let mut seen_summary = false;
+    let mut tail_start = folded.len();
+    for (index, message) in folded.iter().enumerate() {
+        if matches!(
+            message.origin,
+            Some(leveler_model::TranscriptOrigin::CompactionSummary { .. })
+        ) {
+            seen_summary = true;
+            continue;
+        }
+        if seen_summary {
+            let text = message.text_content();
+            if message.role == leveler_model::Role::System
+                && (text.starts_with(COMPACTION_FACTS_MARKER)
+                    || text.starts_with(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)
+                    || text.starts_with(leveler_context::WORKING_SET_REFERENCES_MARKER))
+            {
+                continue;
+            }
+            tail_start = index;
+            break;
+        }
+    }
+    let tail = leveler_model::estimate_tokens(&folded[tail_start..]);
+    (summary, tail, tool_estimate.tokens())
+}
+
 fn render_compaction_facts(input: &CompactionFactsInput<'_>) -> Option<String> {
     let mut out = String::new();
     out.push_str(COMPACTION_FACTS_MARKER);
@@ -637,6 +685,9 @@ pub struct ModelSummarizer<'a> {
     budget_scope: String,
     overrides: Option<&'a crate::coding::ExecutionOverrides>,
     context_usage_anchor: Option<leveler_model::SharedContextUsageAnchor>,
+    /// Measured facts of the last briefing call, published through the
+    /// ContextSummarizer trait so the engine lifecycle can persist a ledger.
+    last_summary_call: std::sync::Mutex<Option<leveler_engine::SummaryCallMetrics>>,
 }
 
 #[async_trait::async_trait]
@@ -681,6 +732,15 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
         else {
             return Ok(None);
         };
+        *self
+            .last_summary_call
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(leveler_engine::SummaryCallMetrics {
+                attempted: true,
+                request_id: Some(request.request_id.to_string()),
+                ..Default::default()
+            });
         let progress = crate::coding::turn::persisted_budget_progress(
             self.engine.stores.events.as_ref(),
             self.session_id,
@@ -749,14 +809,36 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
                 return Err(EngineError::Config(error.to_string()));
             }
         };
-        Ok(leveler_context::accepted_summary(
-            &leveler_model::ModelResponse {
-                request_id: leveler_core::RequestId::new(round.request_id),
-                message: round.message,
-                usage: round.usage,
-                finish_reason: round.finish_reason,
-            },
-        ))
+        let summary = leveler_context::accepted_summary(&leveler_model::ModelResponse {
+            request_id: leveler_core::RequestId::new(round.request_id),
+            message: round.message,
+            usage: round.usage,
+            finish_reason: round.finish_reason,
+        });
+        if let Ok(mut slot) = self.last_summary_call.lock()
+            && let Some(metrics) = slot.as_mut()
+        {
+            metrics.accepted = summary.is_some();
+            metrics.input_tokens = Some(round.usage.input_tokens);
+            metrics.output_tokens = Some(round.usage.output_tokens);
+            metrics.cached_input_tokens = Some(round.usage.cached_input_tokens);
+            metrics.reasoning_tokens = round.usage.reasoning_tokens;
+            metrics.latency_ms = Some(round.latency_ms);
+            metrics.cost_usd_micros = round.cost_usd_micros.or_else(|| {
+                profile
+                    .pricing
+                    .as_ref()
+                    .and_then(|pricing| pricing.cost_for_usage(&round.usage))
+            });
+        }
+        Ok(summary)
+    }
+
+    fn summary_metrics(&self) -> Option<leveler_engine::SummaryCallMetrics> {
+        self.last_summary_call
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 }
 struct PreTurnSummaryObserver<'a, 'b> {
@@ -1538,12 +1620,34 @@ impl CodingRuntime {
         log: &EventLog<'_>,
         objective: Option<&str>,
     ) -> Result<Vec<leveler_model::Message>, EngineError> {
-        let Some(facts) = self
+        let previous_facts = messages
+            .iter()
+            .find(|message| is_retained_facts_row(message))
+            .map(Message::text_content);
+        let Some(mut facts) = self
             .compaction_facts_message(session_id, goal_id, log, objective)
             .await?
         else {
             return Ok(messages);
         };
+        // A resumed process starts with an empty in-memory file tracker; the
+        // persisted working-set entries are the only surviving read facts. Emit
+        // them again, re-validated against the files on disk (changed/removed
+        // marked stale), and never replay the file bodies. This path runs on
+        // resume-time folds too, not only inside the turn loop.
+        if let Some(previous) = previous_facts.as_deref()
+            && previous.contains(leveler_context::WORKING_SET_REFERENCES_MARKER)
+            && let Some(row) = leveler_context::working_set_references_with_previous(
+                &[],
+                &messages,
+                &self.factory.tool_context.execution.file_state,
+                Some(previous),
+            )
+            && let Some(leveler_model::ContentPart::Text { text }) = facts.content.first_mut()
+        {
+            text.push_str("\n\n");
+            text.push_str(&row.text_content());
+        }
         // Eval-only: record the projection that is returned into the model
         // context. Unset in production; this is the same text, not a copy made
         // by a different path.
@@ -1678,34 +1782,125 @@ impl CodingRuntime {
                 &measure,
             )
             .await?;
-        if context.compacted {
-            log.append(None, context.snapshot_event(), observer).await?;
-        }
-        if context.folded {
-            // A new fold replaced the conversation prefix; an extended snapshot
-            // keeps that prefix intact, so the provider anchor survives.
-            self.clear_context_usage_anchor();
-        }
+        let summary_metrics = summarizer.summary_metrics();
         let compacted = context.compacted;
-        let prior = leveler_context::compact_messages(
+        let folded = context.folded;
+        let mut prior = leveler_context::compact_messages(
             &context.prior,
             usize::MAX,
             u64::MAX,
             None,
             pin_objective,
         );
-        if compacted
+        let needs_facts = compacted
             || checkpoint_scope.is_some()
             || prior.iter().any(|message| {
                 message
                     .text_content()
                     .contains(leveler_model::COMPACTION_BREADCRUMB_MARKER)
-            })
-        {
+            });
+        if needs_facts {
             let goal_id = checkpoint_scope.map(|scope| &scope.goal_id);
-            return self
+            prior = self
                 .with_compaction_facts(prior, session_id, goal_id, log, objective)
-                .await;
+                .await?;
+        }
+        if context.fold_requirement != leveler_context::FoldRequirement::None {
+            // The pre-turn / resume fold is a real compaction attempt: record
+            // the same structured ledger fact the in-turn path does.
+            let metrics = summary_metrics.unwrap_or_default();
+            let requirement = context.fold_requirement;
+            let outcome = if compacted {
+                if metrics.accepted {
+                    leveler_model::CompactionOutcome::Committed
+                } else {
+                    leveler_model::CompactionOutcome::SummaryFailedMechanical
+                }
+            } else if requirement == leveler_context::FoldRequirement::HardRequired {
+                leveler_model::CompactionOutcome::Failed
+            } else if metrics.attempted {
+                leveler_model::CompactionOutcome::SummaryFailedKept
+            } else {
+                leveler_model::CompactionOutcome::Skipped
+            };
+            let detail = match outcome {
+                leveler_model::CompactionOutcome::Committed => None,
+                leveler_model::CompactionOutcome::SummaryFailedMechanical => {
+                    Some("summary_failed_mechanical")
+                }
+                leveler_model::CompactionOutcome::SummaryFailedKept => Some("summary_failed_kept"),
+                leveler_model::CompactionOutcome::Failed => Some("fold_failed"),
+                leveler_model::CompactionOutcome::Cancelled => Some("cancelled"),
+                leveler_model::CompactionOutcome::InsufficientHeadroom => {
+                    Some("insufficient_headroom")
+                }
+                leveler_model::CompactionOutcome::Skipped => Some(if metrics.attempted {
+                    "nothing_foldable"
+                } else {
+                    "no_request"
+                }),
+            };
+            let before = context.before_tokens_estimated;
+            let after = measure(&prior);
+            let (summary_est, tail_est, tool_est) = folded_compaction_breakdown(&prior);
+            let mut ledger = leveler_model::CompactionLedger::new(
+                leveler_model::CompactionTrigger::from_fold(requirement),
+                outcome,
+            );
+            ledger.detail = detail.map(str::to_string);
+            ledger.estimate_scope = leveler_model::CompactionEstimateScope::ProjectedRequest;
+            ledger.provider = Some(self.factory.model.provider.clone());
+            ledger.model = Some(self.factory.model.model.clone());
+            ledger.config_generation = self.factory.runtime.config_generation(&self.factory.model);
+            ledger.through_ordinal = Some(context.through_ordinal());
+            ledger.messages_before = Some(context.messages_before);
+            ledger.messages_after = Some(prior.len());
+            ledger.compaction_request_id = metrics.request_id;
+            ledger.model_window_tokens = (policy.context_policy.context_window > 0)
+                .then(|| u64::from(policy.context_policy.context_window));
+            ledger.reliable_context_tokens = (policy.context_policy.quality_boundary > 0)
+                .then(|| u64::from(policy.context_policy.quality_boundary));
+            ledger.limits_source = policy.context_policy.limits_source;
+            ledger.input_capacity_tokens = policy.context_policy.hard_capacity();
+            ledger.hard_capacity_tokens = policy.context_policy.hard_capacity();
+            ledger.soft_threshold_tokens = u64::from(policy.context_policy.pressure_threshold);
+            ledger.low_water_tokens = tail_budget.map(|budget| {
+                non_foldable
+                    .saturating_add(leveler_context::COMPACTION_SUMMARY_BUDGET_TOKENS)
+                    .saturating_add(budget)
+            });
+            ledger.before_tokens_estimated = before;
+            ledger.after_tokens_estimated = after;
+            ledger.reclaimed_tokens_estimated = before.saturating_sub(after);
+            ledger.non_foldable_tokens_estimated = non_foldable;
+            ledger.output_budget_tokens = policy
+                .context_policy
+                .effective_output_budget(before)
+                .ok()
+                .map(u64::from);
+            ledger.summary_tokens_estimated = summary_est;
+            ledger.retained_tail_tokens_estimated = tail_est;
+            ledger.tool_results_tokens_estimated = tool_est;
+            ledger.compaction_input_tokens = metrics.input_tokens;
+            ledger.compaction_output_tokens = metrics.output_tokens;
+            ledger.compaction_cached_input_tokens = metrics.cached_input_tokens;
+            ledger.compaction_reasoning_tokens = metrics.reasoning_tokens;
+            ledger.compaction_latency_ms = metrics.latency_ms;
+            ledger.compaction_cost_usd_micros = metrics.cost_usd_micros;
+            log.append(None, EngineEvent::ContextCompaction { ledger }, observer)
+                .await?;
+        }
+        if compacted {
+            // Persist the exact final active context (fresh deterministic facts
+            // and re-validated working-set references included), not the bare
+            // folded base; the next resume starts from these messages.
+            log.append(None, context.snapshot_event_with(prior.clone()), observer)
+                .await?;
+        }
+        if folded {
+            // A new fold replaced the conversation prefix; an extended snapshot
+            // keeps that prefix intact, so the provider anchor survives.
+            self.clear_context_usage_anchor();
         }
         Ok(prior)
     }
@@ -5061,6 +5256,7 @@ impl CodingRuntime {
             budget_scope: budget_scope.to_string(),
             overrides: self.factory.overrides.as_ref(),
             context_usage_anchor: self.factory.context_usage_anchor.clone(),
+            last_summary_call: std::sync::Mutex::new(None),
         }
     }
 }

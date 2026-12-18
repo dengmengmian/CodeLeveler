@@ -14,7 +14,7 @@ use leveler_app::{Application, InProcessRuntimeClient, ReloadOutcome};
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
 use leveler_core::SessionId;
 use leveler_execution::PermissionProfile;
-use leveler_model::{ModelRef, ProtocolKind};
+use leveler_model::{Message, ModelRef, ProtocolKind, Role};
 use leveler_project::Layout;
 use leveler_provider::{CacheIdentity, CapabilityCache, DiscoveredCapabilities};
 use leveler_test_support::{MockResponse, MockServer};
@@ -1001,6 +1001,249 @@ async fn larger_discovered_window_lowers_pressure_and_updates_output_budget() {
     assert!(near_window > 0 && near_window < 50_000, "{near_window}");
 }
 
+async fn context_snapshots(app: &Arc<Application>, session: &SessionId) -> Vec<Vec<Message>> {
+    let db = app.open_database().await.unwrap();
+    leveler_storage::EventRepository::new(&db)
+        .load(session)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(
+            |row| match leveler_engine::EngineEvent::from_payload(&row.payload) {
+                Ok(leveler_engine::EngineEvent::ContextSnapshot { messages, .. }) => Some(messages),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// A working set read before one process exits is still valid after a restart:
+/// the next fold re-emits the persisted entries, re-validates each against the
+/// file on disk (changed / removed are marked stale), keeps the user's task
+/// and constraints, and never re-injects the file bodies.
+#[tokio::test]
+async fn resumed_session_revalidates_persisted_working_set_after_restart() {
+    let _guard = guard().await;
+    let home = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        MockResponse::Sse {
+            body: tool_call_tail("c-a", "read", serde_json::json!({"path": "a.txt"})),
+        },
+        MockResponse::Sse {
+            body: tool_call_tail("c-b", "read", serde_json::json!({"path": "b.txt"})),
+        },
+        MockResponse::Sse {
+            body: tool_call_tail("c-g", "read", serde_json::json!({"path": "g.txt"})),
+        },
+        sse_text("SUMMARY: read a, b and g"),
+        sse_text("phase one done"),
+    ])
+    .await;
+    write_config(home.path(), &server.base_url(), "custom/model-x", "");
+    write_cache_entry(
+        home.path(),
+        "custom",
+        &server.base_url(),
+        "model-x",
+        DiscoveredCapabilities {
+            context_window: Some(28_000),
+            max_output_tokens: Some(1_024),
+            ..Default::default()
+        },
+        100,
+    );
+    let workspace = home.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let body = "alpha beta gamma delta epsilon zeta eta theta\n".repeat(140);
+    std::fs::write(workspace.join("a.txt"), format!("MARKER_A\n{body}")).unwrap();
+    std::fs::write(workspace.join("b.txt"), format!("MARKER_B\n{body}")).unwrap();
+    std::fs::write(workspace.join("g.txt"), format!("MARKER_G\n{body}")).unwrap();
+
+    let app = assemble(home.path());
+    let model = ModelRef::new("custom", "model-x");
+    let (client, session) = start_session(&app, model.clone()).await;
+    let mut events = client.subscribe_session(&session);
+    client
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "Read a.txt, b.txt and g.txt. Constraint: never modify any file.".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_turn_done(&mut events).await;
+
+    let first_snapshots = context_snapshots(&app, &session).await;
+    let first = first_snapshots
+        .last()
+        .expect("phase one compaction persisted a folded snapshot");
+    let first_facts = first
+        .iter()
+        .find(|message| {
+            message.role == Role::System
+                && message
+                    .text_content()
+                    .contains(leveler_context::WORKING_SET_REFERENCES_MARKER)
+        })
+        .expect("first folded snapshot carries working-set references")
+        .text_content();
+    assert!(first_facts.contains("a.txt"), "{first_facts}");
+    assert!(first_facts.contains("b.txt"), "{first_facts}");
+    assert!(
+        first_facts.contains("unchanged since read"),
+        "{first_facts}"
+    );
+    assert!(
+        !first_facts.contains("alpha beta gamma delta")
+            && !first_facts.contains("alpha beta gamma delta\nalpha"),
+        "working-set references carry metadata and a bounded preview, never the file body: {first_facts}"
+    );
+    assert!(
+        first_facts.contains("preview: L1 MARKER_A")
+            && first_facts.contains("preview: L1 MARKER_B"),
+        "the bounded heading preview is the only body text carried: {first_facts}"
+    );
+    // Exit the process (drop the app/client) and change the workspace.
+    drop(client);
+    drop(events);
+    drop(app);
+    std::fs::write(
+        workspace.join("a.txt"),
+        format!("MARKER_A\nCHANGED\n{body}"),
+    )
+    .unwrap();
+    std::fs::remove_file(workspace.join("b.txt")).unwrap();
+    write_cache_entry(
+        home.path(),
+        "custom",
+        &server.base_url(),
+        "model-x",
+        DiscoveredCapabilities {
+            context_window: Some(24_000),
+            max_output_tokens: Some(1_024),
+            ..Default::default()
+        },
+        200,
+    );
+    server.clear().await;
+    server.push(sse_text("SUMMARY2: resumed")).await;
+    server.push(sse_text("phase two done")).await;
+    // A new process generation with a tighter quality boundary (user override)
+    // folds the resumed context before its first request.
+    write_config(
+        home.path(),
+        &server.base_url(),
+        "custom/model-x",
+        "[models.\"model-x\"]\nprovider = \"custom\"\nreliable_context = 3000\n",
+    );
+
+    let app2 = assemble(home.path());
+    let client2 = Arc::new(InProcessRuntimeClient::new(
+        app2.clone(),
+        model.clone(),
+        PermissionProfile::Assisted,
+        false,
+    ));
+    let mut events2 = client2.subscribe_session(&session);
+    client2
+        .send(ClientCommand::SubmitMessage {
+            session_id: session.clone(),
+            content: "Continue after restart.".into(),
+            attachments: vec![],
+        })
+        .await
+        .unwrap();
+    wait_turn_done(&mut events2).await;
+
+    let all_snapshots = context_snapshots(&app2, &session).await;
+    let resumed = all_snapshots
+        .last()
+        .expect("resumed turn persisted a folded snapshot");
+    assert!(
+        all_snapshots.len() >= 2,
+        "the resumed turn folded again: {} snapshots",
+        all_snapshots.len()
+    );
+    let resumed_facts = resumed
+        .iter()
+        .find(|message| {
+            message.role == Role::System
+                && message
+                    .text_content()
+                    .contains(leveler_context::WORKING_SET_REFERENCES_MARKER)
+        })
+        .expect("resumed snapshot carries working-set references")
+        .text_content();
+    assert!(
+        resumed_facts.contains("a.txt") && resumed_facts.contains("changed since read"),
+        "a modified file's old entry must be marked stale: {resumed_facts}"
+    );
+    assert!(
+        resumed_facts.contains("b.txt") && resumed_facts.contains("removed or unavailable"),
+        "a deleted file's old entry must be marked stale: {resumed_facts}"
+    );
+    assert!(
+        !resumed_facts.contains("alpha beta gamma delta"),
+        "no file body is re-injected to restore the working set: {resumed_facts}"
+    );
+    let all_text = resumed
+        .iter()
+        .map(Message::text_content)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all_text.contains("Read a.txt, b.txt and g.txt. Constraint: never modify any file."),
+        "the user's task and constraint survive the restart: {all_text}"
+    );
+    assert!(
+        all_text.contains("Continue after restart."),
+        "the resumed user message is present: {all_text}"
+    );
+    assert!(
+        all_text.contains(leveler_model::COMPACTION_BREADCRUMB_MARKER),
+        "the fold breadcrumb survives: {all_text}"
+    );
+    let db = app2.open_database().await.unwrap();
+    let ledgers: Vec<leveler_model::CompactionLedger> = leveler_storage::EventRepository::new(&db)
+        .load(&session)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(
+            |row| match leveler_engine::EngineEvent::from_payload(&row.payload) {
+                Ok(leveler_engine::EngineEvent::ContextCompaction { ledger }) => Some(ledger),
+                _ => None,
+            },
+        )
+        .collect();
+    assert!(
+        ledgers.len() >= 2,
+        "both the in-turn fold and the resume-time fold persisted a ledger fact: {ledgers:?}"
+    );
+    let resumed_ledger = ledgers.last().unwrap();
+    assert_eq!(
+        resumed_ledger.trigger,
+        leveler_model::CompactionTrigger::Soft
+    );
+    assert_eq!(
+        resumed_ledger.outcome,
+        leveler_model::CompactionOutcome::Committed
+    );
+    assert_eq!(resumed_ledger.provider.as_deref(), Some("custom"));
+    assert_eq!(resumed_ledger.model.as_deref(), Some("model-x"));
+    assert!(
+        resumed_ledger.config_generation.is_some(),
+        "resume-time ledger records the configuration generation: {resumed_ledger:?}"
+    );
+    assert!(
+        resumed_ledger.compaction_input_tokens.is_some(),
+        "resume-time ledger records measured briefing usage: {resumed_ledger:?}"
+    );
+}
+
+/// Explicit user limit overrides win over discovered capabilities, clearing
+/// them restores inheritance, and the resolved policy (and registry
+/// generation) follows the same single resolver for the next request.
 #[tokio::test]
 async fn explicit_user_limits_override_discovery_and_clearing_restores_inheritance() {
     use leveler_agent::coding::policy::ResolvedContextPolicy;
@@ -1056,6 +1299,7 @@ async fn explicit_user_limits_override_discovery_and_clearing_restores_inheritan
     let policy = ResolvedContextPolicy::resolve(&overridden.limits, 2_048, 0, 95);
     assert_eq!(policy.pressure_threshold, 16_000);
     assert_eq!(policy.effective_output_budget(1_000), Ok(2_048));
+    assert_eq!(app.config_snapshot().registry.generation(), Some(1));
 
     // Clearing the override restores the discovered capability values.
     write_config(home.path(), &server.base_url(), "custom/model-x", "");
@@ -1092,6 +1336,7 @@ async fn explicit_user_limits_override_discovery_and_clearing_restores_inheritan
     assert!(restored_policy.pressure_threshold > policy.pressure_threshold);
     assert_eq!(restored_policy.effective_output_budget(1_000), Ok(8_000));
     assert_eq!(app.config_snapshot().version, 2);
+    assert_eq!(app.config_snapshot().registry.generation(), Some(2));
 }
 
 /// An impossible explicit combination is rejected at configuration time with a

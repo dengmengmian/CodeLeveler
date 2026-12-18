@@ -100,6 +100,10 @@ pub struct ProviderRegistry {
     /// belongs to the route collection, not to a single request: every model
     /// this registry serves recovers under the same configured policy.
     retry_budget: RetryBudget,
+    /// The configuration generation whose resolved model profiles this
+    /// registry carries (0 = unknown). Diagnostic provenance for the compaction
+    /// ledger; it changes only with an assembled configuration generation.
+    generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl ProviderRegistry {
@@ -154,7 +158,30 @@ impl ProviderRegistry {
             providers,
             models,
             retry_budget: RetryBudget::default(),
+            generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         })
+    }
+
+    /// Record the configuration generation whose resolved profiles this
+    /// registry carries.
+    pub fn with_generation(self, generation: u64) -> Self {
+        self.set_generation(generation);
+        self
+    }
+
+    /// Update the recorded generation when a new configuration snapshot
+    /// reuses this registry's unchanged provider/model resolution.
+    pub fn set_generation(&self, generation: u64) {
+        self.generation
+            .store(generation, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The generation recorded for this registry (0 = unknown).
+    pub fn generation(&self) -> Option<u64> {
+        match self.generation.load(std::sync::atomic::Ordering::Acquire) {
+            0 => None,
+            generation => Some(generation),
+        }
     }
 
     /// Adopt the configured recovery budget.
@@ -317,6 +344,10 @@ fn refuse_broken_tool_exchange(request: &ModelRequest) -> Result<(), ModelError>
 
 #[async_trait]
 impl ModelRuntime for ProviderRegistry {
+    fn config_generation(&self, _model: &ModelRef) -> Option<u64> {
+        self.generation()
+    }
+
     async fn stream(
         &self,
         request: ModelRequest,
@@ -909,6 +940,7 @@ mod resolution_tests {
             providers: HashMap::new(),
             models: HashMap::new(),
             retry_budget: RetryBudget::default(),
+            generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 

@@ -45,7 +45,7 @@ pub use reaper::{
     reap_running_turns_owned, release_reaped,
 };
 pub use recorders::{EventEmitter, RecordingApprover, RecordingClarifier};
-pub use session_context::{ContextSummarizer, RawTranscript, SessionContext};
+pub use session_context::{ContextSummarizer, RawTranscript, SessionContext, SummaryCallMetrics};
 pub use turn::{
     MAX_CHILD_RESUMES, TurnContinuation, TurnFacts, TurnFailure, TurnPorts, TurnRecordedOutcome,
     TurnRunner, TurnSink, TurnStart, decode_turn_continuation, decode_turn_initiating_message,

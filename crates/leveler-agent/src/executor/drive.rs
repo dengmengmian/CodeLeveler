@@ -5200,6 +5200,7 @@ impl Drive<'_> {
         log_compaction_summary_failure(requirement, failure, context_tokens, context_policy, true);
         if failure == "no_request" {
             ledger.outcome = CompactionOutcome::Skipped;
+            ledger.detail = Some("no_request".to_string());
             ledger.after_tokens_estimated = context_tokens;
             (self.observer)(AgentEvent::ContextCompaction {
                 ledger: Box::new(ledger),
@@ -5225,6 +5226,7 @@ impl Drive<'_> {
         };
         self.soft_fold_retry_at = Some(retry_at);
         ledger.outcome = CompactionOutcome::SummaryFailedKept;
+        ledger.detail = Some(failure.to_string());
         ledger.after_tokens_estimated = context_tokens;
         (self.observer)(AgentEvent::ContextCompaction {
             ledger: Box::new(ledger),
@@ -5371,6 +5373,13 @@ impl Drive<'_> {
                 CompactionOutcome::Skipped,
             );
             ledger.model_step = Some(rt.model_steps());
+            ledger.provider = Some(self.model.provider.clone());
+            ledger.model = Some(self.model.model.clone());
+            ledger.config_generation = self.executor.runtime.config_generation(&self.model);
+            ledger.output_budget_tokens = context_policy
+                .effective_output_budget(context_tokens)
+                .ok()
+                .map(u64::from);
             ledger.through_ordinal = self.sink.watermark().await.ok().flatten();
             ledger.messages_before = Some(before);
             ledger.triggering_request_id = self.last_round_request_id.clone();
@@ -5777,6 +5786,7 @@ impl Drive<'_> {
                         true,
                     );
                     ledger.outcome = CompactionOutcome::SummaryFailedKept;
+                    ledger.detail = Some(failure.to_string());
                     ledger.after_tokens_estimated = context_tokens;
                     ledger.strategy = candidate_strategy;
                     ledger.fallback_reason =
@@ -6105,6 +6115,9 @@ impl Drive<'_> {
                 ledger.typical_output_tokens = Some(final_headroom.typical_output_tokens);
                 ledger.headroom_satisfied = Some(final_headroom.satisfied);
                 ledger.covered_tool_batches = Some(final_headroom.covered_tool_batches);
+                if let Some(failure) = summary_failure {
+                    ledger.detail = Some(failure.to_string());
+                }
                 ledger.outcome = if insufficient_headroom_outcome {
                     CompactionOutcome::InsufficientHeadroom
                 } else if summary_failure.is_some() {
@@ -6151,8 +6164,10 @@ impl Drive<'_> {
                 ledger.outcome = if fold_permitted && insufficient_headroom_outcome {
                     CompactionOutcome::InsufficientHeadroom
                 } else if fold_permitted {
+                    ledger.detail = Some("nothing_foldable".to_string());
                     CompactionOutcome::Skipped
                 } else {
+                    ledger.detail = Some("fold_not_permitted".to_string());
                     CompactionOutcome::Failed
                 };
                 ledger.after_tokens_estimated = after_tokens;
@@ -6192,6 +6207,39 @@ impl Drive<'_> {
                     to: messages.len(),
                 });
             }
+        } else if has_next_model_step && over_budget && !soft_retry_due {
+            // The no-progress guard or a failed-briefing schedule suppressed
+            // this fold. Record the suppressed attempt honestly (Skipped with
+            // its reason) so the ledger explains why no model call was made.
+            let mut ledger = CompactionLedger::new(
+                CompactionTrigger::from_fold(requirement),
+                CompactionOutcome::Skipped,
+            );
+            ledger.detail = Some("waiting_for_context_growth".to_string());
+            ledger.model_step = Some(rt.model_steps());
+            ledger.provider = Some(self.model.provider.clone());
+            ledger.model = Some(self.model.model.clone());
+            ledger.config_generation = self.executor.runtime.config_generation(&self.model);
+            ledger.output_budget_tokens = context_policy
+                .effective_output_budget(context_tokens)
+                .ok()
+                .map(u64::from);
+            ledger.messages_before = Some(messages.len());
+            ledger.messages_after = Some(messages.len());
+            ledger.model_window_tokens = (context_policy.context_window > 0)
+                .then(|| u64::from(context_policy.context_window));
+            ledger.reliable_context_tokens = (context_policy.quality_boundary > 0)
+                .then(|| u64::from(context_policy.quality_boundary));
+            ledger.limits_source = context_policy.limits_source;
+            ledger.input_capacity_tokens = context_policy.hard_capacity();
+            ledger.hard_capacity_tokens = context_policy.hard_capacity();
+            ledger.soft_threshold_tokens = u64::from(context_policy.pressure_threshold);
+            ledger.before_tokens_estimated = context_tokens;
+            ledger.after_tokens_estimated = context_tokens;
+            ledger.provider_input_tokens_before = self.last_actual_input_tokens;
+            (self.observer)(AgentEvent::ContextCompaction {
+                ledger: Box::new(ledger),
+            });
         }
         Ok(ContextFoldOutcome::Continue)
     }
@@ -6800,38 +6848,48 @@ impl AgentHarness for Drive<'_> {
                     ));
                     return Ok(Flow::NextRound);
                 }
-                if text.trim().is_empty() {
-                    // The round hit the completion limit before producing any
-                    // visible text. Reasoning tokens share the completion
-                    // allowance, so a reasoning-heavy request can consume the
-                    // whole budget and return finish_reason=length with empty
-                    // text. No continuation was attempted (there is nothing to
-                    // continue); say exactly that instead of blaming a bounded
-                    // retry loop that never ran.
-                    return Err(AgentError::Model(ModelError::new(
-                        leveler_model::ModelErrorKind::Truncated,
-                        "model output hit the token limit before producing visible text; \
-                         the completion budget was exhausted (hidden reasoning tokens count \
-                         against it)",
-                    )));
-                }
+                let reasoning_only = text.trim().is_empty();
                 if self.length_continuations >= MAX_LENGTH_CONTINUATIONS || !has_next_model_step {
                     return Err(AgentError::Model(ModelError::new(
                         leveler_model::ModelErrorKind::Truncated,
-                        "model output remained truncated after bounded continuation attempts",
+                        if reasoning_only {
+                            "model output hit the token limit with no visible answer after bounded continuation attempts"
+                        } else {
+                            "model output remained truncated after bounded continuation attempts"
+                        },
                     )));
                 }
                 self.length_continuations += 1;
-                self.continued_text.push_str(&text);
-                self.last_text = self.continued_text.clone();
-                self.sink.append(std::slice::from_ref(&assistant)).await?;
-                messages.push(assistant);
-                messages.push(Message::user(
-                    "Continue exactly from the cutoff. Do not repeat prior text. Complete every open list, code block, sentence, and conclusion.",
-                    TranscriptOrigin::ProtocolRepair {
-                        repair: ProtocolRepairKind::LengthContinuation,
-                    },
-                ));
+                if reasoning_only {
+                    // A reasoning model can spend the whole completion allowance
+                    // on internal reasoning and end with finish_reason=length and
+                    // no visible text. That is recoverable truncation, not an
+                    // empty final answer: give it the same bounded continuation
+                    // chance as a half-written answer. The reasoning-only row is
+                    // not replayed as an empty assistant message — some providers
+                    // reject one, and it adds no visible content.
+                    messages.push(Message::user(
+                        "Your previous response hit the output limit with no visible content: \
+                         the entire completion allowance went to internal reasoning. Do not \
+                         restart or repeat that reasoning. Emit the single next concrete step \
+                         now — the needed tool call, or the final answer if the task is \
+                         complete — keeping any remaining internal reasoning minimal.",
+                        TranscriptOrigin::ProtocolRepair {
+                            repair: ProtocolRepairKind::LengthContinuation,
+                        },
+                    ));
+                } else {
+                    self.continued_text.push_str(&text);
+                    self.last_text = self.continued_text.clone();
+                    self.sink.append(std::slice::from_ref(&assistant)).await?;
+                    messages.push(assistant);
+                    messages.push(Message::user(
+                        "Continue exactly from the cutoff. Do not repeat prior text. Complete every open list, code block, sentence, and conclusion.",
+                        TranscriptOrigin::ProtocolRepair {
+                            repair: ProtocolRepairKind::LengthContinuation,
+                        },
+                    ));
+                }
                 (self.observer)(AgentEvent::runtime_injection(
                     crate::executor::RuntimeInjectionKind::LengthContinuation,
                     model_steps.saturating_add(1),

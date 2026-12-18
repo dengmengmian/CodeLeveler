@@ -423,3 +423,132 @@ async fn manual_compaction_keeps_the_task_picture_and_a_text_only_briefing() {
         "the elided picture's original bytes reached the model again: {recovered}"
     );
 }
+
+async fn compaction_ledgers(
+    app: &Arc<Application>,
+    session: &leveler_core::SessionId,
+) -> Vec<leveler_model::CompactionLedger> {
+    let db = app.open_database().await.unwrap();
+    leveler_storage::EventRepository::new(&db)
+        .load(session)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(
+            |row| match leveler_engine::EngineEvent::from_payload(&row.payload) {
+                Ok(leveler_engine::EngineEvent::ContextCompaction { ledger }) => Some(ledger),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+async fn wait_manual_ledger(
+    app: &Arc<Application>,
+    session: &leveler_core::SessionId,
+    detail: &str,
+) -> leveler_model::CompactionLedger {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(ledger) = compaction_ledgers(app, session)
+            .await
+            .into_iter()
+            .find(|ledger| ledger.detail.as_deref() == Some(detail))
+        {
+            return ledger;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "manual compaction ledger with detail {detail} was never persisted: {:?}",
+            compaction_ledgers(app, session)
+                .await
+                .iter()
+                .map(|ledger| ledger.detail.clone())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// A manual `/compact` that has nothing to fold still leaves a durable ledger
+/// fact: attempts, skips and failures are part of the same accounting as the
+/// committed folds (never an invisible early return).
+#[tokio::test]
+async fn manual_compact_short_history_persists_a_skipped_ledger_fact() {
+    let harness = harness().await;
+    harness
+        .client
+        .send(ClientCommand::CompactContext {
+            session_id: harness.session.clone(),
+        })
+        .await
+        .unwrap();
+    let ledger = wait_manual_ledger(&harness.app, &harness.session, "history_too_short").await;
+    assert_eq!(ledger.trigger, leveler_model::CompactionTrigger::Manual);
+    assert_eq!(ledger.outcome, leveler_model::CompactionOutcome::Skipped);
+    assert_eq!(
+        ledger.estimate_scope,
+        leveler_model::CompactionEstimateScope::MessageTranscript
+    );
+    assert_eq!(ledger.provider.as_deref(), Some("mock"));
+    assert_eq!(ledger.model.as_deref(), Some("m"));
+    assert!(
+        ledger.config_generation.is_some(),
+        "the resolved configuration generation is recorded: {ledger:?}"
+    );
+    assert!(ledger.messages_before.is_some());
+}
+
+/// A manual `/compact` whose summary is rejected is a Failed ledger row with
+/// the request id and measured usage preserved — not an unrecorded error.
+#[tokio::test]
+async fn manual_compact_summary_failure_persists_a_failed_ledger_fact() {
+    let harness = harness().await;
+    let db = harness.app.open_database().await.unwrap();
+    let history: Vec<String> = [
+        Message::text(Role::User, "first request"),
+        Message::text(Role::Assistant, "first reply"),
+        Message::text(Role::User, "second request"),
+        Message::text(Role::Assistant, "second reply"),
+    ]
+    .iter()
+    .map(|message| serde_json::to_string(message).unwrap())
+    .collect();
+    leveler_storage::MessageRepository::new(&db)
+        .append(&harness.session, &history, leveler_core::now())
+        .await
+        .unwrap();
+    harness.server.clear().await;
+    harness
+        .server
+        .push(MockResponse::SilentThenJson {
+            silent_ms: 0,
+            body: serde_json::json!({
+                "id": "compact-length",
+                "choices": [{
+                    "message": {"role": "assistant", "content": "partial summary"},
+                    "finish_reason": "length"
+                }],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20}
+            })
+            .to_string(),
+        })
+        .await;
+    let mut events = harness.client.subscribe_session(&harness.session);
+    harness
+        .client
+        .send(ClientCommand::CompactContext {
+            session_id: harness.session.clone(),
+        })
+        .await
+        .unwrap();
+    wait_terminal(&mut events).await;
+    let ledger = wait_manual_ledger(&harness.app, &harness.session, "summary_rejected").await;
+    assert_eq!(ledger.trigger, leveler_model::CompactionTrigger::Manual);
+    assert_eq!(ledger.outcome, leveler_model::CompactionOutcome::Failed);
+    assert!(ledger.compaction_request_id.is_some());
+    assert_eq!(ledger.compaction_input_tokens, Some(100));
+    assert_eq!(ledger.compaction_output_tokens, Some(20));
+    assert!(ledger.soft_threshold_tokens > 0);
+    assert!(ledger.hard_capacity_tokens.is_some());
+}

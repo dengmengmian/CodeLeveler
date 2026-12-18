@@ -207,7 +207,7 @@ impl ConfigManager {
         let fingerprint = crate::runtime_config_fingerprint(&layout)
             .map_err(|error| AppError::ConfigFingerprint(error.to_string()))?;
         let (_, registry_digest) = registry_inputs(&loaded);
-        let registry = assemble_registry(&loaded)?;
+        let registry = assemble_registry(&loaded)?.with_generation(1);
         let project_digest = project_policy_digest(&layout);
         let (applied, _) = broadcast::channel(16);
         let (failed, _) = broadcast::channel(16);
@@ -353,9 +353,10 @@ impl ConfigManager {
         if registry_changed && change.is_empty() {
             change.providers = true;
         }
+        let version = previous.version.saturating_add(1);
         let registry = if registry_changed {
             match assemble_registry(&loaded) {
-                Ok(registry) => Arc::new(registry),
+                Ok(registry) => Arc::new(registry.with_generation(version)),
                 Err(error) => return self.fail(error.to_string(), &previous, origin),
             }
         } else {
@@ -387,7 +388,12 @@ impl ConfigManager {
             };
         }
 
-        let version = previous.version.saturating_add(1);
+        if !registry_changed {
+            // The resolved provider/model profiles did not change, so the
+            // registry is reused; it still names this generation for the
+            // compaction ledger.
+            previous.registry.set_generation(version);
+        }
         let default_ref = loaded
             .default_model
             .as_deref()

@@ -13328,6 +13328,23 @@ async fn projected_plan(
     Ok(Some(plan))
 }
 
+async fn append_compaction_ledger_event(
+    db: &leveler_storage::Database,
+    session_id: &SessionId,
+    ledger: leveler_model::CompactionLedger,
+) {
+    let Ok((tag, payload)) = leveler_engine::EngineEvent::ContextCompaction { ledger }.to_row()
+    else {
+        return;
+    };
+    if let Err(error) = leveler_storage::EventRepository::new(db)
+        .append(session_id, None, &tag, &payload, leveler_core::now())
+        .await
+    {
+        tracing::warn!(%error, "failed to persist manual compaction ledger");
+    }
+}
+
 /// Summarize a session's history via the model and replace it with the summary,
 /// then push a refreshed snapshot (spec §28, §53).
 ///
@@ -13353,6 +13370,16 @@ async fn compact_conversation(
         });
         notify(NotificationLevel::Error, message);
     };
+    let manual_ledger = |outcome: leveler_model::CompactionOutcome, detail: &str| {
+        let mut ledger =
+            leveler_model::CompactionLedger::new(leveler_model::CompactionTrigger::Manual, outcome);
+        ledger.provider = Some(model.provider.clone());
+        ledger.model = Some(model.model.clone());
+        ledger.config_generation = Some(app.config_snapshot().version);
+        ledger.estimate_scope = leveler_model::CompactionEstimateScope::MessageTranscript;
+        ledger.detail = Some(detail.to_string());
+        ledger
+    };
     let db = match app.open_database().await {
         Ok(db) => db,
         Err(e) => {
@@ -13364,6 +13391,15 @@ async fn compact_conversation(
     let payloads = match repo.load(session_id).await {
         Ok(p) => p,
         Err(e) => {
+            append_compaction_ledger_event(
+                &db,
+                session_id,
+                manual_ledger(
+                    leveler_model::CompactionOutcome::Failed,
+                    "history_read_failed",
+                ),
+            )
+            .await;
             fail(format!("压缩失败：无法读取对话历史: {e}"));
             return false;
         }
@@ -13373,38 +13409,28 @@ async fn compact_conversation(
     let request_messages = match parse_history_messages_strict(&payloads) {
         Ok(msgs) => msgs,
         Err(e) => {
-            let mut ledger = leveler_model::CompactionLedger::new(
-                leveler_model::CompactionTrigger::Manual,
-                leveler_model::CompactionOutcome::Failed,
-            );
-            ledger.estimate_scope = leveler_model::CompactionEstimateScope::MessageTranscript;
+            let mut ledger =
+                manual_ledger(leveler_model::CompactionOutcome::Failed, "history_invalid");
             ledger.messages_before = Some(payloads.len());
-            persist_manual_compaction_ledger(&db, session_id, ledger).await;
+            append_compaction_ledger_event(&db, session_id, ledger).await;
             fail(format!("压缩失败：{e}（原对话未改动）"));
             return false;
         }
     };
-    // What the compaction replaces, for the durable `Compacted` fact below.
-    let compacted_from = request_messages.len();
-    let before_estimated_tokens = leveler_model::estimate_tokens(&request_messages);
-    // One structured ledger per manual attempt, including the paths that
-    // never reach the provider. Fields the path cannot know stay `None`
-    // (UNKNOWN) rather than being invented.
-    let mut ledger = leveler_model::CompactionLedger::new(
-        leveler_model::CompactionTrigger::Manual,
-        leveler_model::CompactionOutcome::Failed,
-    );
-    ledger.estimate_scope = leveler_model::CompactionEstimateScope::MessageTranscript;
-    ledger.messages_before = Some(compacted_from);
-    ledger.messages_after = Some(compacted_from);
-    ledger.before_tokens_estimated = before_estimated_tokens;
-    ledger.after_tokens_estimated = before_estimated_tokens;
-    if compacted_from < 4 {
-        ledger.outcome = leveler_model::CompactionOutcome::Skipped;
-        persist_manual_compaction_ledger(&db, session_id, ledger).await;
+    if request_messages.len() < 4 {
+        let mut ledger = manual_ledger(
+            leveler_model::CompactionOutcome::Skipped,
+            "history_too_short",
+        );
+        ledger.messages_before = Some(request_messages.len());
+        ledger.messages_after = Some(request_messages.len());
+        append_compaction_ledger_event(&db, session_id, ledger).await;
         notify(NotificationLevel::Info, "对话较短，无需压缩".to_string());
         return false;
     }
+    // What the compaction replaces, for the durable `Compacted` fact below.
+    let compacted_from = request_messages.len();
+    let before_estimated_tokens = leveler_model::estimate_tokens(&request_messages);
     let original_messages = request_messages.clone();
     // The briefing is a cost-bounded text pass. Historical pictures stay in
     // the transcript and media store; re-uploading every one of them here
@@ -13416,19 +13442,19 @@ async fn compact_conversation(
     let profile = match app.registry().profile(model).await {
         Ok(profile) => profile,
         Err(error) => {
-            ledger.outcome = leveler_model::CompactionOutcome::Failed;
-            persist_manual_compaction_ledger(&db, session_id, ledger).await;
+            let mut ledger = manual_ledger(
+                leveler_model::CompactionOutcome::Failed,
+                "profile_unavailable",
+            );
+            ledger.messages_before = Some(compacted_from);
+            ledger.before_tokens_estimated = before_estimated_tokens;
+            append_compaction_ledger_event(&db, session_id, ledger).await;
             fail(format!(
                 "压缩失败：无法读取模型配置: {error}（原历史未改动）"
             ));
             return false;
         }
     };
-    ledger.model_window_tokens =
-        (profile.limits.context_window > 0).then(|| u64::from(profile.limits.context_window));
-    ledger.reliable_context_tokens =
-        (profile.limits.reliable_context > 0).then(|| u64::from(profile.limits.reliable_context));
-    ledger.limits_source = profile.limits.limits_source;
     let soft_percent = app
         .effective_config()
         .soft_percent_for(model)
@@ -13439,9 +13465,22 @@ async fn compact_conversation(
         0,
         soft_percent,
     );
-    ledger.input_capacity_tokens = context_policy.hard_capacity();
-    ledger.hard_capacity_tokens = context_policy.hard_capacity();
-    ledger.soft_threshold_tokens = u64::from(context_policy.pressure_threshold);
+    let enrich = |ledger: &mut leveler_model::CompactionLedger| {
+        ledger.messages_before = Some(compacted_from);
+        ledger.before_tokens_estimated = before_estimated_tokens;
+        ledger.model_window_tokens =
+            (profile.limits.context_window > 0).then(|| u64::from(profile.limits.context_window));
+        ledger.reliable_context_tokens = (profile.limits.reliable_context > 0)
+            .then(|| u64::from(profile.limits.reliable_context));
+        ledger.limits_source = profile.limits.limits_source;
+        ledger.input_capacity_tokens = context_policy.hard_capacity();
+        ledger.hard_capacity_tokens = context_policy.hard_capacity();
+        ledger.soft_threshold_tokens = u64::from(context_policy.pressure_threshold);
+        ledger.output_budget_tokens = context_policy
+            .effective_output_budget(before_estimated_tokens)
+            .ok()
+            .map(u64::from);
+    };
     request.reasoning_effort =
         resolve_reasoning_effort(requested_effort, &profile.reasoning).effective;
     request.max_output_tokens = Some(profile.limits.max_output_tokens.min(4096));
@@ -13460,6 +13499,12 @@ async fn compact_conversation(
         match leveler_agent::load_auxiliary_budget_progress(&db, &db, &db, session_id).await {
             Ok(progress) => progress,
             Err(error) => {
+                let mut ledger = manual_ledger(
+                    leveler_model::CompactionOutcome::Failed,
+                    "budget_unreadable",
+                );
+                enrich(&mut ledger);
+                append_compaction_ledger_event(&db, session_id, ledger).await;
                 fail(format!(
                     "压缩失败：无法重建任务预算: {error}（原历史未改动）"
                 ));
@@ -13473,14 +13518,17 @@ async fn compact_conversation(
         &request,
         profile.pricing.as_ref(),
     ) {
-        ledger.outcome = leveler_model::CompactionOutcome::Failed;
-        persist_manual_compaction_ledger(&db, session_id, ledger).await;
+        let mut ledger = manual_ledger(
+            leveler_model::CompactionOutcome::Failed,
+            "budget_unavailable",
+        );
+        enrich(&mut ledger);
+        append_compaction_ledger_event(&db, session_id, ledger).await;
         fail("压缩失败：剩余任务预算不足或已有请求费用未知（原历史未改动）".to_string());
         return false;
     }
     let effort = request.reasoning_effort.map(|value| value.as_wire());
     let compaction_request_id = request.request_id.to_string();
-    ledger.compaction_request_id = Some(compaction_request_id.clone());
     // Show a spinner while the (blocking, non-streaming) summary is generated —
     // otherwise the whole briefing "appears out of nowhere" with no feedback.
     let _ = events.send(RuntimeEvent::AgentActivity {
@@ -13508,20 +13556,6 @@ async fn compact_conversation(
     };
     let latency_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let response_usage = response.as_ref().ok().map(|resp| resp.usage);
-    let response_failed = response.as_ref().err();
-    let response_cancelled = response_failed.is_some() && cancellation.is_cancelled();
-    if let Some(usage) = response_usage {
-        ledger.compaction_input_tokens = Some(usage.input_tokens);
-        ledger.compaction_output_tokens = Some(usage.output_tokens);
-        ledger.compaction_cached_input_tokens = Some(usage.cached_input_tokens);
-        ledger.compaction_reasoning_tokens = usage.reasoning_tokens;
-        ledger.compaction_latency_ms = Some(latency_ms);
-        ledger.compaction_cost_usd_micros = profile
-            .pricing
-            .as_ref()
-            .filter(|_| usage.total() > 0)
-            .and_then(|pricing| pricing.cost_for_usage(&usage));
-    }
     if let Err(error) = crate::observability::record_auxiliary_call(
         app,
         &db,
@@ -13537,12 +13571,13 @@ async fn compact_conversation(
     )
     .await
     {
-        ledger.outcome = if response_cancelled {
-            leveler_model::CompactionOutcome::Cancelled
-        } else {
-            leveler_model::CompactionOutcome::Failed
-        };
-        persist_manual_compaction_ledger(&db, session_id, ledger).await;
+        let mut ledger = manual_ledger(
+            leveler_model::CompactionOutcome::Failed,
+            "request_record_failed",
+        );
+        enrich(&mut ledger);
+        ledger.compaction_request_id = Some(compaction_request_id.clone());
+        append_compaction_ledger_event(&db, session_id, ledger).await;
         fail(format!(
             "压缩失败：无法记录模型请求: {error}（原历史与任务状态未改动）"
         ));
@@ -13563,8 +13598,13 @@ async fn compact_conversation(
         }
         .await;
         if let Err(error) = persisted {
-            ledger.outcome = leveler_model::CompactionOutcome::Failed;
-            persist_manual_compaction_ledger(&db, session_id, ledger).await;
+            let mut ledger = manual_ledger(
+                leveler_model::CompactionOutcome::Failed,
+                "budget_persist_failed",
+            );
+            enrich(&mut ledger);
+            ledger.compaction_request_id = Some(compaction_request_id.clone());
+            append_compaction_ledger_event(&db, session_id, ledger).await;
             fail(format!(
                 "压缩失败：无法保存任务预算: {error}（原历史与检查点未改动）"
             ));
@@ -13575,8 +13615,20 @@ async fn compact_conversation(
         Ok(resp) => match leveler_context::accepted_summary(&resp) {
             Some(summary) => summary,
             None => {
-                ledger.outcome = leveler_model::CompactionOutcome::Failed;
-                persist_manual_compaction_ledger(&db, session_id, ledger).await;
+                let mut ledger =
+                    manual_ledger(leveler_model::CompactionOutcome::Failed, "summary_rejected");
+                enrich(&mut ledger);
+                ledger.compaction_request_id = Some(compaction_request_id.clone());
+                ledger.compaction_latency_ms = Some(latency_ms);
+                ledger.compaction_input_tokens = Some(resp.usage.input_tokens);
+                ledger.compaction_output_tokens = Some(resp.usage.output_tokens);
+                ledger.compaction_cached_input_tokens = Some(resp.usage.cached_input_tokens);
+                ledger.compaction_reasoning_tokens = resp.usage.reasoning_tokens;
+                ledger.compaction_cost_usd_micros = profile
+                    .pricing
+                    .as_ref()
+                    .and_then(|pricing| pricing.cost_for_usage(&resp.usage));
+                append_compaction_ledger_event(&db, session_id, ledger).await;
                 fail(
                     "压缩失败：摘要为空、未完整结束或包含工具调用（原历史与任务状态未改动）"
                         .to_string(),
@@ -13585,12 +13637,16 @@ async fn compact_conversation(
             }
         },
         Err(e) => {
-            ledger.outcome = if response_cancelled {
+            let outcome = if e.kind == leveler_model::ModelErrorKind::Cancelled {
                 leveler_model::CompactionOutcome::Cancelled
             } else {
                 leveler_model::CompactionOutcome::Failed
             };
-            persist_manual_compaction_ledger(&db, session_id, ledger).await;
+            let mut ledger = manual_ledger(outcome, "summary_request_failed");
+            enrich(&mut ledger);
+            ledger.compaction_request_id = Some(compaction_request_id.clone());
+            ledger.compaction_latency_ms = Some(latency_ms);
+            append_compaction_ledger_event(&db, session_id, ledger).await;
             fail(format!("压缩失败：{e}"));
             return false;
         }
@@ -13604,8 +13660,27 @@ async fn compact_conversation(
     let replacement =
         leveler_context::compact_messages(&original_messages, 1, 0, Some(&summary), None);
     if replacement == original_messages {
-        ledger.outcome = leveler_model::CompactionOutcome::Skipped;
-        persist_manual_compaction_ledger(&db, session_id, ledger).await;
+        let mut ledger = manual_ledger(
+            leveler_model::CompactionOutcome::Skipped,
+            "nothing_foldable",
+        );
+        enrich(&mut ledger);
+        ledger.messages_before = Some(compacted_from);
+        ledger.messages_after = Some(compacted_from);
+        ledger.after_tokens_estimated = before_estimated_tokens;
+        ledger.compaction_request_id = Some(compaction_request_id.clone());
+        ledger.compaction_latency_ms = Some(latency_ms);
+        if let Some(usage) = response_usage {
+            ledger.compaction_input_tokens = Some(usage.input_tokens);
+            ledger.compaction_output_tokens = Some(usage.output_tokens);
+            ledger.compaction_cached_input_tokens = Some(usage.cached_input_tokens);
+            ledger.compaction_reasoning_tokens = usage.reasoning_tokens;
+            ledger.compaction_cost_usd_micros = profile
+                .pricing
+                .as_ref()
+                .and_then(|pricing| pricing.cost_for_usage(&usage));
+        }
+        append_compaction_ledger_event(&db, session_id, ledger).await;
         fail("压缩失败：没有可折叠的历史（原历史未改动）".to_string());
         return false;
     }
@@ -13629,40 +13704,81 @@ async fn compact_conversation(
             }
         }
     }
-    ledger.outcome = leveler_model::CompactionOutcome::Committed;
+    let mut seen_summary = false;
+    let mut tail_start = replacement.len();
+    for (index, message) in replacement.iter().enumerate() {
+        if matches!(
+            message.origin,
+            Some(leveler_model::TranscriptOrigin::CompactionSummary { .. })
+        ) {
+            seen_summary = true;
+            continue;
+        }
+        if seen_summary {
+            let text = message.text_content();
+            if message.role == Role::System
+                && (text.starts_with("## Retained execution facts")
+                    || text.starts_with(leveler_context::compaction::CARRIED_USER_MESSAGES_MARKER)
+                    || text.starts_with(leveler_context::WORKING_SET_REFERENCES_MARKER))
+            {
+                continue;
+            }
+            tail_start = index;
+            break;
+        }
+    }
+    let retained_tail_tokens_estimated = leveler_model::estimate_tokens(&replacement[tail_start..]);
+    let mut ledger = manual_ledger(leveler_model::CompactionOutcome::Committed, "");
+    ledger.detail = None;
+    ledger.compaction_request_id = Some(compaction_request_id.clone());
+    enrich(&mut ledger);
     ledger.messages_after = Some(compacted_to);
     ledger.after_tokens_estimated = after_estimated_tokens;
     ledger.reclaimed_tokens_estimated =
         before_estimated_tokens.saturating_sub(after_estimated_tokens);
     ledger.summary_tokens_estimated = summary_estimated_tokens;
+    ledger.retained_tail_tokens_estimated = retained_tail_tokens_estimated;
     ledger.tool_results_tokens_estimated = tool_estimate.tokens();
+    if let Some(usage) = response_usage {
+        ledger.compaction_input_tokens = Some(usage.input_tokens);
+        ledger.compaction_output_tokens = Some(usage.output_tokens);
+        ledger.compaction_cached_input_tokens = Some(usage.cached_input_tokens);
+        ledger.compaction_reasoning_tokens = usage.reasoning_tokens;
+        ledger.compaction_cost_usd_micros = profile
+            .pricing
+            .as_ref()
+            .and_then(|pricing| pricing.cost_for_usage(&usage));
+    }
+    ledger.compaction_latency_ms = Some(latency_ms);
     let background_snapshots = match app.background_tasks().try_active_snapshots().await {
         Ok(tasks) => tasks,
         Err(error) => {
-            ledger.outcome = leveler_model::CompactionOutcome::Failed;
-            persist_manual_compaction_ledger(&db, session_id, ledger).await;
+            let mut ledger = manual_ledger(
+                leveler_model::CompactionOutcome::Failed,
+                "background_snapshot_failed",
+            );
+            enrich(&mut ledger);
+            ledger.messages_before = Some(compacted_from);
+            ledger.messages_after = Some(compacted_to);
+            ledger.after_tokens_estimated = after_estimated_tokens;
+            ledger.compaction_request_id = Some(compaction_request_id.clone());
+            append_compaction_ledger_event(&db, session_id, ledger).await;
             fail(format!(
                 "压缩失败：无法读取后台任务状态: {error}（原历史与任务状态未改动）"
             ));
             return false;
         }
     };
-    if let Err(e) = commit_compaction_epoch(
-        &db,
-        session_id,
-        replacement,
-        compacted_from,
-        Some(ledger.clone()),
-    )
-    .await
+    if let Err(e) =
+        commit_compaction_epoch(&db, session_id, replacement, compacted_from, Some(ledger)).await
     {
         // Fail closed: the transaction rolled back, so the pre-compact
         // state is intact and coherent — never a half-compacted session.
-        ledger.outcome = leveler_model::CompactionOutcome::Failed;
+        let mut ledger = manual_ledger(leveler_model::CompactionOutcome::Failed, "commit_failed");
+        enrich(&mut ledger);
         ledger.messages_after = Some(compacted_from);
         ledger.after_tokens_estimated = before_estimated_tokens;
-        ledger.reclaimed_tokens_estimated = 0;
-        persist_manual_compaction_ledger(&db, session_id, ledger).await;
+        append_compaction_ledger_event(&db, session_id, ledger).await;
         fail(format!("压缩失败：{e}（原历史与任务状态未改动）"));
         return false;
     }
@@ -13890,30 +14006,6 @@ async fn reset_session_task_epoch(
 /// compaction left no trace anywhere but a notification that fades: the TUI
 /// rebuilds its conversation by replaying this log, so the one place the user
 /// could learn that history had been collapsed said nothing about it.
-/// Persist one manual `/compact` ledger row. A failure to persist is logged,
-/// never silently dropped; the attempt's own outcome was already reported to
-/// the user by its caller.
-async fn persist_manual_compaction_ledger(
-    db: &Database,
-    session_id: &SessionId,
-    ledger: leveler_model::CompactionLedger,
-) {
-    let row = leveler_engine::EngineEvent::ContextCompaction { ledger }.to_row();
-    match row {
-        Ok((tag, payload)) => {
-            if let Err(error) = leveler_storage::EventRepository::new(db)
-                .append(session_id, None, &tag, &payload, leveler_core::now())
-                .await
-            {
-                tracing::warn!(%error, "manual compaction ledger could not be persisted");
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "manual compaction ledger could not be serialized");
-        }
-    }
-}
-
 async fn commit_compaction_epoch(
     db: &leveler_storage::Database,
     session_id: &SessionId,
@@ -14856,57 +14948,7 @@ mod context_ops_tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_manual_compaction_that_does_not_commit_still_records_its_terminal_state() {
-        let db = Database::connect_in_memory().await.unwrap();
-        let session = SessionRecord::new("/r", "g", "m", leveler_core::now());
-        SessionRepository::new(&db).create(&session).await.unwrap();
-        let id = SessionId::new(session.id.clone());
-        for outcome in [
-            leveler_model::CompactionOutcome::Skipped,
-            leveler_model::CompactionOutcome::Cancelled,
-            leveler_model::CompactionOutcome::Failed,
-        ] {
-            let mut ledger = leveler_model::CompactionLedger::new(
-                leveler_model::CompactionTrigger::Manual,
-                outcome,
-            );
-            ledger.estimate_scope = leveler_model::CompactionEstimateScope::MessageTranscript;
-            ledger.messages_before = Some(2);
-            ledger.before_tokens_estimated = 42;
-            persist_manual_compaction_ledger(&db, &id, ledger).await;
-        }
-        let rows: Vec<leveler_model::CompactionLedger> = EventRepository::new(&db)
-            .load(&id)
-            .await
-            .unwrap()
-            .iter()
-            .filter_map(|row| {
-                match leveler_engine::EngineEvent::from_payload(&row.payload).ok()? {
-                    leveler_engine::EngineEvent::ContextCompaction { ledger } => Some(ledger),
-                    _ => None,
-                }
-            })
-            .collect();
-        assert_eq!(rows.len(), 3, "one ledger row per attempt: {rows:?}");
-        for (row, expected) in rows.iter().zip([
-            leveler_model::CompactionOutcome::Skipped,
-            leveler_model::CompactionOutcome::Cancelled,
-            leveler_model::CompactionOutcome::Failed,
-        ]) {
-            assert_eq!(row.trigger, leveler_model::CompactionTrigger::Manual);
-            assert_eq!(row.outcome, expected);
-            assert_eq!(
-                row.estimate_scope,
-                leveler_model::CompactionEstimateScope::MessageTranscript
-            );
-            assert_eq!(row.messages_before, Some(2));
-            assert!(row.messages_after.is_none());
-        }
-    }
-
     /// The `/compact` transaction deletes the rows that recorded a background
-    /// task result.    /// The `/compact` transaction deletes the rows that recorded a background
     /// task result. Their task identities are the only durable evidence that
     /// the fact already reached this transcript, so the rebuilt breadcrumb must
     /// keep the ones the caller computed. Dropping them makes the next

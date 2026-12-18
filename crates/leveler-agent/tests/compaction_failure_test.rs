@@ -145,6 +145,10 @@ impl ModelRuntime for CompactionRuntime {
         Ok(Self::events(response))
     }
 
+    fn config_generation(&self, _model: &ModelRef) -> Option<u64> {
+        Some(7)
+    }
+
     async fn profile(&self, model: &ModelRef) -> Result<ModelProfile, ModelError> {
         Ok(serde_json::from_value(serde_json::json!({
             "id": model.to_string(),
@@ -605,6 +609,20 @@ async fn a_successful_compaction_still_folds() {
         _ => false,
     });
     assert!(committed, "a produced briefing must still commit a fold");
+    let suppressed = events
+        .iter()
+        .filter(|event| match event {
+            AgentEvent::ContextCompaction { ledger } => {
+                ledger.outcome == leveler_model::CompactionOutcome::Skipped
+                    && ledger.detail.as_deref() == Some("waiting_for_context_growth")
+            }
+            _ => false,
+        })
+        .count();
+    assert!(
+        suppressed >= 1,
+        "a fold suppressed by the no-progress guard is still recorded in the ledger"
+    );
     assert_eq!(
         runtime.summary_requests(),
         1,
@@ -671,6 +689,13 @@ async fn a_count_equal_fold_is_recorded_in_its_snapshot_not_the_notice() {
         .expect("a count-equal fold still emits its structured ledger fact");
     assert_eq!(ledger.trigger, leveler_model::CompactionTrigger::Soft);
     assert_eq!(ledger.outcome, leveler_model::CompactionOutcome::Committed);
+    assert_eq!(ledger.provider.as_deref(), Some("mock"));
+    assert_eq!(ledger.model.as_deref(), Some("m"));
+    assert_eq!(ledger.config_generation, Some(7));
+    assert!(
+        ledger.output_budget_tokens.is_some(),
+        "the completion allowance at the fold boundary is recorded: {ledger:?}"
+    );
     assert!(
         ledger.reclaimed_tokens_estimated > 0,
         "the fold released real context: {ledger:?}"

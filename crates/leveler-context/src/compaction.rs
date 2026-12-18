@@ -568,9 +568,9 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
 pub const WORKING_SET_REFERENCES_MARKER: &str =
     "## Files read earlier (now folded; unchanged unless marked otherwise)";
 
-const MAX_WORKING_SET_FILE_ENTRIES: usize = 8;
+const MAX_WORKING_SET_FILE_ENTRIES: usize = 24;
 const MAX_WORKING_SET_SAVED_REFS: usize = 3;
-const MAX_WORKING_SET_CHARS: usize = 1_400;
+const MAX_WORKING_SET_CHARS: usize = 3_800;
 
 /// Collect the `read` tool's path arguments from a transcript slice. The
 /// argument is a structured tool fact (`read { path }`), never inferred from
