@@ -1,0 +1,63 @@
+# Claude Sonnet 5.5 — Anthropic's fast, cost-efficient coding and agents model
+# (released 2026-09-28). Recommended Anthropic preset for a balanced coding
+# agent.
+# Official docs (read 2026-12-18):
+#   https://platform.claude.com/docs/en/models/sonnet-5-5/overview
+#   https://platform.claude.com/docs/en/models/sonnet-5-5/whats-new-sonnet-5-5
+#   https://platform.claude.com/docs/en/build-with-claude/thinking
+#   https://platform.claude.com/docs/en/build-with-claude/effort
+# API model id: claude-sonnet-5-5. 1M context, 128K max output, adaptive
+# thinking on by default, default effort high. The lowest thinking setting is
+# `between_tools` (turns off up-front thinking; accepted at low/medium/high
+# effort, 400 at xhigh/max); `disabled` returns 400. Forced tool use
+# (tool_choice any/tool) returns 400; auto/none work. Omit temperature/top_p/top_k.
+id: claude-sonnet-5-5
+provider: anthropic
+model_id: claude-sonnet-5-5
+protocol: anthropic_messages
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: adaptive_thinking
+  supported_efforts: [low, medium, high, xhigh, max]
+  default_effort: high
+  provider_default_effort: high
+  thinking_off: between_tools
+limits:
+  context_window: 1000000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: false
+  thinking_supports_forced_tool_choice: false
+  supports_forced_tool_choice: false
+
+evidence:
+  sources:
+    - "https://platform.claude.com/docs/en/models/sonnet-5-5/overview"
+    - "https://platform.claude.com/docs/en/models/overview"
+    - "https://platform.claude.com/docs/en/models/sonnet-5-5/whats-new-sonnet-5-5"
+    - "https://platform.claude.com/docs/en/build-with-claude/thinking"
+    - "https://platform.claude.com/docs/en/build-with-claude/effort"
+  verified_at: "2026-12-18"
+  model_version: "claude-sonnet-5-5"
+  lifecycle: "active"
+  declared:
+    - "official overview: 1M token context window; 128K max output tokens; text and images in, text out"
+    - "official overview: thinking Adaptive; default effort high; all five effort levels low/medium/high/xhigh/max supported"
+    - "official what's-new/thinking guide: thinking is on by default; disabled returns 400; lowest setting is thinking type between_tools, accepted at low/medium/high effort and 400 at xhigh/max"
+    - "official what's-new: forced tool use (tool_choice any/tool) returns 400; auto and none supported"
+    - "official overview: setting temperature, top_p, or top_k returns a 400 error"
+    - "preserved thinking blocks are tied to the model/conversation and must be passed back unchanged"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not a provider limit"
+  measured: []
+  unverified:
+    - "no official Anthropic credentials in this environment: no live API request, streaming, between_tools, or thinking-block replay smoke executed"
+    - "reliable_context=750000 is a nominal product budget, not measured"

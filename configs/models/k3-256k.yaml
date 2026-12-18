@@ -1,10 +1,9 @@
 # Kimi K3 (256K) — the same K3 model with a 256K context window (model id: k3-256k).
-# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-09-17)
-# Cheaper than the 1M id: k3 (1M) consumes about twice as much.
-# Moderato and above may call it; 1M context is what needs Allegretto, and this
-# id does not ask for it.
-# Thinking is always on and takes no `thinking` field; preservation is
-# unconditional (the same protocol as `k3`).
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
+# RETIRING: Kimi Code docs state k3 and k3-256k will be removed from Kimi Code
+# Plan at 2026-12-18 20:00 (UTC+8). Kept for existing configs; not recommended.
+# The same model behind a smaller window; thinking is always on and takes no
+# `thinking` field; preservation is unconditional.
 id: k3-256k
 provider: kimi
 model_id: k3-256k
@@ -21,9 +20,9 @@ capabilities:
 reasoning:
   style: open_ai_effort
   supported_efforts: [low, high, max]
-  # Official default is `high` (null → high; unknown → HTTP 400); CodeLeveler's
-  # own default is `max`, matching the 1M `k3` id. Not a vendor default.
+  # Vendor default is high on Kimi Code; CodeLeveler default is max.
   default_effort: max
+  forced: true
 limits:
   context_window: 262144
   reliable_context: 196608
@@ -34,3 +33,21 @@ limits:
 compatibility:
   # Kimi Coding endpoints reject caller-chosen temperature (only default allowed).
   supports_temperature: false
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+  verified_at: "2026-12-18"
+  model_version: "K3 256K"
+  lifecycle: "deprecated"
+  retires_at: "2026-12-18T20:00:00+08:00"
+  declared:
+    - "Kimi Code docs: k3-256k is retiring from Kimi Code Plan at 2026-12-18 20:00 UTC+8"
+    - "context_window 262144; cheaper than the 1M k3 id"
+    - "reasoning_effort low/high/max, vendor default high; thinking always on, no thinking field; closing thinking routes to K2.8 Preview"
+    - "vision: images only (video input not supported)"
+  measured: []
+  unverified:
+    - "exact max_output_tokens is not restated on the current Kimi Code models page; 65536 is retained from the earlier preset"
+    - "official Kimi endpoint real inference not executed in this environment (no Kimi credentials)"
+    - "reliable_context=196608 is a nominal 75% bound, not measured"

@@ -60,6 +60,11 @@ impl ProtocolAdapter for OpenAiChatAdapter {
             })
             .collect();
 
+        if request.tool_choice.forces_tool_call() && !context.supports_forced_tool_choice {
+            return Err(ProtocolError::Encode(
+                "forced tool choice is not supported for this model".into(),
+            ));
+        }
         let tool_choice = convert_tool_choice(&request.tool_choice);
 
         // A reasoning request is spelled differently per provider; the model
@@ -107,7 +112,19 @@ impl ProtocolAdapter for OpenAiChatAdapter {
             // offer `off` on them in the first place.
             match context.reasoning.style {
                 ReasoningStyle::ThinkingFlag => (thinking_off(), None),
-                ReasoningStyle::OpenAiEffort | ReasoningStyle::None => (None, None),
+                ReasoningStyle::OpenAiEffort => {
+                    // OpenAI-effort routes spell thinking off as
+                    // `reasoning_effort: "none"` where the model accepts it
+                    // (GPT-6.1 Terra / GPT-6 Luna / GPT-5.5 / GPT-5.4).
+                    if context.reasoning.thinking_off
+                        == Some(leveler_model::ThinkingOffMode::EffortNone)
+                    {
+                        (None, Some("none".to_string()))
+                    } else {
+                        (None, None)
+                    }
+                }
+                ReasoningStyle::None => (None, None),
                 ReasoningStyle::AdaptiveThinking | ReasoningStyle::BudgetedThinking { .. } => {
                     return Err(ProtocolError::Encode(
                         "thinking style requires a Messages protocol route".into(),
@@ -567,6 +584,7 @@ mod tests {
             parallel_tool_calls: true,
             supports_temperature: true,
             thinking_supports_forced_tool_choice: true,
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::NONE,
         }
     }
@@ -577,6 +595,8 @@ mod tests {
                 style,
                 supported_efforts: effort.into_iter().collect(),
                 default_effort: effort,
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -984,6 +1004,7 @@ mod tests {
     #[test]
     fn passback_echoes_captured_reasoning_on_assistant_tool_call_messages() {
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -1013,11 +1034,13 @@ mod tests {
             },
             limits: leveler_model::ModelLimits {
                 context_window: 131_072,
+                max_input_tokens: None,
                 reliable_context: 65_536,
                 max_output_tokens: 8_192,
                 max_tool_schema_bytes: 32_768,
                 max_parallel_tool_calls: 4,
                 max_tool_output_bytes: None,
+                limits_source: Default::default(),
             },
             context_quality: None,
             thinking: None,
@@ -1025,6 +1048,8 @@ mod tests {
                 style: ReasoningStyle::ThinkingFlag,
                 supported_efforts: vec![ReasoningEffort::High],
                 default_effort: Some(ReasoningEffort::High),
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -1140,6 +1165,7 @@ mod tests {
     fn a_lab_style_profile_replays_every_assistant_turns_reasoning() {
         let profile = lab_profile("deepseek-v4-flash");
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1169,6 +1195,7 @@ mod tests {
         // one.
         let profile = lab_profile("deepseek-flash");
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1191,6 +1218,7 @@ mod tests {
     fn a_tool_free_request_keeps_the_legacy_wire() {
         let profile = lab_profile("deepseek-flash");
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1222,6 +1250,7 @@ mod tests {
         let context = ProtocolContext {
             model_id: "deepseek-flash".into(),
             reasoning: profile.reasoning.clone(),
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1278,6 +1307,7 @@ mod tests {
     fn a_replayed_turn_with_no_captured_reasoning_carries_the_empty_key() {
         let profile = lab_profile("deepseek-flash");
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1299,6 +1329,7 @@ mod tests {
     fn consecutive_tool_rounds_keep_each_turns_own_reasoning() {
         let profile = lab_profile("deepseek-flash");
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1326,6 +1357,7 @@ mod tests {
     fn a_route_without_a_replay_channel_never_receives_the_field() {
         let profile = lab_profile("gpt-4o");
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::for_route(&profile),
             ..ctx()
         };
@@ -1395,6 +1427,7 @@ mod tests {
             .chain((1..=5).flat_map(tool_turn))
             .collect();
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -1470,6 +1503,7 @@ mod tests {
         // and the request exposes tools, never as the empty string the
         // provider would otherwise receive.
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -1543,6 +1577,7 @@ mod tests {
         // the provider still requires the key, and the empty string satisfies
         // it (measured against DeepSeek 2026-08-07).
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -1648,6 +1683,7 @@ mod tests {
                     );
                     request.projection = Some(projection.clone());
                     let context = ProtocolContext {
+                        supports_forced_tool_choice: true,
                         reasoning_replay: contract,
                         ..ctx()
                     };
@@ -1778,6 +1814,7 @@ mod tests {
             for tools in [true, false] {
                 for (replay, key_required) in [(false, false), (true, false), (true, true)] {
                     let context = ProtocolContext {
+                        supports_forced_tool_choice: true,
                         reasoning_replay: if key_required {
                             reasoning_carrying_contract()
                         } else if replay {
@@ -1860,6 +1897,7 @@ mod tests {
     #[test]
     fn shipped_deepseek_wire_is_unchanged_by_the_projection_refactor() {
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -1988,6 +2026,7 @@ mod tests {
     fn replay_scope_is_honoured_in_both_directions() {
         use leveler_model::{MissingReasoningReplay, ReasoningReplayScope};
         let with_tools_already = |scope| ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::raw_field(
                 scope,
                 MissingReasoningReplay::Omit,
@@ -2050,6 +2089,7 @@ mod tests {
     #[test]
     fn replay_without_key_requirement_omits_the_field_for_a_reasoning_free_turn() {
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_without_empty_key(),
             ..ctx()
         };
@@ -2072,6 +2112,7 @@ mod tests {
     #[test]
     fn passback_does_not_touch_plain_assistant_text_messages_without_tools() {
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -2096,6 +2137,7 @@ mod tests {
     #[test]
     fn passback_echoes_reasoning_from_plain_assistant_rounds_when_tools_are_available() {
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -2140,6 +2182,7 @@ mod tests {
     #[test]
     fn passback_omits_plain_round_reasoning_when_current_request_has_no_tools() {
         let context = ProtocolContext {
+            supports_forced_tool_choice: true,
             reasoning_replay: reasoning_carrying_contract(),
             ..ctx()
         };
@@ -2246,6 +2289,72 @@ mod tests {
             .body;
         assert!(body.get("thinking").is_none(), "{body}");
         assert!(body.get("reasoning_effort").is_none(), "{body}");
+    }
+
+    #[test]
+    fn openai_effort_none_route_encodes_off_as_reasoning_effort_none() {
+        // Terra / Luna / GPT-5.5 / GPT-5.4 accept `reasoning_effort: "none"` as
+        // their thinking-off signal; the canonical `off` level reaches that
+        // wire shape without inventing a new effort enum variant.
+        let mut context = ctx_reasoning(ReasoningStyle::OpenAiEffort, Some(ReasoningEffort::High));
+        context.reasoning.thinking_off = Some(leveler_model::ThinkingOffMode::EffortNone);
+        let mut request = ModelRequest::new(
+            ModelRef::new("openai", "gpt-6.1-terra"),
+            vec![Message::text(Role::User, "hi")],
+        );
+        request.reasoning_effort = Some(ReasoningEffort::High);
+        request.thinking_disabled = true;
+        let body = OpenAiChatAdapter::new()
+            .encode_request(&request, &context, true)
+            .unwrap()
+            .body;
+        assert_eq!(body["reasoning_effort"], "none", "{body}");
+        assert!(body.get("thinking").is_none(), "{body}");
+    }
+
+    #[test]
+    fn openai_effort_route_without_none_does_not_invent_an_off_wire() {
+        // GPT-6.3 Astra / GPT-6.2 Sol reject `none`; their profiles declare no
+        // thinking_off mode, so no `none` is ever emitted on their behalf.
+        let context = ctx_reasoning(ReasoningStyle::OpenAiEffort, Some(ReasoningEffort::High));
+        let mut request = ModelRequest::new(
+            ModelRef::new("openai", "gpt-6.2-sol"),
+            vec![Message::text(Role::User, "hi")],
+        );
+        request.reasoning_effort = Some(ReasoningEffort::High);
+        request.thinking_disabled = true;
+        let body = OpenAiChatAdapter::new()
+            .encode_request(&request, &context, true)
+            .unwrap()
+            .body;
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+    }
+
+    #[test]
+    fn forced_tool_choice_is_rejected_when_the_model_forbids_it() {
+        let mut context = ctx_reasoning(ReasoningStyle::OpenAiEffort, Some(ReasoningEffort::High));
+        context.supports_forced_tool_choice = false;
+        for choice in [ToolChoice::Required, ToolChoice::Tool("update_plan".into())] {
+            let mut request = ModelRequest::new(
+                ModelRef::new("openai", "some-model"),
+                vec![Message::text(Role::User, "hi")],
+            );
+            request.tools = vec![ToolDefinition {
+                name: "update_plan".into(),
+                description: "plan".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }];
+            request.tool_choice = choice.clone();
+            let error = OpenAiChatAdapter::new()
+                .encode_request(&request, &context, true)
+                .expect_err("forced tool choice must be refused before sending");
+            assert!(
+                error
+                    .to_string()
+                    .contains("forced tool choice is not supported"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

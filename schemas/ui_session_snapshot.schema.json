@@ -7246,6 +7246,32 @@
         }
       ]
     },
+    "ThinkingOffMode": {
+      "description": "How a route expresses “thinking off” on the wire.\n\nA model can accept an explicit off request in several distinct shapes; they are not interchangeable. In particular `between_tools` is not `disabled`: it turns off only up-front thinking while still emitting progress updates between tool calls (Anthropic Claude Sonnet 5.5).",
+      "oneOf": [
+        {
+          "description": "OpenAI-style `reasoning_effort: \"none\"` (GPT-6.1 Terra / GPT-6 Luna / GPT-5.5 / GPT-5.4).",
+          "type": "string",
+          "enum": [
+            "effort_none"
+          ]
+        },
+        {
+          "description": "Messages/thinking-flag `thinking: {\"type\": \"disabled\"}` (Claude Haiku 5.5 at `high` effort or below, Claude Sonnet 4.6, GLM/DeepSeek).",
+          "type": "string",
+          "enum": [
+            "disabled"
+          ]
+        },
+        {
+          "description": "Messages `thinking: {\"type\": \"between_tools\"}` (Claude Sonnet 5.5 only): no up-front thinking, progress updates between tool calls preserved.",
+          "type": "string",
+          "enum": [
+            "between_tools"
+          ]
+        }
+      ]
+    },
     "TokenCountKind": {
       "description": "How the token figures in a snapshot were produced.",
       "oneOf": [
@@ -12561,6 +12587,17 @@
           "allOf": [
             {
               "$ref": "#/definitions/ThinkingLevel"
+            }
+          ]
+        },
+        "off_mode": {
+          "description": "How this route expresses the `off` level. `disabled` is a true off; `between_tools` (Claude Sonnet 5.5) only turns off up-front thinking while thinking between tool calls stays available. Clients label the off row from this fact instead of claiming true thinking-off everywhere.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThinkingOffMode"
+            },
+            {
+              "type": "null"
             }
           ]
         },

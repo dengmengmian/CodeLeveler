@@ -1,5 +1,5 @@
 # GLM-5.3-Flash — native multimodal model on GLM Coding Plan.
-# Docs: https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash (read 2026-09-20)
+# Docs: https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash (read 2026-12-18)
 # Official limits: 1M context, 128K maximum output. Text parameters match GLM-5.3;
 # image input is supported. CodeLeveler's vision flag describes image input only.
 id: glm-5.3-flash
@@ -27,10 +27,9 @@ reasoning:
   # it off, so `off` is not offered for this route. Source: the same page.
   forced: true
 limits:
-  context_window: 1048576
-  # Quality bound: where long-context recall is expected to degrade. The
-  # effective fold threshold also reserves `max_output_tokens`.
-  reliable_context: 786432
+  context_window: 1000000
+  # Quality bound: where long-context recall is expected to degrade.
+  reliable_context: 750000
   max_output_tokens: 131072
   max_tool_schema_bytes: 32768
   max_parallel_tool_calls: 1
@@ -45,3 +44,23 @@ limits:
 # (which sends `clear_thinking: true`) for a route that neither preserves nor
 # replays.
 # Source: https://docs.z.ai/guides/capabilities/thinking-mode
+
+evidence:
+  sources:
+    - "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash"
+    - "https://docs.bigmodel.cn/cn/guide/start/concept-param"
+  verified_at: "2026-12-18"
+  model_version: "GLM-5.3-Flash"
+  lifecycle: "active"
+  declared:
+    - "context_window: 1M; max_output_tokens: 128K (max_tokens maximum 131072 per parameter reference)"
+    - "input modalities: video, image, text, files"
+    - "output modality: text"
+    - "vision: image input supported"
+    - "reasoning: same as GLM-5.3 (always on; low/high/max)"
+    - "tool_calling"
+  measured:
+    - "official BigModel /models reachable 2026-12-18; returned model ids only (no capability metadata)"
+  unverified:
+    - "exact context_window integer: official pages state 1M; preset uses decimal 1000000 (official client guidance shows 1000000)"
+    - "reliable_context=750000 is a nominal 75% quality bound, not measured"

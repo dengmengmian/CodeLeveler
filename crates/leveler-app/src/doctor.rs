@@ -1241,11 +1241,13 @@ mod tests {
                 },
                 limits: ModelLimits {
                     context_window: 8_192,
+                    max_input_tokens: None,
                     reliable_context: 4_096,
                     max_output_tokens: 1_024,
                     max_tool_schema_bytes: 8_192,
                     max_parallel_tool_calls: 1,
                     max_tool_output_bytes: None,
+                    limits_source: Default::default(),
                 },
                 context_quality: None,
                 reasoning: Default::default(),
@@ -1253,6 +1255,8 @@ mod tests {
                 pricing: None,
                 thinking: None,
             },
+            evidence: None,
+            aliases: Vec::new(),
             policy: None,
         }
     }
@@ -1442,6 +1446,8 @@ mod tests {
                 leveler_model::ReasoningEffort::Max,
             ],
             default_effort: Some(leveler_model::ReasoningEffort::Max),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1471,6 +1477,8 @@ mod tests {
                 leveler_model::ReasoningEffort::High,
             ],
             default_effort: Some(leveler_model::ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };

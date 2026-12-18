@@ -692,11 +692,13 @@ fn a_lab_route_keeps_its_resolved_contract_across_a_fold() {
         },
         limits: leveler_model::ModelLimits {
             context_window: 131_072,
+            max_input_tokens: None,
             reliable_context: 65_536,
             max_output_tokens: 8_192,
             max_tool_schema_bytes: 32_768,
             max_parallel_tool_calls: 4,
             max_tool_output_bytes: None,
+            limits_source: Default::default(),
         },
         context_quality: None,
         thinking: None,

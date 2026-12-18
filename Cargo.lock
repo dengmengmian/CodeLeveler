@@ -2178,6 +2178,8 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
  "sqlx",
  "tempfile",
  "tokio",
@@ -2491,6 +2493,7 @@ name = "leveler-provider"
 version = "1.0.30"
 dependencies = [
  "async-trait",
+ "fs2",
  "futures",
  "leveler-context",
  "leveler-core",
@@ -2501,6 +2504,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

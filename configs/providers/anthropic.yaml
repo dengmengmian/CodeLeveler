@@ -1,0 +1,16 @@
+# Anthropic official Messages API endpoint.
+# Docs: https://docs.anthropic.com/en/api/messages
+# Key via env or local config only — never commit secrets.
+id: anthropic
+label: Anthropic
+protocol: anthropic_messages
+base_url: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
+api_key_env: ANTHROPIC_API_KEY
+console_url: https://console.anthropic.com/settings/keys
+suggested_model: claude-sonnet-5-5
+headers:
+  user-agent: CodeLeveler/0.1.0
+timeouts:
+  connect_seconds: 20
+  request_seconds: 600
+  idle_stream_seconds: 120

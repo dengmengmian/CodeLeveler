@@ -379,6 +379,7 @@ mod tests {
             parallel_tool_calls: true,
             supports_temperature: true,
             thinking_supports_forced_tool_choice: true,
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::NONE,
         }
     }

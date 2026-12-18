@@ -1,0 +1,66 @@
+# GPT-6.2 Sol — OpenAI balanced everyday model (released 2026-11-17).
+# Official docs (read 2026-12-18):
+#   https://developers.openai.com/api/docs/models/gpt-6.2-sol
+#   https://developers.openai.com/api/docs/guides/reasoning
+#   https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra
+# API model id: `gpt-6.2-sol`. 1,050,000 context window, 922,000 maximum input
+# tokens, 128,000 max output tokens. The API rejects reasoning effort `none`.
+# Chat Completions and Responses endpoints are supported, but the official
+# GPT-6.2 migration guide states tool calling requires the Responses API,
+# which is not implemented in this build; the shipped openai_chat route
+# carries a route constraint marking tool calling unavailable.
+id: gpt-6.2-sol
+provider: openai
+model_id: gpt-6.2-sol
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, medium, high, xhigh, max]
+  # Official model-selection guidance recommends starting at medium; the
+  # vendor API default is not documented on the model page.
+  default_effort: medium
+limits:
+  context_window: 1050000
+  max_input_tokens: 922000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: false
+  # Official 6.2 migration guide: tool calling requires the Responses API even
+  # though Chat Completions accepts the model. Responses is not implemented in
+  # this build, so the shipped openai_chat route cannot call tools.
+  route_constraints:
+    - protocol: openai_chat
+      tool_calling: false
+
+evidence:
+  sources:
+    - "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+    - "https://developers.openai.com/api/docs/guides/reasoning"
+    - "https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra"
+    - "https://developers.openai.com/api/docs/guides/model-selection"
+  verified_at: "2026-12-18"
+  model_version: "gpt-6.2-sol"
+  lifecycle: "active"
+  declared:
+    - "official model page: 1,050,000 context window; maximum input tokens 922,000; max output tokens 128,000"
+    - "official model page: input modalities text, image; output text; reasoning token support"
+    - "official model page: 'The API rejects requests that set reasoning effort to none'; reasoning guide lists low/medium/high/xhigh/max for GPT-6.2 Sol"
+    - "endpoints: Chat Completions supported, Responses supported; official 6.2 migration guide: tool calling requires the Responses API — shipped protocol is openai_chat; route_constraints set tool_calling=false"
+    - "official model page: supported features include function_calling, structured_outputs, streaming, image_input, prompt_caching"
+    - "official model-selection guide recommends starting at medium reasoning effort; vendor default not stated; default_effort=medium is product preference"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not the provider's max_input_tokens"
+  measured: []
+  unverified:
+    - "no official OpenAI credentials in this environment: no live API request, streaming, tool-call, or reasoning replay smoke executed"
+    - "vendor default reasoning effort is not documented on the model page"
+    - "reliable_context=750000 is a nominal product budget, not measured"

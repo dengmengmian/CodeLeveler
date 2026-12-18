@@ -19,7 +19,7 @@ use leveler_client_protocol::ClientCommand;
 use leveler_local_transport::LocalSocketRuntimeClient;
 use leveler_model::{ModelErrorKind, ModelRef, ProtocolKind, TransportFault};
 use leveler_project::Layout;
-use leveler_provider::discovery::{DiscoveryError, list_remote_models};
+use leveler_provider::discovery::{DiscoveryError, fetch_remote_models};
 use leveler_provider::probe_basic;
 use leveler_provider::{ProviderConfig, ProviderRegistry, RegistryInputs};
 use serde_json::{Value, json};
@@ -60,8 +60,14 @@ pub(crate) async fn view(
             "reasoning": model.reasoning,
             "context_window": model.context_window,
             "reliable_context": model.reliable_context,
+            "reliable_context_measured": model.reliable_context_measured,
+            "limits_source": model.limits_source,
             "max_output_tokens": model.max_output_tokens,
             "pricing": model.pricing,
+            "capability_states": model.capability_states,
+            "unknown_capabilities": model.unknown_capabilities,
+            "conflicts": model.conflicts,
+            "effective_route": model.effective_route,
         })).collect::<Vec<_>>(),
         "configuration_complete": described.configuration_complete,
         "issues": described.issues,
@@ -177,13 +183,19 @@ pub(crate) async fn save(
             // The form omits a base URL it did not change; resolve the stored
             // one rather than replacing it with a display value.
             draft.base_url =
-                provider_config::global_provider_field(existing, &draft.id, "base_url")?
-                    .ok_or_else(|| {
-                        provider_config::ProviderConfigError::Invalid(format!(
-                            "provider `{}` has no stored base URL to keep",
-                            draft.id
-                        ))
-                    })?;
+                match provider_config::global_provider_field(existing, &draft.id, "base_url")? {
+                    Some(stored) => stored,
+                    // A minimal official provider inherits its base URL from the
+                    // embedded preset; an unchanged edit keeps that inheritance.
+                    None => leveler_provider::builtin_provider(&draft.id)
+                        .map(|provider| provider.config.base_url.clone())
+                        .ok_or_else(|| {
+                            provider_config::ProviderConfigError::Invalid(format!(
+                                "provider `{}` has no stored base URL to keep",
+                                draft.id
+                            ))
+                        })?,
+                };
             provider_config::validate_surface(
                 &draft.id,
                 &draft.protocol,
@@ -196,6 +208,31 @@ pub(crate) async fn save(
         let next = provider_config::apply_upsert(existing, &draft, mode)?;
         Ok(((), next))
     })?;
+    // Best-effort capability refresh for the saved provider: a listing may
+    // expose limits/modalities the resolver can then inherit. A failure or a
+    // slow endpoint never turns a successful save into an error.
+    if let Ok(manager) = ConfigManager::load(layout.clone()) {
+        let snapshot = manager.snapshot();
+        if let Some(provider) = snapshot
+            .loaded
+            .providers
+            .iter()
+            .find(|provider| provider.id == draft_template.id)
+        {
+            let key = leveler_provider::resolve_api_key(provider).ok().flatten();
+            let cache_file = leveler_provider::cache_path(layout.home().root());
+            let _ = tokio::time::timeout(
+                Duration::from_secs(8),
+                leveler_provider::refresh_provider_capabilities(
+                    provider,
+                    key.as_deref(),
+                    &cache_file,
+                    false,
+                ),
+            )
+            .await;
+        }
+    }
     let reloaded = reload(client).await;
     let mut payload = view(layout, client, installed).await?;
     payload["runtime_reload"] = reloaded;
@@ -320,15 +357,33 @@ pub(crate) async fn models(layout: &Layout, params: &Value) -> anyhow::Result<Va
         }));
     }
     let started = std::time::Instant::now();
-    let outcome = tokio::time::timeout(DISCOVERY_DEADLINE, list_remote_models(&config)).await;
+    let outcome = tokio::time::timeout(DISCOVERY_DEADLINE, fetch_remote_models(&config)).await;
     let mut payload = match outcome {
         Err(_) => json!({"status": "timeout", "message": "Provider 未在时限内响应", "models": []}),
         Ok(Ok(models)) => {
             let truncated = models.len() > MAX_LISTED_MODELS;
+            // Persist any capability metadata the listing carried so the
+            // resolver can use it without another request. Failure to write
+            // the cache never fails the listing.
+            let key = leveler_provider::resolve_api_key(&config).ok().flatten();
+            let cache_file = leveler_provider::cache_path(layout.home().root());
+            let _ = leveler_provider::record_discovered_at(
+                &config,
+                key.as_deref(),
+                &models,
+                &cache_file,
+                leveler_provider::capability_cache::unix_now(),
+            );
             let models: Vec<String> = models
                 .into_iter()
                 .take(MAX_LISTED_MODELS)
-                .map(|model| model.chars().take(MAX_LISTED_MODEL_ID).collect())
+                .map(|model| {
+                    model
+                        .id
+                        .chars()
+                        .take(MAX_LISTED_MODEL_ID)
+                        .collect::<String>()
+                })
                 .collect();
             json!({
                 "status": "ok",

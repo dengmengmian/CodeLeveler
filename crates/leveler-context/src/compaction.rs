@@ -953,8 +953,9 @@ pub async fn summary_request(
     let estimated_input = usage_anchor
         .map(|anchor| anchor.scale_projection(projection.estimated_tokens()))
         .unwrap_or(projection.estimated_tokens());
-    let output_cap = match leveler_model::effective_output_budget(
+    let output_cap = match leveler_model::effective_output_budget_with_input_limit(
         profile.limits.context_window,
+        profile.limits.max_input_tokens,
         estimated_input,
         configured_cap,
         leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,

@@ -1,0 +1,64 @@
+# GPT-5.5 — OpenAI flagship reasoning model (released 2026-04-23).
+# Superseded for new users by the GPT-6 family; kept for existing
+# configurations.
+# Official docs (read 2026-12-18):
+#   https://developers.openai.com/api/docs/models/gpt-5.5
+#   https://developers.openai.com/api/docs/guides/reasoning
+# API id: gpt-5.5. 1,050,000 context window; 128,000 max output tokens.
+# reasoning.effort supports none, low, medium (default), high, xhigh. Chat
+# Completions and Responses endpoints are supported; on the shipped
+# openai_chat route tool calling since GPT-5.4 requires reasoning_effort=none,
+# recorded by route_constraints. The model page does not publish a separate
+# maximum input tokens value.
+id: gpt-5.5
+provider: openai
+model_id: gpt-5.5
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, medium, high, xhigh]
+  default_effort: medium
+  provider_default_effort: medium
+  thinking_off: effort_none
+compatibility:
+  # Migration guide: starting with GPT-5.4, Chat Completions does not support
+  # tool calling with reasoning_effort other than none. Responses is not
+  # implemented in this build; the shipped openai_chat route requires
+  # reasoning off for tools.
+  route_constraints:
+    - protocol: openai_chat
+      tool_calling_requires_reasoning_off: true
+limits:
+  context_window: 1050000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+
+evidence:
+  sources:
+    - "https://developers.openai.com/api/docs/models/gpt-5.5"
+    - "https://developers.openai.com/api/docs/guides/reasoning"
+  verified_at: "2026-12-18"
+  model_version: "gpt-5.5 (snapshot gpt-5.5-2026-04-23)"
+  lifecycle: "legacy"
+  declared:
+    - "official model page: 1,050,000 context window; max output tokens 128,000"
+    - "official model page: input modalities text, image; output text; default snapshot gpt-5.5-2026-04-23"
+    - "official model page: Reasoning.effort supports none, low, medium (default), high, xhigh"
+    - "official reasoning guide: gpt-5.5 defaults to medium reasoning effort"
+    - "endpoints: Chat Completions supported, Responses supported; supported features include streaming, structured_outputs, function_calling, image_input"
+    - "migration guide: starting with GPT-5.4, Chat Completions does not support tool calling with reasoning_effort values other than none — shipped protocol openai_chat with route_constraints requiring reasoning-off tool calling"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not a provider limit"
+  measured: []
+  unverified:
+    - "no official OpenAI credentials in this environment: no live API request, streaming, thinking-off, or tool-call smoke executed"
+    - "maximum input tokens is not published separately on the GPT-5.5 model page"
+    - "reliable_context=750000 is a nominal product budget, not measured"

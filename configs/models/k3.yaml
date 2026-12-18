@@ -1,16 +1,12 @@
-# Kimi K3 — flagship coding model (Kimi Code model id: k3).
-# Docs: https://www.kimi.com/code/docs/kimi-code/models
+# Kimi K3 — previous-generation flagship coding model (Kimi Code model id: k3).
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
+# RETIRING: Kimi Code docs state k3 (and k3-256k) will be removed from Kimi Code
+# Plan at 2026-12-18 20:00 (UTC+8). Kept for existing configs; not recommended.
 # Context up to 1M (Allegretto+); Moderato caps at 256k.
-# Reasoning (https://www.kimi.com/code/docs/kimi-code/models 2026-08-18):
-#   native: low | high | max
-#   provider default: high (null → high; unknown → HTTP 400)
-#   CodeLeveler default: max
-# Thinking is always on and the route takes no `thinking` field: a request that
-# disables thinking is answered by K2.8 Preview (a different, no-thinking
-# model), so the route offers no `off` level rather than silently changing
-# model. Preservation is unconditional, so every historical assistant message's
-# `reasoning_content` is replayed on every request — see
-# ReasoningReplayContract.
+# Reasoning: low | high | max; vendor default high on Kimi Code; CodeLeveler
+# default max. Thinking is always on and the route takes no `thinking` field:
+# disabling routes to K2.8 Preview (a different model), so the route cannot
+# honestly offer `off`.
 id: k3
 provider: kimi
 model_id: k3
@@ -26,6 +22,7 @@ reasoning:
   style: open_ai_effort
   supported_efforts: [low, high, max]
   default_effort: max
+  forced: true
 limits:
   context_window: 1048576
   reliable_context: 786432
@@ -35,3 +32,21 @@ limits:
 compatibility:
   # Kimi Coding endpoints reject caller-chosen temperature (only default allowed).
   supports_temperature: false
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+  verified_at: "2026-12-18"
+  model_version: "K3"
+  lifecycle: "deprecated"
+  retires_at: "2026-12-18T20:00:00+08:00"
+  declared:
+    - "Kimi Code docs: k3 is retiring from Kimi Code Plan at 2026-12-18 20:00 UTC+8"
+    - "maximum context 1048576 on higher tiers; 2.8T parameters, previous-generation flagship"
+    - "reasoning_effort low/high/max, vendor default high; thinking always on, no thinking field; closing thinking routes to K2.8 Preview"
+    - "vision: image and video input supported (CodeLeveler vision describes image input only)"
+  measured: []
+  unverified:
+    - "exact max_output_tokens is not restated on the current Kimi Code models page; 65536 is retained from the earlier preset"
+    - "official Kimi endpoint real inference not executed in this environment (no Kimi credentials)"
+    - "reliable_context=786432 is a nominal 75% bound, not measured"

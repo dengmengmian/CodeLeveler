@@ -1,0 +1,67 @@
+# GPT-6.3 Astra — OpenAI flagship reasoning model (released 2026-12-11).
+# Official docs (read 2026-12-18):
+#   https://developers.openai.com/api/docs/models/gpt-6.3-astra
+#   https://developers.openai.com/api/docs/guides/reasoning
+# API model id: `gpt-6.3-astra`. The model page states 1,050,000 total context,
+# 922,000 maximum input tokens, and 128,000 max output tokens. Reasoning effort
+# accepts low/medium/high/xhigh/max; `none` is not listed. Chat Completions and
+# Responses endpoints are both supported, but the GPT-6 migration guide says
+# tool calling requires the Responses API, which is not implemented in this
+# build. The shipped route stays openai_chat and its route_constraints record
+# that tool calling is unavailable on this protocol. The vendor default effort
+# is not documented on the model page; default_effort=high is a CodeLeveler
+# product preference.
+id: gpt-6.3-astra
+provider: openai
+model_id: gpt-6.3-astra
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, medium, high, xhigh, max]
+  default_effort: high
+limits:
+  context_window: 1050000
+  max_input_tokens: 922000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  # Official migration guidance: omit temperature/top_p when reasoning effort
+  # is not none; the adapter omits caller-chosen temperature on this route.
+  supports_temperature: false
+  # GPT-6.2+ migration guide: Chat Completions accepts the model but tool
+  # calling requires the Responses API. Responses is not implemented in this
+  # build, so the shipped openai_chat route cannot call tools.
+  route_constraints:
+    - protocol: openai_chat
+      tool_calling: false
+
+evidence:
+  sources:
+    - "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+    - "https://developers.openai.com/api/docs/guides/reasoning"
+    - "https://developers.openai.com/api/docs/guides/latest-model"
+  verified_at: "2026-12-18"
+  model_version: "gpt-6.3-astra"
+  lifecycle: "active"
+  declared:
+    - "official model page: 1,050,000 context window; maximum input tokens 922,000; max output tokens 128,000"
+    - "official model page: input modalities text, image, audio; output text (CodeLeveler vision covers image input only)"
+    - "reasoning.effort supports low, medium, high, xhigh, max; no none level documented (guide: GPT-6.2 family rejects none; 6.3 model page lists only the five levels)"
+    - "endpoints: Chat Completions supported, Responses supported; features streaming, structured_outputs, function_calling, image_input, prompt_caching"
+    - "guides/latest-model/gpt-6-astra: GPT-6 Astra supports Chat Completions, but tool calling requires the Responses API — shipped protocol is openai_chat; route_constraints record tool_calling=false rather than advertising an ineffective capability"
+    - "vendor default reasoning effort is not stated; default_effort=high is CodeLeveler product preference, not a vendor fact"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not the provider's max_input_tokens"
+  measured: []
+  unverified:
+    - "no official OpenAI credentials in this environment: no live API request, streaming, tool-call, or reasoning replay smoke executed"
+    - "audio input and Responses-only server tools are not modelled by the openai_chat route"
+    - "reliable_context=750000 is a nominal product budget, not measured"

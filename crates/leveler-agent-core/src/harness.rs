@@ -287,6 +287,10 @@ pub struct RequestShape {
     pub reasoning_replay: ReasoningReplayContract,
     /// This model's declared context window (`None` = unknown).
     pub context_window: Option<u32>,
+    /// The provider's published hard input limit, when it declares one. A
+    /// request's estimated input must fit inside both this and the total
+    /// context window; completion allowance is the room left in the window.
+    pub max_input_tokens: Option<u32>,
     /// The SOFT fold threshold the harness folds at.
     pub compact_at: Option<u32>,
     /// The effective input capacity (window − reservation − headroom).

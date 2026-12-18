@@ -1139,6 +1139,14 @@ pub(crate) fn open_thinking_picker(state: &mut AppState) {
     }
     let describe = |level: ThinkingLevel| match level {
         ThinkingLevel::Auto => t.thinking_lv_auto,
+        ThinkingLevel::Off
+            if matches!(
+                thinking.off_mode,
+                Some(leveler_model::ThinkingOffMode::BetweenTools)
+            ) =>
+        {
+            t.thinking_lv_between_tools
+        }
         ThinkingLevel::Off => t.thinking_lv_off,
         ThinkingLevel::Minimal => t.thinking_lv_minimal,
         ThinkingLevel::Low => t.thinking_lv_low,

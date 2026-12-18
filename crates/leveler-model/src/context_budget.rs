@@ -28,13 +28,35 @@ pub const DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS: u32 = 4_096;
 /// 1-token budget; the caller must compact, recover, or report exhaustion.
 pub const MIN_EFFECTIVE_OUTPUT_TOKENS: u32 = 1_024;
 
-/// The request has less completable room than [`MIN_EFFECTIVE_OUTPUT_TOKENS`].
+/// Which declared bound makes a request unaffordable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputBudgetConstraint {
+    /// The shared context window (input + completion + safety margin) leaves
+    /// less than the smallest meaningful completion allowance.
+    #[default]
+    ContextWindow,
+    /// The estimated input exceeds the provider's published maximum input
+    /// token limit, whatever completion room the total window would leave.
+    ProviderInputLimit,
+}
+
+/// The request has less completable room than [`MIN_EFFECTIVE_OUTPUT_TOKENS`],
+/// or its input exceeds the provider's hard input limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputBudgetShortfall {
-    /// Room left after subtracting the estimated input and the safety margin.
+    /// Room left after subtracting the estimated input and the safety margin;
+    /// zero when a provider input limit was exceeded.
     pub remaining_after_safety: u64,
     /// The minimum allowance this request needs.
     pub minimum_output_tokens: u32,
+    /// Which bound refused the request.
+    #[serde(default)]
+    pub constraint: OutputBudgetConstraint,
+    /// The bound that refused it, when one exists (context window or
+    /// `max_input_tokens`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tokens: Option<u32>,
 }
 
 /// The largest completion allowance one request may send.
@@ -44,6 +66,9 @@ pub struct OutputBudgetShortfall {
 /// declared context window (`0`) there is nothing to share, so the configured
 /// limit stands unchanged. Otherwise the room left after the estimated input
 /// and the safety margin caps it.
+///
+/// This form does not know a provider's separate input cap; use
+/// [`effective_output_budget_with_input_limit`] when the route declares one.
 pub fn effective_output_budget(
     context_window: u32,
     estimated_input_tokens: u64,
@@ -61,6 +86,8 @@ pub fn effective_output_budget(
         return Err(OutputBudgetShortfall {
             remaining_after_safety: remaining,
             minimum_output_tokens: min_output_tokens,
+            constraint: OutputBudgetConstraint::ContextWindow,
+            limit_tokens: Some(context_window),
         });
     }
     let capped = if configured_output_limit == 0 {
@@ -69,6 +96,45 @@ pub fn effective_output_budget(
         remaining.min(u64::from(configured_output_limit))
     };
     Ok(capped.min(u64::from(u32::MAX)) as u32)
+}
+
+/// The largest completion allowance when the route also declares a provider
+/// hard input limit (`max_input_tokens`).
+///
+/// Two independent vendor constraints must hold, and neither is derived from
+/// the other:
+///
+/// * estimated input ≤ `max_input_tokens` (when the provider publishes it);
+/// * estimated input + requested completion + safety margin ≤ `context_window`.
+///
+/// `max_output_tokens` is never subtracted from the input capacity and never
+/// double-counted: the completion allowance is simply capped by the room that
+/// remains, exactly as in [`effective_output_budget`].
+pub fn effective_output_budget_with_input_limit(
+    context_window: u32,
+    max_input_tokens: Option<u32>,
+    estimated_input_tokens: u64,
+    configured_output_limit: u32,
+    safety_margin_tokens: u32,
+    min_output_tokens: u32,
+) -> Result<u32, OutputBudgetShortfall> {
+    if let Some(input_limit) = max_input_tokens.filter(|limit| *limit > 0)
+        && estimated_input_tokens > u64::from(input_limit)
+    {
+        return Err(OutputBudgetShortfall {
+            remaining_after_safety: 0,
+            minimum_output_tokens: min_output_tokens,
+            constraint: OutputBudgetConstraint::ProviderInputLimit,
+            limit_tokens: Some(input_limit),
+        });
+    }
+    effective_output_budget(
+        context_window,
+        estimated_input_tokens,
+        configured_output_limit,
+        safety_margin_tokens,
+        min_output_tokens,
+    )
 }
 
 /// One provider prompt measurement anchored to the message prefix it measured.
@@ -420,6 +486,118 @@ mod tests {
             effective_output_budget(100_000, 40_000, 0, 4_096, 1_024),
             Ok(55_904)
         );
+    }
+
+    #[test]
+    fn provider_input_limit_is_enforced_without_double_deducting_the_output_limit() {
+        // OpenAI GPT-6: 1,050,000 total window, 922,000 max input, 128,000 max
+        // output. Input exactly at the provider limit is legal; the remaining
+        // room after the safety margin is the output allowance.
+        assert_eq!(
+            effective_output_budget_with_input_limit(
+                1_050_000,
+                Some(922_000),
+                922_000,
+                128_000,
+                4_096,
+                1_024
+            ),
+            Ok(123_904),
+            "input at the hard limit must not deduct max_output_tokens again"
+        );
+        // One token over the provider input limit is a hard refusal even
+        // though the total window still has ample room.
+        let shortfall = effective_output_budget_with_input_limit(
+            1_050_000,
+            Some(922_000),
+            922_001,
+            128_000,
+            4_096,
+            1_024,
+        )
+        .expect_err("input over the provider limit must fail");
+        assert_eq!(
+            shortfall.constraint,
+            OutputBudgetConstraint::ProviderInputLimit
+        );
+        assert_eq!(shortfall.limit_tokens, Some(922_000));
+
+        // Input + output jointly reaching the total window: the output budget
+        // is exactly the room left after the safety margin.
+        assert_eq!(
+            effective_output_budget_with_input_limit(
+                100_000,
+                Some(90_000),
+                60_000,
+                64_000,
+                4_096,
+                1_024
+            ),
+            Ok(35_904)
+        );
+        let window_shortfall = effective_output_budget_with_input_limit(
+            1_050_000,
+            Some(922_000),
+            921_000,
+            128_000,
+            4_096,
+            126_000,
+        )
+        .expect_err("no completion room remains after margin and minimum");
+        assert_eq!(
+            window_shortfall.constraint,
+            OutputBudgetConstraint::ContextWindow
+        );
+    }
+
+    #[test]
+    fn an_undeclared_input_limit_keeps_the_context_window_rule() {
+        assert_eq!(
+            effective_output_budget_with_input_limit(
+                1_000_000, None, 700_000, 384_000, 4_096, 1_024
+            ),
+            Ok(295_904)
+        );
+    }
+
+    #[test]
+    fn a_provider_input_limit_also_applies_when_the_total_window_is_unknown() {
+        assert_eq!(
+            effective_output_budget_with_input_limit(0, Some(10_000), 10_000, 4_000, 4_096, 1_024),
+            Ok(4_000)
+        );
+        assert_eq!(
+            effective_output_budget_with_input_limit(0, Some(10_000), 10_001, 4_000, 4_096, 1_024)
+                .unwrap_err()
+                .constraint,
+            OutputBudgetConstraint::ProviderInputLimit
+        );
+    }
+
+    #[test]
+    fn a_user_conflict_where_input_limit_exceeds_the_window_still_respects_the_window() {
+        // The catalog refuses a preset with max_input > context_window; a user
+        // override that shrinks the window below the provider input limit is
+        // handled at runtime by the tighter of the two bounds.
+        let policy_window = effective_output_budget_with_input_limit(
+            32_768,
+            Some(922_000),
+            30_000,
+            8_192,
+            1_024,
+            1_024,
+        );
+        assert_eq!(policy_window, Ok(1_744));
+        let shortfall = effective_output_budget_with_input_limit(
+            32_768,
+            Some(922_000),
+            32_000,
+            8_192,
+            1_024,
+            1_024,
+        )
+        .unwrap_err();
+        assert_eq!(shortfall.constraint, OutputBudgetConstraint::ContextWindow);
     }
 
     fn user(text: &str) -> Message {

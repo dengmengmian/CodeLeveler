@@ -46,11 +46,13 @@ fn model_config() -> ModelConfigFile {
             },
             limits: ModelLimits {
                 context_window: 8192,
+                max_input_tokens: None,
                 reliable_context: 4096,
                 max_output_tokens: 1024,
                 max_tool_schema_bytes: 8192,
                 max_parallel_tool_calls: 1,
                 max_tool_output_bytes: None,
+                limits_source: Default::default(),
             },
             context_quality: None,
             reasoning: Default::default(),
@@ -58,6 +60,8 @@ fn model_config() -> ModelConfigFile {
             pricing: None,
             thinking: None,
         },
+        evidence: None,
+        aliases: Vec::new(),
         policy: None,
     }
 }

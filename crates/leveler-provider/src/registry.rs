@@ -168,6 +168,41 @@ impl ProviderRegistry {
         self
     }
 
+    /// Whether the configured route accepts a forced `tool_choice`. A route
+    /// that cannot call tools at all, or whose model returns 400 for forced
+    /// choices (Opus 5.5 / Sonnet 5.5 / Fable 5.2), reports false. Unknown
+    /// models keep the compatible default (`true`).
+    pub fn supports_forced_tool_choice(&self, model: &ModelRef) -> bool {
+        self.models
+            .get(&(model.provider.clone(), model.model.clone()))
+            .map(|entry| {
+                let caps = entry.profile.effective_route_capabilities();
+                caps.forced_tool_choice
+                    && caps.tool_calling != leveler_model::ToolCallingCondition::Never
+            })
+            .unwrap_or(true)
+    }
+
+    /// Whether this route accepts an explicit thinking-off request through its
+    /// canonical Thinking Level. Always-on routes (Claude Opus 5.5 / Fable
+    /// 5.2, GLM-5.4, Kimi K3.1) return false so auxiliary callers never send a
+    /// disable that the provider would reject.
+    pub fn supports_thinking_off(&self, model: &ModelRef) -> bool {
+        self.thinking_off_mode(model).is_some()
+    }
+
+    /// How this route expresses thinking off, when it can be asked at all.
+    ///
+    /// `Disabled` is a true off; `BetweenTools` is a limited mode (no up-front
+    /// thinking, progress updates between tool calls still allowed). Auxiliary
+    /// callers must keep the two apart instead of treating every accepted
+    /// `off` as the same wire behaviour.
+    pub fn thinking_off_mode(&self, model: &ModelRef) -> Option<leveler_model::ThinkingOffMode> {
+        self.models
+            .get(&(model.provider.clone(), model.model.clone()))
+            .and_then(|entry| entry.profile.effective_route_capabilities().thinking_off)
+    }
+
     /// List all configured model references.
     pub fn model_refs(&self) -> Vec<ModelRef> {
         self.models
@@ -203,17 +238,19 @@ impl ProviderRegistry {
 
     fn context(&self, provider: &Provider, entry: &ModelEntry) -> ProtocolContext {
         let profile = &entry.profile;
+        let effective = profile.effective_route_capabilities();
         ProtocolContext {
             base_url: provider.config.base_url.clone(),
             model_id: profile.model_id.clone(),
             api_key: provider.api_key.clone(),
             extra_headers: Vec::new(),
             reasoning: profile.reasoning.clone(),
-            parallel_tool_calls: profile.capabilities.parallel_tool_calls,
-            supports_temperature: profile.compatibility.supports_temperature,
+            parallel_tool_calls: effective.parallel_tool_calls,
+            supports_temperature: effective.sampling,
             thinking_supports_forced_tool_choice: profile
                 .compatibility
                 .thinking_supports_forced_tool_choice,
+            supports_forced_tool_choice: effective.forced_tool_choice,
             // Resolved once when the registry was built; nothing downstream
             // re-decides it.
             reasoning_replay: entry.reasoning_replay,
@@ -223,6 +260,44 @@ impl ProviderRegistry {
     fn endpoint(base_url: &str, path: &str) -> String {
         format!("{}{}", base_url.trim_end_matches('/'), path)
     }
+}
+
+/// Whether a request's declared tool surface can be exercised on the resolved
+/// route under this request's own reasoning mode.
+///
+/// The model capability, the protocol capability and any protocol-scoped
+/// route constraint resolve once in [`EffectiveRouteCapabilities`]. A route
+/// whose protocol cannot call tools for this model must not be sent a tool
+/// table on the hope the provider ignores it, and a conditional route must
+/// actually turn reasoning off (the canonical `off` level that this route
+/// encodes as `reasoning_effort: "none"`) before tools are legal.
+fn refuse_unsupported_tool_request(
+    request: &ModelRequest,
+    profile: &ModelProfile,
+) -> Result<(), ModelError> {
+    if request.tools.is_empty() {
+        return Ok(());
+    }
+    let effective = profile.effective_route_capabilities();
+    let reasoning_off = request.thinking_disabled
+        && effective.thinking_off == Some(leveler_model::ThinkingOffMode::EffortNone);
+    if effective.tool_calling_available(reasoning_off) {
+        return Ok(());
+    }
+    let message = match effective.tool_calling {
+        leveler_model::ToolCallingCondition::RequiresReasoningOff => format!(
+            "model `{}` tool calling on protocol {:?} requires reasoning to be off; this request \
+             carries tools without turning thinking off",
+            request.model, profile.protocol
+        ),
+        _ => format!(
+            "model `{}` cannot call tools on protocol {:?}: the model or route declares no \
+             tool-calling capability there",
+            request.model, profile.protocol
+        ),
+    };
+    Err(ModelError::new(ModelErrorKind::InvalidRequest, message)
+        .with_delivery_state(leveler_model::DeliveryState::NotSent))
 }
 
 /// The provider-bound tool-exchange invariant, checked once for every
@@ -256,6 +331,7 @@ impl ModelRuntime for ProviderRegistry {
         let out = async move {
             let provider = self.provider(&request.model.provider)?;
             let entry = self.entry(&request.model)?;
+            refuse_unsupported_tool_request(&request, &entry.profile)?;
             let mut context = self.context(provider, entry);
 
             refuse_broken_tool_exchange(&request)?;
@@ -315,6 +391,7 @@ impl ModelRuntime for ProviderRegistry {
         let out = async move {
             let provider = self.provider(&request.model.provider)?;
             let entry = self.entry(&request.model)?;
+            refuse_unsupported_tool_request(&request, &entry.profile)?;
             let mut context = self.context(provider, entry);
 
             refuse_broken_tool_exchange(&request)?;
@@ -579,6 +656,145 @@ mod adapter_tests {
 }
 
 #[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use crate::catalog::builtin_model_profile;
+
+    fn registry_for(provider: &str, model: &str) -> ProviderRegistry {
+        let profile = builtin_model_profile(provider, model)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{provider}/{model} must be embedded"));
+        let config = ProviderConfig {
+            id: provider.to_string(),
+            protocol: profile.protocol,
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key_env: String::new(),
+            api_key: None,
+            headers: Default::default(),
+            timeouts: Default::default(),
+        };
+        ProviderRegistry::build(RegistryInputs {
+            providers: vec![(config, None)],
+            models: vec![ModelConfigFile {
+                profile,
+                aliases: Vec::new(),
+                evidence: None,
+                policy: None,
+            }],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn auxiliary_callers_see_route_forced_choice_and_thinking_off_capabilities() {
+        // (provider, model, forced tool choice usable, thinking off accepted)
+        for (provider, model, forced, off) in [
+            ("openai", "gpt-6.2-sol", false, false),
+            ("openai", "gpt-6.1-terra", false, true),
+            ("openai", "gpt-5.5", true, true),
+            ("anthropic", "claude-opus-5-5", false, false),
+            ("anthropic", "claude-fable-5-2", false, false),
+            ("anthropic", "claude-sonnet-5-5", false, true),
+            ("anthropic", "claude-haiku-5-5", true, true),
+            ("anthropic", "claude-sonnet-4-6", true, true),
+            ("deepseek", "deepseek-flash", true, true),
+            ("bigmodel", "glm-5.4", true, false),
+        ] {
+            let registry = registry_for(provider, model);
+            let route = ModelRef::new(provider, model);
+            assert_eq!(
+                registry.supports_forced_tool_choice(&route),
+                forced,
+                "{provider}/{model} forced tool choice"
+            );
+            assert_eq!(
+                registry.supports_thinking_off(&route),
+                off,
+                "{provider}/{model} thinking off"
+            );
+        }
+        // An explicit Chat Completions override for GPT-6.2 Sol: the route
+        // constraint makes tool calling impossible, so no caller may force it.
+        let mut chat_sol = builtin_model_profile("openai", "gpt-6.2-sol")
+            .unwrap()
+            .unwrap();
+        chat_sol.protocol = ProtocolKind::OpenAiChat;
+        let chat_registry = ProviderRegistry::build(RegistryInputs {
+            providers: vec![(
+                ProviderConfig {
+                    id: "openai".into(),
+                    protocol: ProtocolKind::OpenAiChat,
+                    base_url: "http://127.0.0.1:1/v1".into(),
+                    api_key_env: String::new(),
+                    api_key: None,
+                    headers: Default::default(),
+                    timeouts: Default::default(),
+                },
+                None,
+            )],
+            models: vec![ModelConfigFile {
+                profile: chat_sol,
+                aliases: Vec::new(),
+                evidence: None,
+                policy: None,
+            }],
+        })
+        .unwrap();
+        assert!(
+            !chat_registry.supports_forced_tool_choice(&ModelRef::new("openai", "gpt-6.2-sol"))
+        );
+
+        let unknown = ModelRef::new("custom", "mystery");
+        let empty = ProviderRegistry::build(RegistryInputs {
+            providers: Vec::new(),
+            models: Vec::new(),
+        })
+        .unwrap();
+        assert!(empty.supports_forced_tool_choice(&unknown));
+        assert!(!empty.supports_thinking_off(&unknown));
+    }
+}
+
+#[test]
+fn a_tool_request_is_refused_when_the_effective_route_cannot_call_tools() {
+    use crate::catalog::builtin_model_profile;
+    use leveler_model::{Message, ModelRequest, Role, ToolChoice, ToolDefinition};
+    let sol = builtin_model_profile("openai", "gpt-6.2-sol")
+        .unwrap()
+        .unwrap();
+    let mut request = ModelRequest::new(
+        ModelRef::new("openai", "gpt-6.2-sol"),
+        vec![Message::text(Role::User, "hi")],
+    );
+    request.tools = vec![ToolDefinition {
+        name: "read".into(),
+        description: "r".into(),
+        input_schema: serde_json::json!({"type": "object"}),
+    }];
+    request.tool_choice = ToolChoice::Auto;
+    let error = refuse_unsupported_tool_request(&request, &sol).unwrap_err();
+    assert_eq!(error.kind, leveler_model::ModelErrorKind::InvalidRequest);
+    assert_eq!(error.delivery_state, leveler_model::DeliveryState::NotSent);
+    assert!(error.message.contains("cannot call tools"), "{error}");
+
+    // GPT-6 Luna on Chat Completions is conditional: tools are refused
+    // with reasoning on, and accepted when the request turns it off.
+    let mut luna = builtin_model_profile("openai", "gpt-6-luna")
+        .unwrap()
+        .unwrap();
+    luna.protocol = leveler_model::ProtocolKind::OpenAiChat;
+    let mut luna_request = request.clone();
+    luna_request.model = ModelRef::new("openai", "gpt-6-luna");
+    let error = refuse_unsupported_tool_request(&luna_request, &luna).unwrap_err();
+    assert!(
+        error.message.contains("requires reasoning to be off"),
+        "{error}"
+    );
+    luna_request.thinking_disabled = true;
+    assert!(refuse_unsupported_tool_request(&luna_request, &luna).is_ok());
+}
+
+#[cfg(test)]
 mod proxy_tests {
     use super::base_url_is_loopback;
 
@@ -613,11 +829,13 @@ mod limits_tests {
     fn limits(window: u32, reliable: u32) -> ModelLimits {
         ModelLimits {
             context_window: window,
+            max_input_tokens: None,
             reliable_context: reliable,
             max_output_tokens: 8192,
             max_tool_schema_bytes: 32768,
             max_parallel_tool_calls: 1,
             max_tool_output_bytes: None,
+            limits_source: Default::default(),
         }
     }
 

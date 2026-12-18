@@ -750,11 +750,24 @@ pub(crate) async fn run(
             async move {
                 let mut request = ModelRequest::new(route.clone(), messages);
                 request.max_output_tokens = Some(MAX_OUTPUT_TOKENS);
+                let profile = match registry.profile(&route).await {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        tracing::warn!(%error, "memory batch Dream could not resolve model limits");
+                        return Err(BatchDreamStop::Model);
+                    }
+                };
+                if let Err(detail) =
+                    crate::clamp_auxiliary_request_budget(&profile, &mut request, MAX_OUTPUT_TOKENS)
+                {
+                    tracing::warn!(%detail, "memory batch Dream request exceeds the route's input budget");
+                    return Err(BatchDreamStop::Model);
+                }
                 request.temperature = Some(0.0);
                 // Batch Dream answers with raw JSON, not a forced tool call.
-                // Disabling thinking keeps the reply parseable and avoids
-                // spending output budget on reasoning.
-                request.thinking_disabled = true;
+                // Disable thinking where the route accepts off so the reply is
+                // parseable; always-on routes keep their native thinking.
+                request.thinking_disabled = registry.thinking_off_mode(&route).is_some();
                 let started = Instant::now();
                 let outcome = registry.generate(request, cancel.clone()).await;
                 let latency_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;

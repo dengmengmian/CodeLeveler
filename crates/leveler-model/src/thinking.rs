@@ -28,7 +28,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::{ReasoningConfig, ReasoningEffort, ReasoningStyle};
+use crate::profile::{ReasoningConfig, ReasoningEffort, ReasoningStyle, ThinkingOffMode};
 
 /// How hard the user wants the model to think, in CodeLeveler's own words.
 ///
@@ -136,15 +136,21 @@ pub enum ThinkingAccess {
 }
 
 /// What one level resolves to on the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThinkingProjection {
     /// Send no reasoning field: the route's own default applies.
     Omit,
     /// Send this native level.
     Effort(ReasoningEffort),
-    /// Ask the route to disable thinking (`thinking: {"type": "disabled"}` on
-    /// the styles that speak it).
+    /// Ask the route to disable thinking (`thinking: {"type": "disabled"}`
+    /// on the styles that speak it, or `reasoning_effort: "none"` on an
+    /// OpenAI-effort route whose profile declares `thinking_off: effort_none`).
     Disabled,
+    /// Ask the route for its lowest non-disabled setting:
+    /// `thinking: {"type": "between_tools"}` (Claude Sonnet 5.5). It turns
+    /// off up-front thinking without pretending thinking is disabled.
+    BetweenTools,
 }
 
 /// Which levels a model can distinguish, and what each one projects to.
@@ -169,8 +175,10 @@ pub struct ThinkingCapabilities {
     /// The subset worth showing: one entry per effect that actually differs on
     /// this model.
     visible: Vec<ThinkingLevel>,
-    /// Whether the route can be told to disable thinking explicitly.
+    /// Whether the route accepts an explicit thinking-off request.
     supports_disable: bool,
+    /// Which off wire shape this route uses when it supports off.
+    off_projection: ThinkingProjection,
     /// The route's own levels, weakest first, deduplicated.
     supported: Vec<ReasoningEffort>,
 }
@@ -197,13 +205,17 @@ impl ThinkingCapabilities {
                 accepted: Vec::new(),
                 visible: Vec::new(),
                 supports_disable: false,
+                off_projection: ThinkingProjection::Disabled,
                 supported: Vec::new(),
             };
         }
-        // The style is the route's own declaration of how it spells a reasoning
-        // request, and only one of them has a word for "disabled".
-        let supports_disable =
-            matches!(config.style, ReasoningStyle::ThinkingFlag) && !config.forced;
+        // A route can be asked to stop thinking when it declares an off mode,
+        // or when it uses the thinking-flag style whose implicit off capability
+        // predates the explicit declaration. A forced-thinking route never
+        // accepts off, regardless of style.
+        let supports_disable = !config.forced
+            && (config.thinking_off.is_some()
+                || matches!(config.style, ReasoningStyle::ThinkingFlag));
         let mut supported = if config.supported_efforts.is_empty() {
             config.default_effort.into_iter().collect::<Vec<_>>()
         } else {
@@ -212,6 +224,12 @@ impl ThinkingCapabilities {
         supported.sort_by_key(|effort| reasoning_rank(*effort));
         supported.dedup();
 
+        let off_projection = match config.thinking_off {
+            Some(ThinkingOffMode::BetweenTools) => ThinkingProjection::BetweenTools,
+            Some(ThinkingOffMode::Disabled | ThinkingOffMode::EffortNone) | None => {
+                ThinkingProjection::Disabled
+            }
+        };
         let mut accepted = vec![ThinkingLevel::Auto];
         if supports_disable {
             accepted.push(ThinkingLevel::Off);
@@ -256,6 +274,7 @@ impl ThinkingCapabilities {
             accepted,
             visible,
             supports_disable,
+            off_projection,
             supported,
         }
     }
@@ -303,7 +322,7 @@ impl ThinkingCapabilities {
         }
         match level {
             ThinkingLevel::Auto => Some(ThinkingProjection::Omit),
-            ThinkingLevel::Off if self.supports_disable => Some(ThinkingProjection::Disabled),
+            ThinkingLevel::Off if self.supports_disable => Some(self.off_projection),
             ThinkingLevel::Off => None,
             // The strongest this model declares.
             ThinkingLevel::Max => self
@@ -362,6 +381,8 @@ mod tests {
             style,
             supported_efforts: supported.to_vec(),
             default_effort: supported.last().copied(),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         }
@@ -618,6 +639,8 @@ mod tests {
                 style: ReasoningStyle::OpenAiEffort,
                 supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
                 default_effort: None,
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -639,6 +662,8 @@ mod tests {
                 style: ReasoningStyle::ThinkingFlag,
                 supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
                 default_effort: Some(ReasoningEffort::High),
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: Some(true),
                 forced: true,
             },
@@ -702,6 +727,8 @@ mod tests {
                 style: ReasoningStyle::None,
                 supported_efforts: Vec::new(),
                 default_effort: None,
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -722,6 +749,8 @@ mod tests {
                 style: ReasoningStyle::AdaptiveThinking,
                 supported_efforts: Vec::new(),
                 default_effort: None,
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -746,6 +775,54 @@ mod tests {
         assert!(caps.levels().is_empty());
         assert_eq!(caps.project(ThinkingLevel::Max), None);
         assert_eq!(caps.request(ThinkingLevel::Max), ThinkingProjection::Omit);
+    }
+
+    /// Explicit off modes are distinct capabilities: OpenAI-effort `none`,
+    /// Messages `disabled`, and Messages `between_tools` do not collapse into
+    /// one projection, and `between_tools` is never reported as `disabled`.
+    #[test]
+    fn explicit_off_modes_project_to_their_own_wire_modes() {
+        let cases = [
+            (
+                ReasoningStyle::OpenAiEffort,
+                ThinkingOffMode::EffortNone,
+                ThinkingProjection::Disabled,
+            ),
+            (
+                ReasoningStyle::AdaptiveThinking,
+                ThinkingOffMode::Disabled,
+                ThinkingProjection::Disabled,
+            ),
+            (
+                ReasoningStyle::AdaptiveThinking,
+                ThinkingOffMode::BetweenTools,
+                ThinkingProjection::BetweenTools,
+            ),
+        ];
+        for (style, mode, expected) in cases {
+            let mut cfg = config(style, &[ReasoningEffort::Low, ReasoningEffort::High]);
+            cfg.thinking_off = Some(mode);
+            let caps = ThinkingCapabilities::of(true, &cfg);
+            assert!(caps.accepts(ThinkingLevel::Off), "{mode:?}");
+            assert!(caps.levels().contains(&ThinkingLevel::Off), "{mode:?}");
+            assert_eq!(caps.project(ThinkingLevel::Off), Some(expected), "{mode:?}");
+        }
+    }
+
+    /// A forced-thinking route never accepts off even if a mistaken profile
+    /// declares an off mode (the config validator rejects that declaration).
+    #[test]
+    fn forced_thinking_refuses_off_regardless_of_declared_mode() {
+        let mut cfg = config(
+            ReasoningStyle::AdaptiveThinking,
+            &[ReasoningEffort::Low, ReasoningEffort::High],
+        );
+        cfg.thinking_off = Some(ThinkingOffMode::Disabled);
+        cfg.forced = true;
+        let caps = ThinkingCapabilities::of(true, &cfg);
+        assert!(!caps.accepts(ThinkingLevel::Off));
+        assert!(!caps.levels().contains(&ThinkingLevel::Off));
+        assert_eq!(caps.project(ThinkingLevel::Off), None);
     }
 
     /// The canonical layer serializes as the public words, so a session record

@@ -48,6 +48,8 @@ impl SlowRuntime {
                 goal: "timeout reconciliation".to_string(),
                 title: None,
                 model: Some(ModelRef::new("mock", "m")),
+                configured_model: None,
+                model_switch: None,
                 mode: PermissionProfile::Assisted,
                 permission_contract: PermissionContract::V2,
                 branch: None,

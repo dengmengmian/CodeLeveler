@@ -71,11 +71,40 @@ impl ProtocolAdapter for AnthropicMessagesAdapter {
             })
             .collect();
 
+        if request.tool_choice.forces_tool_call() && !context.supports_forced_tool_choice {
+            return Err(ProtocolError::Encode(
+                "forced tool choice is not supported for this model".into(),
+            ));
+        }
+        if request.thinking_disabled && context.reasoning.forced {
+            return Err(ProtocolError::Encode(
+                "thinking cannot be disabled on this model".into(),
+            ));
+        }
+        let thinking_off_mode = context.reasoning.thinking_off;
         let thinking = if request.thinking_disabled {
-            // An explicit `off` from the canonical Thinking Level: the Messages
-            // route says "no thinking" by carrying no thinking block, and the
-            // effort goes with it.
-            None
+            match context.reasoning.style {
+                leveler_model::ReasoningStyle::AdaptiveThinking => match thinking_off_mode {
+                    Some(leveler_model::ThinkingOffMode::BetweenTools) => {
+                        Some(serde_json::json!({"type":"between_tools"}))
+                    }
+                    Some(leveler_model::ThinkingOffMode::Disabled) => {
+                        Some(serde_json::json!({"type":"disabled"}))
+                    }
+                    Some(leveler_model::ThinkingOffMode::EffortNone) => {
+                        return Err(ProtocolError::Encode(
+                            "thinking_off=effort_none is not a Messages wire shape".into(),
+                        ));
+                    }
+                    // Legacy adaptive profiles that declared no explicit off
+                    // mode keep the old omission (off by default on 4.6-era
+                    // routes). Profiles that declare `forced` were refused above.
+                    None => None,
+                },
+                // Budgeted / no-knob Messages routes are off by default when
+                // no thinking block is sent.
+                _ => None,
+            }
         } else {
             match context.reasoning.style {
                 leveler_model::ReasoningStyle::None => None,
@@ -100,9 +129,31 @@ impl ProtocolAdapter for AnthropicMessagesAdapter {
                 }
             }
         };
-        if thinking.is_some() && request.tool_choice.forces_tool_call() {
+        if let (true, Some(mode)) = (request.thinking_disabled, thinking_off_mode) {
+            let restricted_effort = matches!(
+                mode,
+                leveler_model::ThinkingOffMode::Disabled
+                    | leveler_model::ThinkingOffMode::BetweenTools
+            ) && matches!(
+                request.reasoning_effort,
+                Some(leveler_model::ReasoningEffort::XHigh | leveler_model::ReasoningEffort::Max)
+            );
+            if restricted_effort {
+                return Err(ProtocolError::Encode(format!(
+                    "thinking mode `{}` is not accepted at xhigh or max effort",
+                    mode.as_wire()
+                )));
+            }
+        }
+        if thinking.is_some()
+            && request.tool_choice.forces_tool_call()
+            && matches!(
+                context.reasoning.style,
+                leveler_model::ReasoningStyle::BudgetedThinking { .. }
+            )
+        {
             return Err(ProtocolError::Encode(
-                "forced tool choice is incompatible with thinking".into(),
+                "forced tool choice is incompatible with manual extended thinking".into(),
             ));
         }
         if thinking.is_some()
@@ -459,6 +510,7 @@ mod tests {
             parallel_tool_calls: true,
             supports_temperature: true,
             thinking_supports_forced_tool_choice: true,
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::NONE,
         }
     }
@@ -522,6 +574,8 @@ mod tests {
                     leveler_model::ReasoningEffort::High,
                 ],
                 default_effort: Some(leveler_model::ReasoningEffort::High),
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -1085,6 +1139,7 @@ mod tests {
 #[cfg(test)]
 mod thinking_contract_tests {
     use super::*;
+    use leveler_model::{ReasoningConfig, ToolDefinition};
     fn context() -> ProtocolContext {
         ProtocolContext {
             base_url: "http://unused".into(),
@@ -1095,6 +1150,7 @@ mod thinking_contract_tests {
             parallel_tool_calls: true,
             supports_temperature: false,
             thinking_supports_forced_tool_choice: false,
+            supports_forced_tool_choice: true,
             reasoning_replay: leveler_model::ReasoningReplayContract::resolve(
                 ProtocolKind::AnthropicMessages,
                 &Default::default(),
@@ -1152,6 +1208,181 @@ mod thinking_contract_tests {
         request.tool_choice = ToolChoice::Required;
         assert!(adapter.encode_request(&request, &context, false).is_err());
     }
+    fn request_with_tools() -> ModelRequest {
+        let mut request = ModelRequest::new(
+            leveler_model::ModelRef::new("anthropic", "m"),
+            vec![Message::text(Role::User, "hi")],
+        );
+        request.tools = vec![ToolDefinition {
+            name: "read".into(),
+            description: "read".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        }];
+        request
+    }
+
+    #[test]
+    fn sonnet_between_tools_off_mode_encodes_its_own_wire_shape() {
+        let mut context = context();
+        context.reasoning = ReasoningConfig {
+            style: leveler_model::ReasoningStyle::AdaptiveThinking,
+            supported_efforts: vec![
+                leveler_model::ReasoningEffort::Low,
+                leveler_model::ReasoningEffort::Medium,
+                leveler_model::ReasoningEffort::High,
+                leveler_model::ReasoningEffort::XHigh,
+                leveler_model::ReasoningEffort::Max,
+            ],
+            default_effort: Some(leveler_model::ReasoningEffort::High),
+            provider_default_effort: Some(leveler_model::ProviderDefaultEffort::High),
+            thinking_off: Some(leveler_model::ThinkingOffMode::BetweenTools),
+            preserved_thinking: None,
+            forced: false,
+        };
+        let mut request = ModelRequest::new(
+            leveler_model::ModelRef::new("anthropic", "claude-sonnet-5-5"),
+            vec![Message::text(Role::User, "hi")],
+        );
+        request.thinking_disabled = true;
+        let wire = AnthropicMessagesAdapter::new()
+            .encode_request(&request, &context, false)
+            .unwrap();
+        assert_eq!(
+            wire.body["thinking"],
+            serde_json::json!({"type":"between_tools"}),
+            "between_tools must not masquerade as disabled"
+        );
+        assert!(wire.body.get("output_config").is_none(), "{}", wire.body);
+
+        // between_tools is accepted only at low/medium/high effort.
+        request.reasoning_effort = Some(leveler_model::ReasoningEffort::High);
+        let wire = AnthropicMessagesAdapter::new()
+            .encode_request(&request, &context, false)
+            .unwrap();
+        assert_eq!(wire.body["thinking"]["type"], "between_tools");
+        assert_eq!(wire.body["output_config"]["effort"], "high");
+        for unsupported in [
+            leveler_model::ReasoningEffort::XHigh,
+            leveler_model::ReasoningEffort::Max,
+        ] {
+            request.reasoning_effort = Some(unsupported);
+            assert!(
+                AnthropicMessagesAdapter::new()
+                    .encode_request(&request, &context, false)
+                    .is_err(),
+                "{unsupported:?} + between_tools must not be sent"
+            );
+        }
+    }
+
+    #[test]
+    fn haiku_disabled_off_mode_encodes_disabled_and_rejects_xhigh_max() {
+        let mut context = context();
+        context.reasoning = ReasoningConfig {
+            style: leveler_model::ReasoningStyle::AdaptiveThinking,
+            supported_efforts: vec![
+                leveler_model::ReasoningEffort::Low,
+                leveler_model::ReasoningEffort::Medium,
+                leveler_model::ReasoningEffort::High,
+                leveler_model::ReasoningEffort::XHigh,
+                leveler_model::ReasoningEffort::Max,
+            ],
+            default_effort: Some(leveler_model::ReasoningEffort::Medium),
+            provider_default_effort: Some(leveler_model::ProviderDefaultEffort::Medium),
+            thinking_off: Some(leveler_model::ThinkingOffMode::Disabled),
+            preserved_thinking: None,
+            forced: false,
+        };
+        let mut request = ModelRequest::new(
+            leveler_model::ModelRef::new("anthropic", "claude-haiku-5-5"),
+            vec![Message::text(Role::User, "hi")],
+        );
+        request.thinking_disabled = true;
+        let wire = AnthropicMessagesAdapter::new()
+            .encode_request(&request, &context, false)
+            .unwrap();
+        assert_eq!(
+            wire.body["thinking"],
+            serde_json::json!({"type":"disabled"}),
+            "Haiku 5.5 is adaptive on by default, so omission would not disable it"
+        );
+        request.reasoning_effort = Some(leveler_model::ReasoningEffort::Max);
+        assert!(
+            AnthropicMessagesAdapter::new()
+                .encode_request(&request, &context, false)
+                .is_err(),
+            "disabled at xhigh/max returns 400 on Haiku 5.5"
+        );
+    }
+
+    #[test]
+    fn forced_tool_choice_is_refused_for_models_that_return_400() {
+        let mut context = context();
+        context.reasoning = ReasoningConfig {
+            style: leveler_model::ReasoningStyle::AdaptiveThinking,
+            supported_efforts: vec![leveler_model::ReasoningEffort::Low],
+            default_effort: Some(leveler_model::ReasoningEffort::Low),
+            provider_default_effort: None,
+            thinking_off: None,
+            preserved_thinking: None,
+            forced: true,
+        };
+        context.supports_forced_tool_choice = false;
+        for choice in [ToolChoice::Required, ToolChoice::Tool("read".to_string())] {
+            let mut request = request_with_tools();
+            request.tool_choice = choice;
+            let error = AnthropicMessagesAdapter::new()
+                .encode_request(&request, &context, false)
+                .expect_err("forced choice must be refused on Opus 5.5 / Sonnet 5.5 / Fable 5.2");
+            assert!(
+                error
+                    .to_string()
+                    .contains("forced tool choice is not supported"),
+                "{error}"
+            );
+        }
+        // auto and none remain supported.
+        for choice in [ToolChoice::Auto, ToolChoice::None] {
+            let mut request = request_with_tools();
+            request.tool_choice = choice;
+            let wire = AnthropicMessagesAdapter::new()
+                .encode_request(&request, &context, false)
+                .unwrap();
+            assert_eq!(wire.body["thinking"]["type"], "adaptive");
+        }
+        // An always-on route refuses thinking-off before encoding.
+        let mut request = request_with_tools();
+        request.thinking_disabled = true;
+        assert!(
+            AnthropicMessagesAdapter::new()
+                .encode_request(&request, &context, false)
+                .is_err(),
+            "always-on thinking must not send disabled or fall back to another effort"
+        );
+    }
+
+    #[test]
+    fn adaptive_forced_tool_choice_is_allowed_where_official_docs_allow_it() {
+        let mut context = context();
+        context.reasoning = ReasoningConfig {
+            style: leveler_model::ReasoningStyle::AdaptiveThinking,
+            supported_efforts: vec![leveler_model::ReasoningEffort::High],
+            default_effort: Some(leveler_model::ReasoningEffort::High),
+            provider_default_effort: Some(leveler_model::ProviderDefaultEffort::Medium),
+            thinking_off: Some(leveler_model::ThinkingOffMode::Disabled),
+            preserved_thinking: None,
+            forced: false,
+        };
+        context.supports_forced_tool_choice = true;
+        let mut request = request_with_tools();
+        request.tool_choice = ToolChoice::Required;
+        let wire = AnthropicMessagesAdapter::new()
+            .encode_request(&request, &context, false)
+            .unwrap();
+        assert_eq!(wire.body["tool_choice"]["type"], "any");
+        assert_eq!(wire.body["thinking"]["type"], "adaptive");
+    }
+
     #[test]
     fn adaptive_thinking_uses_declared_capability_and_effort() {
         let reasoning = serde_json::from_value(

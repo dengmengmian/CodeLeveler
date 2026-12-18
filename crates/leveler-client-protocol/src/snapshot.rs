@@ -242,6 +242,7 @@ mod tests {
                 leveler_model::ThinkingLevel::High,
                 leveler_model::ThinkingLevel::Max,
             ],
+            off_mode: None,
         };
         let json = serde_json::to_value(&state).unwrap();
         let text = json.to_string();
@@ -1178,4 +1179,10 @@ pub struct UiThinkingState {
     /// actually differs, `auto` first. Empty when `access` is not adjustable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<ThinkingLevel>,
+    /// How this route expresses the `off` level. `disabled` is a true off;
+    /// `between_tools` (Claude Sonnet 5.5) only turns off up-front thinking
+    /// while thinking between tool calls stays available. Clients label the
+    /// off row from this fact instead of claiming true thinking-off everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_mode: Option<leveler_model::ThinkingOffMode>,
 }

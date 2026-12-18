@@ -74,6 +74,7 @@ fn snapshot(
             },
             access: leveler_client_protocol::UiThinkingAccess::Adjustable,
             choices: choices.to_vec(),
+            off_mode: None,
         }),
         ..blank()
     }
@@ -141,6 +142,7 @@ fn unsupported_snapshot() -> UiSessionSnapshot {
             effective: ThinkingLevel::Auto,
             access: leveler_client_protocol::UiThinkingAccess::Unsupported,
             choices: Vec::new(),
+            off_mode: None,
         }),
         ..blank()
     }
@@ -290,6 +292,8 @@ fn visible_choices(style: ReasoningStyle, supported: &[ReasoningEffort]) -> Vec<
             style,
             default_effort: supported.last().copied(),
             supported_efforts: supported.to_vec(),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         },

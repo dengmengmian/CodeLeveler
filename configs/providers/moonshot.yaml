@@ -1,0 +1,17 @@
+# Moonshot (Kimi) Open Platform endpoint.
+# Docs: https://platform.kimi.com/docs
+# Key via env or local config only — never commit secrets.
+id: moonshot
+label: Moonshot / Kimi
+protocol: openai_chat
+base_url: ${MOONSHOT_BASE_URL:-https://api.moonshot.cn/v1}
+api_key_env: MOONSHOT_API_KEY
+console_url: https://platform.moonshot.cn/console/api-keys
+suggested_model: kimi-k3.1-pro
+suggested_context: 1048576
+headers:
+  user-agent: CodeLeveler/0.1.0
+timeouts:
+  connect_seconds: 20
+  request_seconds: 600
+  idle_stream_seconds: 120

@@ -70,6 +70,7 @@ pub(crate) async fn cmd_run(
         app = app.with_execution_overrides(overrides);
     }
     let model_ref = resolve_model(&app, model)?;
+    app.schedule_capability_discovery_for_model(&model_ref);
     let (default_mode, default_contract) = project_permission_default(&app.layout);
     let execution_mode = resolve_mode(mode, default_mode);
     let execution_contract = resolve_contract(
@@ -177,6 +178,7 @@ pub(crate) async fn cmd_run_parallel(
         .with_plaintext_seed_ack(allow_plaintext_secrets)
         .with_model_step_ceiling(max_model_steps);
     let model_ref = resolve_model(&app, model)?;
+    app.schedule_capability_discovery_for_model(&model_ref);
     let execution_mode = resolve_mode(mode, project_default_mode(&app.layout));
 
     if output == OutputFormat::Text {
@@ -1469,6 +1471,7 @@ pub(crate) async fn cmd_tui(
 
     let app = Arc::new(Application::assemble(layout)?);
     let (model_ref, model_notice) = resolve_model_with_notice(app.as_ref(), model)?;
+    app.schedule_capability_discovery_for_model(&model_ref);
 
     // One resolution per launch. A resume falls back to the PERSISTED mode
     // (never a default), a new session falls back to the project default; an
@@ -1522,6 +1525,7 @@ pub(crate) async fn cmd_tui(
     // Configuration is live state: watch the files and relay applied
     // generations to the attached client without restarting the runtime.
     app.start_config_watcher();
+    app.spawn_capability_refresh();
     in_process_client.spawn_config_bridge();
     // Recovery is real background work with out-of-process waits. Bind this
     // boot synchronously, start the stages, and let them finish behind the UI:
@@ -1666,6 +1670,7 @@ pub(crate) async fn cmd_serve(
         .with_client_presence(local_waiters.clone()),
     );
     app.start_config_watcher();
+    app.spawn_capability_refresh();
     runtime.spawn_config_bridge();
     // The host establishes exclusive ownership before recovery and publishes
     // readiness only after the application finishes its existing recovery.

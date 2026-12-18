@@ -1,10 +1,10 @@
 # Kimi K3.1 Pro Highspeed — the same model at 2–3× output speed (≈2× quota).
-# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-10-27)
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
 #       https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
-# Model id: k3.1-pro-highspeed. 1M context on the tiers that unlock it.
-# Same protocol as `k3.1-pro`: `reasoning_effort` low | high | max, no
-# `thinking` field, thinking cannot be disabled, and preservation is
-# unconditional. Only the output speed differs.
+# Model id: k3.1-pro-highspeed. Maximum 1M context on the tiers that unlock it
+# (not every subscription tier). Same protocol as `k3.1-pro`: `reasoning_effort`
+# low | high | max (vendor default high on Kimi Code), no `thinking` field,
+# thinking cannot be disabled, and preservation is unconditional.
 id: k3.1-pro-highspeed
 provider: kimi
 model_id: k3.1-pro-highspeed
@@ -19,16 +19,34 @@ capabilities:
 reasoning:
   style: open_ai_effort
   supported_efforts: [low, high, max]
-  # Provider default is `high` on the Kimi Code endpoint and `max` on the API
-  # platform; CodeLeveler's own stated default is `max`, matching the rest of
-  # the Kimi coding catalog.
   default_effort: max
+  # Kimi Code docs: 不支持关闭思考.
+  forced: true
 limits:
   context_window: 1048576
   reliable_context: 786432
-  # The same model and the same documented completion limit as `k3.1-pro`.
   max_output_tokens: 131072
   max_tool_schema_bytes: 32768
   max_parallel_tool_calls: 16
 compatibility:
   supports_temperature: false
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+    - "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart"
+  verified_at: "2026-12-18"
+  model_version: "K3.1 Pro Highspeed"
+  lifecycle: "active"
+  declared:
+    - "maximum context 1048576 (Kimi Code docs); tier-gated: Pro+ new plans / Allegretto+ old plans unlock 1M"
+    - "2–3x output speed of K3.1 Pro with about 2x quota consumption"
+    - "reasoning_effort low/high/max, vendor default high on Kimi Code; thinking cannot be disabled and takes no thinking field"
+    - "vision: image and video input supported (CodeLeveler vision describes image input only)"
+    - "max_completion_tokens default 131072 up to 1048576 for the K3.1 Pro family (API platform quickstart)"
+  measured: []
+  unverified:
+    - "official Kimi endpoint real inference not executed in this environment (no Kimi credentials)"
+    - "tier-specific effective context limit at runtime was not tested"
+    - "Kimi Code endpoint max output default not re-stated on the models page; 131072 follows the platform quickstart for the same model"
+    - "reliable_context=786432 is a nominal 75% bound, not measured"

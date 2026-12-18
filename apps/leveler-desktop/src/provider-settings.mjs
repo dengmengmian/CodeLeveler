@@ -103,6 +103,38 @@ export function connectionPresentation(result) {
   return {...entry, status, message: result?.message || entry.label, models: result?.models ?? []};
 }
 
+/** Decide the model field after an endpoint listing arrives.
+ *
+ * The recommended embedded model is used only when the endpoint actually
+ * lists it; otherwise the notice says it is unavailable and the person picks
+ * another listed model. A listing never fills an empty field with its first
+ * entry (the old behaviour silently chose `models[0]`). */
+export function listingModelSelection({models, suggestedModel = '', currentValue = ''} = {}) {
+  const list = Array.isArray(models) ? models.filter(model => typeof model === 'string' && model.trim()) : [];
+  const suggested = String(suggestedModel ?? '').trim();
+  const current = String(currentValue ?? '').trim();
+  if (suggested) {
+    if (list.includes(suggested)) {
+      return {value: suggested, notice: `已读取 ${list.length} 个模型（推荐模型 ${suggested} 可用）`, tone: 'success'};
+    }
+    return {
+      value: current,
+      notice: `已读取 ${list.length} 个模型；推荐模型 ${suggested} 不在当前端点列表中，请从列表选择其他可用模型`,
+      tone: 'warning',
+    };
+  }
+  if (current && list.includes(current)) {
+    return {value: current, notice: `已读取 ${list.length} 个模型`, tone: 'success'};
+  }
+  return {
+    value: current,
+    notice: list.length
+      ? `已读取 ${list.length} 个模型，请从列表中选择模型（不会自动选择第一个）`
+      : '已读取 0 个模型',
+    tone: list.length ? 'success' : 'warning',
+  };
+}
+
 /** Client-side completeness check for the editor. The host re-validates every
  * field; this only prevents an obviously incomplete submission. */
 export function providerFormError({mode, id, protocol, baseUrl, apiKey, apiKeyEnv, models}) {
@@ -152,4 +184,32 @@ export function runtimeConfigState(runtime, { waitingForSession = false } = {}) 
 
 export function modelRefText(model) {
   return model ? `${model.provider}/${model.model}` : '';
+}
+
+/** Route-level capability badges derived from the Runtime's effective route
+ * projection. The client never guesses them from protocol or model names. */
+export function modelRouteBadges(effective = null) {
+  if (!effective) return [];
+  const badges = [];
+  if (effective.tool_calling === 'never') {
+    badges.push({label: '工具调用不可用', title: `当前协议 ${effective.protocol} 上该模型无法调用工具`});
+  } else if (effective.tool_calling === 'requires_reasoning_off') {
+    badges.push({label: '工具需关闭推理', title: `当前协议 ${effective.protocol} 上仅当关闭推理时支持工具调用`});
+  }
+  if (effective.thinking_off === 'between_tools') {
+    badges.push({
+      label: '关闭=仅前置思考',
+      title: '该模型的 off 为 between_tools：只关闭前置思考，工具调用之间仍可思考',
+    });
+  }
+  return badges;
+}
+
+const THINKING_LABELS = {auto: '自动', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', max: '最高'};
+
+/** Display label for a Thinking Level; `between_tools` is not a true disabled
+ * state, so its `off` row is labelled from the route's structured off mode. */
+export function thinkingLevelLabel(level, offMode = null) {
+  if (level === 'off' && offMode === 'between_tools') return '关闭前置思考';
+  return THINKING_LABELS[level] ?? level;
 }

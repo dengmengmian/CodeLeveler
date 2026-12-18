@@ -6,6 +6,8 @@
 //! crate depends on no CLI concerns.
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+
 mod active_turns;
 pub mod agent_options;
 pub mod agents;
@@ -17,6 +19,7 @@ mod children;
 mod collaboration;
 pub mod config_edit;
 pub mod config_manager;
+pub mod config_migration;
 pub mod contribution_query;
 mod definition_trust_bridge;
 pub mod doctor;
@@ -36,6 +39,7 @@ pub mod mcp_config;
 mod mcp_service;
 mod media_gc;
 pub mod memory;
+pub mod model_resolver;
 pub mod observability;
 mod parallel;
 mod plaintext_disclosure;
@@ -71,6 +75,7 @@ pub use config_manager::{
 pub use global_config::{GlobalConfig, GlobalConfigError, WebSearchSettings};
 pub use interactive::InProcessRuntimeClient;
 pub use interactive::ui_thinking_state;
+pub use model_resolver::{CapabilityState, FieldSource, ModelProvenance};
 pub use parallel::ParallelEditOutcome;
 pub use runtime_identity::{RuntimeIdentityError, load_or_create_runtime_id};
 pub use session::engine_event_to_agent;
@@ -198,6 +203,8 @@ pub enum AppError {
 pub struct LoadedConfig {
     pub providers: Vec<ProviderConfig>,
     pub models: Vec<ModelConfigFile>,
+    /// Per-field source of every resolved model, keyed `provider/model`.
+    pub model_provenance: BTreeMap<String, ModelProvenance>,
     /// Default model from the global config (`~/.leveler/config.toml`), if set.
     pub default_model: Option<String>,
     /// Global Thinking Level from the global config, before a model override.
@@ -242,6 +249,12 @@ pub struct LoadedConfig {
 }
 
 impl LoadedConfig {
+    /// Which layer supplied each field of `model`'s resolved profile.
+    pub fn provenance_for(&self, model: &leveler_model::ModelRef) -> Option<&ModelProvenance> {
+        self.model_provenance
+            .get(&format!("{}/{}", model.provider, model.model))
+    }
+
     /// The soft compaction percent for `model`: its own entry first, then the
     /// global default. `None` leaves the product default in force.
     pub fn soft_percent_for(&self, model: &leveler_model::ModelRef) -> Option<u8> {
@@ -250,6 +263,62 @@ impl LoadedConfig {
             .find(|(name, _)| name == model.model.as_str())
             .map(|(_, percent)| *percent)
             .or(self.context_soft_percent)
+    }
+}
+
+/// Clamp an auxiliary request's output allowance to what its route's declared
+/// limits can actually fund for the request's estimated input.
+///
+/// Auxiliary callers (memory capture/dream/batch, prompt assistance) set a
+/// fixed output budget without knowing the route's limits. A route with a
+/// smaller context window or a published `max_input_tokens` must not reject
+/// the request with a provider 400, and the harness must not send an
+/// over-limit request either: the allowance is capped by the same
+/// `effective_output_budget_with_input_limit` the main loop uses, and an input
+/// that cannot fit the route returns an explicit error instead of retrying.
+pub(crate) fn clamp_auxiliary_request_budget(
+    profile: &leveler_model::ModelProfile,
+    request: &mut leveler_model::ModelRequest,
+    configured_output_limit: u32,
+) -> Result<(), String> {
+    let projection = leveler_model::RequestProjection::for_request(
+        request,
+        leveler_model::ReasoningReplayContract::for_route(profile),
+    );
+    let estimated_input = projection.estimated_tokens();
+    let configured = if profile.limits.max_output_tokens > 0 {
+        configured_output_limit.min(profile.limits.max_output_tokens)
+    } else {
+        configured_output_limit
+    };
+    match leveler_model::effective_output_budget_with_input_limit(
+        profile.limits.context_window,
+        profile.limits.max_input_tokens,
+        estimated_input,
+        configured,
+        leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,
+        leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS,
+    ) {
+        Ok(cap) => {
+            request.max_output_tokens = Some(cap);
+            Ok(())
+        }
+        Err(shortfall) => match shortfall.constraint {
+            leveler_model::OutputBudgetConstraint::ProviderInputLimit => Err(format!(
+                "estimated input {estimated_input} exceeds the provider's maximum input tokens ({}) for {}/{}",
+                shortfall.limit_tokens.unwrap_or(0),
+                profile.provider,
+                profile.id
+            )),
+            leveler_model::OutputBudgetConstraint::ContextWindow => Err(format!(
+                "estimated input {estimated_input} leaves {} tokens after the {} safety margin, below the {} minimum completion allowance for {}/{}",
+                shortfall.remaining_after_safety,
+                leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS,
+                shortfall.minimum_output_tokens,
+                profile.provider,
+                profile.id
+            )),
+        },
     }
 }
 
@@ -282,6 +351,11 @@ pub fn runtime_config_fingerprint(layout: &Layout) -> std::io::Result<String> {
 
     let mut hasher = Sha256::new();
     hash_optional_file(&mut hasher, b"global-config", &layout.home().config_file())?;
+    hash_optional_file(
+        &mut hasher,
+        b"capability-cache",
+        &leveler_provider::cache_path(layout.home().root()),
+    )?;
     if let Some(root) = layout.primary_workspace() {
         hash_optional_file(
             &mut hasher,
@@ -383,33 +457,20 @@ pub(crate) fn load_config_with_global(
     for path in yaml_files(&layout.models_dir()) {
         models.push(load_model_config(&path)?);
     }
-    // Merge the global config (`~/.leveler/config.toml`) underneath the repo
-    // bundle: the repo wins on any id collision, but global entries fill in
-    // so `leveler` works without a per-repo `configs/` directory.
-    for model in &mut models {
-        if model.profile.thinking.is_none() {
-            model.profile.thinking = Some(global_config.thinking_level_for(&model.profile.id));
-        }
-    }
     let thinking_default = global_config.thinking;
-    let global = global_config.into_bundle();
-    let global_provider_ids: Vec<String> = global
-        .providers
-        .iter()
-        .map(|provider| provider.id.clone())
-        .collect();
-    merge_providers(&mut providers, global.providers);
-    for model in global.models {
-        let exists = models.iter().any(|m| {
-            m.profile.id == model.profile.id && m.profile.provider == model.profile.provider
-        });
-        if !exists {
-            models.push(model);
-        }
-    }
+    let global_provider_ids = global_config.provider_ids();
+    let cache = leveler_provider::CapabilityCache::load_at(&leveler_provider::cache_path(
+        layout.home().root(),
+    ));
+    // ONE resolution path: repository bundle + global overrides + embedded
+    // presets + cached endpoint discovery, merged field by field.
+    let global = global_config
+        .into_bundle_with(providers, models, &cache)
+        .map_err(AppError::GlobalConfig)?;
     Ok(LoadedConfig {
-        providers,
-        models,
+        providers: global.providers,
+        models: global.models,
+        model_provenance: global.model_provenance,
         default_model: global.default_model,
         thinking_default,
         theme_default: global.theme,
@@ -436,6 +497,7 @@ impl Default for LoadedConfig {
         Self {
             providers: Vec::new(),
             models: Vec::new(),
+            model_provenance: BTreeMap::new(),
             default_model: None,
             thinking_default: None,
             theme_default: None,
@@ -1591,6 +1653,159 @@ impl Application {
         ConfigManager::start_watcher(&self.config);
     }
 
+    /// Schedule first-use capability discovery for `model` without blocking the
+    /// caller.
+    ///
+    /// Debounced: rapid model selections only run the latest one. Only a
+    /// provider from the user's global configuration or a built-in official
+    /// provider is discovered; a repository-bundle developer provider keeps its
+    /// declared profile. The attempt is deduplicated by the cache TTL and a
+    /// persistent failure backoff, so repeated selections or restarts cannot
+    /// stampede the endpoint. Success goes through the cache watcher/reload
+    /// path (a new ConfigSnapshot for the next request); an in-flight request
+    /// keeps its captured snapshot.
+    pub fn schedule_capability_discovery_for_model(&self, model: &ModelRef) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static EPOCH: AtomicU64 = AtomicU64::new(0);
+        let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+        let config = self.config_manager().clone();
+        let home_root = self.layout.home().root().to_path_buf();
+        let model = model.clone();
+        tokio::spawn(async move {
+            // Batch rapid selection changes before touching the network.
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            if EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            let snapshot = config.snapshot();
+            let Some(provider) = snapshot
+                .loaded
+                .providers
+                .iter()
+                .find(|provider| provider.id == model.provider)
+                .cloned()
+            else {
+                return;
+            };
+            let discoverable = snapshot
+                .loaded
+                .global_provider_ids
+                .iter()
+                .any(|id| id == &provider.id)
+                || leveler_provider::builtin_provider(&provider.id).is_some();
+            if !discoverable {
+                return;
+            }
+            let Some(profile) = snapshot
+                .loaded
+                .models
+                .iter()
+                .find(|entry| {
+                    entry.profile.provider == model.provider && entry.profile.id == model.model
+                })
+                .map(|entry| entry.profile.clone())
+            else {
+                return;
+            };
+            let cache_file = leveler_provider::cache_path(&home_root);
+            let key = leveler_provider::resolve_api_key(&provider).ok().flatten();
+            let route = leveler_provider::provider_route_key_for(&provider, key.as_deref());
+            let now = leveler_provider::capability_cache::unix_now();
+            let cache = leveler_provider::CapabilityCache::load_at(&cache_file);
+            let identity = leveler_provider::CacheIdentity::for_provider(
+                &provider,
+                &profile.model_id,
+                key.as_deref(),
+            );
+            if cache.lookup_fresh(&identity, now).is_some() {
+                return;
+            }
+            if cache.provider_refreshed_within(
+                &route,
+                now,
+                leveler_provider::capability_cache::DEFAULT_TTL_SECONDS,
+            ) || cache.provider_backoff_seconds(&route, now).is_some()
+            {
+                return;
+            }
+            if let Ok(Ok(leveler_provider::RefreshOutcome::Refreshed { .. })) =
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    leveler_provider::refresh_provider_capabilities(
+                        &provider,
+                        key.as_deref(),
+                        &cache_file,
+                        false,
+                    ),
+                )
+                .await
+            {
+                let _ = config
+                    .reload(config_manager::ReloadOrigin::Watch, true)
+                    .await;
+            }
+        });
+    }
+
+    /// Refresh stale model-capability cache entries in the background.
+    ///
+    /// One pass at startup, then hourly: a provider is only fetched when its
+    /// route has no refresh within the cache TTL, so this never becomes a
+    /// per-request or per-turn call and cannot stampede the endpoint. A
+    /// successful refresh triggers the same reload path a config edit uses, so
+    /// the next request uses the updated profile while in-flight turns keep
+    /// their captured snapshot. Failures are silent (last good cache stays).
+    pub fn spawn_capability_refresh(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(app) = weak.upgrade() else {
+                    break;
+                };
+                let cache_file = leveler_provider::cache_path(app.layout.home().root());
+                let now = leveler_provider::capability_cache::unix_now();
+                let cache = leveler_provider::CapabilityCache::load_at(&cache_file);
+                let mut refreshed = false;
+                for provider in &app.config_snapshot().loaded.providers {
+                    let key = leveler_provider::resolve_api_key(provider).ok().flatten();
+                    let route = leveler_provider::provider_route_key_for(provider, key.as_deref());
+                    // Only an existing cache entry that has expired is
+                    // refreshed in the background. A provider that was never
+                    // discovered stays on its preset until login, a provider
+                    // save, a model-list request or a manual refresh.
+                    if !cache.provider_cache_stale(
+                        &route,
+                        now,
+                        leveler_provider::capability_cache::DEFAULT_TTL_SECONDS,
+                    ) {
+                        continue;
+                    }
+                    if let Ok(Ok(leveler_provider::RefreshOutcome::Refreshed { .. })) =
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            leveler_provider::refresh_provider_capabilities(
+                                provider,
+                                key.as_deref(),
+                                &cache_file,
+                                false,
+                            ),
+                        )
+                        .await
+                    {
+                        refreshed = true;
+                    }
+                }
+                if refreshed {
+                    let _ = app
+                        .reload_config(config_manager::ReloadOrigin::Watch, true)
+                        .await;
+                }
+                drop(app);
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+            }
+        });
+    }
+
     /// The explicitly configured default model in the CURRENT generation, when
     /// this environment can resolve it. `None` means no configured default;
     /// callers must keep the model they already have.
@@ -2539,7 +2754,7 @@ impl Application {
                 .registry
                 .profile(model)
                 .await
-                .map(|profile| profile.capabilities.vision)
+                .map(|profile| profile.effective_route_capabilities().vision)
                 .unwrap_or(false),
             skills: self.layout.primary_workspace().is_some(),
             // Not "is a browser installed": is the browser this host would
@@ -3082,6 +3297,7 @@ pub(crate) fn provider_secret_env_names(
 /// entry: a committed repo bundle never ships keys, so dropping the personal
 /// global entry wholesale produced key-less requests that only failed at the
 /// provider with a confusing upstream auth error.
+#[cfg(test)]
 fn merge_providers(
     repo: &mut Vec<leveler_provider::ProviderConfig>,
     global: Vec<leveler_provider::ProviderConfig>,

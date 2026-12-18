@@ -202,6 +202,16 @@ pub struct ResolvedContextPolicy {
     pub soft_percent: u8,
     /// How much recent history stays verbatim across a fold.
     pub retention: ContextRetentionPolicy,
+    /// Provenance of the model's declared context limits (declared vs loader
+    /// default assumption). Carried into the compaction ledger so an operator
+    /// can tell a declared window from an assumption.
+    pub limits_source: leveler_model::ContextLimitSource,
+    /// The provider's published hard input limit, when it declares one. A
+    /// separate vendor constraint from `context_window`: input must fit inside
+    /// BOTH, and the output allowance is merely the room left in the total
+    /// window (never a fixed deduction here). `None` means the provider does
+    /// not publish a separate input cap.
+    pub max_input_tokens: Option<u32>,
 }
 
 /// The recent-history budget a fold keeps verbatim.
@@ -247,6 +257,8 @@ impl Default for ResolvedContextPolicy {
             pressure_threshold: 0,
             soft_percent: DEFAULT_CONTEXT_SOFT_PERCENT,
             retention: ContextRetentionPolicy::from_threshold(0),
+            limits_source: leveler_model::ContextLimitSource::Declared,
+            max_input_tokens: None,
         }
     }
 }
@@ -274,6 +286,7 @@ impl ResolvedContextPolicy {
         let safety_margin =
             leveler_model::DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS.saturating_add(headroom);
         let min_output_tokens = leveler_model::MIN_EFFECTIVE_OUTPUT_TOKENS;
+        let max_input_tokens = limits.max_input_tokens.filter(|limit| *limit > 0);
         // A percent is a policy knob, so a caller that hands over a nonsensical
         // one is clamped to the meaningful range rather than allowed to invent
         // a threshold past the hard capacity. Config loaders validate and name
@@ -293,15 +306,25 @@ impl ResolvedContextPolicy {
                 pressure_threshold: 0,
                 soft_percent,
                 retention: ContextRetentionPolicy::from_threshold(0),
+                limits_source: limits.limits_source,
+                max_input_tokens,
             };
         }
         // The EFFECTIVE INPUT CAPACITY is the window less the safety margin and
         // the minimum completion allowance. The model's maximum output
         // capability is NOT subtracted: each request gets only what its own
         // projected input leaves, through `effective_output_budget`.
-        let capacity = window
+        let window_capacity = window
             .saturating_sub(safety_margin)
             .saturating_sub(min_output_tokens);
+        // The effective input capacity is bounded by BOTH vendor constraints:
+        // the shared window's usable room and the published hard input limit.
+        // `max_output_tokens` is never deducted here: each request receives
+        // only the room its own input leaves (`effective_output_budget`).
+        let capacity = match max_input_tokens {
+            Some(input_limit) => window_capacity.min(input_limit),
+            None => window_capacity,
+        };
         // The quality boundary: where recall is expected to degrade. With no
         // declaration the percentage below is the only bound — and when the
         // safety margin and minimum output leave no capacity, the window itself
@@ -337,6 +360,8 @@ impl ResolvedContextPolicy {
             pressure_threshold,
             soft_percent,
             retention: ContextRetentionPolicy::from_threshold(pressure_threshold),
+            limits_source: limits.limits_source,
+            max_input_tokens,
         }
     }
 
@@ -402,11 +427,22 @@ impl ResolvedContextPolicy {
     /// one. A zero would be such a claim and would abort every task, so it is
     /// never returned.
     pub fn hard_capacity(&self) -> Option<u64> {
-        let capacity = self
+        let window_capacity = self
             .context_window
             .saturating_sub(self.safety_margin)
             .saturating_sub(self.min_output_tokens);
-        (self.context_window > 0 && capacity > 0).then_some(u64::from(capacity))
+        let bound = if self.context_window > 0 && window_capacity > 0 {
+            Some(u64::from(window_capacity))
+        } else {
+            None
+        };
+        let input_bound = self.max_input_tokens.map(u64::from);
+        match (bound, input_bound) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
     /// Input room left between the soft trigger and the hard capacity — the
@@ -584,6 +620,7 @@ pub fn resolve_execution_policy_for_role(
                     )
                     .request(level),
                     leveler_model::ThinkingProjection::Disabled
+                        | leveler_model::ThinkingProjection::BetweenTools
                 )
             }),
             _ => false,
@@ -642,11 +679,13 @@ mod tests {
     fn limits(window: u32, quality: u32, output: u32) -> leveler_model::ModelLimits {
         leveler_model::ModelLimits {
             context_window: window,
+            max_input_tokens: None,
             reliable_context: quality,
             max_output_tokens: output,
             max_tool_schema_bytes: 32_768,
             max_parallel_tool_calls: 1,
             max_tool_output_bytes: None,
+            limits_source: leveler_model::ContextLimitSource::Declared,
         }
     }
 
@@ -989,6 +1028,8 @@ mod tests {
             style: leveler_model::ReasoningStyle::ThinkingFlag,
             supported_efforts: vec![leveler_model::ReasoningEffort::Max],
             default_effort: Some(leveler_model::ReasoningEffort::Max),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1368,5 +1409,98 @@ mod tests {
                 "{role:?} keeps its own setting rather than the main seat's"
             );
         }
+    }
+
+    #[test]
+    fn resolved_policy_carries_the_limits_source_for_the_compaction_ledger() {
+        let mut p = profile();
+        p.limits.limits_source = leveler_model::ContextLimitSource::DefaultBoth;
+        let resolved = resolve_execution_policy(&p, ExecutionRole::Main, &goal_turn(), None);
+        assert_eq!(
+            resolved.context_policy.limits_source,
+            leveler_model::ContextLimitSource::DefaultBoth
+        );
+    }
+
+    /// `max_input_tokens` is a second vendor hard bound next to the shared
+    /// context window: input must fit inside both, the output allowance is the
+    /// remaining room in the window, and the output limit is never deducted
+    /// from the input capacity a second time.
+    #[test]
+    fn max_input_tokens_bounds_the_input_capacity_and_request_budget() {
+        let mut p = profile();
+        p.limits.context_window = 1_050_000;
+        p.limits.reliable_context = 750_000;
+        p.limits.max_output_tokens = 128_000;
+        p.limits.max_input_tokens = Some(922_000);
+        let resolved = resolve_execution_policy(&p, ExecutionRole::Main, &goal_turn(), None);
+        let policy = resolved.context_policy;
+        assert_eq!(policy.max_input_tokens, Some(922_000));
+        assert_eq!(
+            policy.hard_capacity(),
+            Some(922_000),
+            "the provider input limit is tighter than the 1,044,880 window capacity"
+        );
+        assert_eq!(policy.pressure_threshold, 750_000);
+        // Input exactly at the hard limit is legal; completion is the room
+        // left inside the total window after the safety margin.
+        assert_eq!(policy.effective_output_budget(922_000), Ok(123_904));
+        let shortfall = policy
+            .effective_output_budget(922_001)
+            .expect_err("input above max_input_tokens is refused");
+        assert_eq!(
+            shortfall.constraint,
+            leveler_model::OutputBudgetConstraint::ProviderInputLimit
+        );
+        assert_eq!(shortfall.limit_tokens, Some(922_000));
+        // With the official numbers the 922K input limit binds before the
+        // shared window's usable capacity: the same refusal, not a second
+        // deduction of max_output_tokens.
+        assert_eq!(
+            policy
+                .effective_output_budget(1_045_904)
+                .unwrap_err()
+                .constraint,
+            leveler_model::OutputBudgetConstraint::ProviderInputLimit
+        );
+        // A route with no separate input limit reaches the shared-window rule.
+        let mut window_only = limits(1_050_000, 750_000, 128_000);
+        window_only.max_input_tokens = None;
+        let window_policy = ResolvedContextPolicy::resolve(&window_only, 0, 0, 95);
+        let shortfall = window_policy
+            .effective_output_budget(1_045_904)
+            .expect_err("window exhausted");
+        assert_eq!(
+            shortfall.constraint,
+            leveler_model::OutputBudgetConstraint::ContextWindow
+        );
+        assert_eq!(shortfall.limit_tokens, Some(1_050_000));
+
+        // A user quality bound above the provider input limit is clamped by
+        // the input capacity instead of raising the fold threshold above what
+        // the route can send.
+        let mut conflicting = limits(1_050_000, 1_000_000, 128_000);
+        conflicting.max_input_tokens = Some(922_000);
+        let policy = ResolvedContextPolicy::resolve(&conflicting, 0, 0, 95);
+        assert_eq!(policy.hard_capacity(), Some(922_000));
+        assert_eq!(
+            policy.pressure_threshold,
+            (922_000u64 * 95 / 100) as u32,
+            "95% of the input-limited capacity caps the over-large quality bound"
+        );
+
+        // The provider limit also applies when the total window is unknown.
+        let mut only_input = limits(0, 0, 4_000);
+        only_input.max_input_tokens = Some(10_000);
+        let policy = ResolvedContextPolicy::resolve(&only_input, 0, 0, 95);
+        assert_eq!(policy.hard_capacity(), Some(10_000));
+        assert_eq!(policy.effective_output_budget(10_000), Ok(4_000));
+        assert_eq!(
+            policy
+                .effective_output_budget(10_001)
+                .unwrap_err()
+                .constraint,
+            leveler_model::OutputBudgetConstraint::ProviderInputLimit
+        );
     }
 }

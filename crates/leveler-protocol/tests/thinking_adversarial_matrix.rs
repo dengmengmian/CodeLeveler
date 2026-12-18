@@ -38,6 +38,8 @@ fn canonical_capability_wire_matrix() {
             style,
             default_effort: supported.last().copied(),
             supported_efforts: supported.clone(),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -51,6 +53,7 @@ fn canonical_capability_wire_matrix() {
             parallel_tool_calls: true,
             supports_temperature: true,
             thinking_supports_forced_tool_choice: true,
+            supports_forced_tool_choice: true,
             reasoning_replay: ReasoningReplayContract::NONE,
         };
         let messages_style = matches!(style, S::AdaptiveThinking | S::BudgetedThinking { .. });

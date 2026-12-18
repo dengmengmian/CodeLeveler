@@ -251,9 +251,11 @@ pub(super) async fn start(
         .profile(&model)
         .await
         .map_err(|error| ClientError::Runtime(format!("读取模型配置失败: {error}")))?;
-    if !profile.capabilities.tool_calling {
+    if profile.effective_route_capabilities().tool_calling
+        == leveler_model::ToolCallingCondition::Never
+    {
         return Err(ClientError::Runtime(format!(
-            "模型 {model} 不支持工具调用，无法进行只读调查"
+            "模型 {model} 在当前协议路由上不支持工具调用，无法进行只读调查"
         )));
     }
 

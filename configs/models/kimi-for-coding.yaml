@@ -1,15 +1,11 @@
 # Kimi K2.8 Preview — the model behind the `kimi-for-coding` id.
-# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-09-17)
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
 # The id was upgraded in place: K2.8 Preview replaced K2.7 Code under the same
-# model id ("kimi-for-coding 直接升级、无需修改配置"), so the facts below are the
-# new model's, not the ones that id used to have.
-#
-# Protocol (https://platform.kimi.ai/docs/guide/use-thinking-models,
-# https://www.kimi.com/code/docs/kimi-code/models): thinking is always on and is
-# configured with the top-level `reasoning_effort`; the K2.x `thinking` object is
-# not part of this call shape. Preservation is unconditional — every historical
-# assistant message's `reasoning_content` is replayed on every request — so the
-# profile declares neither `preserved_thinking` nor a replay field.
+# model id, so the facts below are the new model's.
+# Protocol: thinking is always on and is configured with the top-level
+# `reasoning_effort` (low/high/max, vendor default max). The K2.x `thinking`
+# object is not part of this call shape. Preservation is unconditional; the
+# complete assistant message (including reasoning_content) is returned.
 id: kimi-for-coding
 provider: kimi
 model_id: kimi-for-coding
@@ -20,15 +16,14 @@ capabilities:
   parallel_tool_calls: true
   structured_output: true
   reasoning: true
-  # Officially 图片、视频. CodeLeveler models image input only, so `vision` says
-  # nothing about video: that input has no path into a request from here.
   vision: true
 reasoning:
   style: open_ai_effort
   supported_efforts: [low, high, max]
-  # Official default is `max` (null → max; unknown → HTTP 400). CodeLeveler's own
-  # default is stated rather than inferred — here the two agree.
+  # Official default is max (null -> max; unknown -> HTTP 400). CodeLeveler's
+  # default agrees.
   default_effort: max
+  forced: true
 limits:
   context_window: 1048576
   reliable_context: 786432
@@ -37,3 +32,21 @@ limits:
   max_parallel_tool_calls: 16
 compatibility:
   supports_temperature: false
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+  verified_at: "2026-12-18"
+  model_version: "kimi-for-coding (K2.8 Preview)"
+  lifecycle: "active"
+  declared:
+    - "Kimi Code docs: kimi-for-coding is K2.8 Preview; thinking always on, no thinking field"
+    - "reasoning_effort low/high/max, vendor default max; closing thinking routes to K2.8 Preview non-thinking"
+    - "maximum context 1048576 on tiers that unlock 1M (Pro+ new plans / Allegretto+ old plans); tier-gated"
+    - "vision: image and video input supported (CodeLeveler vision describes image input only)"
+  measured: []
+  unverified:
+    - "exact max_output_tokens is not restated on the current Kimi Code models page; 32768 is retained from the earlier preset"
+    - "official Kimi endpoint real inference not executed in this environment (no Kimi credentials)"
+    - "tier-specific effective context limit at runtime was not tested"
+    - "reliable_context=786432 is a nominal 75% bound, not measured"

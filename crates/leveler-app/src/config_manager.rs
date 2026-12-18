@@ -552,6 +552,9 @@ impl ConfigSources {
         }
         paths.extend(leveler_project::layout::yaml_files(&layout.providers_dir()));
         paths.extend(leveler_project::layout::yaml_files(&layout.models_dir()));
+        // Discovered capability cache: a refresh changes resolved model facts,
+        // so the watcher must observe it like any other config source.
+        paths.push(leveler_provider::cache_path(layout.home().root()));
         paths.sort();
         paths.dedup();
         Some(
@@ -765,11 +768,13 @@ mod tests {
                     },
                     limits: leveler_model::ModelLimits {
                         context_window: 131_072,
+                        max_input_tokens: None,
                         reliable_context: 65_536,
                         max_output_tokens: 8_192,
                         max_tool_schema_bytes: 32_768,
                         max_parallel_tool_calls: 1,
                         max_tool_output_bytes: None,
+                        limits_source: Default::default(),
                     },
                     context_quality: None,
                     thinking: None,
@@ -777,6 +782,8 @@ mod tests {
                     compatibility: Default::default(),
                     pricing: None,
                 },
+                evidence: None,
+                aliases: Vec::new(),
                 policy: None,
             }],
             ..LoadedConfig::default()
@@ -848,5 +855,94 @@ mod tests {
         loaded.providers[0].api_key = Some("sk-live-do-not-log".into());
         let (_, digest) = registry_inputs(&loaded);
         assert!(!digest.contains("sk-live"));
+    }
+    /// Discovered capability cache participates in the same generation
+    /// pipeline: the loader resolves from it, its change changes the runtime
+    /// fingerprint, and a reload classifies it as a model-catalog change that
+    /// rebuilds the registry for the NEXT request.
+    #[test]
+    fn capability_cache_change_is_a_model_generation_and_reloads() {
+        use leveler_provider::{CacheIdentity, CapabilityCache, DiscoveredCapabilities};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = leveler_project::Layout::ephemeral(
+            tmp.path().join("ws"),
+            None,
+            &tmp.path().join("home"),
+        );
+        let cache_file = leveler_provider::cache_path(layout.home().root());
+        let text = "default_model = \"deepseek/deepseek-flash\"\n[providers.deepseek]\napi_key = \"sk-test\"\n";
+        let identity = CacheIdentity::new(
+            "deepseek",
+            "https://api.deepseek.com",
+            leveler_model::ProtocolKind::OpenAiChat,
+            "deepseek-flash",
+            Some("sk-test"),
+        );
+        let mut cache = CapabilityCache::default();
+        cache.record(
+            &identity,
+            DiscoveredCapabilities {
+                context_window: Some(128_000),
+                ..Default::default()
+            },
+            100,
+            86_400,
+            "https://api.deepseek.com/models".into(),
+        );
+        cache.save_merged_at(&cache_file).unwrap();
+
+        let load = || {
+            let global = crate::GlobalConfig::from_toml_str(text).unwrap();
+            crate::load_config_with_global(&layout, global).unwrap()
+        };
+        let first = load();
+        let flash = first
+            .models
+            .iter()
+            .find(|m| m.profile.id == "deepseek-flash")
+            .unwrap();
+        assert_eq!(flash.profile.limits.context_window, 128_000);
+        assert_eq!(
+            first
+                .model_provenance
+                .get("deepseek/deepseek-flash")
+                .unwrap()
+                .source("context_window"),
+            crate::FieldSource::ProviderDiscovery
+        );
+        let fingerprint_before = crate::runtime_config_fingerprint(&layout).unwrap();
+
+        let mut newer = CapabilityCache::default();
+        newer.record(
+            &identity,
+            DiscoveredCapabilities {
+                context_window: Some(256_000),
+                ..Default::default()
+            },
+            200,
+            86_400,
+            "https://api.deepseek.com/models".into(),
+        );
+        newer.save_merged_at(&cache_file).unwrap();
+        let fingerprint_after = crate::runtime_config_fingerprint(&layout).unwrap();
+        assert_ne!(
+            fingerprint_before, fingerprint_after,
+            "a capability cache change must be visible to the watcher"
+        );
+
+        let second = load();
+        let flash = second
+            .models
+            .iter()
+            .find(|m| m.profile.id == "deepseek-flash")
+            .unwrap();
+        assert_eq!(flash.profile.limits.context_window, 256_000);
+        let change = diff(&first, &second);
+        assert!(change.models, "capability change is a model-catalog change");
+        assert!(change.requires_registry_rebuild());
+        let (_, digest_before) = registry_inputs(&first);
+        let (_, digest_after) = registry_inputs(&second);
+        assert_ne!(digest_before, digest_after);
     }
 }

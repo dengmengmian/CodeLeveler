@@ -1,0 +1,58 @@
+# Claude Sonnet 4.6 — Anthropic Messages model (previous Sonnet generation).
+# Official docs (read 2026-12-18):
+#   https://platform.claude.com/docs/en/models/sonnet-4-6/overview
+#   https://platform.claude.com/docs/en/build-with-claude/thinking
+# API model id: claude-sonnet-4-6. Status: Active (legacy). 1M context, 128K max
+# output, default effort high, adaptive thinking with extended thinking
+# deprecated; manual budgeted thinking returns 400. Accepts thinking type
+# disabled (thinking off). Effort supports low/medium/high/max (xhigh is not
+# listed for 4.6). Adaptive thinking supports forced tool use (4.6 is not in the
+# forced-tool-choice exception list).
+id: claude-sonnet-4-6
+provider: anthropic
+model_id: claude-sonnet-4-6
+protocol: anthropic_messages
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: adaptive_thinking
+  supported_efforts: [low, medium, high, max]
+  default_effort: high
+  provider_default_effort: high
+  thinking_off: disabled
+limits:
+  context_window: 1000000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: true
+  thinking_supports_forced_tool_choice: true
+  supports_forced_tool_choice: true
+
+evidence:
+  sources:
+    - "https://platform.claude.com/docs/en/models/sonnet-4-6/overview"
+    - "https://platform.claude.com/docs/en/models/overview"
+    - "https://platform.claude.com/docs/en/build-with-claude/thinking"
+    - "https://platform.claude.com/docs/en/build-with-claude/effort"
+  verified_at: "2026-12-18"
+  model_version: "claude-sonnet-4-6"
+  lifecycle: "legacy"
+  declared:
+    - "official overview: 1M token context window; 128K max output tokens; text and images in, text out"
+    - "official overview: status Active (legacy); thinking Adaptive (extended deprecated); default effort high"
+    - "effort guide: Sonnet 4.6 defaults to high; max supported; xhigh is not listed for 4.6"
+    - "thinking guide: no thinking field -> thinking off; adaptive accepted; enabled+budget 400; between_tools 400; disabled -> thinking off"
+    - "thinking guide: adaptive thinking supports forced tool use except on Opus 5.5/Sonnet 5.5/Fable 5.2 and two others; Sonnet 4.6 is not excepted"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not a provider limit"
+  measured: []
+  unverified:
+    - "no official Anthropic credentials in this environment: no live API request, streaming, or thinking-block replay smoke executed"
+    - "reliable_context=750000 is a nominal product budget, not measured"

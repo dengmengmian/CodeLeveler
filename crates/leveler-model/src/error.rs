@@ -45,6 +45,14 @@ pub enum ModelErrorKind {
     /// invariant, and refused to send it. An internal defect, not a provider
     /// rejection: the request never left this process.
     ConversationProtocol,
+    /// The provider refused the request because it exceeds the model's context
+    /// window. Classified only from a provider's structured error code, never
+    /// from free-text message matching.
+    ContextLengthExceeded,
+    /// The provider's structured error code reports a parameter, tool or
+    /// capability the route does not support. A request-level refusal; the
+    /// runtime never rewrites the user's persistent model configuration from it.
+    UnsupportedCapability,
     /// Anything not covered above.
     Other,
 }
@@ -361,6 +369,8 @@ impl ModelError {
         match self.kind {
             K::Auth
             | K::InvalidRequest
+            | K::ContextLengthExceeded
+            | K::UnsupportedCapability
             | K::Decode
             | K::Truncated
             | K::ContentFiltered
@@ -498,10 +508,11 @@ impl ModelError {
             _ => ModelErrorKind::Other,
         };
         let kind = match kind {
-            ModelErrorKind::InvalidRequest | ModelErrorKind::Other
-                if code.is_some_and(structured_code_is_auth) =>
-            {
-                ModelErrorKind::Auth
+            ModelErrorKind::InvalidRequest | ModelErrorKind::Other if code.is_some() => {
+                match structured_code_kind(code.unwrap()) {
+                    Some(refined) => refined,
+                    None => kind,
+                }
             }
             other => other,
         };
@@ -534,6 +545,42 @@ fn structured_code_is_auth(code: &str) -> bool {
             | "insufficient_permissions"
             | "account_deactivated"
     )
+}
+
+/// Refine an `InvalidRequest`/`Other` status bucket from a provider's
+/// STRUCTURED error code (`error.code` / `error.type`). Auth codes keep their
+/// existing classification; context-window and unsupported-capability codes get
+/// their own kinds. Unknown codes and free-text messages change nothing.
+fn structured_code_kind(code: &str) -> Option<ModelErrorKind> {
+    let code = code.trim().to_ascii_lowercase();
+    if structured_code_is_auth(&code) {
+        return Some(ModelErrorKind::Auth);
+    }
+    if matches!(
+        code.as_str(),
+        "context_length_exceeded"
+            | "model_context_window_exceeded"
+            | "context_window_exceeded"
+            | "max_context_length_exceeded"
+            | "request_too_large"
+    ) {
+        return Some(ModelErrorKind::ContextLengthExceeded);
+    }
+    if matches!(
+        code.as_str(),
+        "unsupported_parameter"
+            | "unsupported_value"
+            | "unsupported_capability"
+            | "unsupported_tool"
+            | "tool_not_supported"
+            | "parallel_tool_calls_not_supported"
+            | "structured_output_not_supported"
+            | "response_format_not_supported"
+            | "thinking_not_supported"
+    ) {
+        return Some(ModelErrorKind::UnsupportedCapability);
+    }
+    None
 }
 
 /// Provider-specific diagnostic facts attached to a [`ModelError`]. Never read
@@ -709,6 +756,31 @@ mod tests {
     fn auth_classification_never_reads_the_message() {
         let err = ModelError::from_status(400, "Incorrect API key provided: sk-secret");
         assert_eq!(err.kind, ModelErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn structured_context_and_unsupported_codes_get_their_own_kinds() {
+        let context = ModelError::from_status_and_code(
+            400,
+            "prompt exceeds window",
+            Some("context_length_exceeded"),
+        );
+        assert_eq!(context.kind, ModelErrorKind::ContextLengthExceeded);
+        assert_eq!(context.retryability(), Retryability::Never);
+
+        let unsupported = ModelError::from_status_and_code(
+            400,
+            "parallel tool calls not supported",
+            Some("unsupported_parameter"),
+        );
+        assert_eq!(unsupported.kind, ModelErrorKind::UnsupportedCapability);
+        assert_eq!(unsupported.retryability(), Retryability::Never);
+
+        // Free-text messages alone never classify; unknown codes stay generic.
+        let text = ModelError::from_status(400, "context_length_exceeded unsupported_parameter");
+        assert_eq!(text.kind, ModelErrorKind::InvalidRequest);
+        let unknown = ModelError::from_status_and_code(400, "bad", Some("some_vendor_code"));
+        assert_eq!(unknown.kind, ModelErrorKind::InvalidRequest);
     }
 
     #[test]

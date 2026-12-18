@@ -55,7 +55,36 @@ function tomlValue(raw) {
   if (text.startsWith('"') && text.endsWith('"')) {
     try { return JSON.parse(text); } catch { return text.slice(1, -1); }
   }
+  if (text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1);
   return text;
+}
+function tomlKey(raw) {
+  const text = raw.trim();
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    return text.slice(1, -1);
+  }
+  return text;
+}
+function tomlPath(raw) {
+  const parts = [];
+  let current = '';
+  let quote = null;
+  for (const ch of raw.trim()) {
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === '.') {
+      parts.push(tomlKey(current));
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(tomlKey(current));
+  return parts.join('.');
 }
 function realProviderFacts() {
   const text = readFileSync(realConfigPath, 'utf8');
@@ -65,14 +94,14 @@ function realProviderFacts() {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const section = /^\[([^\]]+)\]\s*$/.exec(line);
-    if (section) {
-      current = section[1];
+    if (section && !line.startsWith('[[')) {
+      current = tomlPath(section[1]);
       sections.set(current, new Map());
       continue;
     }
     if (!current) continue;
-    const entry = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line);
-    if (entry) sections.get(current).set(entry[1], tomlValue(entry[2]));
+    const entry = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*(.+)$/.exec(line);
+    if (entry) sections.get(current).set(tomlKey(entry[1]), tomlValue(entry[2]));
   }
   const requested = process.env.LEVELER_REAL_PROVIDER;
   // default_model is a top-level key before the first section.
@@ -194,7 +223,7 @@ const openModels = async () => {
   await page.getByRole('menuitem', { name: '设置' }).click();
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open === true);
   await page.locator('#settings-nav-list').getByRole('button', { name: '模型与 Provider' }).click();
-  await page.waitForFunction(() => document.querySelector('.provider-page-head'));
+  await page.waitForFunction(() => Boolean(document.querySelector('.settings-page-head')));
 };
 const closeSettings = async () => {
   await page.locator('#settings-close').click();
@@ -203,7 +232,7 @@ const closeSettings = async () => {
 const providerCard = id => page.locator('.provider-card').filter({ hasText: id }).first();
 const providerEditor = () => page.locator('dialog.provider-editor');
 const addProviderFromSettings = async () => {
-  await page.locator('.provider-page-head').getByRole('button', { name: '添加 Provider' }).click();
+  await page.locator('.settings-page-head').getByRole('button', { name: '添加 Provider' }).click();
   await providerEditor().waitFor();
 };
 const restart = async () => {
@@ -491,7 +520,7 @@ try {
   assert.equal(afterRemove.providers.some(provider => provider.id === 'localmock'), false);
   assert.equal(afterRemove.default_model, null, 'removing the default provider clears the default');
   const realCardAgain = providerCard(realProvider.id);
-  await realCardAgain.locator('.provider-model-row').filter({ hasText: realProvider.model }).getByRole('button', { name: '设为默认' }).click();
+  await realCardAgain.locator('.provider-model-row').filter({ has: page.getByText(realProvider.model, { exact: true }) }).getByRole('button', { name: '设为默认' }).click();
   await page.waitForFunction(id => [...document.querySelectorAll('.provider-card')]
     .find(node => node.textContent.includes(id))?.textContent.includes('默认来源'), realProvider.id);
   evidence.steps.removed_provider = { state: 'PASS', default_after_remove: null, default_restored: `${realProvider.id}/${realProvider.model}` };
@@ -506,7 +535,7 @@ try {
 
   // 8) A new session inherits the restored default and completes a real turn.
   await page.locator('#new-session').click();
-  await page.waitForFunction(() => document.querySelector('.session-row[aria-selected="true"]'), null, { timeout: 30000 });
+  await page.waitForFunction(() => Boolean(document.querySelector('.session-row[aria-selected="true"]')), null, { timeout: 30000 });
   const secondId = await sessionId();
   const secondSnapshot = await page.evaluate(id => window.desktop.snapshot(id), secondId);
   assert.equal(secondSnapshot.model.provider, realProvider.id);

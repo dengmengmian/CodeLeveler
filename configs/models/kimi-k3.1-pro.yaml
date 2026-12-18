@@ -1,0 +1,56 @@
+# Kimi K3.1 Pro — Kimi API Platform (Moonshot Open Platform) flagship model.
+# Docs: https://platform.kimi.com/docs/models (read 2026-12-18)
+#       https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
+#       https://platform.kimi.ai/docs/guide/use-thinking-models
+# API id on this platform: kimi-k3.1-pro (the Kimi Code endpoint uses k3.1-pro).
+# Thinking is always on and takes no `thinking` field; reasoning_effort supports
+# low/high/max with vendor default max (matches CodeLeveler's default).
+# Preserved thinking is unconditional; the complete assistant message must be
+# returned in multi-turn conversations and tool calls.
+id: kimi-k3.1-pro
+provider: moonshot
+model_id: kimi-k3.1-pro
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, high, max]
+  default_effort: max
+  provider_default_effort: max
+  forced: true
+limits:
+  context_window: 1048576
+  reliable_context: 786432
+  max_output_tokens: 131072
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 16
+compatibility:
+  # temperature is fixed at 1.0 by the platform; omit caller-chosen values.
+  supports_temperature: false
+
+evidence:
+  sources:
+    - "https://platform.kimi.com/docs/models"
+    - "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart"
+    - "https://platform.kimi.ai/docs/guide/use-thinking-models"
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+  verified_at: "2026-12-18"
+  model_version: "Kimi K3.1 Pro"
+  lifecycle: "active"
+  declared:
+    - "API id kimi-k3.1-pro on the Kimi API Platform; 1M-token context window (Kimi Code docs list 1048576 for the same model)"
+    - "reasoning_effort low/high/max, vendor default max; thinking parameter not supported (always on, Preserved Thinking always on)"
+    - "max_completion_tokens defaults to 131072 and can be set up to 1048576"
+    - "temperature fixed 1.0, top_p 0.95; tool_choice auto/none/required supported"
+    - "native vision understanding"
+  measured: []
+  unverified:
+    - "official Moonshot endpoint real inference not executed in this environment (no Moonshot credentials)"
+    - "exact max_output ceiling for the platform is not separately probed; 131072 is the documented default"
+    - "reliable_context=786432 is a nominal 75% quality bound, not measured"

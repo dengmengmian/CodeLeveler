@@ -1,0 +1,16 @@
+# DeepSeek official OpenAI-compatible endpoint.
+# Docs: https://api-docs.deepseek.com/
+# Key via env or local config only — never commit secrets.
+id: deepseek
+label: DeepSeek
+protocol: openai_chat
+base_url: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+api_key_env: DEEPSEEK_API_KEY
+console_url: https://platform.deepseek.com/api_keys
+suggested_model: deepseek-flash
+headers:
+  user-agent: CodeLeveler/0.1.0
+timeouts:
+  connect_seconds: 20
+  request_seconds: 600
+  idle_stream_seconds: 120

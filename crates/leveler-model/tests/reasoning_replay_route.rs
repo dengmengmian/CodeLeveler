@@ -33,11 +33,13 @@ fn profile(model_id: &str, protocol: ProtocolKind, reasoning: bool) -> ModelProf
         },
         limits: ModelLimits {
             context_window: 131_072,
+            max_input_tokens: None,
             reliable_context: 65_536,
             max_output_tokens: 8_192,
             max_tool_schema_bytes: 32_768,
             max_parallel_tool_calls: 4,
             max_tool_output_bytes: None,
+            limits_source: Default::default(),
         },
         context_quality: None,
         thinking: None,

@@ -11,6 +11,9 @@ pub struct CommandSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// Suppress the live tee even when `SystemHost.echo` is on; the caller
+    /// prints the captured output once in its final report.
+    pub quiet: bool,
 }
 
 impl CommandSpec {
@@ -24,7 +27,13 @@ impl CommandSpec {
             args: args.into_iter().map(Into::into).collect(),
             cwd: cwd.into(),
             env: Vec::new(),
+            quiet: false,
         }
+    }
+
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
     }
 
     pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
@@ -66,7 +75,7 @@ impl Host for SystemHost {
                 )
             }
         })?;
-        let echo = self.echo;
+        let echo = self.echo && !spec.quiet;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let out_thread = thread::spawn(move || read_tee(stdout, echo, false));

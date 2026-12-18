@@ -98,6 +98,7 @@ pub fn ui_thinking_state(
     } else {
         ThinkingLevel::Auto
     };
+    let effective_caps = profile.effective_route_capabilities();
     Some(UiThinkingState {
         configured,
         session_override,
@@ -109,6 +110,7 @@ pub fn ui_thinking_state(
             ThinkingAccess::Adjustable => UiThinkingAccess::Adjustable,
         },
         choices: caps.levels().to_vec(),
+        off_mode: effective_caps.thinking_off,
     })
 }
 
@@ -3426,6 +3428,11 @@ impl InProcessRuntimeClient {
     ) -> Result<bool, ClientError> {
         use leveler_storage::{SessionEdit, SessionEditResult};
         let _projection_guard = self.settings_edits.lock().await;
+        let selected_model = match &command {
+            ClientCommand::SelectModel { model, .. }
+            | ClientCommand::SetDefaultModel { model, .. } => Some(model.clone()),
+            _ => None,
+        };
         let session_id = command
             .session_id()
             .ok_or_else(|| ClientError::Runtime("setting command requires a session".into()))?;
@@ -3481,6 +3488,9 @@ impl InProcessRuntimeClient {
         {
             SessionEditResult::Conflict(_) => return Ok(false),
             SessionEditResult::Applied(_) => {}
+        }
+        if let Some(model) = selected_model {
+            self.app.schedule_capability_discovery_for_model(&model);
         }
         // Leaving Goal mode through the general axis command must also drop
         // the in-flight declaration. Otherwise a Goal declared while a turn
@@ -8287,7 +8297,11 @@ impl InProcessRuntimeClient {
                     // request instead would drop that reasoning from the wire
                     // (the provider validates it) and would understate both the
                     // fold decision and the recorded prompt size.
-                    let side_tools = if profile.capabilities.tool_calling {
+                    let side_caps = profile.effective_route_capabilities();
+                    let side_reasoning_off = policy.thinking_disabled
+                        && side_caps.thinking_off
+                            == Some(leveler_model::ThinkingOffMode::EffortNone);
+                    let side_tools = if side_caps.tool_calling_available(side_reasoning_off) {
                         Some(
                             app.side_question_tools(
                                 &model,
@@ -11910,7 +11924,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         // Whether the current model accepts images (spec §42).
         let vision = profile
             .as_ref()
-            .map(|p| p.capabilities.vision)
+            .map(|p| p.effective_route_capabilities().vision)
             .unwrap_or(false);
         let thinking = ui_thinking_state(profile.as_ref(), config.thinking);
 
@@ -13585,7 +13599,7 @@ async fn compact_conversation(
         };
         let vision = profile
             .as_ref()
-            .map(|p| p.capabilities.vision)
+            .map(|p| p.effective_route_capabilities().vision)
             .unwrap_or(false);
         let thinking = ui_thinking_state(profile.as_ref(), thinking_level);
         let live = live_views.view(session_id);
@@ -15677,5 +15691,57 @@ mod session_stream_tests {
             sender.send(RuntimeEvent::TurnCancelled).is_err(),
             "stale producers must stay closed"
         );
+    }
+}
+
+#[cfg(test)]
+mod thinking_off_semantics_tests {
+    use super::ui_thinking_state;
+    use leveler_model::{ModelProfile, ThinkingLevel, ThinkingOffMode};
+
+    fn profile(off_mode: &str, forced: bool) -> ModelProfile {
+        serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "provider": "anthropic",
+            "model_id": "m",
+            "protocol": "anthropic_messages",
+            "capabilities": {
+                "streaming": true, "tool_calling": true, "parallel_tool_calls": true,
+                "structured_output": true, "reasoning": true, "vision": true
+            },
+            "limits": {
+                "context_window": 1_000_000, "reliable_context": 750_000,
+                "max_output_tokens": 128_000, "max_tool_schema_bytes": 32_768,
+                "max_parallel_tool_calls": 0
+            },
+            "reasoning": {
+                "style": "adaptive_thinking",
+                "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": "high",
+                "thinking_off": off_mode,
+                "forced": forced
+            }
+        }))
+        .expect("valid profile")
+    }
+
+    #[test]
+    fn between_tools_is_projected_as_its_own_off_mode_not_as_true_disabled() {
+        let sonnet = profile("between_tools", false);
+        let state = ui_thinking_state(Some(&sonnet), Some(ThinkingLevel::Off)).unwrap();
+        assert!(state.choices.contains(&ThinkingLevel::Off));
+        assert_eq!(state.off_mode, Some(ThinkingOffMode::BetweenTools));
+
+        let haiku = profile("disabled", false);
+        let state = ui_thinking_state(Some(&haiku), Some(ThinkingLevel::Off)).unwrap();
+        assert_eq!(state.off_mode, Some(ThinkingOffMode::Disabled));
+
+        let always_on = profile("disabled", true);
+        let state = ui_thinking_state(Some(&always_on), None).unwrap();
+        assert!(
+            state.off_mode.is_none(),
+            "a forced-thinking route offers no off mode"
+        );
+        assert!(!state.choices.contains(&ThinkingLevel::Off));
     }
 }

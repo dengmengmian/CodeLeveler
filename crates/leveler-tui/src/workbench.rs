@@ -2679,6 +2679,7 @@ mod tests {
             effective: leveler_model::ThinkingLevel::Max,
             access: leveler_client_protocol::UiThinkingAccess::Adjustable,
             choices: vec![leveler_model::ThinkingLevel::Max],
+            off_mode: None,
         });
         state.mode_label = "Assisted".into();
         state.collaboration = collaboration.into();

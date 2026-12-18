@@ -1,3 +1,4 @@
+mod catalog;
 mod clean;
 mod cli;
 mod clock;

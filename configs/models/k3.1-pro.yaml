@@ -1,15 +1,16 @@
 # Kimi K3.1 Pro — flagship coding model (Kimi Code model id: k3.1-pro).
-# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-10-27)
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
 #       https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
-# 1M context, 3T-class parameters.
-# Reasoning: `reasoning_effort` low | high | max. Thinking cannot be disabled:
-# the Kimi Code endpoint rejects a request that turns it off (HTTP 400), and the
-# API endpoint always reasons. CodeLeveler default: max.
-# The request takes no `thinking` field, and preservation is unconditional: the
-# complete assistant message (including `reasoning_content`) is returned on
-# every request, in multi-turn conversation as much as in a tool call.
-# `max_completion_tokens` defaults to 131072 and may be raised up to 1048576;
-# this route requests the documented default.
+# Context: max 1048576, unlocked only on higher tiers (Kimi Code docs: Pro and
+# above on new plans / Allegretto and above on old plans) — not a universal
+# per-user allowance.
+# Reasoning: `reasoning_effort` low | high | max. Vendor default is high on the
+# Kimi Code endpoint (max on the API platform); CodeLeveler default is max.
+# Thinking cannot be disabled: the Kimi Code endpoint rejects an off request
+# (HTTP 400), and the API endpoint always reasons. The request takes no
+# `thinking` field, and preservation is unconditional: the complete assistant
+# message (including `reasoning_content`) is returned on every request.
+# `max_completion_tokens` defaults to 131072 and may be raised up to 1048576.
 id: k3.1-pro
 provider: kimi
 model_id: k3.1-pro
@@ -24,9 +25,10 @@ capabilities:
 reasoning:
   style: open_ai_effort
   supported_efforts: [low, high, max]
-  # Provider default is `high` on the Kimi Code endpoint and `max` on the API
-  # platform; CodeLeveler's own stated default is `max`.
   default_effort: max
+  provider_default_effort: high
+  # Kimi Code docs: 不支持关闭思考 (requests that disable thinking are rejected).
+  forced: true
 limits:
   context_window: 1048576
   reliable_context: 786432
@@ -36,3 +38,25 @@ limits:
 compatibility:
   # Fixed at the provider's own value; the endpoint rejects a caller-chosen one.
   supports_temperature: false
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+    - "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart"
+    - "https://platform.kimi.ai/docs/api/models-overview"
+  verified_at: "2026-12-18"
+  model_version: "K3.1 Pro"
+  lifecycle: "active"
+  declared:
+    - "maximum context 1048576 (Kimi Code docs); tier-gated: Pro+ new plans / Allegretto+ old plans unlock 1M"
+    - "reasoning_effort low/high/max; vendor default high on Kimi Code endpoint and max on the API platform; thinking cannot be disabled and takes no thinking field"
+    - "preserved thinking unconditional; complete assistant message returned in multi-turn and tool calls"
+    - "max_completion_tokens default 131072, settable up to 1048576 (API platform quickstart)"
+    - "vision: image and video input supported (CodeLeveler vision describes image input only)"
+    - "tool_choice auto/none/required supported on the Kimi API platform; temperature fixed 1.0"
+  measured: []
+  unverified:
+    - "official Kimi endpoint real inference not executed in this environment (no Kimi credentials)"
+    - "tier-specific effective context limit at runtime was not tested (only the maximum is documented)"
+    - "Kimi Code endpoint max output default not re-stated on the models page; 131072 follows the platform quickstart for the same model"
+    - "reliable_context=786432 is a nominal 75% bound, not measured"

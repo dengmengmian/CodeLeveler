@@ -579,7 +579,7 @@ fn dry_run(host: &dyn Host, repo: &Path, env: &Env, opts: &PublishOpts) -> Resul
 fn stage_plan(stage: u8) -> &'static str {
     match stage {
         STAGE_BUILD => {
-            "cargo fmt/clippy/release build + supply chain + binary identity (dogfood L0)"
+            "catalog check + cargo fmt/clippy/release build + supply chain + binary identity (dogfood L0)"
         }
         STAGE_TESTS => {
             "full workspace tests, contracts, permission gates, TUI + PTY (dogfood L1,L2)"
@@ -1640,6 +1640,33 @@ fn build_inputs_hash(repo: &Path) -> String {
         );
         digest.update(b"\n");
     }
+    // Model catalog presets are release inputs: changing them invalidates the
+    // candidate identity and forces the catalog gate to be re-run.
+    for dir in ["configs/models", "configs/providers"] {
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(repo.join(dir))
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("yaml"))
+            .collect();
+        files.sort();
+        for path in files {
+            let relative = path
+                .strip_prefix(repo)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .to_string();
+            digest.update(relative.as_bytes());
+            digest.update(b"=");
+            digest.update(
+                sha256_file(&path)
+                    .unwrap_or_else(|| "MISSING".to_string())
+                    .as_bytes(),
+            );
+            digest.update(b"\n");
+        }
+    }
     digest.finish()
 }
 
@@ -2029,7 +2056,13 @@ fn required_checks(layer: &str) -> &'static [&'static str] {
 }
 
 fn stage_build(context: &Context, transaction: &mut Transaction) -> Result<Vec<String>, Fail> {
-    println!("stage 1: build & static — fmt, clippy, release build, supply chain, binary identity");
+    println!(
+        "stage 1: build & static — catalog check, fmt, clippy, release build, supply chain, binary identity"
+    );
+    // Model catalog lifecycle gate: runs BEFORE the candidate build.
+    // BLOCK fails the stage; WARN/PASS is recorded with the status line.
+    let catalog_line = crate::catalog::release_check(context.host, &context.repo)?;
+    println!("  {catalog_line}");
     let (detail, run_id) = run_layers(context, transaction, STAGE_BUILD, "L0", &["L0"])?;
     let layout = evidence_layout(context, transaction, "L0", false)?;
     {
@@ -2037,7 +2070,8 @@ fn stage_build(context: &Context, transaction: &mut Transaction) -> Result<Vec<S
         record.run_id = Some(run_id);
         record.evidence_hash = Some(layout.hash);
     }
-    let mut out = detail;
+    let mut out = vec![catalog_line];
+    out.extend(detail);
     out.extend(layout.lines);
     Ok(out)
 }

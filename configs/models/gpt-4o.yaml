@@ -1,0 +1,41 @@
+# GPT-4o — OpenAI legacy chat model. Kept for existing configurations.
+# Docs: https://platform.openai.com/docs/models/gpt-4o
+# Official announcement: https://openai.com/index/retiring-gpt-4o-and-older-models/
+# GPT-4o was retired from ChatGPT on 2026-02-13; the same announcement said the
+# API was unchanged at that time. Official API model documentation is
+# unreachable from this environment (HTTP 403), so the API lifecycle and limits
+# are retained from the previously reviewed preset and marked unverified.
+id: gpt-4o
+provider: openai
+model_id: gpt-4o
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: false
+  vision: true
+limits:
+  context_window: 128000
+  reliable_context: 96000
+  max_output_tokens: 16384
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+
+evidence:
+  sources:
+    - "https://platform.openai.com/docs/models/gpt-4o"
+    - "https://openai.com/index/retiring-gpt-4o-and-older-models/"
+  verified_at: "2026-12-18"
+  model_version: "gpt-4o"
+  lifecycle: "legacy"
+  declared:
+    - "retired from ChatGPT on 2026-02-13; API said unchanged in the 2026-01-29 announcement"
+    - "previously reviewed facts: context_window 128000, max_output_tokens 16384, vision supported"
+  measured: []
+  unverified:
+    - "official API model page unreachable from this environment (HTTP 403, 2026-12-18)"
+    - "API availability and limits after the 2026-01-29 announcement not re-confirmed"
+    - "no compatible-gateway listing in the 2026-12-17 probe; kept for existing user configs"
+    - "reliable_context=96000 is a nominal 75% quality bound, not measured"

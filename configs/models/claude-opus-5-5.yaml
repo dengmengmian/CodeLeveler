@@ -1,0 +1,58 @@
+# Claude Opus 5.5 — Anthropic's strongest daily-driver model for agentic coding
+# and knowledge work (released 2026-09-22).
+# Official docs (read 2026-12-18):
+#   https://platform.claude.com/docs/en/models/opus-5-5/overview
+#   https://platform.claude.com/docs/en/build-with-claude/thinking
+#   https://platform.claude.com/docs/en/build-with-claude/effort
+# API model id: claude-opus-5-5. 1M context, 128K max output, adaptive thinking
+# always on (disabled/between_tools/budgeted all return 400), default effort
+# medium. Forced tool use (tool_choice any/tool) returns 400; auto/none work.
+# Omit temperature/top_p/top_k.
+id: claude-opus-5-5
+provider: anthropic
+model_id: claude-opus-5-5
+protocol: anthropic_messages
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: adaptive_thinking
+  supported_efforts: [low, medium, high, xhigh, max]
+  default_effort: medium
+  provider_default_effort: medium
+  forced: true
+limits:
+  context_window: 1000000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: false
+  thinking_supports_forced_tool_choice: false
+  supports_forced_tool_choice: false
+
+evidence:
+  sources:
+    - "https://platform.claude.com/docs/en/models/opus-5-5/overview"
+    - "https://platform.claude.com/docs/en/models/overview"
+    - "https://platform.claude.com/docs/en/build-with-claude/thinking"
+    - "https://platform.claude.com/docs/en/build-with-claude/effort"
+  verified_at: "2026-12-18"
+  model_version: "claude-opus-5-5"
+  lifecycle: "active"
+  declared:
+    - "official overview: 1M token context window; 128K max output tokens; text and images in, text out"
+    - "official overview: thinking Adaptive (always on); default effort medium; all five effort levels low/medium/high/xhigh/max supported"
+    - "thinking guide: disabled, between_tools, and manual budget_tokens return 400; adaptive thinking can't be turned off"
+    - "thinking guide: adaptive thinking supports forced tool use except on Claude Opus 5.5, Sonnet 5.5, Fable 5.2 (and Mythos 5.x/Fable 5.1); tool_choice any/tool returns 400, auto/none supported"
+    - "thinking guide sampling parameters: non-default temperature/top_p/top_k return 400 on Claude Opus 5.5"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not a provider limit"
+  measured: []
+  unverified:
+    - "no official Anthropic credentials in this environment: no live API request, streaming, tool-call, or thinking-block replay smoke executed"
+    - "reliable_context=750000 is a nominal product budget, not measured"

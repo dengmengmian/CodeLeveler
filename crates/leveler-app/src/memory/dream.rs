@@ -671,13 +671,25 @@ async fn request_plan_once(
             .to_owned(),
         input_schema: dream_plan_schema(),
     }];
-    request.tool_choice = ToolChoice::Tool(DREAM_TOOL_NAME.to_owned());
-    request.max_output_tokens = Some(DREAM_MAX_OUTPUT_TOKENS);
+    // Routes that reject forced tool_choice must keep `auto`; the schema
+    // still asks for the same tool call and the parser verifies it arrived.
+    request.tool_choice = if registry.supports_forced_tool_choice(route) {
+        ToolChoice::Tool(DREAM_TOOL_NAME.to_owned())
+    } else {
+        ToolChoice::Auto
+    };
+    let profile = registry
+        .profile(route)
+        .await
+        .map_err(|error| format!("could not resolve model limits for {route}: {error}"))?;
+    crate::clamp_auxiliary_request_budget(&profile, &mut request, DREAM_MAX_OUTPUT_TOKENS)?;
     request.temperature = Some(0.0);
-    // A forced tool choice is incompatible with thinking on every route (the
-    // Anthropic-compatible encoder rejects it outright), and consolidation is
-    // mechanical. Capture disables thinking for the same reason.
-    request.thinking_disabled = true;
+    // Disable thinking only where the route accepts off; always-on routes
+    // keep thinking on and use `auto` tool choice.
+    // A route whose lowest mode is `between_tools` (Sonnet 5.5) is not a true
+    // disabled route; for this single forced-tool request only up-front
+    // thinking is turned off, which the parser verifies from the reply shape.
+    request.thinking_disabled = registry.thinking_off_mode(route).is_some();
 
     let started = std::time::Instant::now();
     let result = tokio::select! {

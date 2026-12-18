@@ -3622,6 +3622,8 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                     goal: "snapshot timeout".to_string(),
                     title: None,
                     model: Some(leveler_model::ModelRef::new("mock", "m")),
+                    configured_model: None,
+                    model_switch: None,
                     mode: leveler_client_protocol::PermissionProfile::Assisted,
                     permission_contract: leveler_client_protocol::PermissionContract::V2,
                     branch: None,

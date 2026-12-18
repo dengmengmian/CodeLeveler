@@ -1,0 +1,45 @@
+# Kimi K2.7 Code — legacy Moonshot Open Platform / Kimi Code model id.
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-09-17)
+#       https://platform.kimi.com/docs/models (read 2026-12-18)
+# DEPRECATED: the platform model list says kimi-k2.7-code is no longer offered
+# to newly registered users (existing users registered before Nov 1 keep access)
+# and is expected to be shut down completely at the end of December 2026. Kept
+# for existing configurations; the Moonshot preset now recommends kimi-k3.1-pro.
+# Thinking is always on and takes no `thinking` field (always-preserving family).
+id: kimi-k2.7-code
+provider: moonshot
+model_id: kimi-k2.7-code
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: none
+limits:
+  context_window: 262144
+  reliable_context: 196608
+  max_output_tokens: 32768
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 16
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+    - "https://platform.kimi.com/docs/models"
+  verified_at: "2026-12-18"
+  model_version: "kimi-k2.7-code"
+  lifecycle: "deprecated"
+  declared:
+    - "Moonshot platform model list: stopped for newly registered users; existing users registered before Nov 1 may continue; expected complete shutdown at end of December 2026 (exact date not announced)"
+    - "reasoning: always on (style none, no thinking parameter); context 262144; max output 32768 from earlier preset"
+    - "vision: image input supported"
+    - "tool_calling"
+  measured: []
+  unverified:
+    - "official Moonshot/Kimi endpoint real inference not executed in this environment (no credentials)"
+    - "exact shutdown date within December 2026 not published"
+    - "reliable_context=196608 is a nominal 75% quality bound, not measured"

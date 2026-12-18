@@ -2,9 +2,12 @@
 # Docs: https://www.kimi.com/code/docs/kimi-code/models
 # Key via env only — never commit secrets.
 id: kimi
+label: Kimi Code
 protocol: openai_chat
 base_url: ${KIMI_BASE_URL:-https://api.kimi.com/coding/v1}
 api_key_env: KIMI_API_KEY
+console_url: https://www.kimi.com/code
+suggested_model: k3.1-pro
 headers:
   user-agent: CodeLeveler/0.1.0
 timeouts:

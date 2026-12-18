@@ -53,6 +53,7 @@ fn thinking_commands_do_not_claim_success_before_runtime_confirmation() {
             effective: ThinkingLevel::Auto,
             access: UiThinkingAccess::Adjustable,
             choices: vec![ThinkingLevel::Auto, ThinkingLevel::Max],
+            off_mode: None,
         });
         let input = if picker { "/thinking" } else { "/thinking max" };
         for ch in input.chars() {

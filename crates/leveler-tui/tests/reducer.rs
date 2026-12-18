@@ -132,6 +132,7 @@ fn thinking_state(level: leveler_model::ThinkingLevel) -> UiThinkingState {
         effective: level,
         access: UiThinkingAccess::Adjustable,
         choices: vec![leveler_model::ThinkingLevel::Auto, level],
+        off_mode: None,
     }
 }
 
@@ -556,6 +557,7 @@ fn session_updated_clears_the_level_when_the_runtime_reports_unsupported() {
         effective: leveler_model::ThinkingLevel::Auto,
         access: UiThinkingAccess::Unsupported,
         choices: Vec::new(),
+        off_mode: None,
     });
     reduce(
         &mut s,

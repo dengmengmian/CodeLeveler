@@ -859,6 +859,11 @@ async fn extract_range(
 ) -> Result<CaptureOutcomeDraft, ExtractionError> {
     let registry = config.snapshot().registry.clone();
     let route = runtime.model_override().unwrap_or_else(|| model.clone());
+    let supports_forced_choice = registry.supports_forced_tool_choice(&route);
+    // The route's actual off mode: `Disabled` is a true off; `BetweenTools`
+    // (Sonnet 5.5) only disables up-front thinking and is kept distinct.
+    let thinking_off_mode = registry.thinking_off_mode(&route);
+    let supports_thinking_off = thinking_off_mode.is_some();
     let turns = TurnRepository::new(db)
         .list(session_id)
         .await
@@ -933,14 +938,33 @@ async fn extract_range(
         ],
     );
     request.tools = vec![capture_tool()];
-    request.tool_choice = ToolChoice::Tool(CAPTURE_TOOL_NAME.to_owned());
-    request.max_output_tokens = Some(EXTRACTION_MAX_OUTPUT_TOKENS);
+    // A route that rejects forced tool_choice (Claude Opus 5.5 / Sonnet 5.5 /
+    // Fable 5.2) must not be sent one; the tool schema + instructions still
+    // ask for the same call under `auto`, and a non-tool reply fails parsing
+    // rather than being reported as success.
+    request.tool_choice = if supports_forced_choice {
+        ToolChoice::Tool(CAPTURE_TOOL_NAME.to_owned())
+    } else {
+        ToolChoice::Auto
+    };
+    let profile = registry.profile(&route).await.map_err(|error| {
+        ExtractionError::Failure(ExtractionFailure {
+            detail: format!("could not resolve model limits for {route}: {error}"),
+            terminal: false,
+        })
+    })?;
+    crate::clamp_auxiliary_request_budget(&profile, &mut request, EXTRACTION_MAX_OUTPUT_TOKENS)
+        .map_err(|detail| {
+            ExtractionError::Failure(ExtractionFailure {
+                detail,
+                terminal: false,
+            })
+        })?;
     request.temperature = Some(0.0);
-    // Extraction is mechanical and must return a forced tool call. Disabling
-    // thinking is what makes that legal on every route: Messages rejects a
-    // forced choice while thinking is on, and thinking-flag routes otherwise
-    // spend the budget on reasoning.
-    request.thinking_disabled = true;
+    // Extraction is mechanical and must return a tool call. Disable thinking
+    // only when the route accepts off; always-on routes keep adaptive thinking
+    // and simply run with `auto` tool choice instead of a rejected disable.
+    request.thinking_disabled = supports_thinking_off;
 
     let started = std::time::Instant::now();
     let result = tokio::select! {

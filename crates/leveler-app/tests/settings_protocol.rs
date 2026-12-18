@@ -104,7 +104,9 @@ async fn the_settings_projection_names_its_sources_without_secrets() {
     assert_eq!(provider.protocol, "openai_chat");
     assert_eq!(provider.api_key_env.as_deref(), Some("DEEPSEEK_API_KEY"));
     assert!(provider.api_key_configured);
-    assert_eq!(provider.model_count, 1);
+    // The configured official provider exposes its two embedded presets
+    // (deepseek-flash, deepseek-v4-pro) alongside the explicit `m` model.
+    assert_eq!(provider.model_count, 3);
     assert_eq!(provider.source, UiSettingSource::GlobalConfig);
     assert!(
         settings

@@ -179,6 +179,12 @@ pub enum Command {
     #[command(subcommand)]
     Models(ModelsCommand),
 
+    /// Inspect, validate and refresh the built-in model catalog (developer tool).
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
+    },
+
     /// List and inspect agent definitions (project, user, built-in).
     #[command(subcommand)]
     Agents(AgentsCommand),
@@ -651,6 +657,17 @@ pub enum RunMode {
 pub enum ConfigCommand {
     /// Show the resolved configuration (secrets are never printed).
     Show,
+    /// Preview or apply removal of model facts copied into the config by
+    /// older `leveler login` versions. Preview is the default; the file is
+    /// never modified without `--apply`, and applying writes a backup first.
+    Migrate {
+        /// Apply the provable part of the migration.
+        #[arg(long)]
+        apply: bool,
+        /// Restore the config from a backup written by `--apply`.
+        #[arg(long, value_name = "PATH")]
+        restore: Option<PathBuf>,
+    },
 }
 
 /// TUI theme inspection.
@@ -699,13 +716,64 @@ pub enum SkillsCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum CatalogCommand {
+    /// Run the deterministic catalog integrity gate (PASS/FAIL, offline).
+    Validate {
+        /// Emit a single structured JSON document instead of human text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run integrity + per-provider qualification + surveillance discovery.
+    Check {
+        /// Skip network requests; deterministic integrity + local evidence only.
+        #[arg(long)]
+        offline: bool,
+        /// Emit a single structured JSON document instead of human text.
+        #[arg(long)]
+        json: bool,
+        /// Weekly surveillance disposition: exit nonzero only on deterministic
+        /// integrity/severe failure, never merely because a provider lacked
+        /// credentials.
+        #[arg(long)]
+        surveillance: bool,
+    },
+    /// Generate candidate YAML updates under .dev/catalog/candidates (never modifies configs/).
+    Refresh {
+        /// Skip network requests; validate offline only.
+        #[arg(long)]
+        offline: bool,
+        /// Emit a single structured JSON document instead of human text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run official runtime qualification probes and record structured evidence
+    /// (contract fingerprint + binary identity) in the qualification ledger.
+    Qualify {
+        /// Skip network requests; only report the ledger-derived state.
+        #[arg(long)]
+        offline: bool,
+        /// Emit a single structured JSON document instead of human text.
+        #[arg(long)]
+        json: bool,
+        /// Restrict live probes to one provider id.
+        #[arg(long)]
+        provider: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ModelsCommand {
     /// List configured models.
     List,
-    /// Show a model's profile (capabilities, limits, reasoning).
+    /// Show a model's resolved profile, per-field source, and capabilities.
     Show {
         /// Model reference, e.g. `deepseek/deepseek-flash`.
         model: String,
+    },
+    /// Refresh cached model capabilities from the provider's `/models` listing.
+    Refresh {
+        /// Limit the refresh to one model's provider (e.g. `deepseek/deepseek-flash`).
+        model: Option<String>,
     },
 }
 

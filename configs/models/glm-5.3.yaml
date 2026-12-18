@@ -1,5 +1,5 @@
 # GLM-5.3 — flagship text model on GLM Coding Plan.
-# Docs: https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3 (read 2026-09-20)
+# Docs: https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3 (read 2026-12-18)
 # Official limits: 1M context, 128K maximum output. Thinking is always enabled;
 # reasoning_effort supports low/high/max and defaults to max.
 id: glm-5.3
@@ -27,13 +27,13 @@ reasoning:
   # it off, so `off` is not offered for this route. Source: the same page.
   forced: true
 limits:
-  context_window: 1048576
+  context_window: 1000000
   # Quality bound: where long-context recall is expected to degrade.
   # Declared facts only — never a runtime cap, and no longer the fold
   # threshold by itself: the effective threshold is
   # `min(reliable_context, soft_percent% × (context_window - max_output_tokens
   # - headroom))`, where the soft share defaults to 95%.
-  reliable_context: 786432
+  reliable_context: 750000
   max_output_tokens: 131072
   max_tool_schema_bytes: 32768
   max_parallel_tool_calls: 1
@@ -55,3 +55,21 @@ limits:
 # `clear_thinking: true`) to run the route without preservation and without
 # replay.
 # Source: https://docs.z.ai/guides/capabilities/thinking-mode
+
+evidence:
+  sources:
+    - "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3"
+    - "https://docs.bigmodel.cn/cn/guide/start/concept-param"
+  verified_at: "2026-12-18"
+  model_version: "GLM-5.3"
+  lifecycle: "active"
+  declared:
+    - "context_window: 1M; max_output_tokens: 128K (max_tokens maximum 131072 per parameter reference)"
+    - "modalities: text only (vision false)"
+    - "reasoning: always on; thinking.type=enabled only; reasoning_effort low/high/max default max"
+    - "tool_calling, structured_output, context caching"
+  measured:
+    - "official BigModel /models reachable 2026-12-18; returned model ids only (no capability metadata)"
+  unverified:
+    - "exact context_window integer: official pages state 1M; preset uses decimal 1000000 (official client guidance shows 1000000)"
+    - "reliable_context=750000 is a nominal 75% quality bound, not measured"

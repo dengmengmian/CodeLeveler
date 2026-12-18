@@ -1,0 +1,69 @@
+# GLM-5.4 — Zhipu BigModel flagship text + multimodal model on GLM Coding Plan
+# (released late 2026; official /models creation timestamp 2026-11-22).
+# Docs:
+#   https://docs.bigmodel.cn/cn/guide/models/glm-5.4
+#   https://docs.bigmodel.cn/cn/guide/start/concept-param
+#   https://docs.bigmodel.cn/cn/coding-plan/latest-model
+# Official limits: 1M context, maximum output 128K (max_tokens 131072 per the
+# parameter reference). Input modalities: video, image, text, files; output:
+# text. Thinking is always enabled (thinking.type=enabled only), reasoning_effort
+# supports low/high/max and defaults to max; text parameters match GLM-5.3.
+# The Coding Plan documentation recommends a client context window of 512000
+# for coding; reliable_context follows that official guidance as a harness
+# policy bound (not a measured degradation onset).
+id: glm-5.4
+provider: bigmodel
+model_id: glm-5.4
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: false
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: thinking_flag
+  supported_efforts: [low, high, max]
+  default_effort: max
+  provider_default_effort: max
+  # Preserved thinking, same wire as GLM-5.3: the model keeps earlier turns'
+  # reasoning when `thinking: {type: "enabled", clear_thinking: false}`.
+  # Source: https://docs.bigmodel.cn/cn/guide/models/glm-5.4 (recommended
+  # settings) and thinking-mode guide.
+  preserved_thinking: true
+  # Always thinking: thinking.type only supports enabled.
+  # Source: https://docs.bigmodel.cn/cn/guide/models/glm-5.4
+  forced: true
+limits:
+  context_window: 1000000
+  reliable_context: 512000
+  max_output_tokens: 131072
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 1
+# No `compatibility:` block: nothing here overrides a default. The GLM replay
+# contract is resolved from the wire family by ReasoningReplayContract::for_route.
+
+evidence:
+  sources:
+    - "https://docs.bigmodel.cn/cn/guide/models/glm-5.4"
+    - "https://docs.bigmodel.cn/cn/guide/start/concept-param"
+    - "https://docs.bigmodel.cn/cn/coding-plan/latest-model"
+  verified_at: "2026-12-18"
+  model_version: "GLM-5.4"
+  lifecycle: "active"
+  declared:
+    - "context_window: 1M; max_output_tokens: 128K (max_tokens maximum 131072 per parameter reference)"
+    - "input modalities: video, image, text, files; output: text (vision supported)"
+    - "thinking.type only enabled (cannot disable); reasoning_effort low/high/max, default max; clear_thinking false recommended"
+    - "function calling, structured output, streaming, context caching"
+    - "GLM Coding Plan supports GLM-5.4 for all tiers; official guide recommends setting client context to 512000 for coding"
+  measured:
+    - "official BigModel /models reachable 2026-12-18; lists glm-5.4 (id-only listing, no capability metadata)"
+    - "CodeLeveler real probe against official BigModel endpoint 2026-12-18: text response + streaming OK, reasoning tokens reported, finish Stop"
+    - "CodeLeveler real probes at reasoning_effort low/high/max(default) against official BigModel endpoint 2026-12-18: all returned OK"
+    - "CodeLeveler real tool loop 2026-12-18 against official BigModel endpoint: write + read completed and answered in 2 model steps (preserved-thinking replay accepted)"
+  unverified:
+    - "exact context_window integer: official pages state 1M; preset uses the decimal 1000000 value shown in official client guidance"
+    - "reliable_context=512000 follows official Coding Plan guidance for auto-compaction, not a measured quality boundary"
+    - "image/video input was not exercised against the official BigModel endpoint in this audit run"

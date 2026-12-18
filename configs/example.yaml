@@ -29,23 +29,61 @@
 #     prompt_suggestions = true     #   ghost the likely next message after a turn
 #     away_summary = true           #   one-line recap after each successful turn
 #     [providers.deepseek]
-#     base_url = "https://api.deepseek.com"
-#     api_key_env = "DEEPSEEK_API_KEY"
-#     # `thinking` is the setting a USER writes, in CodeLeveler's own words:
-#     #   auto | off | minimal | low | medium | high | max
-#     # `high` is the global default; explicit `auto` leaves intensity to the provider. A top-level
-#     # `thinking = "low"` sets it for every model; `[models.<id>] thinking`
-#     # overrides that for one model. `/thinking` overrides either for one
-#     # session. `max` means "the strongest level this model has", so it keeps
-#     # working when a model is upgraded. The provider's own spelling
-#     # (`reasoning_effort` below, an `xhigh`, a token budget) is capability
-#     # the model declares; it is not a value a user writes here.
-#     thinking = "auto"             # optional; canonical level for this model
+#     api_key = "sk-..."            # or api_key_env = "DEEPSEEK_API_KEY"
+#
+# That is the whole configuration for an official provider. The endpoint,
+# protocol, key variable and every model fact (context window, max output,
+# vision, thinking style/efforts, compatibility quirks) are inherited from the
+# provider/model presets compiled into the binary, then refined by capabilities
+# the endpoint itself reports via `/models` (cached under
+# `~/.leveler/cache/model_capabilities.json`, never mixed into this file).
+#
+# A custom OpenAI-compatible gateway needs only its endpoint and key:
+#
+#     default_model = "custom/deepseek-flash"
+#     [providers.custom]
+#     base_url = "https://example.com/v1"
+#     protocol = "openai_chat"      # optional; defaults to openai_chat
+#     api_key = "sk-..."
+#
+# The exact model id (`deepseek-flash`) inherits the built-in preset's facts;
+# an unknown id is still accepted with documented safe defaults (128K context,
+# 64K reliable, 8K output, no thinking parameter, no image input, tools
+# advertised under the safe default). Never a fuzzy name match.
+#
+# Advanced users can override any single field — absent fields keep inheriting:
+#
+#     [models."deepseek-flash"]
+#     context_window = 524288
+#     vision = false
+#     supported_efforts = []
+#
+# Explicit `false`, an empty list and a number are honored as written.
+# Discovery from the configured endpoint outranks the built-in preset, and an
+# explicit user field outranks both; remote metadata never rewrites harness
+# compatibility/replay contracts. `leveler models show <provider/model>`
+# prints the resolved profile and the source of every field;
+# `leveler models refresh` re-fetches endpoint capabilities;
+# `leveler config migrate` previews/removes model facts copied by older
+# `leveler login` versions (backup + `--restore`).
+#
+# `thinking` is the setting a USER writes, in CodeLeveler's own words:
+#   auto | off | minimal | low | medium | high | max
+# `high` is the global default; explicit `auto` leaves intensity to the provider. A top-level
+# `thinking = "low"` sets it for every model; `[models.<id>] thinking`
+# overrides that for one model. `/thinking` overrides either for one
+# session. `max` means "the strongest level this model has", so it keeps
+# working when a model is upgraded. The provider's own spelling
+# (`reasoning_effort` below, an `xhigh`, a token budget) is capability
+# the model declares; it is not a value a user writes here.
+#
+# A model entry only needs its fields when you override a preset or add a
+# model without one. Provider-side facts in a full entry look like this:
+#
 #     [models."deepseek-flash"]
 #     provider = "deepseek"
-#     context_window = 1048576      # official: 1M
-#     reliable_context = 786432     # optional explicit compaction threshold
-#     max_output_tokens = 393216    # official max output 384K; omit → 8192
+#     model_id = "deepseek-flash"
+#     protocol = "openai_chat"
 #     streaming = true
 #     tool_calling = true
 #     parallel_tool_calls = false   # optional: force serial; omitted = provider-native
@@ -57,6 +95,9 @@
 #     reasoning_effort = "max"      # harness default for CodeLeveler-initiated calls (compaction,
 #                                   # recap, memory). The session's main seat is `thinking` above,
 #                                   # default high; `/thinking` overrides it for one session.
+#     context_window = 1048576      # official: 1M
+#     reliable_context = 786432     # optional explicit compaction threshold
+#     max_output_tokens = 393216    # official max output 384K; omit → inherited / 8192
 #     # pricing is USD/MTok (DeepSeek off-peak; input = cache-miss):
 #     # pricing = { input_usd_per_mtok = 0.15, output_usd_per_mtok = 0.6 }
 #
@@ -64,36 +105,9 @@
 # https://www.kimi.com/code/docs/kimi-code/models
 #
 #     [providers.kimi]
-#     base_url = "https://api.kimi.com/coding/v1"
-#     api_key_env = "KIMI_API_KEY"
-#     [models.k3]
-#     provider = "kimi"
-#     model_id = "k3"                 # wire model id
-#     context_window = 1048576        # set 262144 on Moderato if plan-capped
-#     reliable_context = 786432
-#     max_output_tokens = 65536
-#     reasoning = true
-#     reasoning_style = "open_ai_effort"  # wire: reasoning_effort
-#     reasoning_effort = "max"            # low | high | max; provider default high
-#     vision = true
-#     supports_temperature = false    # Coding API rejects non-default temperature
-#     [models."k3-256k"]              # same model, 256K window; images only
-#     provider = "kimi"
-#     model_id = "k3-256k"
-#     context_window = 262144
-#     supports_temperature = false
-#     [models."kimi-for-coding"]      # K2.8 Preview; 1M window
-#     provider = "kimi"
-#     model_id = "kimi-for-coding"
-#     context_window = 1048576
-#     reasoning = true
-#     reasoning_style = "open_ai_effort"
-#     reasoning_effort = "max"            # provider default is also max
-#     vision = true
-#     supports_temperature = false
-#
-# Use the file bundle below when you need advanced provider timeouts or
-# compatibility quirk flags.
+#     api_key = "sk-..."            # or api_key_env = "KIMI_API_KEY"
+#     # endpoint https://api.kimi.com/coding/v1 and the K3/K2.x model presets are built in.
+#     # `[models."k3"] context_window = 262144` overrides a single field if your plan caps it.
 #
 # ══════════════════════════════════════════════════════════════════════════════
 # configs/providers/<id>.yaml — an upstream API endpoint

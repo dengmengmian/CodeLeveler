@@ -226,6 +226,8 @@ fn soft_policy() -> ResolvedContextPolicy {
             keep_recent_messages: 2,
             keep_recent_tokens: 0,
         },
+        limits_source: Default::default(),
+        max_input_tokens: None,
     }
 }
 
@@ -245,6 +247,8 @@ fn walled_policy() -> ResolvedContextPolicy {
             keep_recent_messages: 1_000,
             keep_recent_tokens: 0,
         },
+        limits_source: Default::default(),
+        max_input_tokens: None,
     }
 }
 
@@ -525,6 +529,8 @@ async fn a_hard_summary_failure_folds_mechanically_when_that_fits() {
             keep_recent_messages: 2,
             keep_recent_tokens: 0,
         },
+        limits_source: Default::default(),
+        max_input_tokens: None,
     };
 
     // Many SMALL rounds: the projection grows past the capacity while the

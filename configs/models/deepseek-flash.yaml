@@ -1,14 +1,19 @@
 # DeepSeek Flash — https://api-docs.deepseek.com/zh-cn/quick_start/pricing
-# Replaces the pre-release `deepseek-v4-flash` config. Existing user config
-# should migrate to `deepseek/deepseek-flash`; the provider wire id is now
-# `deepseek-flash`.
-# Context 1M, max output 384K.
-# Reasoning: native wire low | high | max; CodeLeveler default max.
+# The API model name `deepseek-flash` serves DeepSeek-V4.1-Flash-1214.
+# Official API reference (GET /models example and chat-completion schema):
+#   context_window 1048576 (1M), max_output_tokens 393216 (384K), text+image
+#   input, effort low/high/max default high, thinking and non-thinking modes.
+# The previous-generation model names `deepseek-v4-flash` and
+# `deepseek-v4-flash-vision-exp` are still routed to V4.1-Flash by DeepSeek
+# (official changelog); the dated snapshot names are exact gateway aliases.
+# Reasoning: native wire low | high | max; CodeLeveler default max (policy).
 # Pricing is intentionally omitted: DeepSeek's peak/off-peak and cache rates
 # are time-dependent and cannot be represented by the static pricing schema.
 id: deepseek-flash
 provider: deepseek
 model_id: deepseek-flash
+# Exact aliases only — never fuzzy matching.
+aliases: [deepseek-v4.1-flash-1214, deepseek-v4.1-flash-1017, deepseek-v4-flash, deepseek-v4-flash-vision-exp]
 protocol: openai_chat
 capabilities:
   streaming: true
@@ -21,6 +26,7 @@ reasoning:
   style: thinking_flag
   supported_efforts: [low, high, max]
   default_effort: max
+  provider_default_effort: high
 limits:
   context_window: 1048576
   reliable_context: 786432
@@ -37,3 +43,29 @@ compatibility:
   # again here would be a second source of the same fact. Declare
   # `reasoning_replay_scope` / `reasoning_content_key_required` only to override
   # a deployment whose behaviour differs from the family default.
+
+evidence:
+  sources:
+    - "https://api-docs.deepseek.com/zh-cn/quick_start/pricing.md"
+    - "https://api-docs.deepseek.com/api/list-models.md"
+    - "https://api-docs.deepseek.com/guides/thinking_mode.md"
+    - "https://api-docs.deepseek.com/api/create-chat-completion.md"
+    - "https://api-docs.deepseek.com/updates.md"
+  verified_at: "2026-12-18"
+  model_version: "DeepSeek-V4.1-Flash-1214"
+  lifecycle: "active"
+  declared:
+    - "context_window: 1048576 and max_output_tokens: 393216 (official GET /models schema example)"
+    - "model version DeepSeek-V4.1-Flash-1214; model name deepseek-flash serves the latest V4.1 Flash"
+    - "thinking mode: supports thinking and non-thinking (default thinking); thinking.type enabled/disabled; reasoning_effort none/low/high/max (minimal->low, medium/xhigh->high), default high; preset CodeLeveler default max is policy"
+    - "tool_calls, JSON output, Responses API, Anthropic-compatible API, image understanding"
+    - "legacy names deepseek-v4-flash and deepseek-v4-flash-vision-exp still route to V4.1 Flash (official changelog)"
+  measured:
+    - "compatible gateway /models listing (2026-12-17): context_window=1000000, max_output_tokens=384000, input_modalities=[text,image], reasoning=true, effort=[low,high,max]"
+    - "CodeLeveler real probe via compatible gateway 2026-12-18: text response + streaming OK, reasoning tokens reported"
+    - "CodeLeveler real tool loop via compatible gateway 2026-12-18: write + read completed in 3 model steps; TUI vision attach (32x32 red PNG) answered red"
+  unverified:
+    - "official DeepSeek endpoint not probed in this environment (no official key); runtime evidence is via the configured compatible gateway"
+    - "gateway listing values differ from the official docs integers (1000000/384000 vs 1048576/393216); the official values are kept"
+    - "reliable_context=786432 is a nominal 75% quality bound, not measured"
+    - "official parallel_tool_calls/structured_output runtime behavior unverified"

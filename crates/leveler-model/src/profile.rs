@@ -28,6 +28,48 @@ pub struct ModelCapabilities {
     pub vision: bool,
 }
 
+/// Where a model's numeric context limits came from.
+///
+/// `Declared` means the profile/config stated both numbers. The default
+/// variants record that the harness filled a missing value from its own
+/// conservative assumption — a fact the model registry and the compaction
+/// ledger must be able to report without pretending it was measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ContextLimitSource {
+    /// Both `context_window` and `reliable_context` were declared.
+    #[default]
+    Declared,
+    /// `context_window` was omitted and filled with the loader default;
+    /// `reliable_context` was declared.
+    DefaultWindow,
+    /// `reliable_context` was omitted and filled with half the window;
+    /// `context_window` was declared.
+    DefaultReliable,
+    /// Both values were omitted and filled with loader defaults.
+    DefaultBoth,
+    /// The profile explicitly declares no window (`0`): folding is disabled.
+    Unknown,
+}
+
+impl ContextLimitSource {
+    pub fn is_declared(&self) -> bool {
+        matches!(self, Self::Declared)
+    }
+
+    /// Short model-visible/operator label for `models show` and audit logs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::DefaultWindow => "loader default (window)",
+            Self::DefaultReliable => "loader default (reliable)",
+            Self::DefaultBoth => "loader default (window + reliable)",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Hard numeric limits for the model. These describe FACTS about the model —
 /// what the provider accepts and what the model can do — never runtime policy.
 /// How the runtime USES these facts (fold thresholds, budgets) is
@@ -41,6 +83,14 @@ pub struct ModelLimits {
     /// refuse a request. Until a model carries a measured `context_quality`,
     /// this is the configured best estimate.
     pub reliable_context: u32,
+    /// Provider-published maximum input tokens, when official documentation
+    /// states it separately from the total context window (for example OpenAI
+    /// GPT-6 models: 922,000 input inside a 1,050,000 window). This is a
+    /// provider fact, not CodeLeveler's quality budget: `reliable_context`
+    /// stays a separate conservative harness value. `None` means the provider
+    /// does not publish a separate input limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u32>,
     pub max_output_tokens: u32,
     pub max_tool_schema_bytes: usize,
     pub max_parallel_tool_calls: usize,
@@ -49,6 +99,11 @@ pub struct ModelLimits {
     /// models with small reliable contexts.
     #[serde(default)]
     pub max_tool_output_bytes: Option<usize>,
+    /// Provenance of `context_window` / `reliable_context`. Older profiles
+    /// omit it; those were declared literals, so `Declared` is the compatible
+    /// default and serializes nothing.
+    #[serde(default, skip_serializing_if = "ContextLimitSource::is_declared")]
+    pub limits_source: ContextLimitSource,
 }
 
 /// Reject a limits declaration that cannot describe a usable request.
@@ -72,6 +127,13 @@ pub fn validate_model_limits(limits: &ModelLimits) -> Result<(), String> {
              full window would leave no room for its own completion",
             limits.max_output_tokens, limits.context_window
         ));
+    }
+    // `max_input_tokens` is a provider fact recorded alongside the context
+    // window, not a runtime cap: a user override that shrinks context_window
+    // must not make the merged profile fail validation. Presets are checked
+    // against the pinned official facts by the catalog integrity gate.
+    if limits.max_input_tokens == Some(0) {
+        return Err("max_input_tokens must be greater than zero".to_string());
     }
     Ok(())
 }
@@ -111,6 +173,82 @@ pub enum ReasoningStyle {
     BudgetedThinking { budget_tokens: u32 },
 }
 
+/// How a route expresses “thinking off” on the wire.
+///
+/// A model can accept an explicit off request in several distinct shapes; they
+/// are not interchangeable. In particular `between_tools` is not `disabled`:
+/// it turns off only up-front thinking while still emitting progress updates
+/// between tool calls (Anthropic Claude Sonnet 5.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingOffMode {
+    /// OpenAI-style `reasoning_effort: "none"` (GPT-6.1 Terra / GPT-6 Luna /
+    /// GPT-5.5 / GPT-5.4).
+    EffortNone,
+    /// Messages/thinking-flag `thinking: {"type": "disabled"}` (Claude Haiku
+    /// 5.5 at `high` effort or below, Claude Sonnet 4.6, GLM/DeepSeek).
+    Disabled,
+    /// Messages `thinking: {"type": "between_tools"}` (Claude Sonnet 5.5 only):
+    /// no up-front thinking, progress updates between tool calls preserved.
+    BetweenTools,
+}
+
+impl ThinkingOffMode {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::EffortNone => "effort_none",
+            Self::Disabled => "disabled",
+            Self::BetweenTools => "between_tools",
+        }
+    }
+}
+
+/// The effort the provider API applies when a request omits its effort field.
+///
+/// This is a vendor fact, distinct from [`ReasoningConfig::default_effort`],
+/// which stays CodeLeveler's product preference for calls the harness makes
+/// itself. `None` is a real provider default (GPT-5.4 defaults to
+/// `reasoning_effort: none`), not “unspecified”.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderDefaultEffort {
+    /// The provider defaults to no reasoning (`reasoning_effort: "none"`).
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl ProviderDefaultEffort {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn effort(self) -> Option<ReasoningEffort> {
+        match self {
+            Self::None => None,
+            Self::Minimal => Some(ReasoningEffort::Minimal),
+            Self::Low => Some(ReasoningEffort::Low),
+            Self::Medium => Some(ReasoningEffort::Medium),
+            Self::High => Some(ReasoningEffort::High),
+            Self::XHigh => Some(ReasoningEffort::XHigh),
+            Self::Max => Some(ReasoningEffort::Max),
+        }
+    }
+}
+
 /// How hard the model should think. Serialized verbatim as `reasoning_effort`.
 ///
 /// `None` is **not** a level: `Option<ReasoningEffort>::None` means “no
@@ -122,6 +260,9 @@ pub enum ReasoningEffort {
     Low,
     Medium,
     High,
+    /// Serde's snake_case spelling is `x_high`; the provider wire spelling
+    /// `xhigh` is accepted on input so model presets can use the wire word.
+    #[serde(alias = "xhigh")]
     XHigh,
     Max,
 }
@@ -200,8 +341,21 @@ pub struct ReasoningConfig {
     pub style: ReasoningStyle,
     #[serde(default)]
     pub supported_efforts: Vec<ReasoningEffort>,
+    /// CodeLeveler's product preference for harness-initiated calls. Absent
+    /// inherits nothing; validation still requires it for adjustable routes.
     #[serde(default, alias = "effort")]
     pub default_effort: Option<ReasoningEffort>,
+    /// The vendor API default effort, when official documentation states it.
+    /// Kept separate from `default_effort` so a product preference can never
+    /// masquerade as a vendor fact. `None` means the vendor default was not
+    /// documented for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_default_effort: Option<ProviderDefaultEffort>,
+    /// How this route expresses thinking off; `None` means off is not
+    /// accepted (unless `style: thinking_flag`, whose implicit off capability
+    /// is preserved for backward compatibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_off: Option<ThinkingOffMode>,
     /// Whether the route keeps its prior turns' thinking available to the model
     /// instead of discarding it between requests.
     ///
@@ -327,6 +481,12 @@ pub fn validate_reasoning_config(
         if config.forced {
             return Err("reasoning is disabled but the route is declared forced-thinking".into());
         }
+        if config.thinking_off.is_some() {
+            return Err("reasoning is disabled but a thinking-off mode is declared".into());
+        }
+        if config.provider_default_effort.is_some() {
+            return Err("reasoning is disabled but a provider_default_effort is declared".into());
+        }
         return Ok(());
     }
     if config.forced && matches!(config.style, ReasoningStyle::None) {
@@ -334,11 +494,44 @@ pub fn validate_reasoning_config(
             "style=none cannot be forced-thinking: there is no thinking request at all".into(),
         );
     }
+    if config.forced && config.thinking_off.is_some() {
+        return Err(
+            "a forced-thinking route cannot declare thinking_off: thinking can never be turned off"
+                .into(),
+        );
+    }
+    match config.thinking_off {
+        Some(ThinkingOffMode::EffortNone)
+            if !matches!(config.style, ReasoningStyle::OpenAiEffort) =>
+        {
+            return Err("thinking_off=effort_none requires style=open_ai_effort".into());
+        }
+        Some(ThinkingOffMode::BetweenTools)
+            if !matches!(config.style, ReasoningStyle::AdaptiveThinking) =>
+        {
+            return Err("thinking_off=between_tools requires style=adaptive_thinking".into());
+        }
+        Some(ThinkingOffMode::Disabled)
+            if !matches!(
+                config.style,
+                ReasoningStyle::ThinkingFlag | ReasoningStyle::AdaptiveThinking
+            ) =>
+        {
+            return Err(
+                "thinking_off=disabled requires style=thinking_flag or adaptive_thinking".into(),
+            );
+        }
+        _ => {}
+    }
     match config.style {
         ReasoningStyle::None => {
-            if !config.supported_efforts.is_empty() || config.default_effort.is_some() {
+            if !config.supported_efforts.is_empty()
+                || config.default_effort.is_some()
+                || config.provider_default_effort.is_some()
+                || config.thinking_off.is_some()
+            {
                 return Err(
-                    "style=none (no effort knob) cannot declare supported_efforts or default_effort"
+                    "style=none (no effort knob) cannot declare supported_efforts, default_effort, provider_default_effort, or thinking_off"
                         .into(),
                 );
             }
@@ -378,6 +571,31 @@ pub fn validate_reasoning_config(
                     default.as_wire()
                 ));
             }
+            if let Some(provider_default) = config.provider_default_effort {
+                match provider_default {
+                    ProviderDefaultEffort::None => {
+                        let off_supported = config.thinking_off.is_some()
+                            || matches!(config.style, ReasoningStyle::ThinkingFlag);
+                        if !off_supported {
+                            return Err(
+                                "provider_default_effort=none requires a route that accepts thinking off"
+                                    .into(),
+                            );
+                        }
+                    }
+                    other => {
+                        let effort = other
+                            .effort()
+                            .expect("non-None provider default carries an effort");
+                        if !supported.contains(&effort) {
+                            return Err(format!(
+                                "provider_default_effort `{}` is not in supported_efforts",
+                                other.as_wire()
+                            ));
+                        }
+                    }
+                }
+            }
             Ok(())
         }
     }
@@ -401,6 +619,14 @@ pub struct CompatibilityConfig {
     /// the forced ToolChoice contract instead of downgrading it.
     #[serde(default = "default_true")]
     pub thinking_supports_forced_tool_choice: bool,
+    /// Whether the provider accepts a forced `tool_choice` (`required` /
+    /// `any` or a named tool) at all on this route. Anthropic Claude Opus 5.5,
+    /// Sonnet 5.5, and Fable 5.2 return a 400 for `any`/`tool` on every
+    /// request; ordinary tool calling with `auto` remains supported. Unlike
+    /// `thinking_supports_forced_tool_choice`, this is not a thinking-mode
+    /// quirk: no forced choice may be sent to the route.
+    #[serde(default = "default_true")]
+    pub supports_forced_tool_choice: bool,
     /// Whether, and in which request shapes, captured historical assistant
     /// reasoning is carried back to this provider.
     ///
@@ -443,6 +669,13 @@ pub struct CompatibilityConfig {
     /// declaration that a turn without captured reasoning sends no field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_content_key_required: Option<bool>,
+    /// Protocol-scoped restrictions on what this model's declared capabilities
+    /// can exercise through a given wire protocol. Empty means the model
+    /// capabilities apply unchanged. Currently used for tool calling on OpenAI
+    /// Chat Completions where the vendor requires the Responses API or only
+    /// allows tools with `reasoning_effort: "none"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_constraints: Vec<crate::route_capabilities::RouteCapabilityConstraint>,
 }
 
 /// Accept either the explicit replay-scope spelling or the legacy boolean
@@ -479,8 +712,10 @@ impl Default for CompatibilityConfig {
         Self {
             supports_temperature: true,
             thinking_supports_forced_tool_choice: true,
+            supports_forced_tool_choice: true,
             reasoning_replay_scope: None,
             reasoning_content_key_required: None,
+            route_constraints: Vec::new(),
         }
     }
 }
@@ -719,11 +954,13 @@ mod tests {
     fn limits(context_window: u32, reliable: u32, max_output: u32) -> ModelLimits {
         ModelLimits {
             context_window,
+            max_input_tokens: None,
             reliable_context: reliable,
             max_output_tokens: max_output,
             max_tool_schema_bytes: 32_768,
             max_parallel_tool_calls: 16,
             max_tool_output_bytes: None,
+            limits_source: ContextLimitSource::Declared,
         }
     }
 
@@ -770,17 +1007,21 @@ mod tests {
             },
             limits: ModelLimits {
                 context_window: 128_000,
+                max_input_tokens: None,
                 reliable_context: 64_000,
                 max_output_tokens: 4096,
                 max_tool_schema_bytes: 32_768,
                 max_parallel_tool_calls: 16,
                 max_tool_output_bytes: None,
+                limits_source: ContextLimitSource::Declared,
             },
             context_quality: None,
             reasoning: ReasoningConfig {
                 style: ReasoningStyle::ThinkingFlag,
                 supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Max],
                 default_effort: Some(ReasoningEffort::High),
+                provider_default_effort: None,
+                thinking_off: None,
                 preserved_thinking: None,
                 forced: false,
             },
@@ -789,8 +1030,14 @@ mod tests {
                 // default value can't catch a field dropped from (de)serialization.
                 supports_temperature: false,
                 thinking_supports_forced_tool_choice: false,
+                supports_forced_tool_choice: false,
                 reasoning_replay_scope: Some(crate::ReasoningReplayScope::Always),
                 reasoning_content_key_required: Some(true),
+                route_constraints: vec![crate::route_capabilities::RouteCapabilityConstraint {
+                    protocol: ProtocolKind::OpenAiChat,
+                    tool_calling: Some(false),
+                    tool_calling_requires_reasoning_off: false,
+                }],
             },
             pricing: None,
             thinking: None,
@@ -810,6 +1057,7 @@ mod tests {
         .unwrap();
         assert!(compat.thinking_supports_forced_tool_choice);
         assert!(compat.supports_temperature);
+        assert!(compat.supports_forced_tool_choice);
     }
 
     /// Every model profile loads the same behavioral contract: a profile that
@@ -941,6 +1189,130 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_off_modes_and_provider_defaults_are_validated() {
+        let base = ReasoningConfig {
+            style: ReasoningStyle::OpenAiEffort,
+            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            default_effort: Some(ReasoningEffort::Medium),
+            provider_default_effort: None,
+            thinking_off: None,
+            preserved_thinking: None,
+            forced: false,
+        };
+        assert!(validate_reasoning_config(true, &base).is_err());
+
+        let mut ok = base.clone();
+        ok.default_effort = Some(ReasoningEffort::High);
+        ok.provider_default_effort = Some(ProviderDefaultEffort::None);
+        ok.thinking_off = Some(ThinkingOffMode::EffortNone);
+        validate_reasoning_config(true, &ok).unwrap();
+
+        let mut bad_default_off = ok.clone();
+        bad_default_off.thinking_off = None;
+        let err = validate_reasoning_config(true, &bad_default_off).unwrap_err();
+        assert!(
+            err.contains("requires a route that accepts thinking off"),
+            "{err}"
+        );
+
+        let mut bad_provider_effort = ok.clone();
+        bad_provider_effort.provider_default_effort = Some(ProviderDefaultEffort::Max);
+        let err = validate_reasoning_config(true, &bad_provider_effort).unwrap_err();
+        assert!(err.contains("provider_default_effort `max`"), "{err}");
+
+        let mut wrong_style = ok.clone();
+        wrong_style.style = ReasoningStyle::AdaptiveThinking;
+        let err = validate_reasoning_config(true, &wrong_style).unwrap_err();
+        assert!(err.contains("style=open_ai_effort"), "{err}");
+
+        let mut forced_with_off = ok.clone();
+        forced_with_off.forced = true;
+        let err = validate_reasoning_config(true, &forced_with_off).unwrap_err();
+        assert!(
+            err.contains("forced-thinking route cannot declare thinking_off"),
+            "{err}"
+        );
+
+        let between_tools = ReasoningConfig {
+            style: ReasoningStyle::AdaptiveThinking,
+            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: Some(ProviderDefaultEffort::High),
+            thinking_off: Some(ThinkingOffMode::BetweenTools),
+            preserved_thinking: None,
+            forced: false,
+        };
+        validate_reasoning_config(true, &between_tools).unwrap();
+    }
+
+    #[test]
+    fn provider_default_and_thinking_off_roundtrip_through_serde() {
+        let config = ReasoningConfig {
+            style: ReasoningStyle::AdaptiveThinking,
+            supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
+            default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: Some(ProviderDefaultEffort::Medium),
+            thinking_off: Some(ThinkingOffMode::BetweenTools),
+            preserved_thinking: None,
+            forced: false,
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(
+            json.contains("\"provider_default_effort\":\"medium\""),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"thinking_off\":\"between_tools\""),
+            "{json}"
+        );
+        let back: ReasoningConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, config);
+        // Omitted fields keep the old default shape.
+        let legacy: ReasoningConfig = serde_json::from_value(serde_json::json!({
+            "style": "open_ai_effort",
+            "supported_efforts": ["low", "high"],
+            "default_effort": "high"
+        }))
+        .unwrap();
+        assert_eq!(legacy.provider_default_effort, None);
+        assert_eq!(legacy.thinking_off, None);
+    }
+
+    #[test]
+    fn max_input_tokens_is_an_optional_backward_compatible_limit_field() {
+        // Old profiles without max_input_tokens still parse.
+        let profile: ModelProfile = serde_json::from_value(serde_json::json!({
+            "id": "m", "provider": "p", "model_id": "x", "protocol": "openai_chat",
+            "capabilities": {
+                "streaming": true, "tool_calling": true, "parallel_tool_calls": false,
+                "structured_output": false, "reasoning": false, "vision": false
+            },
+            "limits": {
+                "context_window": 1000, "max_output_tokens": 100,
+                "max_tool_schema_bytes": 1000, "max_parallel_tool_calls": 1,
+                "reliable_context": 800
+            }
+        }))
+        .unwrap();
+        assert_eq!(profile.limits.max_input_tokens, None);
+        assert!(
+            !serde_json::to_string(&profile)
+                .unwrap()
+                .contains("max_input_tokens")
+        );
+
+        let mut limits = limits(1_050_000, 750_000, 128_000);
+        limits.max_input_tokens = Some(922_000);
+        validate_model_limits(&limits).unwrap();
+        // Zero is refused; exceeding the window is a preset-level catalog
+        // check, not a merged-profile error (a user may shrink the window).
+        limits.max_input_tokens = Some(0);
+        assert!(validate_model_limits(&limits).is_err());
+        limits.max_input_tokens = Some(2_000_000);
+        validate_model_limits(&limits).unwrap();
+    }
+
+    #[test]
     fn resolve_exact_match() {
         let cfg = ReasoningConfig {
             style: ReasoningStyle::OpenAiEffort,
@@ -950,6 +1322,8 @@ mod tests {
                 ReasoningEffort::High,
             ],
             default_effort: Some(ReasoningEffort::Medium),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -964,6 +1338,8 @@ mod tests {
             style: ReasoningStyle::ThinkingFlag,
             supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Max],
             default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -977,6 +1353,8 @@ mod tests {
             style: ReasoningStyle::OpenAiEffort,
             supported_efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
             default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -990,6 +1368,8 @@ mod tests {
             style: ReasoningStyle::ThinkingFlag,
             supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Max],
             default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1004,6 +1384,8 @@ mod tests {
             style: ReasoningStyle::ThinkingFlag,
             supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Max],
             default_effort: Some(ReasoningEffort::Medium),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1017,6 +1399,8 @@ mod tests {
             style: ReasoningStyle::None,
             supported_efforts: vec![],
             default_effort: None,
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1038,6 +1422,8 @@ mod tests {
             style: ReasoningStyle::ThinkingFlag,
             supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Max],
             default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1051,6 +1437,8 @@ mod tests {
             style: ReasoningStyle::None,
             supported_efforts: vec![ReasoningEffort::High],
             default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1064,6 +1452,8 @@ mod tests {
             style: ReasoningStyle::None,
             supported_efforts: vec![],
             default_effort: Some(ReasoningEffort::High),
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };
@@ -1077,6 +1467,8 @@ mod tests {
             style: ReasoningStyle::None,
             supported_efforts: vec![],
             default_effort: None,
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: None,
             forced: false,
         };

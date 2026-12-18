@@ -1,0 +1,60 @@
+# Claude Fable 5.2 — Anthropic's most capable model for demanding reasoning
+# and long-horizon agentic work (released 2026-11-09).
+# Official docs (read 2026-12-18):
+#   https://platform.claude.com/docs/en/models/fable-5-2/overview
+#   https://platform.claude.com/docs/en/build-with-claude/thinking
+#   https://platform.claude.com/docs/en/build-with-claude/effort
+#   https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2
+# API model id: claude-fable-5-2. 1M context, 128K max output, adaptive thinking
+# always on (disabled/between_tools/budgeted all return 400), default effort
+# high. Forced tool use (tool_choice any/tool) returns 400; auto/none work.
+# Omit temperature/top_p/top_k.
+id: claude-fable-5-2
+provider: anthropic
+model_id: claude-fable-5-2
+protocol: anthropic_messages
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: adaptive_thinking
+  supported_efforts: [low, medium, high, xhigh, max]
+  default_effort: high
+  provider_default_effort: high
+  forced: true
+limits:
+  context_window: 1000000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: false
+  thinking_supports_forced_tool_choice: false
+  supports_forced_tool_choice: false
+
+evidence:
+  sources:
+    - "https://platform.claude.com/docs/en/models/fable-5-2/overview"
+    - "https://platform.claude.com/docs/en/models/overview"
+    - "https://platform.claude.com/docs/en/build-with-claude/thinking"
+    - "https://platform.claude.com/docs/en/build-with-claude/effort"
+    - "https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2"
+  verified_at: "2026-12-18"
+  model_version: "claude-fable-5-2"
+  lifecycle: "active"
+  declared:
+    - "official overview: 1M token context window; 128K max output tokens; text and images in, text out"
+    - "official overview: thinking Adaptive (always on); default effort high; all five effort levels low/medium/high/xhigh/max supported"
+    - "thinking guide: disabled, between_tools, and manual budget_tokens all return 400; adaptive thinking can't be turned off"
+    - "official overview/what's-new: forced tool use (tool_choice any/tool) returns 400; auto and none supported"
+    - "official overview: omit temperature, top_p, and top_k (non-default values return 400)"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not a provider limit"
+  measured: []
+  unverified:
+    - "no official Anthropic credentials in this environment: no live API request, streaming, tool-call, or thinking-block replay smoke executed"
+    - "reliable_context=750000 is a nominal product budget, not measured"

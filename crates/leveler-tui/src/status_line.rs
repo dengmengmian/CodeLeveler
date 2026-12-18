@@ -929,6 +929,7 @@ mod tests {
             effective: level,
             access: leveler_client_protocol::UiThinkingAccess::Adjustable,
             choices: vec![leveler_model::ThinkingLevel::Auto, level],
+            off_mode: None,
         }
     }
 

@@ -6,7 +6,18 @@
 
 ## 配置模型
 
-运行 `leveler login` 选择服务商并配置模型。配置保存在 `~/.leveler/config.toml`；接入其他 OpenAI 兼容服务时，先运行 `leveler init` 再编辑该文件。
+运行 `leveler login` 选择服务商并配置模型。配置保存在 `~/.leveler/config.toml`。官方服务商只需要填 API Key，地址、协议、模型上下文、输出上限、视觉与思考模式都由内置预设提供：
+
+```toml
+default_model = "deepseek/deepseek-flash"
+
+[providers.deepseek]
+api_key = "sk-..."
+```
+
+自定义网关只需再写 `base_url`（协议默认 `openai_chat`，也接受 `openai`）；模型 ID 精确命中内置预设时会继承预设事实，未命中的模型也能直接接入并使用保守的安全默认值。任何字段都可以在 `[models."<id>"]` 中显式覆盖，没写的字段继续继承，`false`、空列表和数值按字面生效。
+
+模型能力优先级：用户显式配置 > 当前端点 `/models` 返回的能力（缓存在 `~/.leveler/cache/model_capabilities.json`）> 内置预设 > 安全默认值。远端元数据不会改写 Harness 的兼容性/回放契约。用 `leveler models show <provider/model>` 查看最终配置及每个字段的来源；`leveler models refresh` 手动刷新能力缓存；旧版 login 复制进配置的模型事实可用 `leveler config migrate` 预览，加 `--apply` 才会迁移并自动备份（`--restore <备份路径>` 恢复）。
 
 改完配置后，下一轮对话会使用新配置，也可以输入 `/reload` 立即重读。正在执行的回合仍用开始时的模型和服务商。用过 `/model` 手动选模型的会话会保留选择，其他会话跟随默认模型。
 

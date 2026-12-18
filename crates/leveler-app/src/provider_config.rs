@@ -18,12 +18,12 @@
 //!   holds plaintext provider keys;
 //! * no function here ever returns, logs or formats a key value.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use leveler_model::ModelRef;
-use leveler_provider::presets::PRESETS;
-use leveler_provider::{ProviderConfig, builtin_model_profile};
+use leveler_provider::ProviderConfig;
+use leveler_provider::presets::presets;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::LoadedConfig;
@@ -142,14 +142,49 @@ pub fn apply_upsert(
     let table = entry.as_table_mut().ok_or_else(|| {
         ProviderConfigError::Invalid(format!("providers.{provider_id} must be a table"))
     })?;
-    table["protocol"] = value(draft.protocol.trim());
-    table["base_url"] = value(draft.base_url.trim());
+    let preset = leveler_provider::builtin_provider(provider_id);
+    let preset_protocol = preset.map(|provider| provider.config.protocol);
+    let preset_base_url = preset.map(|provider| provider.config.base_url.trim());
+    let preset_key_env = preset
+        .map(|provider| provider.config.api_key_env.trim())
+        .filter(|env| !env.is_empty());
+
+    // Minimal configuration: when an official provider is saved with values
+    // matching its embedded preset, those values stay inherited instead of
+    // being copied into the user file. An explicit different value is written;
+    // setting a previously overridden value back to the preset removes the
+    // override and restores inheritance.
+    let wanted_protocol = draft.protocol.trim();
+    if preset_protocol.is_some_and(|protocol| protocol_from_name(wanted_protocol) == Some(protocol))
+    {
+        if table.get("protocol").and_then(|item| item.as_str()) != Some(wanted_protocol) {
+            table.remove("protocol");
+        }
+    } else {
+        table["protocol"] = value(wanted_protocol);
+        annotate_protocol(table);
+    }
+    let wanted_base_url = draft.base_url.trim();
+    if preset_base_url == Some(wanted_base_url) {
+        if table.get("base_url").and_then(|item| item.as_str()) != Some(wanted_base_url) {
+            table.remove("base_url");
+        }
+    } else {
+        table["base_url"] = value(wanted_base_url);
+    }
     match draft.api_key_env.as_deref() {
         Some(env) if env.trim().is_empty() => {
             table.remove("api_key_env");
         }
         Some(env) => {
-            table["api_key_env"] = value(env.trim());
+            let env = env.trim();
+            if preset_key_env == Some(env) {
+                if table.get("api_key_env").and_then(|item| item.as_str()) != Some(env) {
+                    table.remove("api_key_env");
+                }
+            } else {
+                table["api_key_env"] = value(env);
+            }
         }
         None => {}
     }
@@ -160,7 +195,6 @@ pub fn apply_upsert(
             annotate_key(table);
         }
     }
-    annotate_protocol(table);
 
     if !draft.models.is_empty() {
         let models = doc["models"].or_insert(toml_edit::table());
@@ -540,6 +574,21 @@ pub struct ModelView {
     pub reliable_context: u32,
     pub max_output_tokens: u32,
     pub pricing: Option<leveler_model::ModelPricing>,
+    /// Declared capability state per boolean capability field:
+    /// `SUPPORTED` / `UNSUPPORTED` / `UNKNOWN`.
+    pub capability_states: BTreeMap<String, &'static str>,
+    /// Capability fields currently running on the safe-default policy.
+    pub unknown_capabilities: Vec<String>,
+    /// Explicit user fields that differ from a discovered/preset claim.
+    pub conflicts: Vec<String>,
+    /// Whether `reliable_context` has a measured basis (`context_quality`).
+    pub reliable_context_measured: bool,
+    pub limits_source: String,
+    /// Effective capabilities of this configured route: model capabilities
+    /// intersected with what the protocol can express and the route's
+    /// protocol-scoped constraints. Clients display this instead of deriving
+    /// capabilities from model names.
+    pub effective_route: leveler_model::EffectiveRouteCapabilities,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -633,22 +682,56 @@ pub fn describe(layout: &leveler_project::Layout, loaded: &LoadedConfig) -> Conf
     let mut models: Vec<ModelView> = loaded
         .models
         .iter()
-        .map(|model| ModelView {
-            provider: model.profile.provider.clone(),
-            model: model.profile.id.clone(),
-            thinking: model
-                .profile
-                .thinking
-                .map(|level| level.as_str().to_string()),
-            default: default_ref.as_ref().is_some_and(|reference| {
-                reference.provider == model.profile.provider && reference.model == model.profile.id
-            }),
-            vision: model.profile.capabilities.vision,
-            reasoning: model.profile.capabilities.reasoning,
-            context_window: model.profile.limits.context_window,
-            reliable_context: model.profile.limits.reliable_context,
-            max_output_tokens: model.profile.limits.max_output_tokens,
-            pricing: model.profile.pricing,
+        .map(|model| {
+            let key = format!("{}/{}", model.profile.provider, model.profile.id);
+            let provenance = loaded.model_provenance.get(&key);
+            let default_provenance = crate::ModelProvenance::default();
+            let provenance = provenance.unwrap_or(&default_provenance);
+            let mut capability_states = BTreeMap::new();
+            for (field, effective) in [
+                ("streaming", model.profile.capabilities.streaming),
+                ("tool_calling", model.profile.capabilities.tool_calling),
+                (
+                    "parallel_tool_calls",
+                    model.profile.capabilities.parallel_tool_calls,
+                ),
+                (
+                    "structured_output",
+                    model.profile.capabilities.structured_output,
+                ),
+                ("vision", model.profile.capabilities.vision),
+                ("reasoning", model.profile.capabilities.reasoning),
+            ] {
+                capability_states.insert(
+                    field.to_string(),
+                    provenance.capability_state(field, effective).label(),
+                );
+            }
+            let effective_route = model.profile.effective_route_capabilities();
+            ModelView {
+                provider: model.profile.provider.clone(),
+                model: model.profile.id.clone(),
+                thinking: model
+                    .profile
+                    .thinking
+                    .map(|level| level.as_str().to_string()),
+                default: default_ref.as_ref().is_some_and(|reference| {
+                    reference.provider == model.profile.provider
+                        && reference.model == model.profile.id
+                }),
+                vision: effective_route.vision,
+                reasoning: effective_route.reasoning,
+                context_window: model.profile.limits.context_window,
+                reliable_context: model.profile.limits.reliable_context,
+                max_output_tokens: model.profile.limits.max_output_tokens,
+                pricing: model.profile.pricing,
+                capability_states,
+                unknown_capabilities: provenance.unknown.clone(),
+                conflicts: provenance.conflicts.clone(),
+                reliable_context_measured: model.profile.context_quality.is_some(),
+                limits_source: model.profile.limits.limits_source.label().to_string(),
+                effective_route,
+            }
         })
         .collect();
     models.sort_by(|left, right| {
@@ -688,7 +771,7 @@ pub fn describe(layout: &leveler_project::Layout, loaded: &LoadedConfig) -> Conf
 
 /// Presets for the add-provider form, from the one preset table the CLI uses.
 pub fn presets_payload() -> Vec<serde_json::Value> {
-    PRESETS
+    presets()
         .iter()
         .map(|preset| {
             serde_json::json!({
@@ -891,14 +974,12 @@ fn write_new_model(
 ) -> Result<(), ProviderConfigError> {
     let model_id = model.id.trim();
     table["provider"] = value(provider_id);
-    let profile = builtin_model_profile(provider_id, model_id)
-        .map_err(|error| ProviderConfigError::Invalid(error.to_string()))?;
-    if let Some(profile) = profile {
-        // One authoritative profile: the bundled facts the CLI login also
-        // writes, so a desktop-added model cannot drift from a CLI-added one.
-        crate::global_config::write_model_facts(table, &profile);
-        if profile.id != model_id {
-            table["model_id"] = value(model_id);
+    // A model with an embedded preset inherits its facts from the catalog; the
+    // user config only records the binding (plus any explicit override the
+    // form supplied). Copying the whole preset here would freeze stale facts.
+    if leveler_provider::builtin_model_by_id(model_id).is_some() {
+        if let Some(window) = model.context_window {
+            table["context_window"] = value(i64::from(window));
         }
         return Ok(());
     }
@@ -964,6 +1045,7 @@ pub fn global_config_path(layout: &leveler_project::Layout) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leveler_model::ReasoningStyle;
 
     const SAMPLE: &str = r#"default_model = "deepseek/deepseek-flash"
 lang = "zh"
@@ -1154,7 +1236,7 @@ provider = "p"
     }
 
     #[test]
-    fn a_bundled_model_gets_the_same_facts_as_cli_login() {
+    fn a_bundled_model_writes_only_its_binding_and_inherits_the_preset() {
         let mut add = draft("bigmodel");
         add.base_url = "https://open.bigmodel.cn/api/coding/paas/v4".to_string();
         add.models = vec![NewModel {
@@ -1164,15 +1246,84 @@ provider = "p"
         let out = apply_upsert("", &add, UpsertMode::Add).unwrap();
         let doc: DocumentMut = out.parse().unwrap();
         let facts = &doc["models"]["glm-5.3"];
-        assert_eq!(facts["model_id"].as_str(), Some("glm-5.3"));
-        assert_eq!(facts["vision"].as_bool(), Some(false));
-        assert_eq!(facts["reasoning"].as_bool(), Some(true));
-        assert_eq!(facts["reasoning_style"].as_str(), Some("thinking_flag"));
-        assert_eq!(facts["context_window"].as_integer(), Some(1_048_576));
-        // The generated fact set must satisfy the runtime's route check.
+        assert_eq!(facts["provider"].as_str(), Some("bigmodel"));
+        for copied in [
+            "model_id",
+            "vision",
+            "reasoning",
+            "reasoning_style",
+            "context_window",
+            "max_output_tokens",
+        ] {
+            assert!(
+                facts.get(copied).is_none(),
+                "a bundled model must inherit `{copied}` from the preset: {out}"
+            );
+        }
+        // The resolved profile still carries the full preset facts and passes
+        // the runtime's route check.
         let global = GlobalConfig::from_toml_str(&out).unwrap();
         let bundle = global.into_bundle();
-        leveler_model::ReasoningReplayContract::check_route(&bundle.models[0].profile).unwrap();
+        let profile = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "glm-5.3")
+            .expect("glm-5.3 resolves");
+        assert!(!profile.profile.capabilities.vision);
+        assert!(profile.profile.capabilities.reasoning);
+        assert_eq!(
+            profile.profile.reasoning.style,
+            ReasoningStyle::ThinkingFlag
+        );
+        assert_eq!(profile.profile.limits.context_window, 1_000_000);
+        leveler_model::ReasoningReplayContract::check_route(&profile.profile).unwrap();
+    }
+
+    #[test]
+    fn an_official_preset_add_writes_only_explicit_configuration() {
+        let mut add = draft("bigmodel");
+        add.base_url = "https://open.bigmodel.cn/api/coding/paas/v4".to_string();
+        add.api_key_env = Some("BIGMODEL_API_KEY".to_string());
+        add.models = vec![NewModel {
+            id: "glm-5.3".to_string(),
+            context_window: None,
+        }];
+        let out = apply_upsert("", &add, UpsertMode::Add).unwrap();
+        let doc: DocumentMut = out.parse().unwrap();
+        let provider = &doc["providers"]["bigmodel"];
+        assert!(provider.get("base_url").is_none(), "{out}");
+        assert!(provider.get("protocol").is_none(), "{out}");
+        assert!(provider.get("api_key_env").is_none(), "{out}");
+        assert_eq!(provider["api_key"].as_str(), Some("sk-new"));
+        assert!(
+            doc["models"]["glm-5.3"].get("context_window").is_none(),
+            "the preset window must stay inherited: {out}"
+        );
+    }
+
+    #[test]
+    fn editing_a_preset_provider_back_to_preset_values_restores_inheritance() {
+        let text = r#"default_model = "bigmodel/glm-5.3"
+
+[providers.bigmodel]
+base_url = "https://gateway.example/v1"
+protocol = "anthropic_messages"
+api_key_env = "CUSTOM_KEY"
+api_key = "sk-keep"
+"#;
+        let mut edit = draft("bigmodel");
+        edit.base_url = "https://open.bigmodel.cn/api/coding/paas/v4".to_string();
+        edit.protocol = "openai_chat".to_string();
+        edit.api_key_env = Some("BIGMODEL_API_KEY".to_string());
+        edit.api_key = None;
+        edit.models = Vec::new();
+        let out = apply_upsert(text, &edit, UpsertMode::Edit).unwrap();
+        let doc: DocumentMut = out.parse().unwrap();
+        let provider = &doc["providers"]["bigmodel"];
+        assert!(provider.get("base_url").is_none(), "{out}");
+        assert!(provider.get("protocol").is_none(), "{out}");
+        assert!(provider.get("api_key_env").is_none(), "{out}");
+        assert_eq!(provider["api_key"].as_str(), Some("sk-keep"));
     }
 
     #[test]
@@ -1305,7 +1456,9 @@ provider = "p"
         // The global document is not on disk in this fixture, so the stored
         // key is not attributable; the value never appears either way.
         assert!(!format!("{view:?}").contains("sk-stored"));
-        assert_eq!(deepseek.model_count, 1);
+        // The configured official provider also exposes its other embedded
+        // preset (deepseek-v4-pro), so the management view lists both.
+        assert_eq!(deepseek.model_count, 2);
         let model = view
             .models
             .iter()
@@ -1316,6 +1469,46 @@ provider = "p"
             view.resolved_default_model.as_ref().map(|r| r.to_string()),
             Some("deepseek/deepseek-flash".to_string())
         );
+    }
+
+    #[test]
+    fn describe_distinguishes_unknown_capability_policy_and_nominal_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "default_model = \"custom/mystery-1\"\n\n[providers.custom]\nbase_url = \"https://example.invalid/v1\"\napi_key = \"sk-test\"\n";
+        let global = GlobalConfig::from_toml_str(text).unwrap();
+        let layout = leveler_project::Layout::ephemeral(
+            dir.path().join("ws"),
+            None,
+            &dir.path().join("home"),
+        );
+        let loaded = crate::load_config_with_global(&layout, global).unwrap();
+        let view = describe(&layout, &loaded);
+        let model = view
+            .models
+            .iter()
+            .find(|model| model.model == "mystery-1")
+            .unwrap();
+        // Runtime policy enables tools/structured output on the safe default,
+        // but the declared capability state stays UNKNOWN.
+        assert_eq!(
+            model.capability_states.get("tool_calling").copied(),
+            Some("UNKNOWN")
+        );
+        assert!(
+            model
+                .unknown_capabilities
+                .contains(&"tool_calling".to_string())
+        );
+        assert!(!model.reliable_context_measured);
+        assert!(model.limits_source.contains("loader default"));
+        assert!(
+            format!("{view:?}").contains("mystery-1"),
+            "the view carries the resolved model"
+        );
+        // Serializing the management view never writes config; the config
+        // document itself stays minimal.
+        let serialized = serde_json::to_string(&crate::provider_config::presets_payload()).unwrap();
+        assert!(!serialized.contains("sk-test"));
     }
 
     #[test]

@@ -74,10 +74,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use toml_edit::{DocumentMut, value};
 
-use leveler_model::{
-    CompatibilityConfig, ModelCapabilities, ModelLimits, ModelProfile, ProtocolKind,
-    ReasoningConfig, ReasoningEffort, ReasoningStyle, ThinkingLevel,
-};
+use leveler_model::{ModelProfile, ProtocolKind, ReasoningEffort, ReasoningStyle, ThinkingLevel};
 use leveler_provider::{ModelConfigFile, ProviderConfig};
 use leveler_tools::mcp::McpServerConfig;
 use leveler_tools::search::SearchProviderKind;
@@ -539,9 +536,14 @@ struct GlobalMcpServer {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalProvider {
-    #[serde(default = "default_protocol")]
-    protocol: String,
-    base_url: String,
+    /// Wire protocol. Absent inherits the embedded provider preset (or
+    /// `openai_chat` for a custom provider).
+    #[serde(default)]
+    protocol: Option<String>,
+    /// Endpoint. Absent inherits the embedded official preset; a custom
+    /// provider must declare one.
+    #[serde(default)]
+    base_url: Option<String>,
     /// Name of an environment variable holding the API key.
     #[serde(default)]
     api_key_env: Option<String>,
@@ -584,47 +586,55 @@ impl std::fmt::Debug for GlobalProvider {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GlobalModel {
-    provider: String,
+    /// Owning provider. May be omitted when the table id matches `default_model`
+    /// or an embedded preset whose provider is configured (the spec's
+    /// single-field override form).
+    #[serde(default)]
+    provider: Option<String>,
     /// Provider-side model id; defaults to the table key.
     #[serde(default)]
     model_id: Option<String>,
+    /// Explicit mapping to an embedded canonical model preset. Needed only when
+    /// a gateway's model id does not exactly match any built-in id or alias.
+    #[serde(default, alias = "canonical")]
+    canonical_model: Option<String>,
     #[serde(default)]
     protocol: Option<String>,
-    /// Factual model capabilities. Defaults preserve the pre-existing compact
-    /// global-config behavior; set them explicitly when the endpoint differs.
-    #[serde(default = "default_true")]
-    streaming: bool,
-    #[serde(default = "default_true")]
-    tool_calling: bool,
-    /// Default true means "leave the provider's native behavior alone": the
-    /// OpenAI-compatible adapter then omits the wire flag. Set false only for a
-    /// model that must be forced to emit tool calls serially.
-    #[serde(default = "default_true")]
-    parallel_tool_calls: bool,
-    #[serde(default = "default_true")]
-    structured_output: bool,
+    /// Factual model capabilities. Every field is optional: absent inherits the
+    /// embedded preset for the exact model id, then endpoint discovery, then
+    /// the documented safe default. An explicit `false` overrides an inherited
+    /// `true`.
     #[serde(default)]
-    vision: bool,
+    streaming: Option<bool>,
     #[serde(default)]
-    reasoning: bool,
+    tool_calling: Option<bool>,
+    /// Absent leaves the provider's native parallel-call behavior alone; an
+    /// explicit `false` forces serial calls.
+    #[serde(default)]
+    parallel_tool_calls: Option<bool>,
+    #[serde(default)]
+    structured_output: Option<bool>,
+    #[serde(default)]
+    vision: Option<bool>,
+    #[serde(default)]
+    reasoning: Option<bool>,
     /// How to request reasoning, including explicit adaptive or budgeted
-    /// thinking on Messages routes. Unset sends no reasoning field.
+    /// thinking on Messages routes. Absent inherits the preset (or sends no
+    /// reasoning field for an unknown model).
     #[serde(default)]
-    reasoning_style: ReasoningStyle,
-    /// Native efforts this model accepts. Omitted → inferred as `[reasoning_effort]`
-    /// when that field is set.
+    reasoning_style: Option<ReasoningStyle>,
+    /// Native efforts this model accepts. Absent inherits the preset; an
+    /// explicit empty list is honored as written.
     #[serde(default)]
-    supported_efforts: Vec<ReasoningEffort>,
+    supported_efforts: Option<Vec<ReasoningEffort>>,
     /// Whether the route keeps its earlier turns' thinking available to the
     /// model (`thinking: {type: "enabled", clear_thinking: false}`). Absent
-    /// sends no such field, which is the endpoint's own default.
+    /// inherits the preset; `false` overrides an inherited `true`.
     #[serde(default)]
     preserved_thinking: Option<bool>,
-    /// Whether the route always thinks and cannot be told to stop. `off` is not
-    /// offered for such a model, because it would be a request the route cannot
-    /// honour.
+    /// Whether the route always thinks and cannot be told to stop.
     #[serde(default)]
-    forced: bool,
+    forced: Option<bool>,
     /// RETIRED. Per-model system prompts were removed; every model shares the
     /// one CodeLeveler base prompt (`crates/leveler-agent/prompts/base.md`).
     /// The field exists only so an old config still parses: it is never read,
@@ -633,7 +643,7 @@ struct GlobalModel {
     #[serde(default)]
     instructions: Option<toml::Value>,
     /// CodeLeveler default: `minimal` | `low` | `medium` | `high` | `xhigh` | `max`.
-    /// This is **not** the provider default. A knob-style model must set it.
+    /// This is **not** the provider default. Absent inherits the preset.
     ///
     /// This is the route's spelling of the level, kept for the model registry
     /// that ships with the binary. A user writes [`GlobalModel::thinking`]
@@ -641,23 +651,27 @@ struct GlobalModel {
     #[serde(default)]
     reasoning_effort: Option<ReasoningEffort>,
     /// This model's Thinking Level, overriding the global `thinking`. Absent →
-    /// the global default, then the model's own declared default.
+    /// the global default.
     #[serde(default)]
     pub thinking: Option<ThinkingLevel>,
     #[serde(default)]
     context_window: Option<u32>,
-    /// Usable context before compaction. Defaults to half the hard window.
+    /// Usable context before compaction. Absent inherits the preset, else half
+    /// the effective window.
     #[serde(default)]
     reliable_context: Option<u32>,
     /// Optional gateway pricing (USD per million tokens) for eval cost
-    /// accounting: `pricing: { input_usd_per_mtok: 0.27, output_usd_per_mtok: 1.10 }`.
+    /// accounting: `pricing: { input_usd_per_mtok = 0.27, output_usd_per_mtok = 1.10 }`.
     /// Omit and no cost is ever computed.
     #[serde(default)]
     pricing: Option<leveler_model::ModelPricing>,
-    /// Max output tokens per request. Large tool-call payloads (e.g. apply_patch)
-    /// truncate mid-JSON if this is too small. Defaults to 8192.
+    /// Max output tokens per request. Absent inherits the preset, else 8192.
     #[serde(default)]
     max_output_tokens: Option<u32>,
+    /// Provider-published maximum input tokens, when official docs state it
+    /// separately from the total context window. Absent inherits the preset.
+    #[serde(default)]
+    max_input_tokens: Option<u32>,
     #[serde(default)]
     max_tool_schema_bytes: Option<usize>,
     /// Known provider/model limit. Zero means unspecified when parallel tool
@@ -665,31 +679,27 @@ struct GlobalModel {
     #[serde(default)]
     max_parallel_tool_calls: Option<usize>,
     /// Per-tool-result byte budget fed to the executor's central output cap.
-    /// Omitted → 48 KiB. Lower it for a model with a small reliable context.
+    /// Omitted → 48 KiB.
     #[serde(default)]
     max_tool_output_bytes: Option<usize>,
     /// This model's SOFT compaction percent, overriding `[context].soft_percent`.
-    /// A share of the effective input capacity, never a token count.
     #[serde(default)]
     soft_compaction_percent: Option<u8>,
-    /// Whether the provider accepts a caller-chosen `temperature`. Kimi For
-    /// Coding rejects every value but its own default (HTTP 400), so set this
-    /// false there. Defaults to true.
-    #[serde(default = "default_true")]
-    supports_temperature: bool,
-    /// Whether the provider accepts a forced `tool_choice` (`required` /
-    /// named function) while thinking mode is active. DeepSeek rejects that
-    /// combination (HTTP 400 "Thinking mode does not support this
-    /// tool_choice") — set false there so the adapter explicitly disables
-    /// thinking on exactly those requests. Defaults to true.
-    #[serde(default = "default_true")]
-    thinking_supports_forced_tool_choice: bool,
+    /// Whether the provider accepts a caller-chosen `temperature`. Absent
+    /// inherits the preset (true for an unknown model).
+    #[serde(default)]
+    supports_temperature: Option<bool>,
+    /// Whether the provider accepts a forced `tool_choice` while thinking mode
+    /// is active. Absent inherits the preset (true for an unknown model).
+    #[serde(default)]
+    thinking_supports_forced_tool_choice: Option<bool>,
+    /// Whether the provider accepts a forced `tool_choice` at all. Absent
+    /// inherits the preset (true for an unknown model).
+    #[serde(default)]
+    supports_forced_tool_choice: Option<bool>,
     /// Whether, and in which request shapes, historical assistant reasoning
     /// is replayed to this provider. Absent leaves the decision to the route's
-    /// model family and then to the conservative `never` default; `never`,
-    /// `when_tools_present` or `always` declares it explicitly. The pre-existing
-    /// boolean spelling `passback_reasoning_content` is accepted and maps
-    /// `true` to `when_tools_present`.
+    /// model family and then to the conservative `never` default.
     #[serde(
         default,
         alias = "passback_reasoning_content",
@@ -697,27 +707,57 @@ struct GlobalModel {
     )]
     reasoning_replay_scope: Option<leveler_model::ReasoningReplayScope>,
     /// Whether a replayed assistant turn must carry the `reasoning_content`
-    /// key even when it captured no reasoning (DeepSeek validates the key's
-    /// presence on such a turn). Absent leaves the decision to the route's
-    /// model family; otherwise this is an explicit declaration.
+    /// key even when it captured no reasoning. Absent leaves the decision to
+    /// the route's model family.
     #[serde(default)]
     reasoning_content_key_required: Option<bool>,
 }
 
 impl GlobalModel {
-    fn reasoning_config(&self) -> ReasoningConfig {
-        let mut supported = self.supported_efforts.clone();
-        if supported.is_empty()
-            && let Some(default) = self.reasoning_effort
-        {
-            supported = vec![default];
-        }
-        ReasoningConfig {
-            style: self.reasoning_style,
-            supported_efforts: supported,
-            default_effort: self.reasoning_effort,
+    fn overlay(&self, provider: String) -> crate::model_resolver::ModelOverlay {
+        crate::model_resolver::ModelOverlay {
+            provider,
+            model_id: self.model_id.clone(),
+            canonical_model: self.canonical_model.clone(),
+            protocol: self.protocol.clone(),
+            streaming: self.streaming,
+            tool_calling: self.tool_calling,
+            parallel_tool_calls: self.parallel_tool_calls,
+            structured_output: self.structured_output,
+            vision: self.vision,
+            reasoning: self.reasoning,
+            reasoning_style: self.reasoning_style,
+            supported_efforts: self.supported_efforts.clone(),
             preserved_thinking: self.preserved_thinking,
             forced: self.forced,
+            reasoning_effort: self.reasoning_effort,
+            thinking: self.thinking,
+            context_window: self.context_window,
+            reliable_context: self.reliable_context,
+            pricing: self.pricing,
+            max_output_tokens: self.max_output_tokens,
+            max_input_tokens: self.max_input_tokens,
+            max_tool_schema_bytes: self.max_tool_schema_bytes,
+            max_parallel_tool_calls: self.max_parallel_tool_calls,
+            max_tool_output_bytes: self.max_tool_output_bytes,
+            supports_temperature: self.supports_temperature,
+            thinking_supports_forced_tool_choice: self.thinking_supports_forced_tool_choice,
+            supports_forced_tool_choice: self.supports_forced_tool_choice,
+            reasoning_replay_scope: self.reasoning_replay_scope,
+            reasoning_content_key_required: self.reasoning_content_key_required,
+        }
+    }
+}
+
+impl GlobalProvider {
+    fn overlay(&self) -> crate::model_resolver::ProviderOverlay {
+        crate::model_resolver::ProviderOverlay {
+            protocol: self.protocol.clone(),
+            base_url: self.base_url.clone(),
+            api_key_env: self.api_key_env.clone(),
+            api_key: self.api_key.clone(),
+            headers: self.headers.clone(),
+            timeouts: self.timeouts,
         }
     }
 }
@@ -726,14 +766,13 @@ fn default_true() -> bool {
     true
 }
 
-fn default_protocol() -> String {
-    "openai_chat".to_string()
-}
-
 /// The bundle a [`GlobalConfig`] expands into.
+#[derive(Debug)]
 pub struct GlobalBundle {
     pub providers: Vec<ProviderConfig>,
     pub models: Vec<ModelConfigFile>,
+    /// Per-field source of every resolved model, keyed `provider/model`.
+    pub model_provenance: BTreeMap<String, crate::model_resolver::ModelProvenance>,
     pub default_model: Option<String>,
     pub lang: Option<String>,
     /// TUI theme id from `[ui].theme`, if set.
@@ -873,6 +912,7 @@ impl GlobalConfig {
             GlobalConfigError::Parse(safe_toml_parse_error(text, error.message(), error.span()))
         })?;
         cfg.validate_browser()?;
+        cfg.validate_providers()?;
         cfg.validate_reasoning()?;
         cfg.validate_context_soft_percent()?;
         cfg.validate_web_search()?;
@@ -980,46 +1020,93 @@ impl GlobalConfig {
         Ok(())
     }
 
-    fn validate_reasoning(&self) -> Result<(), GlobalConfigError> {
-        for (id, model) in &self.models {
-            let config = model.reasoning_config();
-            if let Err(reason) = leveler_model::validate_reasoning_config(model.reasoning, &config)
-            {
+    /// A custom provider must declare its endpoint. A built-in provider may
+    /// omit `base_url` (and `protocol`) and inherit the embedded official
+    /// preset.
+    fn validate_providers(&self) -> Result<(), GlobalConfigError> {
+        for (id, provider) in &self.providers {
+            if provider.base_url.is_none() && leveler_provider::builtin_provider(id).is_none() {
                 return Err(GlobalConfigError::Parse(format!(
-                    "model `{id}` has invalid reasoning config: {reason}"
+                    "provider `{id}` is not a built-in provider and has no base_url; \
+                     set base_url in [providers.{id}]"
                 )));
-            }
-            // A per-model level is a statement about THAT model, so an
-            // impossible one is an error rather than a silent rounding. The
-            // global default is a preference across models; an unavailable
-            // level uses provider defaults with a diagnostic, never rounding.
-            if let Some(level) = model.thinking {
-                let caps = leveler_model::ThinkingCapabilities::of(model.reasoning, &config);
-                if level != ThinkingLevel::Auto && !caps.accepts(level) {
-                    let available = match caps.access() {
-                        leveler_model::ThinkingAccess::Unsupported => {
-                            "this model does not reason".to_string()
-                        }
-                        leveler_model::ThinkingAccess::Fixed => {
-                            "this model's thinking cannot be adjusted".to_string()
-                        }
-                        leveler_model::ThinkingAccess::Adjustable => format!(
-                            "available levels: {}",
-                            caps.levels()
-                                .iter()
-                                .map(|level| level.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    };
-                    return Err(GlobalConfigError::Parse(format!(
-                        "model `{id}` cannot use thinking = \"{level}\" — {available}; \
-                         the provider's own spelling belongs in `reasoning_effort`"
-                    )));
-                }
             }
         }
         Ok(())
+    }
+
+    fn provider_overlays(&self) -> BTreeMap<String, crate::model_resolver::ProviderOverlay> {
+        self.providers
+            .iter()
+            .map(|(id, provider)| (id.clone(), provider.overlay()))
+            .collect()
+    }
+
+    fn model_overlays(
+        &self,
+    ) -> Result<BTreeMap<String, crate::model_resolver::ModelOverlay>, GlobalConfigError> {
+        let default_ref = self
+            .default_model
+            .as_deref()
+            .and_then(leveler_model::ModelRef::parse);
+        let mut overlays = BTreeMap::new();
+        for (id, model) in &self.models {
+            let provider = match &model.provider {
+                Some(provider) => provider.clone(),
+                None => {
+                    let wire = model.model_id.as_deref().unwrap_or(id);
+                    let from_default = default_ref.as_ref().and_then(|reference| {
+                        (reference.model == *id || reference.model == wire)
+                            .then(|| reference.provider.clone())
+                    });
+                    let from_preset = || {
+                        leveler_provider::builtin_model_by_id(id)
+                            .or_else(|| leveler_provider::builtin_model_by_id(wire))
+                            .map(|cfg| cfg.profile.provider.clone())
+                            .filter(|provider| self.providers.contains_key(provider))
+                    };
+                    let from_single = || {
+                        (self.providers.len() == 1)
+                            .then(|| self.providers.keys().next().cloned())
+                            .flatten()
+                    };
+                    from_default
+                        .or_else(from_preset)
+                        .or_else(from_single)
+                        .ok_or_else(|| {
+                            GlobalConfigError::Parse(format!(
+                                "model `{id}` must name `provider` (no default_model or \
+                             built-in preset identifies it uniquely)"
+                            ))
+                        })?
+                }
+            };
+            overlays.insert(id.clone(), model.overlay(provider));
+        }
+        Ok(overlays)
+    }
+
+    fn resolve_without_discovery(
+        &self,
+    ) -> Result<crate::model_resolver::ResolvedBundle, GlobalConfigError> {
+        crate::model_resolver::resolve_bundle(
+            &self.provider_overlays(),
+            &self.model_overlays()?,
+            self.default_model.as_deref(),
+            self.thinking,
+            Vec::new(),
+            Vec::new(),
+            &leveler_provider::CapabilityCache::default(),
+        )
+        .map_err(GlobalConfigError::Parse)
+    }
+
+    fn validate_reasoning(&self) -> Result<(), GlobalConfigError> {
+        // Resolution fills inherited preset facts first and validates the
+        // effective profile (reasoning config, limits, explicit Thinking
+        // Level), so validation judges the effective profile, not a
+        // half-written entry.
+        self.resolve_without_discovery().map(|_| ())
     }
 
     /// The configured Thinking Level for a model, before any session override:
@@ -1043,22 +1130,26 @@ impl GlobalConfig {
         self.thinking.unwrap_or(ThinkingLevel::High)
     }
 
-    /// Effective CodeLeveler default for `[models.<id>]` (`provider/model` or
-    /// a bare model id). `None` when the model has no controllable knob.
+    /// Effective CodeLeveler default for a model (`provider/model` or a bare
+    /// model id). `None` when the model has no controllable knob.
     pub fn reasoning_effort_for(&self, model: &str) -> Option<String> {
         let id = model
             .rsplit_once('/')
             .map(|(_, name)| name)
             .unwrap_or(model);
-        let m = self.models.get(id)?;
-        let config = m.reasoning_config();
-        leveler_model::resolve_reasoning_effort(None, &config)
+        let resolved = self.resolve_without_discovery().ok()?;
+        let profile = resolved
+            .models
+            .iter()
+            .find(|m| m.profile.id == id)
+            .map(|m| &m.profile)?;
+        leveler_model::resolve_reasoning_effort(None, &profile.reasoning)
             .effective
             .map(|e| e.as_wire().to_string())
     }
 
-    /// The configured context window for `[models.<id>]` (`provider/model` or
-    /// a bare model id), if the user set one.
+    /// The configured context window for a model (`provider/model` or a bare
+    /// model id): an explicit user override, else the embedded preset's fact.
     ///
     /// A client that reopens a session through the daemon has no model
     /// registry of its own, and the snapshot carries the model's name but not
@@ -1069,7 +1160,10 @@ impl GlobalConfig {
             .rsplit_once('/')
             .map(|(_, name)| name)
             .unwrap_or(model);
-        self.models.get(id)?.context_window
+        if let Some(window) = self.models.get(id).and_then(|entry| entry.context_window) {
+            return Some(window);
+        }
+        leveler_provider::builtin_model_by_id(id).map(|cfg| cfg.profile.limits.context_window)
     }
 
     /// `[update].auto_update` — whether start-up checks and installs by itself.
@@ -1179,6 +1273,43 @@ pub fn render_init_config_with_profile(
     )
 }
 
+/// Render the minimal first-run config written by `leveler login`.
+///
+/// Only user-specific facts live here: the default model and the provider's
+/// credential (plus `base_url` / `protocol` for a custom gateway). Model
+/// capabilities, the official endpoint and the protocol are inherited from the
+/// embedded preset and resolved by the single resolver.
+pub fn render_minimal_provider_config(
+    provider_id: &str,
+    model_id: &str,
+    base_url: Option<&str>,
+    protocol: Option<&str>,
+    api_key: Option<&str>,
+) -> String {
+    let mut doc = DocumentMut::new();
+    doc["default_model"] = value(format!("{provider_id}/{model_id}"));
+    let mut provider = toml_edit::Table::new();
+    if let Some(protocol) = protocol {
+        provider["protocol"] = value(protocol);
+    }
+    if let Some(base_url) = base_url {
+        provider["base_url"] = value(base_url);
+    }
+    if let Some(key) = api_key {
+        provider["api_key"] = value(key);
+    }
+    let mut providers = toml_edit::Table::new();
+    providers.set_implicit(true);
+    providers[provider_id] = toml_edit::Item::Table(provider);
+    doc["providers"] = toml_edit::Item::Table(providers);
+    annotate_generated_config(&mut doc);
+    format!(
+        "# CodeLeveler global config — created by `leveler login`.\n\
+         # Reference: https://github.com/dengmengmian/CodeLeveler#configuration\n\
+         {doc}"
+    )
+}
+
 /// Write every authoritative model fact into a `[models.<id>]` table.
 ///
 /// Shared by `leveler login`'s starter config and the desktop provider editor,
@@ -1213,6 +1344,9 @@ pub(crate) fn write_model_facts(model: &mut toml_edit::Table, profile: &ModelPro
     model["context_window"] = value(i64::from(profile.limits.context_window));
     model["reliable_context"] = value(i64::from(profile.limits.reliable_context));
     model["max_output_tokens"] = value(i64::from(profile.limits.max_output_tokens));
+    if let Some(max_input) = profile.limits.max_input_tokens {
+        model["max_input_tokens"] = value(i64::from(max_input));
+    }
     model["max_tool_schema_bytes"] = value(profile.limits.max_tool_schema_bytes as i64);
     model["max_parallel_tool_calls"] = value(profile.limits.max_parallel_tool_calls as i64);
     if let Some(limit) = profile.limits.max_tool_output_bytes {
@@ -1221,6 +1355,7 @@ pub(crate) fn write_model_facts(model: &mut toml_edit::Table, profile: &ModelPro
     model["supports_temperature"] = value(profile.compatibility.supports_temperature);
     model["thinking_supports_forced_tool_choice"] =
         value(profile.compatibility.thinking_supports_forced_tool_choice);
+    model["supports_forced_tool_choice"] = value(profile.compatibility.supports_forced_tool_choice);
     // The replay contract is NOT written here. It is a property of the route's
     // wire family (and, for an override, of this profile's own declaration),
     // resolved by `ReasoningReplayContract::for_route` at startup. Writing the
@@ -1343,6 +1478,21 @@ fn annotate_generated_config(doc: &mut DocumentMut) {
     }
 }
 
+/// Whether `field` carries the bilingual comment emitted by the generated
+/// first-run config for a known model setting. This is a generation marker
+/// from the old writer; a hand-written field does not carry it.
+pub(crate) fn field_has_generated_marker(table: &toml_edit::Table, field: &str) -> bool {
+    let Some(decor) = table.get_key_value(field).map(|(key, _)| key.leaf_decor()) else {
+        return false;
+    };
+    let Some(prefix) = decor.prefix().and_then(|raw| raw.as_str()) else {
+        return false;
+    };
+    MODEL_SETTING_COMMENTS
+        .iter()
+        .any(|(key, _, english)| *key == field && prefix.contains(english))
+}
+
 fn annotate_table_field(table: &mut toml_edit::Table, key: &str, zh: &str, en: &str) {
     if let Some(mut key) = table.key_mut(key) {
         key.leaf_decor_mut().set_prefix(format!("# {zh}\n# {en}\n"));
@@ -1426,6 +1576,11 @@ const MODEL_SETTING_COMMENTS: &[(&str, &str, &str)] = &[
         "Maximum output tokens per response.",
     ),
     (
+        "max_input_tokens",
+        "供应商公布的最大输入 token 数（独立于上下文窗口）。",
+        "Provider-published maximum input tokens (separate from the context window).",
+    ),
+    (
         "max_tool_schema_bytes",
         "发送给模型的工具定义最大字节数。",
         "Maximum tool-schema bytes sent to the model.",
@@ -1449,6 +1604,11 @@ const MODEL_SETTING_COMMENTS: &[(&str, &str, &str)] = &[
         "thinking_supports_forced_tool_choice",
         "推理模式是否支持强制选择工具。",
         "Whether reasoning mode supports forced tool choice.",
+    ),
+    (
+        "supports_forced_tool_choice",
+        "模型是否接受强制 tool_choice（required/any/指定工具）。",
+        "Whether the model accepts a forced tool_choice (required/any/named tool).",
     ),
     (
         "reasoning_replay_scope",
@@ -1508,9 +1668,35 @@ impl GlobalConfig {
             .collect()
     }
 
+    /// Provider ids declared in the global config (not repository providers).
+    pub fn provider_ids(&self) -> Vec<String> {
+        self.providers.keys().cloned().collect()
+    }
+
     /// Expand into provider/model/policy configs with sensible defaults filled.
+    ///
+    /// Resolves against the embedded presets only (no repository bundle, no
+    /// discovery cache). The full loader uses [`Self::into_bundle_with`].
     pub fn into_bundle(self) -> GlobalBundle {
-        let global_thinking = Some(self.thinking_level());
+        self.into_bundle_with(
+            Vec::new(),
+            Vec::new(),
+            &leveler_provider::CapabilityCache::default(),
+        )
+        .unwrap_or_else(|error| panic!("invalid global config: {error}"))
+    }
+
+    /// Expand with the repository bundle and capability cache participating in
+    /// the same single resolution path.
+    pub fn into_bundle_with(
+        self,
+        repo_providers: Vec<ProviderConfig>,
+        repo_models: Vec<ModelConfigFile>,
+        cache: &leveler_provider::CapabilityCache,
+    ) -> Result<GlobalBundle, String> {
+        let provider_overlays = self.provider_overlays();
+        let model_overlays = self.model_overlays().map_err(|error| error.to_string())?;
+        let default_model_for_resolve = self.default_model.clone();
         let retired = self.retired_model_instructions();
         if !retired.is_empty() {
             tracing::warn!(
@@ -1527,22 +1713,6 @@ impl GlobalConfig {
                  keys: the completion judge no longer exists and the values are ignored"
             );
         }
-        let providers = self
-            .providers
-            .into_iter()
-            .map(|(id, p)| ProviderConfig {
-                id,
-                protocol: parse_protocol(&p.protocol),
-                base_url: p.base_url,
-                api_key_env: p.api_key_env.unwrap_or_default(),
-                api_key: p
-                    .api_key
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()),
-                headers: p.headers,
-                timeouts: p.timeouts.unwrap_or_default(),
-            })
-            .collect();
 
         // The per-model soft percent is harness policy, not a model fact, so it
         // is collected BEFORE the model entries are consumed into profiles.
@@ -1574,59 +1744,16 @@ impl GlobalConfig {
                 timeout: Duration::from_millis(search.timeout_ms.unwrap_or(15_000)),
             }
         });
-        let models = self
-            .models
-            .into_iter()
-            .map(|(id, m)| {
-                let context = m.context_window.unwrap_or(131_072);
-                let reasoning = m.reasoning_config();
-                ModelConfigFile {
-                    profile: ModelProfile {
-                        model_id: m.model_id.unwrap_or_else(|| id.clone()),
-                        id,
-                        provider: m.provider,
-                        protocol: m
-                            .protocol
-                            .as_deref()
-                            .map(parse_protocol)
-                            .unwrap_or(ProtocolKind::OpenAiChat),
-                        capabilities: ModelCapabilities {
-                            streaming: m.streaming,
-                            tool_calling: m.tool_calling,
-                            parallel_tool_calls: m.parallel_tool_calls,
-                            structured_output: m.structured_output,
-                            reasoning: m.reasoning,
-                            vision: m.vision,
-                        },
-                        limits: ModelLimits {
-                            context_window: context,
-                            reliable_context: m.reliable_context.unwrap_or(context / 2),
-                            max_output_tokens: m.max_output_tokens.unwrap_or(8192),
-                            max_tool_schema_bytes: m.max_tool_schema_bytes.unwrap_or(32768),
-                            max_parallel_tool_calls: m
-                                .max_parallel_tool_calls
-                                .unwrap_or(usize::from(!m.parallel_tool_calls)),
-                            max_tool_output_bytes: m.max_tool_output_bytes,
-                        },
-                        context_quality: None,
-                        // The user's level for this model: its own, else the
-                        // global default, including the built-in High default.
-                        thinking: m.thinking.or(global_thinking),
-                        reasoning,
-                        compatibility: CompatibilityConfig {
-                            supports_temperature: m.supports_temperature,
-                            thinking_supports_forced_tool_choice: m
-                                .thinking_supports_forced_tool_choice,
-                            reasoning_replay_scope: m.reasoning_replay_scope,
-                            reasoning_content_key_required: m.reasoning_content_key_required,
-                        },
-                        pricing: m.pricing,
-                    },
-                    policy: None,
-                }
-            })
-            .collect::<Vec<_>>();
 
+        let resolved = crate::model_resolver::resolve_bundle(
+            &provider_overlays,
+            &model_overlays,
+            default_model_for_resolve.as_deref(),
+            self.thinking,
+            repo_providers,
+            repo_models,
+            cache,
+        )?;
         let mcp_servers = self
             .mcp_servers
             .into_iter()
@@ -1657,9 +1784,10 @@ impl GlobalConfig {
             .collect();
 
         let (memory_config, memory_model) = self.memory.resolve();
-        GlobalBundle {
-            providers,
-            models,
+        Ok(GlobalBundle {
+            providers: resolved.providers,
+            models: resolved.models,
+            model_provenance: resolved.provenance,
             default_model: self.default_model,
             lang: self.lang,
             theme: self.ui.theme,
@@ -1680,7 +1808,7 @@ impl GlobalConfig {
             retry: self.retry,
             memory: memory_config,
             memory_model,
-        }
+        })
     }
 }
 
@@ -1885,8 +2013,9 @@ fn resolve_mcp_env_refs_with(
         .collect()
 }
 
-fn parse_protocol(s: &str) -> ProtocolKind {
+pub(crate) fn parse_protocol(s: &str) -> ProtocolKind {
     match s {
+        "openai" => ProtocolKind::OpenAiChat,
         "openai_responses" => ProtocolKind::OpenAiResponses,
         "anthropic_messages" => ProtocolKind::AnthropicMessages,
         "gemini_generate_content" => ProtocolKind::GeminiGenerateContent,
@@ -1897,6 +2026,7 @@ fn parse_protocol(s: &str) -> ProtocolKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leveler_model::{CompatibilityConfig, ContextLimitSource};
     use std::time::Duration;
 
     /// `[retry]` is the one configurable recovery budget. Absent means the
@@ -2307,7 +2437,9 @@ mod tests {
             Some(131_072)
         );
         assert_eq!(parsed.context_window_for("deepseek-chat"), Some(131_072));
-        assert_eq!(parsed.context_window_for("kimi/k3"), None);
+        // A model with no user override still reports its embedded preset's
+        // window, so a resumed session's gauge has a real denominator.
+        assert_eq!(parsed.context_window_for("kimi/k3"), Some(1_048_576));
     }
 
     #[test]
@@ -2335,9 +2467,19 @@ mod tests {
         assert_eq!(bundle.providers[0].id, "deepseek");
         assert_eq!(bundle.providers[0].base_url, "https://api.deepseek.com");
         assert_eq!(bundle.providers[0].api_key_env, "DEEPSEEK_API_KEY");
-        assert_eq!(bundle.models.len(), 1, "one model: {text}");
-        assert_eq!(bundle.models[0].profile.id, "deepseek-chat");
-        assert_eq!(bundle.models[0].profile.limits.context_window, 131_072);
+        let model = bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "deepseek-chat")
+            .unwrap_or_else(|| panic!("deepseek-chat must resolve: {text}"));
+        assert_eq!(model.profile.limits.context_window, 131_072);
+        assert!(
+            bundle
+                .models
+                .iter()
+                .any(|m| m.profile.id == "deepseek-flash"),
+            "embedded presets for a configured official provider are available"
+        );
     }
 
     #[test]
@@ -2353,7 +2495,12 @@ mod tests {
                 &expected,
             );
             let bundle = GlobalConfig::from_toml_str(&text).unwrap().into_bundle();
-            let actual = &bundle.models[0].profile;
+            let actual = &bundle
+                .models
+                .iter()
+                .find(|m| m.profile.id == model)
+                .unwrap_or_else(|| panic!("{model} must resolve"))
+                .profile;
             assert_eq!(actual.model_id, expected.model_id);
             assert_eq!(actual.capabilities, expected.capabilities);
             assert_eq!(actual.reasoning, expected.reasoning);
@@ -2626,6 +2773,79 @@ passback_reasoning_content = false
     }
 
     #[test]
+    fn minimal_provider_config_renders_and_resolves_a_custom_gateway() {
+        let text = render_minimal_provider_config(
+            "custom",
+            "deepseek-flash",
+            Some("https://example.com/v1"),
+            Some("openai_chat"),
+            Some("sk-test"),
+        );
+        assert!(!text.contains("[models"), "{text}");
+        let bundle = GlobalConfig::from_toml_str(&text)
+            .unwrap()
+            .into_bundle_with(
+                Vec::new(),
+                Vec::new(),
+                &leveler_provider::CapabilityCache::default(),
+            )
+            .unwrap();
+        let provider = &bundle.providers[0];
+        assert_eq!(provider.base_url, "https://example.com/v1");
+        assert_eq!(provider.protocol, ProtocolKind::OpenAiChat);
+        assert_eq!(provider.api_key.as_deref(), Some("sk-test"));
+        let profile = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.provider == "custom" && m.profile.id == "deepseek-flash")
+            .expect("default model resolves")
+            .profile;
+        assert_eq!(profile.limits.context_window, 1_048_576);
+        assert!(profile.capabilities.vision);
+    }
+
+    #[test]
+    fn a_model_override_without_provider_is_inferred_only_when_unambiguous() {
+        // Single-field override form from the docs: provider inferred from the
+        // configured official preset.
+        let toml = r#"
+            default_model = "deepseek/deepseek-flash"
+
+            [providers.deepseek]
+            api_key = "sk-test"
+
+            [models."deepseek-flash"]
+            vision = false
+        "#;
+        let bundle = GlobalConfig::from_toml_str(toml).unwrap().into_bundle();
+        let flash = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.provider == "deepseek" && m.profile.id == "deepseek-flash")
+            .unwrap()
+            .profile;
+        assert!(!flash.capabilities.vision);
+        assert_eq!(flash.limits.context_window, 1_048_576);
+
+        // Two providers and no default naming the model: ambiguous, must name
+        // the provider instead of guessing.
+        let ambiguous = r#"
+            [providers.a]
+            base_url = "https://a.example/v1"
+
+            [providers.b]
+            base_url = "https://b.example/v1"
+
+            [models."mystery"]
+            context_window = 8192
+        "#;
+        let error = GlobalConfig::from_toml_str(ambiguous)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("must name `provider`"), "{error}");
+    }
+
+    #[test]
     fn init_rendering_escapes_awkward_values() {
         // Values are user input; a quote or backslash must not corrupt the TOML.
         let text = render_init_config(
@@ -2678,8 +2898,11 @@ completion_judge_timeout_seconds = 180
         assert_eq!(bundle.providers[0].id, "deepseek");
         assert_eq!(bundle.providers[0].protocol, ProtocolKind::OpenAiChat);
 
-        assert_eq!(bundle.models.len(), 1);
-        let m = &bundle.models[0];
+        let m = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "deepseek-v4-pro")
+            .expect("deepseek-v4-pro must resolve");
         assert_eq!(m.profile.id, "deepseek-v4-pro");
         assert_eq!(m.profile.model_id, "deepseek-v4-pro");
         assert_eq!(m.profile.provider, "deepseek");
@@ -2690,6 +2913,11 @@ completion_judge_timeout_seconds = 180
         assert!(m.profile.capabilities.structured_output);
         assert_eq!(m.profile.limits.context_window, 131072);
         assert_eq!(m.profile.limits.reliable_context, 65536);
+        assert_eq!(
+            m.profile.limits.limits_source,
+            ContextLimitSource::DefaultReliable,
+            "reliable_context omitted -> loader half-window assumption"
+        );
         assert_eq!(m.profile.limits.max_tool_schema_bytes, 32768);
         assert_eq!(m.profile.limits.max_parallel_tool_calls, 0);
         // Not set in the TOML above → defaults to 8192.
@@ -2712,10 +2940,25 @@ completion_judge_timeout_seconds = 180
         "#;
         let cfg: GlobalConfig = toml::from_str(toml).unwrap();
         let bundle = cfg.into_bundle();
-        let r = &bundle.models[0].profile.reasoning;
+        let r = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "deepseek-v4-pro")
+            .expect("deepseek-v4-pro must resolve")
+            .profile
+            .reasoning;
         assert_eq!(r.style, ReasoningStyle::ThinkingFlag);
         assert_eq!(r.default_effort, Some(ReasoningEffort::High));
-        assert_eq!(r.supported_efforts, vec![ReasoningEffort::High]);
+        // The preset's capability list is inherited; only the user's declared
+        // default changed.
+        assert_eq!(
+            r.supported_efforts,
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::High,
+                ReasoningEffort::Max
+            ]
+        );
     }
 
     #[test]
@@ -2770,7 +3013,12 @@ completion_judge_timeout_seconds = 180
             max_parallel_tool_calls = 8
         "#;
         let bundle = toml::from_str::<GlobalConfig>(toml).unwrap().into_bundle();
-        let profile = &bundle.models[0].profile;
+        let profile = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "capable")
+            .expect("capable model must resolve")
+            .profile;
         assert!(!profile.capabilities.streaming);
         assert!(!profile.capabilities.tool_calling);
         assert!(profile.capabilities.parallel_tool_calls);
@@ -2778,6 +3026,32 @@ completion_judge_timeout_seconds = 180
         assert_eq!(profile.limits.reliable_context, 180000);
         assert_eq!(profile.limits.max_tool_schema_bytes, 65536);
         assert_eq!(profile.limits.max_parallel_tool_calls, 8);
+        assert_eq!(
+            profile.limits.limits_source,
+            ContextLimitSource::Declared,
+            "both window and reliable declared"
+        );
+    }
+
+    #[test]
+    fn omitted_context_limits_are_reported_as_loader_defaults_not_declared_facts() {
+        let toml = r#"
+            [providers.xfyun]
+            base_url = "https://example.invalid/v2"
+
+            [models."gateway-model"]
+            provider = "xfyun"
+            reasoning = true
+        "#;
+        let bundle = toml::from_str::<GlobalConfig>(toml).unwrap().into_bundle();
+        let profile = &bundle.models[0].profile;
+        assert_eq!(profile.limits.context_window, 131_072);
+        assert_eq!(profile.limits.reliable_context, 65_536);
+        assert_eq!(
+            profile.limits.limits_source,
+            ContextLimitSource::DefaultBoth,
+            "omitting both limits must not look like a declared provider fact"
+        );
     }
 
     #[test]
@@ -2974,7 +3248,12 @@ completion_judge_timeout_seconds = 180
             max_output_tokens = 16384
         "#;
         let bundle = toml::from_str::<GlobalConfig>(toml).unwrap().into_bundle();
-        assert_eq!(bundle.models[0].profile.limits.max_output_tokens, 16384);
+        let model = bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "m")
+            .expect("m must resolve");
+        assert_eq!(model.profile.limits.max_output_tokens, 16384);
     }
 
     #[test]

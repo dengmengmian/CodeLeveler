@@ -1,0 +1,53 @@
+name: Model Catalog Weekly Check
+
+on:
+  schedule:
+    # Every Monday 02:00 UTC. Weekly inspection only; never auto-merges presets
+    # and never releases.
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  catalog-check:
+    name: catalog integrity + provider qualification + surveillance report
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      # Optional repository secrets: absent secrets mark that provider BLOCKED
+      # (never PASS); no key is ever printed or uploaded.
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      BIGMODEL_API_KEY: ${{ secrets.BIGMODEL_API_KEY }}
+      KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
+      MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Release tags bound the changed-path scope of the release policy.
+          fetch-depth: 0
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.90.0
+      - name: Run deterministic catalog integrity gate (offline, PASS/FAIL)
+        run: ./dev catalog validate --json
+      - name: Run provider qualification and weekly surveillance
+        # Missing repository secrets leave providers BLOCKED_EXTERNAL and mark
+        # surveillance INCOMPLETE (never PASS); the job fails only when the
+        # deterministic integrity gate or a definitive official-listing check
+        # fails. No preset is auto-updated or merged.
+        run: ./dev catalog check --surveillance --json
+      - name: Generate reviewable candidate updates (never merged)
+        if: always()
+        continue-on-error: true
+        run: ./dev catalog refresh --json
+      - name: Upload catalog diff report and candidates
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-catalog-report
+          path: .dev/catalog/
+          if-no-files-found: ignore
+          retention-days: 30

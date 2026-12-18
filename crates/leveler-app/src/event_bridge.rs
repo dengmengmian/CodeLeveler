@@ -214,9 +214,11 @@ pub fn ui_failure_from_model(error: &leveler_model::ModelError) -> UiFailure {
     } else {
         match error.kind {
             ModelErrorKind::Auth => FailureCategory::Authentication,
-            ModelErrorKind::InvalidRequest | ModelErrorKind::Decode | ModelErrorKind::Truncated => {
-                FailureCategory::InvalidRequest
-            }
+            ModelErrorKind::InvalidRequest
+            | ModelErrorKind::ContextLengthExceeded
+            | ModelErrorKind::UnsupportedCapability
+            | ModelErrorKind::Decode
+            | ModelErrorKind::Truncated => FailureCategory::InvalidRequest,
             ModelErrorKind::RateLimit => FailureCategory::RateLimit,
             ModelErrorKind::ProviderUnavailable | ModelErrorKind::ContentFiltered => {
                 FailureCategory::Provider

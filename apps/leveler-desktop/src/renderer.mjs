@@ -52,7 +52,8 @@ import { captureDraft, persistableDrafts, secretReferences } from './secret-revi
 import { createMemoryActionTracker, MEMORY_ACTION_SETTLE_MS } from './memory-action.mjs';
 import {
   setupGuidance, configurationUsable, providerCredentialText, connectionPresentation,
-  providerFormError, providerContext, runtimeConfigState,
+  providerFormError, providerContext, runtimeConfigState, listingModelSelection,
+  modelRouteBadges, thinkingLevelLabel,
 } from './provider-settings.mjs';
 import {
   emptyMcpView, mcpStateView, mcpStateDetail, mcpTransportLabel, mcpAdmissionView,
@@ -7265,7 +7266,12 @@ async function executeCommand(id, argument = '', { preserveDraft = false } = {})
   composerError(command.reason ?? '命令当前不可用');
 }
 
-const THINKING_LABELS = { auto: '自动', off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', max: '最高' };
+// Sonnet 5.5's `off` is `between_tools`: only up-front thinking is off while
+// thinking between tool calls remains available. Label it from the runtime's
+// structured off mode instead of claiming a true disabled state.
+function thinkingLabel(thinking, level) {
+  return thinkingLevelLabel(level, thinking?.off_mode ?? null);
+}
 
 function openThinkingMenu(anchor) {
   // Thinking is session metadata from the Runtime snapshot; the projection
@@ -7278,12 +7284,12 @@ function openThinkingMenu(anchor) {
     items: [
       { heading: 'Thinking' },
       ...thinking.choices.map(level => ({
-        label: THINKING_LABELS[level] ?? level,
+        label: thinkingLabel(thinking, level),
         checked: thinking.current === level,
         onSelect: () => action(async () => {
           await deliver({ type: 'set_thinking_level', session_id: current.session.id, level });
           await refreshMetadata();
-          toast(`Thinking：${THINKING_LABELS[level] ?? level}`, { tone: 'success', holdMs: 1800 });
+          toast(`Thinking：${thinkingLabel(thinking, level)}`, { tone: 'success', holdMs: 1800 });
         }),
       })),
     ],
@@ -11547,11 +11553,35 @@ function providerCard(provider, data) {
       // change what the runtime advertises or admits.
       if (model.vision) main.append(el('span', 'provider-badge', '视觉'));
       if (model.reasoning) main.append(el('span', 'provider-badge', '推理'));
+      // Effective route capabilities come from the Runtime's canonical
+      // model×protocol resolution; the UI never guesses them from model names.
+      for (const badge of modelRouteBadges(model.effective_route)) {
+        const node = el('span', 'provider-badge', badge.label);
+        node.title = badge.title;
+        main.append(node);
+      }
+      // Unknown declared capabilities run on the safe-default policy; keep
+      // that distinct from a declared false so a person is not misled.
+      const unknown = model.unknown_capabilities ?? [];
+      if (unknown.length) {
+        const badge = el('span', 'provider-badge', '能力未验证');
+        badge.title = `尚未声明或发现，当前按安全默认策略运行：${unknown.join('、')}`;
+        main.append(badge);
+      }
+      const conflicts = model.conflicts ?? [];
+      if (conflicts.length) {
+        const badge = el('span', 'provider-badge', '配置覆盖冲突');
+        badge.title = conflicts.join('\n');
+        main.append(badge);
+      }
       if (Number.isFinite(model.context_window)) {
         const size = model.context_window >= 1024 * 1024
           ? `${(model.context_window / (1024 * 1024)).toFixed(model.context_window % (1024 * 1024) ? 1 : 0)}M`
           : `${Math.round(model.context_window / 1024)}K`;
-        main.append(el('span', 'provider-fact', `上下文 ${size}`));
+        const limit = el('span', 'provider-fact', `上下文 ${size}`);
+        const reliability = model.reliable_context_measured ? '已测量' : '名义上限，非测量值';
+        limit.title = `可靠上下文 ${model.reliable_context ?? '未知'}（${reliability}）\n来源：${model.limits_source || '未知'}`;
+        main.append(limit);
       }
       if (model.pricing) {
         const cached = model.pricing.cached_input_usd_per_mtok;
@@ -11875,10 +11905,10 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
     delete discoverStatus.dataset.tone;
   }
 
+  let choice = null;
   if (!editing) {
     const draftFields = [idInput, protocolSelect, baseInput, modelInput, contextInput, envInput];
     const drafts = new Map();
-    let choice = null;
     const choosePreset = () => {
       const next = presetSelect.value;
       if (choice === next) return;
@@ -11918,9 +11948,9 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
         errorNode.hidden = false;
         return;
       }
-      const preset = presets.find(candidate => candidate.id === presetSelect?.value);
-      const defaultContext = preset && preset.suggested_model === modelId ? preset.suggested_context ?? null : null;
-      const contextWindow = contextInput.value ? Number(contextInput.value) : defaultContext;
+      // The preset already supplies the model facts; the context field is
+      // only sent when the person explicitly entered an override.
+      const contextWindow = contextInput.value.trim() === '' ? null : Number(contextInput.value);
       const draftModels = editing ? [] : [{ id: modelId, context_window: contextWindow }];
       const surfaceError = providerFormError({
         mode,
@@ -12007,21 +12037,29 @@ function openProviderEditor({ mode = 'add', provider = null } = {}) {
       if (request !== discovery) return;
       const view = connectionPresentation(result);
       if (result.status === 'ok') {
+        const suggestedModel = presets.find(candidate => candidate.id === (editing ? provider.id : choice))?.suggested_model ?? '';
+        const selection = listingModelSelection({
+          models: view.models,
+          suggestedModel,
+          currentValue: modelInput.value,
+        });
         modelOptions.replaceChildren();
         modelSelect.replaceChildren();
         modelSelect.append(el('option', undefined, '选择一个模型'));
         for (const model of view.models) {
-          const option = el('option', undefined, model);
+          const label = model === suggestedModel ? `${model}（推荐）` : model;
+          const option = el('option', undefined, label);
           option.value = model;
           modelOptions.append(option);
           modelSelect.append(option.cloneNode(true));
         }
         modelSelect.hidden = view.models.length === 0;
         modelListRow.hidden = modelSelect.hidden;
-        modelSelect.value = '';
-        if (view.models.length && !modelInput.value.trim()) modelInput.value = view.models[0];
-        discoverStatus.textContent = `已读取 ${view.models.length} 个模型${result.truncated ? '（仅显示前 2000 个）' : ''}`;
-        discoverStatus.dataset.tone = 'success';
+        modelSelect.value = view.models.includes(suggestedModel) ? suggestedModel : '';
+        modelInput.value = selection.value;
+        const truncatedNote = result.truncated ? '（仅显示前 2000 个）' : '';
+        discoverStatus.textContent = `${selection.notice}${truncatedNote}`;
+        discoverStatus.dataset.tone = selection.tone;
       } else {
         discoverStatus.textContent = view.message;
         discoverStatus.dataset.tone = view.tone;

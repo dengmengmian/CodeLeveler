@@ -8,6 +8,7 @@
 mod agents_cmds;
 mod approver;
 mod background_cmd;
+mod catalog_cmd;
 mod clean_cmd;
 mod cli;
 mod common;
@@ -48,13 +49,13 @@ use clap::Parser;
 use leveler_project::Layout;
 
 use cli::{
-    AgentsCommand, Cli, Command, ConfigCommand, ModelSubcommand, ModelsCommand, SkillsCommand,
-    ThemeCommand,
+    AgentsCommand, CatalogCommand, Cli, Command, ConfigCommand, ModelSubcommand, ModelsCommand,
+    SkillsCommand, ThemeCommand,
 };
 use eval_cmd::cmd_eval;
 use info_cmds::{
-    cmd_config_show, cmd_doctor, cmd_model_probe, cmd_models_list, cmd_models_show,
-    cmd_theme_preview,
+    cmd_config_migrate, cmd_config_show, cmd_doctor, cmd_model_probe, cmd_models_list,
+    cmd_models_refresh, cmd_models_show, cmd_theme_preview,
 };
 use mcp_lsp_cmds::{cmd_lsp, cmd_mcp};
 use permissions_cmds::cmd_permissions;
@@ -367,6 +368,9 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
         Command::Permissions(pc) => cmd_permissions(layout, pc).await,
         Command::Trust { command } => crate::trust_cmds::cmd_trust(layout, command),
         Command::Config(ConfigCommand::Show) => cmd_config_show(layout),
+        Command::Config(ConfigCommand::Migrate { apply, restore }) => {
+            cmd_config_migrate(layout, apply, restore)
+        }
         Command::Theme(ThemeCommand::Preview { id }) => cmd_theme_preview(id),
         Command::Agents(AgentsCommand::List { json }) => agents_cmds::list(layout, json).await,
         Command::Agents(AgentsCommand::Show { name }) => agents_cmds::show(layout, &name).await,
@@ -376,6 +380,25 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
         },
         Command::Models(ModelsCommand::List) => cmd_models_list(layout),
         Command::Models(ModelsCommand::Show { model }) => cmd_models_show(layout, &model).await,
+        Command::Models(ModelsCommand::Refresh { model }) => {
+            cmd_models_refresh(layout, model.as_deref()).await
+        }
+        Command::Catalog { command } => match command {
+            CatalogCommand::Validate { json } => catalog_cmd::cmd_catalog_validate(layout, json),
+            CatalogCommand::Check {
+                offline,
+                json,
+                surveillance,
+            } => catalog_cmd::cmd_catalog_check(layout, offline, json, surveillance).await,
+            CatalogCommand::Refresh { offline, json } => {
+                catalog_cmd::cmd_catalog_refresh(layout, offline, json).await
+            }
+            CatalogCommand::Qualify {
+                offline,
+                json,
+                provider,
+            } => catalog_cmd::cmd_catalog_qualify(layout, offline, json, provider).await,
+        },
         Command::Model(m) => match m.command {
             ModelSubcommand::Probe { model } => cmd_model_probe(layout, &model).await,
         },

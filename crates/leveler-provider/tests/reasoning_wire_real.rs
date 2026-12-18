@@ -89,11 +89,13 @@ fn profile(
         },
         limits: leveler_model::ModelLimits {
             context_window: 1_048_576,
+            max_input_tokens: None,
             reliable_context: 786_432,
             max_output_tokens: 32_768,
             max_tool_schema_bytes: 32_768,
             max_parallel_tool_calls: 1,
             max_tool_output_bytes: None,
+            limits_source: Default::default(),
         },
         context_quality: None,
         thinking: None,
@@ -103,6 +105,8 @@ fn profile(
             default_effort: Some(leveler_model::ReasoningEffort::High),
             // GLM's preserved thinking is a model fact; the others have no
             // request field for it.
+            provider_default_effort: None,
+            thinking_off: None,
             preserved_thinking: (model_id.starts_with("glm")).then_some(true),
             forced: model_id.starts_with("glm-5.3"),
         },
@@ -185,6 +189,8 @@ fn registry() -> ProviderRegistry {
             .map(
                 |(id, provider_id, wire, style)| leveler_provider::catalog::ModelConfigFile {
                     profile: profile(id, provider_id, wire, style, true),
+                    evidence: None,
+                    aliases: Vec::new(),
                     policy: None,
                 },
             )
@@ -238,6 +244,7 @@ fn live_context(
         parallel_tool_calls: false,
         supports_temperature: true,
         thinking_supports_forced_tool_choice: true,
+        supports_forced_tool_choice: true,
         reasoning_replay: contract,
     }
 }
@@ -320,6 +327,7 @@ fn encoded(
         parallel_tool_calls: false,
         supports_temperature: true,
         thinking_supports_forced_tool_choice: true,
+        supports_forced_tool_choice: true,
         reasoning_replay: contract,
     };
     OpenAiChatAdapter::new()
@@ -960,6 +968,7 @@ async fn a_real_route_without_a_replay_channel_gets_no_reasoning_field() {
         parallel_tool_calls: true,
         supports_temperature: true,
         thinking_supports_forced_tool_choice: true,
+        supports_forced_tool_choice: true,
         reasoning_replay: leveler_model::ReasoningReplayContract::NONE,
     };
     let encoded_request = OpenAiChatAdapter::new()

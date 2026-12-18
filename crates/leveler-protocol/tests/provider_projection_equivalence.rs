@@ -111,6 +111,7 @@ fn context(model_id: &str, reasoning_replay: ReasoningReplayContract) -> Protoco
         supports_temperature: true,
         thinking_supports_forced_tool_choice: true,
         reasoning_replay,
+        supports_forced_tool_choice: true,
     }
 }
 

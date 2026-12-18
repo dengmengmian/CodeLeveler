@@ -673,6 +673,26 @@ impl RequestProjection {
         };
 
         for (index, message) in messages.iter().enumerate() {
+            // Reasoning is the producing route's own thought. Replaying it to
+            // another route would present foreign content as this model's
+            // native context, so a turn authored elsewhere keeps its text,
+            // tool calls and tool results but not its thinking. An unrecorded
+            // or one-sidedly recorded author is UNPROVEN — not sameness
+            // (nothing proves the text belongs here) and not foreign (nothing
+            // proves it does not) — so its reasoning stays out of the request
+            // too, while the turn itself is preserved and the fact is counted.
+            // The same rule covers provider-authenticated blocks: a signature
+            // or encrypted reasoning item belongs to the route that issued it
+            // and is never handed to a different one.
+            let provenance = match (&message.route, route) {
+                (Some(author), Some(current)) if author.is_same_route(current) => {
+                    TurnProvenance::SameRoute
+                }
+                (Some(author), Some(current)) if author.conflicts_with(current) => {
+                    TurnProvenance::Foreign
+                }
+                _ => TurnProvenance::Unknown,
+            };
             let mut content = Vec::with_capacity(message.content.len());
             let mut captured = String::new();
             let mut has_reasoning_part = false;
@@ -684,32 +704,14 @@ impl RequestProjection {
                         captured.push_str(text);
                     }
                     ContentPart::SignedReasoning { .. } | ContentPart::RedactedReasoning { .. } => {
-                        has_signed_reasoning = true;
-                        if contract.signed_blocks() {
+                        if contract.signed_blocks() && provenance != TurnProvenance::Foreign {
+                            has_signed_reasoning = true;
                             content.push(part.clone());
                         }
                     }
                     other => content.push(other.clone()),
                 }
             }
-
-            // Reasoning is the producing route's own thought. Replaying it to
-            // another route would present foreign content as this model's
-            // native context, so a turn authored elsewhere keeps its text,
-            // tool calls and tool results but not its thinking. An unrecorded
-            // or one-sidedly recorded author is UNPROVEN — not sameness
-            // (nothing proves the text belongs here) and not foreign (nothing
-            // proves it does not) — so its reasoning stays out of the request
-            // too, while the turn itself is preserved and the fact is counted.
-            let provenance = match (&message.route, route) {
-                (Some(author), Some(current)) if author.is_same_route(current) => {
-                    TurnProvenance::SameRoute
-                }
-                (Some(author), Some(current)) if author.conflicts_with(current) => {
-                    TurnProvenance::Foreign
-                }
-                _ => TurnProvenance::Unknown,
-            };
             if message.role == Role::Assistant {
                 match provenance {
                     TurnProvenance::Foreign => summary.foreign_turns += 1,

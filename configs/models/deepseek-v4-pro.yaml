@@ -1,9 +1,11 @@
 # DeepSeek-V4-Pro — https://api-docs.deepseek.com/zh-cn/quick_start/pricing
-# Context 1M, max output 384K.
-# Reasoning (https://api-docs.deepseek.com/guides/thinking_mode/ 2026-08-18):
-#   native wire: low | high | max
-#   provider default: high (thinking on)
-#   CodeLeveler default: max
+# Official API reference: context_window 1048576 (1M), max_output_tokens
+# 393216 (384K), text-only input, effort low/high/max default high, thinking
+# and non-thinking modes. DeepSeek's changelog confirms V4 Pro API service
+# continues after 2026-09-14.
+# Reasoning (https://api-docs.deepseek.com/guides/thinking_mode/):
+#   native wire: low | high | max; default high (thinking on)
+#   CodeLeveler default: max (policy)
 # Pricing is intentionally omitted: DeepSeek's peak/off-peak and cache rates
 # are time-dependent and cannot be represented by the static pricing schema.
 id: deepseek-v4-pro
@@ -33,10 +35,34 @@ compatibility:
   # thinking on forced-choice requests. Measured 2026-08-07.
   thinking_supports_forced_tool_choice: false
   # The replay contract is NOT declared here. A tool-bearing request must replay
-  # the FULL `reasoning_content` of every historical assistant turn still in the
+  # the full `reasoning_content` of every historical assistant turn still in the
   # active context — not only tool-call turns — and must carry the key (empty
   # string) on a turn that produced no reasoning. The scope is
   # `when_tools_present`: tool-free requests keep the legacy wire. That is a
   # property of the wire family, resolved by
   # `ReasoningReplayContract::for_route`; declaring it here again would be a
   # second source of the same fact.
+
+evidence:
+  sources:
+    - "https://api-docs.deepseek.com/zh-cn/quick_start/pricing.md"
+    - "https://api-docs.deepseek.com/api/list-models.md"
+    - "https://api-docs.deepseek.com/guides/thinking_mode.md"
+    - "https://api-docs.deepseek.com/api/create-chat-completion.md"
+    - "https://api-docs.deepseek.com/updates.md"
+  verified_at: "2026-12-18"
+  model_version: "DeepSeek-V4-Pro-0813"
+  lifecycle: "active"
+  declared:
+    - "context_window: 1048576 and max_output_tokens: 393216 (official GET /models schema example)"
+    - "thinking mode: thinking and non-thinking (default thinking); reasoning_effort low/high/max, default high; preset CodeLeveler default max is policy"
+    - "tool_calls, JSON output, Responses API, Anthropic-compatible API"
+    - "image understanding not supported"
+    - "official changelog: V4 Pro API service continues after 2026-09-14"
+  measured:
+    - "compatible gateway /models listing (2026-12-17): context_window=1000000, max_output_tokens=384000, input_modalities=[text], reasoning=true, effort=[low,high,max]"
+    - "CodeLeveler real probe via compatible gateway 2026-12-18: text response + streaming OK, reasoning tokens reported; TUI /model live switch turn completed"
+  unverified:
+    - "official DeepSeek endpoint not probed in this environment (no official key); runtime evidence is via the configured compatible gateway"
+    - "gateway listing values differ from the official docs integers (1000000/384000 vs 1048576/393216); the official values are kept"
+    - "reliable_context=786432 is a nominal 75% quality bound, not measured"

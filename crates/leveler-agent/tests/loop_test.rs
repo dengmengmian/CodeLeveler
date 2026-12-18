@@ -6179,6 +6179,8 @@ async fn a_valid_provider_measurement_anchors_compaction_pressure() {
             keep_recent_messages: 2,
             keep_recent_tokens: 0,
         },
+        limits_source: Default::default(),
+        max_input_tokens: None,
     };
     let executor = Executor::new(
         runtime,

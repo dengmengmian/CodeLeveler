@@ -1,0 +1,62 @@
+# Claude Haiku 5.5 — Anthropic's fastest, cheapest small model (released
+# 2026-10-07), and the first Haiku model with adjustable effort.
+# Official docs (read 2026-12-18):
+#   https://platform.claude.com/docs/en/models/haiku-5-5/overview
+#   https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide
+#   https://platform.claude.com/docs/en/build-with-claude/thinking
+#   https://platform.claude.com/docs/en/build-with-claude/effort
+# API model id: claude-haiku-5-5. 1M context, 128K max output, adaptive thinking
+# on by default, default effort medium, all five effort levels. Accepts
+# thinking type disabled at high effort or below (400 at xhigh/max);
+# between_tools and manual budget_tokens return 400. Forced tool_choice
+# (any/named tool) is accepted. Omit temperature/top_p/top_k.
+id: claude-haiku-5-5
+provider: anthropic
+model_id: claude-haiku-5-5
+protocol: anthropic_messages
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: adaptive_thinking
+  supported_efforts: [low, medium, high, xhigh, max]
+  default_effort: medium
+  provider_default_effort: medium
+  thinking_off: disabled
+limits:
+  context_window: 1000000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: false
+  thinking_supports_forced_tool_choice: true
+  supports_forced_tool_choice: true
+
+evidence:
+  sources:
+    - "https://platform.claude.com/docs/en/models/haiku-5-5/overview"
+    - "https://platform.claude.com/docs/en/models/overview"
+    - "https://platform.claude.com/docs/en/models/haiku-5-5/whats-new-haiku-5-5"
+    - "https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide"
+    - "https://platform.claude.com/docs/en/build-with-claude/thinking"
+    - "https://platform.claude.com/docs/en/build-with-claude/effort"
+  verified_at: "2026-12-18"
+  model_version: "claude-haiku-5-5"
+  lifecycle: "active"
+  declared:
+    - "official overview: 1M token context window; 128K max output tokens; text and images in, text out"
+    - "official overview: thinking Adaptive; default effort medium; all five effort levels low/medium/high/xhigh/max supported"
+    - "thinking guide/effort guide: adaptive thinking on by default; accepts thinking type disabled at high effort or below; disabled with xhigh/max returns 400; between_tools returns 400"
+    - "official migration guide: accepts a forced tool_choice (any or named tool); response starts with the tool call and has no thinking block"
+    - "official overview: omit temperature, top_p, and top_k"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not a provider limit"
+  measured: []
+  unverified:
+    - "no official Anthropic credentials in this environment: no live API request, streaming, thinking-off, or tool-call smoke executed"
+    - "reliable_context=750000 is a nominal product budget, not measured"

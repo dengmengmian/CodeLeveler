@@ -63,13 +63,13 @@ pub(crate) async fn generate(
         AssistKind::PromptSuggestion => context,
     };
 
-    let style = app
-        .registry()
-        .profile(&model)
-        .await
-        .map(|profile| profile.reasoning.style)
-        .unwrap_or_default();
-    let request = assist_request(model.clone(), kind, &context, style);
+    let profile = app.registry().profile(&model).await.ok()?;
+    let style = profile.reasoning.style;
+    let mut request = assist_request(model.clone(), kind, &context, style);
+    let configured = request.max_output_tokens.unwrap_or(256);
+    crate::clamp_auxiliary_request_budget(&profile, &mut request, configured)
+        .map_err(|detail| tracing::debug!(%detail, "assist request exceeds the route budget"))
+        .ok()?;
     let max_chars = assist_char_limit(kind);
 
     let started = std::time::Instant::now();

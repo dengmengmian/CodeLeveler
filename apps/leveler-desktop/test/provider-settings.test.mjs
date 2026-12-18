@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  configurationUsable, connectionPresentation, modelRefText, providerContext,
+  configurationUsable, connectionPresentation, listingModelSelection, modelRefText, providerContext,
   providerCredentialText, providerFormError, runtimeConfigState, setupGuidance,
+  modelRouteBadges, thinkingLevelLabel,
 } from '../src/provider-settings.mjs';
 
 const provider = (overrides = {}) => ({
@@ -113,4 +114,44 @@ test('runtime consistency is stated only from structured facts', () => {
   const unknown = runtimeConfigState({connected: true, config_current: null});
   assert.equal(unknown.tone, 'muted');
   assert.equal(unknown.canReload, true);
+});
+
+test('a listing selects the recommended model only when offered and never falls back to the first entry', () => {
+  const available = listingModelSelection({
+    models: ['glm-5.3', 'glm-5.4'], suggestedModel: 'glm-5.4', currentValue: 'glm-5.4',
+  });
+  assert.equal(available.value, 'glm-5.4');
+  assert.equal(available.tone, 'success');
+
+  const missing = listingModelSelection({
+    models: ['glm-5.3', 'glm-4.5'], suggestedModel: 'glm-5.4', currentValue: 'glm-5.4',
+  });
+  assert.match(missing.notice, /推荐模型 glm-5\.4 不在当前端点列表中/);
+  assert.equal(missing.tone, 'warning');
+
+  const custom = listingModelSelection({
+    models: ['alpha', 'beta'], suggestedModel: '', currentValue: '',
+  });
+  assert.equal(custom.value, '', 'an empty custom model field is never auto-filled with models[0]');
+  assert.match(custom.notice, /不会自动选择第一个/);
+});
+
+test('route capability badges come from the structured effective route', () => {
+  assert.deepEqual(modelRouteBadges({protocol: 'openai_chat', tool_calling: 'never'}), [
+    {label: '工具调用不可用', title: '当前协议 openai_chat 上该模型无法调用工具'},
+  ]);
+  assert.deepEqual(
+    modelRouteBadges({protocol: 'openai_chat', tool_calling: 'requires_reasoning_off', thinking_off: 'between_tools'}).map(badge => badge.label),
+    ['工具需关闭推理', '关闭=仅前置思考'],
+  );
+  assert.deepEqual(modelRouteBadges({protocol: 'anthropic_messages', tool_calling: 'always', thinking_off: 'disabled'}), []);
+  assert.deepEqual(modelRouteBadges(null), []);
+});
+
+test('thinking labels distinguish between_tools from a true disabled off', () => {
+  assert.equal(thinkingLevelLabel('off', 'between_tools'), '关闭前置思考');
+  assert.equal(thinkingLevelLabel('off', 'disabled'), '关闭');
+  assert.equal(thinkingLevelLabel('off', null), '关闭');
+  assert.equal(thinkingLevelLabel('max', 'between_tools'), '最高');
+  assert.equal(thinkingLevelLabel('auto'), '自动');
 });

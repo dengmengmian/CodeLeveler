@@ -93,6 +93,7 @@ fn request_shape(
         reasoning_retention: policy.reasoning_retention,
         reasoning_replay: policy.reasoning_replay,
         context_window: Some(context.context_window),
+        max_input_tokens: context.max_input_tokens,
         compact_at: Some(context.pressure_threshold),
         input_capacity: context
             .hard_capacity()
@@ -4804,17 +4805,27 @@ impl Drive<'_> {
             switch.abandon(generation, &request.model);
             return Ok(());
         }
+        let resolved = crate::coding::policy::resolve_execution_policy_for_role(
+            &profile,
+            crate::coding::policy::ExecutionRole::Main,
+            request.overrides.as_ref(),
+        );
         // The next request must carry this turn's tool table and whatever the
         // transcript already holds. A route that cannot receive either would
-        // drop content or fail on the wire; say so instead of switching.
-        if !profile.capabilities.tool_calling && !self.tools.is_empty() {
+        // drop content or fail on the wire; say so instead of switching. The
+        // route's effective capability — model, protocol and any protocol-scoped
+        // constraint under the newly resolved reasoning mode — is what decides.
+        let effective_caps = profile.effective_route_capabilities();
+        let reasoning_off = resolved.thinking_disabled
+            && effective_caps.thinking_off == Some(leveler_model::ThinkingOffMode::EffortNone);
+        if !effective_caps.tool_calling_available(reasoning_off) && !self.tools.is_empty() {
             switch.rejected(
                 &request.model,
                 crate::SwitchRejection::ToolCallingUnsupported,
             );
             return Ok(());
         }
-        if !profile.capabilities.vision
+        if !effective_caps.vision
             && messages.iter().any(|message| {
                 message
                     .content
@@ -4825,11 +4836,6 @@ impl Drive<'_> {
             switch.rejected(&request.model, crate::SwitchRejection::ImagesUnsupported);
             return Ok(());
         }
-        let resolved = crate::coding::policy::resolve_execution_policy_for_role(
-            &profile,
-            crate::coding::policy::ExecutionRole::Main,
-            request.overrides.as_ref(),
-        );
         let previous = AdoptedModelState {
             model: self.model.clone(),
             policy: self.policy.clone(),
@@ -4877,19 +4883,15 @@ impl Drive<'_> {
                 crate::SwitchRejection::ContextWindowInsufficient(detail),
             );
         };
-        if context.context_window > 0
-            && let Err(shortfall) = leveler_model::effective_output_budget(
-                context.context_window,
-                0,
-                self.max_output_tokens,
-                context.safety_margin,
-                context.min_output_tokens,
-            )
+        if (context.context_window > 0 || context.max_input_tokens.is_some())
+            && let Err(shortfall) = context.effective_output_budget(0)
         {
-            reject_context(
-                self,
-                previous.clone(),
-                format!(
+            let detail = match shortfall.constraint {
+                leveler_model::OutputBudgetConstraint::ProviderInputLimit => format!(
+                    "provider maximum input tokens ({}) leaves no usable request",
+                    shortfall.limit_tokens.unwrap_or(0)
+                ),
+                leveler_model::OutputBudgetConstraint::ContextWindow => format!(
                     "context window {} leaves {} tokens after the {} safety margin, below the \
                      {} minimum completion allowance",
                     context.context_window,
@@ -4897,7 +4899,8 @@ impl Drive<'_> {
                     context.safety_margin,
                     shortfall.minimum_output_tokens,
                 ),
-            );
+            };
+            reject_context(self, previous.clone(), detail);
             return Ok(());
         }
         // Reuse the normal compaction mechanism for the new route's smaller
@@ -4938,26 +4941,24 @@ impl Drive<'_> {
             self.restore_adopted_model(previous);
             return Ok(());
         }
-        if context.context_window > 0
-            && let Err(shortfall) = leveler_model::effective_output_budget(
-                context.context_window,
-                input_tokens,
-                self.max_output_tokens,
-                context.safety_margin,
-                context.min_output_tokens,
-            )
+        if (context.context_window > 0 || context.max_input_tokens.is_some())
+            && let Err(shortfall) = context.effective_output_budget(input_tokens)
         {
-            reject_context(
-                self,
-                previous.clone(),
-                format!(
+            let detail = match shortfall.constraint {
+                leveler_model::OutputBudgetConstraint::ProviderInputLimit => format!(
+                    "estimated input {input_tokens} exceeds the provider's maximum input tokens \
+                     ({})",
+                    shortfall.limit_tokens.unwrap_or(0)
+                ),
+                leveler_model::OutputBudgetConstraint::ContextWindow => format!(
                     "estimated input {input_tokens} leaves {} tokens after the {} safety margin, \
                      below the {} minimum completion allowance",
                     shortfall.remaining_after_safety,
                     context.safety_margin,
                     shortfall.minimum_output_tokens,
                 ),
-            );
+            };
+            reject_context(self, previous.clone(), detail);
             return Ok(());
         }
         if let Some(shape) = &self.request_shape
@@ -12821,6 +12822,8 @@ mod fold_requirement_tests {
             pressure_threshold: 32_768 - 1_024,
             soft_percent: 100,
             retention: P::default().retention,
+            limits_source: Default::default(),
+            max_input_tokens: None,
         }
     }
 
@@ -12836,6 +12839,8 @@ mod fold_requirement_tests {
             pressure_threshold: 65_536,
             soft_percent: 100,
             retention: P::default().retention,
+            limits_source: Default::default(),
+            max_input_tokens: None,
         }
     }
 
@@ -12863,6 +12868,37 @@ mod fold_requirement_tests {
         let capacity = policy.hard_capacity().unwrap();
         assert_eq!(
             fold_requirement(&policy, capacity + 1),
+            FoldRequirement::HardRequired
+        );
+    }
+
+    /// A provider `max_input_tokens` bounds the hard capacity just like the
+    /// shared window: crossing it makes a fold mandatory even when the total
+    /// window still has room for the request's completion.
+    #[test]
+    fn a_provider_input_limit_makes_a_fold_mandatory() {
+        let policy = P {
+            context_window: 1_050_000,
+            max_input_tokens: Some(500),
+            quality_boundary: 0,
+            output_limit: 1_024,
+            safety_margin: 1_024,
+            min_output_tokens: 0,
+            pressure_threshold: 400,
+            soft_percent: 100,
+            retention: P::default().retention,
+            limits_source: Default::default(),
+        };
+        assert_eq!(policy.hard_capacity(), Some(500));
+        assert_eq!(fold_requirement(&policy, 450), FoldRequirement::Soft);
+        assert_eq!(
+            fold_requirement(&policy, 501),
+            FoldRequirement::HardRequired
+        );
+        // Still over the limit after a fold: the requirement never disappears
+        // and the caller surfaces an explicit error instead of retrying.
+        assert_eq!(
+            fold_requirement(&policy, 501),
             FoldRequirement::HardRequired
         );
     }

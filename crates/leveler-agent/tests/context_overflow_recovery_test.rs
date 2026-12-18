@@ -229,6 +229,8 @@ fn soft_policy() -> ResolvedContextPolicy {
             keep_recent_messages: 1_000,
             keep_recent_tokens: 0,
         },
+        limits_source: Default::default(),
+        max_input_tokens: None,
     }
 }
 
@@ -291,6 +293,8 @@ async fn an_oversized_result_is_bounded_by_remaining_capacity_and_stays_retrieva
             keep_recent_messages: 1_000,
             keep_recent_tokens: 0,
         },
+        limits_source: Default::default(),
+        max_input_tokens: None,
     };
 
     let runtime = ScriptRuntime::new(vec![firehose_call(), answer("done")]);

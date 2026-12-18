@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::catalog;
 use crate::clean;
 use crate::error::{Fail, Report};
 use crate::exec::{self, CommandSpec, Host, SystemHost};
@@ -43,6 +44,7 @@ pub fn dispatch_with(repo: &Path, args: &[String], env: &Env, host: &dyn Host) -
         "check" => cmd_cargo(host, &repo, env, rest, false),
         "test" => cmd_cargo(host, &repo, env, rest, true),
         "verify" => cmd_verify(host, &repo, env, rest),
+        "catalog" => catalog::dispatch(host, &repo, rest),
         "clean" => clean::parse_args(rest).and_then(|mode| clean::apply(host, &repo, mode)),
         "pre-release" => pipeline::pre_release_only(host, &repo, env, rest),
         "dogfood" => pipeline::qualify_only(host, &repo, env, rest),
@@ -218,6 +220,10 @@ Development
   check [path...]   cargo check the affected packages
   test [path...]    cargo test the affected packages
   verify [path...]  fmt, then check, then affected tests, then local version consistency
+  catalog validate  deterministic catalog integrity gate (PASS/FAIL, offline)
+  catalog check     integrity + per-provider qualification + surveillance discovery (structured JSON)
+  catalog refresh   write reviewable candidate YAML updates under .dev/catalog/candidates
+  catalog qualify   run the official catalog + live runtime qualification probe for one provider
 
 Maintenance
   clean             remove registered disposable artifacts

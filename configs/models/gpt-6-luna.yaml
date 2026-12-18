@@ -1,0 +1,65 @@
+# GPT-6 Luna — OpenAI most efficient model for high-volume tasks (released 2026-09-22).
+# Official docs (read 2026-12-18):
+#   https://developers.openai.com/api/docs/models/gpt-6-luna
+#   https://developers.openai.com/api/docs/guides/reasoning
+#   https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra
+# API model id: `gpt-6-luna`. 1,050,000 context, 922,000 max input, 128,000 max
+# output. reasoning.effort supports none, low, medium (default), high, xhigh,
+# max. The model page states Chat Completions supports function calling only
+# with reasoning_effort=none, while Responses is the native tool-calling path
+# and is not implemented in this build. The shipped openai_chat route carries
+# a structured constraint: tool calling requires reasoning off.
+id: gpt-6-luna
+provider: openai
+model_id: gpt-6-luna
+protocol: openai_chat
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style: open_ai_effort
+  supported_efforts: [low, medium, high, xhigh, max]
+  default_effort: medium
+  provider_default_effort: medium
+  thinking_off: effort_none
+limits:
+  context_window: 1050000
+  max_input_tokens: 922000
+  reliable_context: 750000
+  max_output_tokens: 128000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: false
+  # Official model page: Chat Completions supports function calling only with
+  # reasoning_effort=none; Responses is the native tool-calling path and is not
+  # implemented in this build. The shipped openai_chat route can call tools
+  # only when reasoning is off.
+  route_constraints:
+    - protocol: openai_chat
+      tool_calling_requires_reasoning_off: true
+
+evidence:
+  sources:
+    - "https://developers.openai.com/api/docs/models/gpt-6-luna"
+    - "https://developers.openai.com/api/docs/guides/reasoning"
+    - "https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra"
+  verified_at: "2026-12-18"
+  model_version: "gpt-6-luna"
+  lifecycle: "active"
+  declared:
+    - "official model page: 1,050,000 context window; maximum input tokens 922,000; max output tokens 128,000"
+    - "official model page: input modalities text, image; output text"
+    - "official model page: reasoning.effort supports none, low, medium (default), high, xhigh, max"
+    - "official model page: use Responses API for built-in tools and function calling; Chat Completions supports function calling only with reasoning_effort=none — shipped protocol openai_chat with route_constraints requiring reasoning-off tool calling"
+    - "official migration guide: omit temperature/top_p when reasoning effort is not none"
+    - "reliable_context=750000 is CodeLeveler's nominal conservative budget, not the provider's max_input_tokens"
+  measured: []
+  unverified:
+    - "no official OpenAI credentials in this environment: no live API request, streaming, thinking-off, or tool-call smoke executed"
+    - "Chat Completions tool calling restricted to reasoning_effort=none was not exercised live"
+    - "reliable_context=750000 is a nominal product budget, not measured"

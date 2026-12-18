@@ -1,0 +1,54 @@
+# Claude Sonnet 4.5 — Anthropic legacy Messages model (kept for existing
+# configurations).
+# Official lifecycle (read 2026-12-18):
+#   https://platform.claude.com/docs/en/about-claude/model-deprecations
+# The deprecations page lists claude-sonnet-4-5-20250929 as Retired (deprecated
+# 2026-09-30, retirement 2026-11-30). The preset remains embedded so historical
+# sessions/configuration still resolve; it must not be recommended.
+# Previously reviewed limits: 200K context, 64K maximum output; image input.
+# Extended thinking uses the Messages protocol's explicit budget shape
+# (`thinking: {"type": "enabled", "budget_tokens": 16384}`); adaptive thinking
+# is not assumed for this model id.
+id: claude-sonnet-4-5
+provider: anthropic
+model_id: claude-sonnet-4-5
+# Official dated snapshot id of the same model.
+aliases: [claude-sonnet-4-5-20250929]
+protocol: anthropic_messages
+capabilities:
+  streaming: true
+  tool_calling: true
+  parallel_tool_calls: true
+  structured_output: true
+  reasoning: true
+  vision: true
+reasoning:
+  style:
+    budgeted_thinking:
+      budget_tokens: 16384
+limits:
+  context_window: 200000
+  reliable_context: 150000
+  max_output_tokens: 64000
+  max_tool_schema_bytes: 32768
+  max_parallel_tool_calls: 0
+compatibility:
+  supports_temperature: true
+  thinking_supports_forced_tool_choice: false
+
+evidence:
+  sources:
+    - "https://platform.claude.com/docs/en/about-claude/model-deprecations"
+    - "https://www.anthropic.com/news/claude-sonnet-4-5"
+  verified_at: "2026-12-18"
+  model_version: "claude-sonnet-4-5 (snapshot claude-sonnet-4-5-20250929)"
+  lifecycle: "retired"
+  declared:
+    - "official model-deprecations page: claude-sonnet-4-5-20250929 is Retired (deprecated September 30, 2026; retirement November 30, 2026)"
+    - "extended thinking with tool use supported (official announcement)"
+    - "previously reviewed facts: context_window 200000, max_output_tokens 64000, image input supported"
+  measured: []
+  unverified:
+    - "no official Anthropic credentials in this environment: no live request executed (model is retired on the Claude API)"
+    - "the model's dedicated overview page is no longer published; limits remain the previously reviewed 200K/64K values"
+    - "reliable_context=150000 is a nominal 75% quality bound, not measured"

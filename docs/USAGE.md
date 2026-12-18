@@ -6,7 +6,18 @@
 
 ## Configure a model
 
-Run `leveler login` to choose a provider and model. Settings live in `~/.leveler/config.toml`. For another OpenAI-compatible service, run `leveler init` and edit that file.
+Run `leveler login` to choose a provider and model. Settings live in `~/.leveler/config.toml`. An official provider needs only the API key — endpoint, protocol, context window, output limit, vision and thinking style come from built-in presets:
+
+```toml
+default_model = "deepseek/deepseek-flash"
+
+[providers.deepseek]
+api_key = "sk-..."
+```
+
+A custom gateway adds `base_url` (protocol defaults to `openai_chat`; `openai` is accepted too). An exact model id inherits the built-in preset's facts; an unknown model still works with conservative safe defaults. Any field can be overridden explicitly under `[models."<id>"]`; fields you do not write keep inheriting, and `false`, an empty list or a number is honored as written.
+
+Capability priority: explicit user fields > capabilities reported by the configured endpoint's `/models` (cached in `~/.leveler/cache/model_capabilities.json`) > built-in preset > safe defaults. Remote metadata never rewrites harness compatibility/replay contracts. `leveler models show <provider/model>` prints the resolved profile and each field's source; `leveler models refresh` re-fetches endpoint capabilities; `leveler config migrate` previews removal of model facts copied by older `leveler login` versions (`--apply` migrates with a backup; `--restore <path>` restores it).
 
 Configuration is read again while the app runs: editing `~/.leveler/config.toml` (or the repository bundle) applies to the next turn, and `/reload` re-reads it immediately without restarting. A running turn keeps the model and provider it started with; a session that never chose a model follows the new default, while an explicit session model choice stays put (`/model default` is the separate action that changes the default). An invalid or partially written file is rejected and the last working configuration stays in force. Settings that can only apply on start-up, such as the UI language, are reported as requiring a restart instead of being reported as applied.
 

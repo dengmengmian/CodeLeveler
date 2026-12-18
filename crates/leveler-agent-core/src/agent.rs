@@ -41,6 +41,8 @@ pub struct Agent {
     reasoning_replay: ReasoningReplayContract,
     /// The model's declared context window (exact fact), when the host knows it.
     context_window: Option<u32>,
+    /// The provider's published hard input limit, when the host knows one.
+    max_input_tokens: Option<u32>,
     /// The SOFT fold threshold the host resolved, when it knows one.
     compact_at: Option<u32>,
     /// The EFFECTIVE INPUT CAPACITY (window − completion reservation − safety
@@ -80,6 +82,7 @@ impl Agent {
             reasoning_retention: ReasoningRetention::All,
             reasoning_replay: ReasoningReplayContract::NONE,
             context_window: None,
+            max_input_tokens: None,
             compact_at: None,
             input_capacity: None,
             output_reservation: None,
@@ -169,6 +172,12 @@ impl Agent {
         self
     }
 
+    /// Declare the provider's published hard input limit, when it has one.
+    pub fn with_max_input_tokens(mut self, max_input_tokens: u32) -> Self {
+        self.max_input_tokens = Some(max_input_tokens);
+        self
+    }
+
     /// Declare the SOFT fold threshold the harness folds at.
     pub fn with_compact_at(mut self, compact_at: u32) -> Self {
         self.compact_at = Some(compact_at);
@@ -250,6 +259,7 @@ impl Agent {
             reasoning_retention: self.reasoning_retention,
             reasoning_replay: self.reasoning_replay,
             context_window: self.context_window,
+            max_input_tokens: self.max_input_tokens,
             compact_at: self.compact_at,
             input_capacity: self.input_capacity,
             output_reservation: self.output_reservation,
@@ -441,14 +451,17 @@ impl Agent {
             });
             let effective_input_tokens = anchored_input_tokens.unwrap_or(estimated_request_tokens);
             // Per-request completion allowance: min(configured/model limit,
-            // window - estimated input - safety margin). The configured maximum
-            // is a ceiling, never a fixed deduction from every request.
+            // window - estimated input - safety margin), and the estimated
+            // input must fit the provider's published hard input limit when
+            // the route declares one. The configured maximum is a ceiling,
+            // never a fixed deduction from every request.
             let mut output_budget = shape.max_output_tokens;
-            if let Some(window) = shape.context_window.filter(|window| *window > 0)
-                && let Some(configured) = shape.max_output_tokens
-            {
-                match leveler_model::effective_output_budget(
+            let window = shape.context_window.unwrap_or(0);
+            let has_any_bound = window > 0 || shape.max_input_tokens.is_some();
+            if has_any_bound && let Some(configured) = shape.max_output_tokens {
+                match leveler_model::effective_output_budget_with_input_limit(
                     window,
+                    shape.max_input_tokens,
                     effective_input_tokens,
                     configured,
                     shape.safety_margin_tokens,
@@ -456,14 +469,21 @@ impl Agent {
                 ) {
                     Ok(budget) => output_budget = Some(budget),
                     Err(shortfall) => {
-                        return Err(AgentCoreError::ContextExhausted(format!(
-                            "estimated input {effective_input_tokens} leaves {} tokens after the {} \
-                             safety margin, below the {} minimum completion allowance",
-                            shortfall.remaining_after_safety,
-                            shape.safety_margin_tokens,
-                            shortfall.minimum_output_tokens,
-                        ))
-                        .into());
+                        let message = match shortfall.constraint {
+                            leveler_model::OutputBudgetConstraint::ProviderInputLimit => format!(
+                                "estimated input {effective_input_tokens} exceeds the provider's \
+                                 maximum input tokens ({}); the request cannot be sent",
+                                shortfall.limit_tokens.unwrap_or(0),
+                            ),
+                            leveler_model::OutputBudgetConstraint::ContextWindow => format!(
+                                "estimated input {effective_input_tokens} leaves {} tokens after \
+                                 the {} safety margin, below the {} minimum completion allowance",
+                                shortfall.remaining_after_safety,
+                                shape.safety_margin_tokens,
+                                shortfall.minimum_output_tokens,
+                            ),
+                        };
+                        return Err(AgentCoreError::ContextExhausted(message).into());
                     }
                 }
             }
@@ -1766,6 +1786,37 @@ mod tests {
         assert!(
             model.requests.lock().unwrap().is_empty(),
             "a request that cannot fund a meaningful answer must not be sent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_over_the_provider_input_limit_is_refused_not_sent() {
+        let (agent, model) = agent(Scripted::new(vec![text("never")]));
+        let agent = agent
+            .with_max_input_tokens(5)
+            .with_max_output_tokens(Some(100))
+            .with_output_budget_policy(10, 10);
+        let mut harness = BasicHarness::new(Echo);
+        let error = agent
+            .run(
+                vec![Message::text(
+                    Role::User,
+                    "this prompt is far longer than five tokens",
+                )],
+                &mut harness,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        match error {
+            AgentCoreError::ContextExhausted(message) => {
+                assert!(message.contains("maximum input tokens"), "{message}")
+            }
+            other => panic!("expected ContextExhausted, got {other}"),
+        }
+        assert!(
+            model.requests.lock().unwrap().is_empty(),
+            "a request over max_input_tokens must not be sent"
         );
     }
 

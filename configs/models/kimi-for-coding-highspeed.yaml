@@ -1,13 +1,10 @@
 # Kimi K2.7 Code HighSpeed — same coding ability, ~5–6× output speed (3× quota).
-# Model id: kimi-for-coding-highspeed. Allegretto+ membership required.
-# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-09-17)
-#
-# Protocol (https://platform.kimi.ai/docs/guide/use-thinking-models,
-# https://platform.kimi.ai/docs/api/models-overview): thinking is always on and
-# cannot be disabled; the model does not take `reasoning_effort`, and the vendor
-# says not to send the K2.x `thinking` parameter at all (omission is treated as
-# "enabled + keep all"). Preservation is unconditional, so every historical
-# assistant message's `reasoning_content` is replayed on every request.
+# Model id: kimi-for-coding-highspeed.
+# Docs: https://www.kimi.com/code/docs/kimi-code/models (read 2026-12-18)
+# Thinking is always ON and the model does not take `reasoning_effort` (Kimi
+# Code docs: 不支持调整思考程度); the vendor says not to send the K2.x `thinking`
+# parameter at all. Preservation is unconditional, so every historical assistant
+# message's `reasoning_content` is replayed on every request.
 id: kimi-for-coding-highspeed
 provider: kimi
 model_id: kimi-for-coding-highspeed
@@ -22,7 +19,7 @@ capabilities:
   # nothing about video: that input has no path into a request from here.
   vision: true
 reasoning:
-  # Thinking is always ON; the docs list no support_efforts for this id.
+  # Thinking is always ON; the docs list no supported efforts for this id.
   # No effort knob — do not invent a CodeLeveler default.
   style: none
 limits:
@@ -33,3 +30,19 @@ limits:
   max_parallel_tool_calls: 16
 compatibility:
   supports_temperature: false
+
+evidence:
+  sources:
+    - "https://www.kimi.com/code/docs/kimi-code/models"
+  verified_at: "2026-12-18"
+  model_version: "kimi-for-coding-highspeed (K2.7 Code Highspeed)"
+  lifecycle: "active"
+  declared:
+    - "Kimi Code docs: K2.7 Code Highspeed, 262144 context, Thinking: ON, no adjustable reasoning_effort"
+    - "output speed about 5–6x normal (3x quota); Plus and above on new plans / Andante and above on old plans"
+    - "vision: image and video input supported (CodeLeveler vision describes image input only)"
+  measured: []
+  unverified:
+    - "exact max_output_tokens is not restated on the current Kimi Code models page; 32768 is retained from the earlier preset"
+    - "official Kimi endpoint real inference not executed in this environment (no Kimi credentials)"
+    - "reliable_context=196608 is a nominal 75% bound, not measured"

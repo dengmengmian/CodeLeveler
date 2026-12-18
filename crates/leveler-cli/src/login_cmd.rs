@@ -250,119 +250,248 @@ pub(crate) async fn cmd_login(provider: Option<String>) -> anyhow::Result<std::p
 
     println!("{}", Line::ok(&format!("Saved key for {provider_id}")));
     println!("  {} (owner-only)", path.display());
+    // Best-effort capability refresh: the key just changed, so the listing may
+    // now expose new model facts. A failure never blocks login.
+    if let Ok(global) = leveler_app::GlobalConfig::from_toml_str(
+        &std::fs::read_to_string(&path).unwrap_or_default(),
+    ) && let Ok(bundle) = global.into_bundle_with(
+        Vec::new(),
+        Vec::new(),
+        &leveler_provider::CapabilityCache::default(),
+    ) && let Some(provider) = bundle.providers.iter().find(|p| p.id == provider_id)
+    {
+        let cache_file = cache_file_for_config(&path);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            leveler_provider::refresh_provider_capabilities(
+                provider,
+                provider.api_key.as_deref(),
+                &cache_file,
+                false,
+            ),
+        )
+        .await;
+    }
     println!("\nVerify with: leveler doctor");
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-/// First-run setup: pick a known provider, name a model, paste a key.
-///
-/// Writes a complete, working config. The model is offered as an editable
-/// default because the preset cannot know which models a given key can reach —
-/// see `leveler_provider::presets`.
+/// First-run setup: pick a provider (official preset or custom gateway),
+/// paste a key, choose a model. Writes only the minimal user configuration:
+/// the default model and the provider's credential (plus endpoint/protocol for
+/// a custom gateway). Model facts are inherited from the embedded catalog and
+/// resolved by the runtime.
 async fn first_run_setup(
     path: &std::path::Path,
     provider: Option<&str>,
     after: AfterFirstRun,
 ) -> anyhow::Result<std::process::ExitCode> {
-    use leveler_provider::presets::{PRESETS, preset};
+    use leveler_provider::presets::{preset, presets};
 
     // This is deliberately the first user-facing output. No locale exists yet,
     // so the language question itself is always in English.
     let language = choose_first_run_language()?;
+    let cache_file = cache_file_for_config(path);
 
-    let chosen = match provider {
-        Some(id) => match preset(id) {
-            Some(p) => p,
+    let custom = provider.is_some_and(|id| id == "custom");
+    let chosen: Option<&leveler_provider::presets::ProviderPreset> = if custom {
+        None
+    } else {
+        match provider {
+            Some(id) => match preset(id) {
+                Some(p) => Some(p),
+                None => {
+                    println!(
+                        "{}",
+                        Line::warn(&format!(
+                            "{} `{id}`.",
+                            language.pick("Unknown provider", "未知供应商")
+                        ))
+                    );
+                    println!(
+                        "  {}: {}, custom",
+                        language.pick("Built-in", "内置供应商"),
+                        preset_ids().join(", ")
+                    );
+                    println!(
+                        "  {}",
+                        language.pick(
+                            "For anything else, run `leveler init` and edit the config.",
+                            "其他供应商请运行 `leveler init`，然后编辑配置文件。",
+                        )
+                    );
+                    return Ok(std::process::ExitCode::from(1));
+                }
+            },
             None => {
+                println!("{}", Line::heading("leveler login"));
                 println!(
-                    "{}",
-                    Line::warn(&format!(
-                        "{} `{id}`.",
-                        language.pick("Unknown provider", "未知供应商")
-                    ))
-                );
-                println!(
-                    "  {}: {}",
-                    language.pick("Built-in", "内置供应商"),
-                    preset_ids().join(", ")
-                );
-                println!(
-                    "  {}",
+                    "  {}\n",
                     language.pick(
-                        "For anything else, run `leveler init` and edit the config.",
-                        "其他供应商请运行 `leveler init`，然后编辑配置文件。",
+                        "No config yet — setting one up.",
+                        "尚未找到配置，现在开始设置。"
                     )
                 );
-                return Ok(std::process::ExitCode::from(1));
-            }
-        },
-        None => {
-            println!("{}", Line::heading("leveler login"));
-            println!(
-                "  {}\n",
-                language.pick(
-                    "No config yet — setting one up.",
-                    "尚未找到配置，现在开始设置。"
-                )
-            );
-            for (i, p) in PRESETS.iter().enumerate() {
-                println!("    {}) {}", i + 1, provider_label(p, language));
-            }
-            println!();
-            let answer =
-                prompt_line(language.pick("provider [1]", "供应商 [1]"))?.unwrap_or_default();
-            let index = if answer.is_empty() {
-                0
-            } else {
-                match answer.parse::<usize>() {
-                    Ok(n) if (1..=PRESETS.len()).contains(&n) => n - 1,
-                    _ => match preset(answer.trim()) {
-                        Some(p) => PRESETS.iter().position(|x| x.id == p.id).unwrap_or(0),
-                        None => {
-                            println!(
-                                "{}",
-                                Line::warn(language.pick(
-                                    "Not one of the listed choices.",
-                                    "输入不在可选列表中。"
-                                ))
-                            );
-                            return Ok(std::process::ExitCode::from(1));
-                        }
-                    },
+                for (i, p) in presets().iter().enumerate() {
+                    println!("    {}) {}", i + 1, provider_label(p, language));
                 }
-            };
-            &PRESETS[index]
+                println!(
+                    "    {}) {}",
+                    presets().len() + 1,
+                    language.pick(
+                        "Custom gateway (base URL + key)",
+                        "自定义网关（Base URL + Key）"
+                    )
+                );
+                println!();
+                let answer =
+                    prompt_line(language.pick("provider [1]", "供应商 [1]"))?.unwrap_or_default();
+                if answer == "custom"
+                    || answer
+                        .parse::<usize>()
+                        .is_ok_and(|n| n == presets().len() + 1)
+                {
+                    None
+                } else {
+                    let index = if answer.is_empty() {
+                        0
+                    } else {
+                        match answer.parse::<usize>() {
+                            Ok(n) if (1..=presets().len()).contains(&n) => n - 1,
+                            _ => match preset(answer.trim()) {
+                                Some(p) => presets().iter().position(|x| x.id == p.id).unwrap_or(0),
+                                None => {
+                                    println!(
+                                        "{}",
+                                        Line::warn(language.pick(
+                                            "Not one of the listed choices.",
+                                            "输入不在可选列表中。"
+                                        ))
+                                    );
+                                    return Ok(std::process::ExitCode::from(1));
+                                }
+                            },
+                        }
+                    };
+                    Some(&presets()[index])
+                }
+            }
         }
     };
 
-    println!();
-    let chosen_label = provider_label(chosen, language);
-    println!("  {chosen_label} · {}", chosen.base_url);
-    println!(
-        "\n  {}: {}",
-        language.pick("Get an API key at", "获取 API Key"),
-        chosen.console_url
+    let (provider_id, model, base_url, protocol, key) = match chosen {
+        Some(chosen) => {
+            println!();
+            let chosen_label = provider_label(chosen, language);
+            println!("  {chosen_label} · {}", chosen.base_url);
+            println!(
+                "\n  {}: {}",
+                language.pick("Get an API key at", "获取 API Key"),
+                chosen.console_url
+            );
+            let key = read_first_run_secret(chosen_label, language)?;
+            if key.trim().is_empty() {
+                println!(
+                    "{}",
+                    Line::warn(language.pick(
+                        "Empty key — nothing written.",
+                        "API Key 为空，未写入任何配置。"
+                    ))
+                );
+                return Ok(std::process::ExitCode::from(1));
+            }
+            let model = choose_model(chosen, &key, language, &cache_file).await?;
+            (chosen.id.clone(), model, None, None, key)
+        }
+        None => {
+            println!();
+            println!(
+                "  {}",
+                language.pick("Custom OpenAI-compatible gateway", "自定义 OpenAI 兼容网关")
+            );
+            let base_url = prompt_required(
+                language.pick("base URL (https://…)", "Base URL（https://…）"),
+                language,
+            )?;
+            let base_url = base_url.trim().trim_end_matches('/').to_string();
+            if !(base_url.starts_with("https://") || base_url.starts_with("http://"))
+                || base_url.contains(char::is_whitespace)
+            {
+                println!(
+                    "{}",
+                    Line::warn(language.pick(
+                        "Base URL must start with http:// or https:// and contain no spaces.",
+                        "Base URL 必须以 http:// 或 https:// 开头且不能包含空白。"
+                    ))
+                );
+                return Ok(std::process::ExitCode::from(1));
+            }
+            let protocol_answer = prompt_line(&format!(
+                "{} [openai_chat]",
+                language.pick("protocol", "接口协议")
+            ))?
+            .unwrap_or_default();
+            let protocol_kind = match protocol_answer.trim() {
+                "" | "openai" | "openai_chat" => leveler_model::ProtocolKind::OpenAiChat,
+                "anthropic" | "anthropic_messages" => {
+                    leveler_model::ProtocolKind::AnthropicMessages
+                }
+                other => {
+                    println!(
+                        "{}",
+                        Line::warn(&format!(
+                            "{}: {other}",
+                            language.pick(
+                                "Supported protocols: openai_chat, anthropic_messages",
+                                "支持的协议：openai_chat、anthropic_messages"
+                            )
+                        ))
+                    );
+                    return Ok(std::process::ExitCode::from(1));
+                }
+            };
+            let key =
+                read_first_run_secret(language.pick("custom gateway", "自定义网关"), language)?;
+            if key.trim().is_empty() {
+                println!(
+                    "{}",
+                    Line::warn(language.pick(
+                        "Empty key — nothing written.",
+                        "API Key 为空，未写入任何配置。"
+                    ))
+                );
+                return Ok(std::process::ExitCode::from(1));
+            }
+            let protocol = protocol_key(protocol_kind);
+            let probe = leveler_provider::ProviderConfig {
+                id: "custom".to_string(),
+                protocol: protocol_kind,
+                base_url: base_url.clone(),
+                api_key_env: String::new(),
+                api_key: Some(key.clone()),
+                headers: Default::default(),
+                timeouts: Default::default(),
+            };
+            let model = choose_model_for_gateway(&probe, &key, language, &cache_file).await?;
+            (
+                "custom".to_string(),
+                model,
+                Some(base_url),
+                Some(protocol.to_string()),
+                key,
+            )
+        }
+    };
+
+    let template = leveler_app::global_config::render_minimal_provider_config(
+        &provider_id,
+        &model,
+        base_url.as_deref(),
+        protocol.as_deref(),
+        None,
     );
-    let key = read_first_run_secret(chosen_label, language)?;
-    if key.trim().is_empty() {
-        println!(
-            "{}",
-            Line::warn(language.pick(
-                "Empty key — nothing written.",
-                "API Key 为空，未写入任何配置。"
-            ))
-        );
-        return Ok(std::process::ExitCode::from(1));
-    }
-
-    // Ask the provider what this key can actually reach instead of making the
-    // user invent a model id. The preset's suggestion is only the fallback for
-    // gateways with no /models endpoint.
-    let model = choose_model(chosen, &key, language).await?;
-
-    let with_proto = starter_config(chosen, &model)?;
-    let with_language = set_config_language(&with_proto, language)?;
-    let with_key = upsert_api_key(&with_language, chosen.id, &key)?;
+    let with_language = set_config_language(&template, language)?;
+    let with_key = upsert_api_key(&with_language, &provider_id, &key)?;
     // First-run setup writes a complete document, but a concurrent writer may
     // have created the file while the prompts were answered. It goes through
     // the same lock and refuses to replace that work instead of last-writer
@@ -391,7 +520,7 @@ async fn first_run_setup(
         Line::ok(&format!(
             "{} — {}/{}",
             language.pick("Ready", "配置完成"),
-            chosen.id,
+            provider_id,
             model
         ))
     );
@@ -429,56 +558,199 @@ async fn first_run_setup(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// The capability cache file next to a global config path (`<home>/config.toml`).
+fn cache_file_for_config(config_path: &std::path::Path) -> std::path::PathBuf {
+    let home = config_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    leveler_provider::cache_path(home)
+}
+
+/// The minimal config template for an official preset (no key yet — the key
+/// is inserted by the same locked edit every login uses).
+#[cfg(test)]
 fn starter_config(
     preset: &leveler_provider::presets::ProviderPreset,
     model_id: &str,
 ) -> anyhow::Result<String> {
-    let template = match leveler_provider::builtin_model_profile(preset.id, model_id)? {
-        Some(profile) => leveler_app::global_config::render_init_config_with_profile(
-            preset.id,
-            preset.base_url,
-            preset.key_env,
-            &profile,
-        ),
-        None => leveler_app::global_config::render_init_config(
-            preset.id,
-            preset.base_url,
-            preset.key_env,
-            model_id,
-            preset.suggested_context,
-        ),
-    };
-    set_provider_field(
-        &template,
-        preset.id,
-        "protocol",
-        protocol_key(preset.protocol),
-    )
+    Ok(leveler_app::global_config::render_minimal_provider_config(
+        &preset.id, model_id, None, None, None,
+    ))
 }
 
-/// Offer the models this key can actually reach; fall back to the preset's
-/// suggestion when the provider has no `/models` endpoint.
+fn prompt_required(label: &str, language: FirstRunLanguage) -> anyhow::Result<String> {
+    loop {
+        let answer = prompt_line(label)?.unwrap_or_default();
+        if !answer.trim().is_empty() {
+            return Ok(answer);
+        }
+        println!(
+            "  {}",
+            language.pick("A value is required.", "此项不能为空。")
+        );
+    }
+}
+
+/// Fetch the model listing once, persist discovered capabilities, and choose a
+/// model. The recommended preset model is preferred; when it is unavailable a
+/// known built-in model for the provider is offered, and only otherwise is the
+/// user asked to pick — the first listing entry is never silently selected.
 async fn choose_model(
     preset: &leveler_provider::presets::ProviderPreset,
     api_key: &str,
     language: FirstRunLanguage,
+    cache_file: &std::path::Path,
 ) -> anyhow::Result<String> {
-    let probe = leveler_provider::config::ProviderConfig {
-        id: preset.id.to_string(),
+    let probe = leveler_provider::ProviderConfig {
+        id: preset.id.clone(),
         protocol: preset.protocol,
-        base_url: preset.base_url.to_string(),
+        base_url: preset.base_url.clone(),
         api_key_env: String::new(),
         api_key: Some(api_key.to_string()),
         headers: Default::default(),
         timeouts: Default::default(),
     };
+    let fetched = fetch_listing(&probe, api_key, language, cache_file).await;
+    if fetched.is_empty() {
+        return Ok(prompt_line(&format!(
+            "{} [{}]",
+            language.pick("model", "模型"),
+            preset.suggested_model
+        ))?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| preset.suggested_model.to_string()));
+    }
+    let available: Vec<&str> = fetched.iter().map(|m| m.id.as_str()).collect();
+    let choice = listing_choice(&preset.id, &preset.suggested_model, &available);
+    if choice.recommended_available {
+        // The embedded recommendation is offered by this endpoint.
+    } else if let Some(fallback) = &choice.fallback {
+        println!(
+            "  {}",
+            match language {
+                FirstRunLanguage::En => format!(
+                    "recommended model {} is not offered by this endpoint; using available alternative {}",
+                    preset.suggested_model, fallback
+                ),
+                FirstRunLanguage::Zh => format!(
+                    "推荐模型 {} 不在当前端点列表中，改用可用备选 {}",
+                    preset.suggested_model, fallback
+                ),
+            }
+        );
+    } else {
+        println!(
+            "  {}",
+            match language {
+                FirstRunLanguage::En => format!(
+                    "recommended model {} is not offered by this endpoint; choose from the available models listed below",
+                    preset.suggested_model
+                ),
+                FirstRunLanguage::Zh => format!(
+                    "推荐模型 {} 不在当前端点列表中，请从下方可用模型中选择",
+                    preset.suggested_model
+                ),
+            }
+        );
+    }
+    choose_from_listing(
+        &available,
+        choice.fallback.as_deref(),
+        choice
+            .recommended_available
+            .then_some(preset.suggested_model.as_str()),
+        language,
+        &format!(
+            "{} [{}]",
+            language.pick("model", "模型"),
+            preset.suggested_model
+        ),
+    )
+}
+
+/// Recommendation outcome for a provider listing: whether the embedded
+/// recommended model is offered, and (only when it is not) the first active
+/// built-in alternative that is. Never falls back to the first arbitrary
+/// listing entry.
+#[derive(Debug, PartialEq)]
+struct ListingChoice {
+    recommended_available: bool,
+    fallback: Option<String>,
+}
+
+fn listing_choice(provider_id: &str, suggested: &str, available: &[&str]) -> ListingChoice {
+    if available.contains(&suggested) {
+        return ListingChoice {
+            recommended_available: true,
+            fallback: None,
+        };
+    }
+    let fallback = leveler_provider::builtin_models()
+        .iter()
+        .filter(|cfg| {
+            cfg.profile.provider == provider_id
+                && cfg
+                    .evidence
+                    .as_ref()
+                    .is_none_or(|evidence| !evidence.is_unrecommendable())
+        })
+        .find_map(|cfg| {
+            available.iter().copied().find(|listed| {
+                *listed == cfg.profile.id
+                    || *listed == cfg.profile.model_id
+                    || cfg.aliases.iter().any(|alias| alias == listed)
+            })
+        })
+        .map(str::to_string);
+    ListingChoice {
+        recommended_available: false,
+        fallback,
+    }
+}
+
+/// Same selection for a custom gateway: no built-in recommendation, so the
+/// listing never picks its first entry on the user's behalf.
+async fn choose_model_for_gateway(
+    probe: &leveler_provider::ProviderConfig,
+    api_key: &str,
+    language: FirstRunLanguage,
+    cache_file: &std::path::Path,
+) -> anyhow::Result<String> {
+    let fetched = fetch_listing(probe, api_key, language, cache_file).await;
+    if fetched.is_empty() {
+        return prompt_required(language.pick("model id", "模型 ID"), language);
+    }
+    let available: Vec<&str> = fetched.iter().map(|m| m.id.as_str()).collect();
+    choose_from_listing(
+        &available,
+        None,
+        None,
+        language,
+        language.pick("model", "模型"),
+    )
+}
+
+async fn fetch_listing(
+    probe: &leveler_provider::ProviderConfig,
+    api_key: &str,
+    language: FirstRunLanguage,
+    cache_file: &std::path::Path,
+) -> Vec<leveler_provider::DiscoveredModel> {
     println!(
         "\n  {}",
         language.pick("Fetching available models…", "正在获取可用模型…")
     );
-    let available = match leveler_provider::discovery::list_remote_models(&probe).await {
-        Ok(models) if !models.is_empty() => models,
-        // Neither case is a failure: plenty of gateways do not implement it.
+    match leveler_provider::fetch_remote_models(probe).await {
+        Ok(models) if !models.is_empty() => {
+            let _ = leveler_provider::record_discovered_at(
+                probe,
+                Some(api_key),
+                &models,
+                cache_file,
+                leveler_provider::capability_cache::unix_now(),
+            );
+            models
+        }
         Ok(_) => {
             println!(
                 "  ({})",
@@ -489,24 +761,28 @@ async fn choose_model(
             );
             Vec::new()
         }
-        Err(e) => {
-            println!("  ({e})");
+        Err(error) => {
+            println!("  ({error})");
             Vec::new()
         }
-    };
-    if available.is_empty() {
-        return Ok(prompt_line(&format!(
-            "{} [{}]",
-            language.pick("model", "模型"),
-            preset.suggested_model
-        ))?
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| preset.suggested_model.to_string()));
     }
+}
 
-    let shown: Vec<&String> = available.iter().take(20).collect();
+fn choose_from_listing(
+    available: &[&str],
+    default_model: Option<&str>,
+    recommended: Option<&str>,
+    language: FirstRunLanguage,
+    fallback_label: &str,
+) -> anyhow::Result<String> {
+    let shown: Vec<&str> = available.iter().take(20).copied().collect();
     for (i, m) in shown.iter().enumerate() {
-        println!("    {}) {m}", i + 1);
+        let marker = if Some(*m) == recommended {
+            language.pick("  (recommended)", "  （推荐）")
+        } else {
+            ""
+        };
+        println!("    {}) {m}{marker}", i + 1);
     }
     if available.len() > shown.len() {
         let more = match language {
@@ -521,27 +797,43 @@ async fn choose_model(
         };
         println!("    … {more}");
     }
-    let answer = prompt_line(language.pick("model [1]", "模型 [1]"))?.unwrap_or_default();
-    if answer.is_empty() {
-        return Ok(shown[0].to_string());
+    let label = match default_model {
+        Some(default) => format!("{} [{default}]", language.pick("model", "模型")),
+        None => fallback_label.to_string(),
+    };
+    loop {
+        let answer = prompt_line(&label)?.unwrap_or_default();
+        if answer.is_empty() {
+            if let Some(default) = default_model {
+                return Ok(default.to_string());
+            }
+            println!(
+                "  {}",
+                language.pick(
+                    "Choose a model from the list (number or id).",
+                    "请从列表中选择模型（编号或名称）。"
+                )
+            );
+            continue;
+        }
+        if let Ok(n) = answer.parse::<usize>()
+            && (1..=shown.len()).contains(&n)
+        {
+            return Ok(shown[n - 1].to_string());
+        }
+        // A typed name is accepted verbatim — the listing may be truncated.
+        return Ok(answer);
     }
-    if let Ok(n) = answer.parse::<usize>()
-        && (1..=shown.len()).contains(&n)
-    {
-        return Ok(shown[n - 1].to_string());
-    }
-    // A typed name is accepted verbatim — the listing may be truncated.
-    Ok(answer)
 }
 
 fn provider_label(
-    preset: &leveler_provider::presets::ProviderPreset,
+    preset: &'static leveler_provider::presets::ProviderPreset,
     language: FirstRunLanguage,
 ) -> &'static str {
     if preset.id == "bigmodel" {
         language.pick("Zhipu BigModel", "智谱 BigModel")
     } else {
-        preset.label
+        preset.label.as_str()
     }
 }
 
@@ -563,9 +855,9 @@ fn read_first_run_secret(provider: &str, language: FirstRunLanguage) -> anyhow::
 }
 
 fn preset_ids() -> Vec<&'static str> {
-    leveler_provider::presets::PRESETS
+    leveler_provider::presets::presets()
         .iter()
-        .map(|p| p.id)
+        .map(|p| p.id.as_str())
         .collect()
 }
 
@@ -737,6 +1029,32 @@ context_window = 131072
     }
 
     #[test]
+    fn listing_choice_prefers_the_recommended_model_and_never_the_first_entry() {
+        let available = ["glm-4.5", "glm-5.3", "glm-5.4"];
+        let recommended = listing_choice("bigmodel", "glm-5.4", &available);
+        assert!(recommended.recommended_available);
+        assert_eq!(recommended.fallback, None);
+
+        // Recommended model absent: fall back to an active built-in model that
+        // is actually listed, never to the first arbitrary listing entry.
+        let without_recommended = ["glm-4.5", "glm-5.3", "random-other-model"];
+        let fallback = listing_choice("bigmodel", "glm-5.4", &without_recommended);
+        assert!(!fallback.recommended_available);
+        assert_eq!(fallback.fallback.as_deref(), Some("glm-5.3"));
+
+        // No active built-in model in the listing: no silent selection.
+        let unknown_only = ["glm-4.5", "random-other-model"];
+        let none = listing_choice("bigmodel", "glm-5.4", &unknown_only);
+        assert!(!none.recommended_available);
+        assert_eq!(none.fallback, None);
+
+        // A deprecated builtin (kimi/k3) is never chosen as a fallback.
+        let retiring = listing_choice("kimi", "k3.1-pro", &["k3", "kimi-for-coding"]);
+        assert!(!retiring.recommended_available);
+        assert_eq!(retiring.fallback.as_deref(), Some("kimi-for-coding"));
+    }
+
+    #[test]
     fn logout_removes_only_the_key() {
         let with_key = upsert_api_key(SAMPLE, "deepseek", "sk-abc").unwrap();
         let out = remove_api_key(&with_key, "deepseek")
@@ -764,102 +1082,101 @@ context_window = 131072
         assert_eq!(configured_providers(SAMPLE), vec!["deepseek", "kimi"]);
     }
 
-    /// `render_init_config` omits `protocol` and the parser defaults a missing
-    /// value to openai_chat, so an Anthropic preset would silently produce a
-    /// config that speaks the wrong wire format.
+    /// Login writes only the default model and the provider key; the endpoint,
+    /// protocol and full model facts are inherited from the embedded preset.
     #[test]
-    fn every_preset_writes_a_config_that_names_its_protocol() {
-        use leveler_provider::presets::PRESETS;
-        for p in PRESETS {
-            let template = leveler_app::global_config::render_init_config(
-                p.id,
-                p.base_url,
-                p.key_env,
-                p.suggested_model,
-                p.suggested_context,
-            );
-            let out = set_provider_field(&template, p.id, "protocol", protocol_key(p.protocol))
-                .and_then(|t| upsert_api_key(&t, p.id, "sk-test"))
-                .unwrap();
+    fn every_preset_writes_a_minimal_config_that_resolves_its_protocol_and_facts() {
+        use leveler_provider::presets::presets;
+        for p in presets() {
+            let template = starter_config(p, &p.suggested_model).unwrap();
+            let out = upsert_api_key(&template, &p.id, "sk-test").unwrap();
             let doc: DocumentMut = out.parse().unwrap();
-            assert_eq!(
-                doc["providers"][p.id]["protocol"].as_str(),
-                Some(protocol_key(p.protocol)),
-                "{} must declare its protocol",
+            assert!(
+                doc.get("models").is_none(),
+                "{}: login must not copy model facts: {out}",
                 p.id
             );
-            assert_eq!(
-                doc["providers"][p.id]["base_url"].as_str(),
-                Some(p.base_url)
-            );
-            assert_eq!(doc["providers"][p.id]["api_key"].as_str(), Some("sk-test"));
-            assert!(out.contains("供应商使用的接口协议"), "{out}");
-            assert!(out.contains("API protocol used by this provider"), "{out}");
-            assert!(out.contains("本机保存的 API Key"), "{out}");
-            assert!(out.contains("Locally stored API key"), "{out}");
             assert_eq!(
                 doc["default_model"].as_str(),
                 Some(format!("{}/{}", p.id, p.suggested_model).as_str()),
                 "{} must be selectable straight away",
                 p.id
             );
-        }
-    }
+            assert_eq!(doc["providers"][&p.id]["api_key"].as_str(), Some("sk-test"));
+            assert!(
+                doc["providers"][&p.id].get("base_url").is_none(),
+                "{}: official endpoint is inherited",
+                p.id
+            );
+            assert!(out.contains("本机保存的 API Key"), "{out}");
+            assert!(out.contains("Locally stored API key"), "{out}");
 
-    #[test]
-    fn bigmodel_login_writes_complete_glm_model_facts() {
-        use leveler_provider::presets::preset;
-
-        for (model, vision) in [("glm-5.3", false), ("glm-5.3-flash", true)] {
-            let text = starter_config(preset("bigmodel").unwrap(), model).unwrap();
-            let doc: DocumentMut = text.parse().unwrap();
-            let facts = &doc["models"][model];
-            assert_eq!(facts["model_id"].as_str(), Some(model));
-            assert_eq!(facts["vision"].as_bool(), Some(vision));
-            assert_eq!(facts["reasoning"].as_bool(), Some(true));
-            assert_eq!(facts["reasoning_style"].as_str(), Some("thinking_flag"));
-            let efforts = facts["supported_efforts"]
-                .as_array()
+            let bundle = leveler_app::GlobalConfig::from_toml_str(&out)
                 .unwrap()
+                .into_bundle_with(
+                    Vec::new(),
+                    Vec::new(),
+                    &leveler_provider::CapabilityCache::default(),
+                )
+                .unwrap();
+            let provider = bundle
+                .providers
                 .iter()
-                .filter_map(|item| item.as_str())
-                .collect::<Vec<_>>();
-            assert_eq!(efforts, vec!["low", "high", "max"]);
-            assert_eq!(facts["reasoning_effort"].as_str(), Some("max"));
-            assert_eq!(facts["context_window"].as_integer(), Some(1_048_576));
-            assert_eq!(facts["reliable_context"].as_integer(), Some(786_432));
-            assert_eq!(facts["max_output_tokens"].as_integer(), Some(131_072));
+                .find(|provider| provider.id == p.id)
+                .unwrap_or_else(|| panic!("{} provider must resolve", p.id));
+            assert_eq!(provider.base_url, p.base_url, "{}", p.id);
+            assert_eq!(provider.protocol, p.protocol, "{}", p.id);
+            assert_eq!(provider.api_key_env, p.key_env, "{}", p.id);
+            let profile = bundle
+                .models
+                .iter()
+                .find(|m| m.profile.provider == p.id && m.profile.id == p.suggested_model)
+                .unwrap_or_else(|| panic!("{} model must resolve", p.id));
+            assert_eq!(
+                profile.profile.protocol, p.protocol,
+                "{} must resolve its provider's wire protocol",
+                p.id
+            );
         }
     }
 
     #[test]
-    fn deepseek_login_writes_complete_builtin_model_facts() {
+    fn login_resolves_inherited_model_facts_without_writing_them() {
         use leveler_provider::presets::preset;
 
-        for (model, vision) in [("deepseek-flash", true), ("deepseek-v4-pro", false)] {
-            let text = starter_config(preset("deepseek").unwrap(), model).unwrap();
-            let doc: DocumentMut = text.parse().unwrap();
-            let facts = &doc["models"][model];
-            assert_eq!(facts["model_id"].as_str(), Some(model));
-            assert_eq!(facts["vision"].as_bool(), Some(vision));
-            assert_eq!(facts["reasoning"].as_bool(), Some(true));
-            assert_eq!(facts["parallel_tool_calls"].as_bool(), Some(true));
-            assert_eq!(facts["context_window"].as_integer(), Some(1_048_576));
-            assert_eq!(facts["max_output_tokens"].as_integer(), Some(393_216));
-            assert_eq!(facts["supports_temperature"].as_bool(), Some(true));
-            assert_eq!(facts["max_parallel_tool_calls"].as_integer(), Some(0));
-            // Login writes MODEL facts only. The replay contract is a property
-            // of DeepSeek's wire family, resolved at startup, so a generated
-            // config must not restate it: `leveler login` alone is enough for a
-            // correct model, with no protocol field to understand.
-            assert!(
-                facts.get("reasoning_replay_scope").is_none(),
-                "login must not write the resolved replay scope: {text}"
-            );
-            assert!(
-                facts.get("reasoning_content_key_required").is_none(),
-                "login must not write the empty-key requirement: {text}"
-            );
+        for (provider, model, vision, context, max_output, reasoning) in [
+            ("bigmodel", "glm-5.3", false, 1_000_000, 131_072, true),
+            ("bigmodel", "glm-5.3-flash", true, 1_000_000, 131_072, true),
+            ("deepseek", "deepseek-flash", true, 1_048_576, 393_216, true),
+            (
+                "deepseek",
+                "deepseek-v4-pro",
+                false,
+                1_048_576,
+                393_216,
+                true,
+            ),
+        ] {
+            let text = starter_config(preset(provider).unwrap(), model).unwrap();
+            assert!(!text.contains("[models"), "no model facts written: {text}");
+            let bundle = leveler_app::GlobalConfig::from_toml_str(&text)
+                .unwrap()
+                .into_bundle_with(
+                    Vec::new(),
+                    Vec::new(),
+                    &leveler_provider::CapabilityCache::default(),
+                )
+                .unwrap();
+            let profile = &bundle
+                .models
+                .iter()
+                .find(|m| m.profile.provider == provider && m.profile.id == model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must resolve"))
+                .profile;
+            assert_eq!(profile.capabilities.vision, vision, "{model}");
+            assert_eq!(profile.capabilities.reasoning, reasoning, "{model}");
+            assert_eq!(profile.limits.context_window, context, "{model}");
+            assert_eq!(profile.limits.max_output_tokens, max_output, "{model}");
         }
     }
 
@@ -868,12 +1185,9 @@ context_window = 131072
     fn login_output_resolves_the_family_replay_contract() {
         use leveler_provider::presets::preset;
 
-        // GLM's bundled facts declare preserved thinking, and login writes
-        // model facts — including that mode — so the generated route asks the
-        // endpoint to keep prior turns' thinking and therefore owes it back on
-        // every request, tool-bearing or not. A GLM deployment that clears
-        // instead sets `preserved_thinking = false` and drops to the family's
-        // tool-loop default (`when_tools`).
+        // GLM's bundled facts declare preserved thinking; the minimal config
+        // inherits it, so the generated route asks the endpoint to keep prior
+        // turns' thinking and therefore owes it back on every request.
         for (provider, model, arm) in [
             ("deepseek", "deepseek-flash", "when_tools+empty"),
             ("deepseek", "deepseek-v4-pro", "when_tools+empty"),
@@ -881,10 +1195,20 @@ context_window = 131072
             ("bigmodel", "glm-5.3-flash", "always"),
         ] {
             let text = starter_config(preset(provider).unwrap(), model).unwrap();
-            let bundle = leveler_app::global_config::GlobalConfig::from_toml_str(&text)
+            let bundle = leveler_app::GlobalConfig::from_toml_str(&text)
                 .unwrap()
-                .into_bundle();
-            let profile = &bundle.models[0].profile;
+                .into_bundle_with(
+                    Vec::new(),
+                    Vec::new(),
+                    &leveler_provider::CapabilityCache::default(),
+                )
+                .unwrap();
+            let profile = &bundle
+                .models
+                .iter()
+                .find(|m| m.profile.provider == provider && m.profile.id == model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must resolve"))
+                .profile;
             assert_eq!(
                 leveler_model::ReasoningReplayContract::for_route(profile).arm_name(),
                 arm,

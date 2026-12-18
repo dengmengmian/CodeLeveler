@@ -32,6 +32,9 @@ pub struct ProtocolContext {
     /// is active. When false, the thinking-flag adapter explicitly disables
     /// thinking on forced-choice requests — see `CompatibilityConfig`.
     pub thinking_supports_forced_tool_choice: bool,
+    /// Whether the provider accepts a forced `tool_choice` (`required`/`any`
+    /// or a named tool) at all on this route — see `CompatibilityConfig`.
+    pub supports_forced_tool_choice: bool,
     /// The route's resolved reasoning-replay contract: WHEN captured
     /// reasoning is carried, and WHAT a turn that captured none carries. A
     /// route's protocol and declared compatibility resolve it once, here, so
@@ -69,6 +72,10 @@ impl std::fmt::Debug for ProtocolContext {
             .field(
                 "thinking_supports_forced_tool_choice",
                 &self.thinking_supports_forced_tool_choice,
+            )
+            .field(
+                "supports_forced_tool_choice",
+                &self.supports_forced_tool_choice,
             )
             .field("reasoning_replay", &self.reasoning_replay)
             .finish()
@@ -199,6 +206,7 @@ mod tests {
             parallel_tool_calls: true,
             supports_temperature: true,
             thinking_supports_forced_tool_choice: true,
+            supports_forced_tool_choice: true,
             reasoning_replay: crate::projection::ReasoningReplayContract::default(),
         };
         let rendered = format!("{context:?}");

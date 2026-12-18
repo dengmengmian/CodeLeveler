@@ -1,0 +1,21 @@
+# OpenAI official API endpoint.
+# Docs: https://platform.openai.com/docs/api-reference
+# Key via env or local config only — never commit secrets.
+id: openai
+label: OpenAI
+# Chat Completions is the implemented OpenAI protocol in this build. OpenAI's
+# GPT-6 tool-calling guidance requires the Responses API (an unimplemented
+# protocol here), so each model preset's `compatibility.route_constraints`
+# records the vendor's tool-calling limit on this protocol instead of claiming
+# an ineffective capability.
+protocol: openai_chat
+base_url: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+api_key_env: OPENAI_API_KEY
+console_url: https://platform.openai.com/api-keys
+suggested_model: gpt-6.2-sol
+headers:
+  user-agent: CodeLeveler/0.1.0
+timeouts:
+  connect_seconds: 20
+  request_seconds: 600
+  idle_stream_seconds: 120

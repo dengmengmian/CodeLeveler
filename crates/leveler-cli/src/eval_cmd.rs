@@ -789,7 +789,9 @@ fn infrastructure_cause_from_model_error(
         K::RateLimit | K::Cancelled | K::SupersededBySteer => None,
         // Wire/protocol contract violations: the provider rejected the request
         // as invalid, or sent a body we could not decode.
-        K::InvalidRequest | K::Decode => Some(leveler_eval::FailureCategory::ProviderProtocol),
+        K::InvalidRequest | K::ContextLengthExceeded | K::UnsupportedCapability | K::Decode => {
+            Some(leveler_eval::FailureCategory::ProviderProtocol)
+        }
         // CodeLeveler refused its own malformed request before sending it:
         // a framework failure, like any other internal one.
         K::ConversationProtocol => Some(leveler_eval::FailureCategory::Runtime),

@@ -88,22 +88,57 @@ fn render_config(
     model: &str,
     context_window: u64,
 ) -> anyhow::Result<String> {
-    Ok(
-        match leveler_provider::builtin_model_profile(provider, model)? {
-            Some(profile) if u64::from(profile.limits.context_window) == context_window => {
-                leveler_app::global_config::render_init_config_with_profile(
-                    provider, base_url, key_env, &profile,
-                )
-            }
-            _ => leveler_app::global_config::render_init_config(
-                provider,
-                base_url,
-                key_env,
-                model,
-                context_window,
-            ),
-        },
-    )
+    // Normal configuration writes only user-specific facts: the default model,
+    // the provider endpoint/credential reference when it differs from the
+    // embedded preset, and an explicit context window only when the user chose
+    // one different from the preset (or the model has no preset). Inherited
+    // facts are never copied into the file.
+    let preset = leveler_provider::builtin_provider(provider);
+    let write_base_url = preset.is_none_or(|preset| preset.config.base_url != base_url);
+    let write_key_env = !key_env.trim().is_empty()
+        && preset.is_none_or(|preset| preset.config.api_key_env != key_env);
+
+    let mut doc = toml_edit::DocumentMut::new();
+    doc["default_model"] = toml_edit::value(format!("{provider}/{model}"));
+    if write_base_url || write_key_env {
+        let mut provider_table = toml_edit::Table::new();
+        if write_base_url {
+            provider_table["base_url"] = toml_edit::value(base_url);
+        }
+        if write_key_env {
+            provider_table["api_key_env"] = toml_edit::value(key_env);
+        }
+        let mut providers = toml_edit::Table::new();
+        providers.set_implicit(true);
+        providers[provider] = toml_edit::Item::Table(provider_table);
+        doc["providers"] = toml_edit::Item::Table(providers);
+    }
+    let builtin_model = leveler_provider::builtin_model_by_id(model);
+    match builtin_model {
+        Some(cfg) if u64::from(cfg.profile.limits.context_window) == context_window => {}
+        Some(_) => {
+            let mut table = toml_edit::Table::new();
+            table["context_window"] = toml_edit::value(context_window as i64);
+            let mut models = toml_edit::Table::new();
+            models.set_implicit(true);
+            models[model] = toml_edit::Item::Table(table);
+            doc["models"] = toml_edit::Item::Table(models);
+        }
+        None => {
+            let mut table = toml_edit::Table::new();
+            table["provider"] = toml_edit::value(provider);
+            table["context_window"] = toml_edit::value(context_window as i64);
+            let mut models = toml_edit::Table::new();
+            models.set_implicit(true);
+            models[model] = toml_edit::Item::Table(table);
+            doc["models"] = toml_edit::Item::Table(models);
+        }
+    }
+    Ok(format!(
+        "# CodeLeveler global config — created by `leveler init`.\n\
+         # Reference: https://github.com/dengmengmian/CodeLeveler#configuration\n\
+         {doc}"
+    ))
 }
 
 /// `PROVIDER_API_KEY`, uppercased, non-alphanumerics folded to `_`.
@@ -154,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn default_deepseek_template_uses_the_complete_flash_profile() {
+    fn default_deepseek_template_is_minimal_and_resolves_the_complete_flash_profile() {
         let text = render_config(
             "deepseek",
             DEFAULT_BASE_URL,
@@ -164,27 +199,41 @@ mod tests {
         )
         .unwrap();
         let doc: DocumentMut = text.parse().unwrap();
-        let profile = &doc["models"]["deepseek-flash"];
-        assert_eq!(profile["model_id"].as_str(), Some("deepseek-flash"));
-        assert_eq!(profile["context_window"].as_integer(), Some(1_048_576));
-        assert_eq!(profile["max_output_tokens"].as_integer(), Some(393_216));
-        assert_eq!(profile["reasoning"].as_bool(), Some(true));
-        assert_eq!(profile["vision"].as_bool(), Some(true));
-        assert_eq!(profile["parallel_tool_calls"].as_bool(), Some(true));
-        assert_eq!(profile["supports_temperature"].as_bool(), Some(true));
-        assert_eq!(profile["max_parallel_tool_calls"].as_integer(), Some(0));
-        // The generated config states model facts only. DeepSeek's replay
-        // requirement is resolved from the wire family at startup, so no
-        // protocol field is written for the user to keep in sync.
-        assert!(profile.get("reasoning_replay_scope").is_none(), "{text}");
-        assert!(
-            profile.get("reasoning_content_key_required").is_none(),
-            "{text}"
+        assert_eq!(
+            doc["default_model"].as_str(),
+            Some("deepseek/deepseek-flash")
         );
+        assert!(doc.get("models").is_none(), "no model facts copied: {text}");
+        assert!(
+            doc.get("providers").is_none(),
+            "official endpoint/key env are inherited: {text}"
+        );
+        // The minimal file still resolves the complete preset profile.
+        let bundle = leveler_app::GlobalConfig::from_toml_str(&text)
+            .unwrap()
+            .into_bundle_with(
+                Vec::new(),
+                Vec::new(),
+                &leveler_provider::CapabilityCache::default(),
+            )
+            .unwrap();
+        let profile = &bundle
+            .models
+            .iter()
+            .find(|m| m.profile.id == "deepseek-flash")
+            .unwrap()
+            .profile;
+        assert_eq!(profile.limits.context_window, 1_048_576);
+        assert_eq!(profile.limits.max_output_tokens, 393_216);
+        assert!(profile.capabilities.reasoning);
+        assert!(profile.capabilities.vision);
+        assert!(profile.capabilities.parallel_tool_calls);
+        assert!(profile.compatibility.supports_temperature);
+        assert_eq!(profile.limits.max_parallel_tool_calls, 0);
     }
 
     #[test]
-    fn explicit_nondefault_context_window_is_preserved() {
+    fn explicit_nondefault_context_window_is_written_alone() {
         let text = render_config(
             "deepseek",
             DEFAULT_BASE_URL,
@@ -194,9 +243,20 @@ mod tests {
         )
         .unwrap();
         let doc: DocumentMut = text.parse().unwrap();
-        assert_eq!(
-            doc["models"]["deepseek-flash"]["context_window"].as_integer(),
-            Some(262_144)
+        let model = &doc["models"]["deepseek-flash"];
+        assert_eq!(model["context_window"].as_integer(), Some(262_144));
+        assert!(
+            model.get("provider").is_none(),
+            "provider inferred from default_model"
         );
+        for copied in [
+            "model_id",
+            "vision",
+            "reasoning",
+            "reasoning_style",
+            "max_output_tokens",
+        ] {
+            assert!(model.get(copied).is_none(), "{copied} must stay inherited");
+        }
     }
 }

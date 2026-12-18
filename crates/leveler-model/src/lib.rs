@@ -29,6 +29,7 @@ pub mod reasoning_route;
 pub mod request;
 pub mod response;
 pub mod retention;
+pub mod route_capabilities;
 pub mod runtime;
 pub mod thinking;
 pub mod tool_exchange;
@@ -45,8 +46,8 @@ pub use context_accounting::{
 };
 pub use context_budget::{
     ContextUsageAnchor, DEFAULT_CONTEXT_SAFETY_MARGIN_TOKENS, MIN_EFFECTIVE_OUTPUT_TOKENS,
-    OutputBudgetShortfall, SharedContextUsageAnchor, anchor_message_prefix,
-    effective_output_budget, message_prefix_hash,
+    OutputBudgetConstraint, OutputBudgetShortfall, SharedContextUsageAnchor, anchor_message_prefix,
+    effective_output_budget, effective_output_budget_with_input_limit, message_prefix_hash,
 };
 pub use error::{
     DeliveryState, ModelError, ModelErrorKind, Retryability, StreamProgress, TransportFault,
@@ -62,8 +63,9 @@ pub use message::{
     ToolChoice, ToolDefinition, ToolResultContent,
 };
 pub use profile::{
-    CompatibilityConfig, ModelCapabilities, ModelLimits, ModelPricing, ModelProfile, ProtocolKind,
-    ReasoningConfig, ReasoningEffort, ReasoningEffortSource, ReasoningStyle, ResolvedReasoning,
+    CompatibilityConfig, ContextLimitSource, ModelCapabilities, ModelLimits, ModelPricing,
+    ModelProfile, ProtocolKind, ProviderDefaultEffort, ReasoningConfig, ReasoningEffort,
+    ReasoningEffortSource, ReasoningStyle, ResolvedReasoning, ThinkingOffMode,
     normalize_reasoning_effort, resolve_reasoning_effort, validate_model_limits,
     validate_reasoning_config,
 };
@@ -87,6 +89,10 @@ pub use request::{
 };
 pub use response::ModelResponse;
 pub use retention::ReasoningRetention;
+pub use route_capabilities::{
+    EffectiveRouteCapabilities, ProtocolCapabilities, RouteCapabilityConstraint,
+    ToolCallingCondition,
+};
 pub use runtime::{
     DEFAULT_MAX_RETRIES, DEFAULT_RECOVERY_SECONDS, ModelEventStream, ModelRuntime, RetryBudget,
     stream_from_response,

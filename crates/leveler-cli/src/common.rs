@@ -104,19 +104,16 @@ fn choose_model(
             anyhow::anyhow!(
                 "no models configured\n\
                  \n\
-                 Run `leveler init` to set this up interactively, or create \
+                 Run `leveler login` to set this up interactively, or create \
                  ~/.leveler/config.toml (or $LEVELER_HOME/config.toml) with a \
-                 provider and model, then set the API key env var. Example:\n\
+                 provider and model. Official providers need only the key; the \
+                 endpoint and model facts are built in. Example:\n\
                  \n\
-                   default_model = \"deepseek/deepseek-chat\"\n\
+                   default_model = \"deepseek/deepseek-flash\"\n\
                    [providers.deepseek]\n\
-                   base_url = \"https://api.deepseek.com\"\n\
-                   api_key_env = \"DEEPSEEK_API_KEY\"\n\
-                   [models.\"deepseek-chat\"]\n\
-                   provider = \"deepseek\"\n\
-                   context_window = 131072\n\
+                   api_key = \"sk-…\"\n\
                  \n\
-                 Then: export DEEPSEEK_API_KEY=… && leveler doctor\n\
+                 Then: leveler doctor\n\
                  (Repo-local configs/models/*.yaml still works for developers.)"
             )
         })

@@ -435,6 +435,18 @@ fn scripted(script: Arc<Mutex<Script>>, repo: PathBuf, lab: PathBuf) -> FakeHost
             return Ok(text("rustc 1.90.0 (1159e78c4 2025-09-14)\n"));
         }
         if spec.program == "cargo" {
+            if spec.args.iter().any(|arg| arg == "catalog") {
+                if spec.args.iter().any(|arg| arg == "validate") {
+                    return Ok(text(
+                        "{\"schema\":\"leveler.catalog.integrity.v1\",\"gate\":\"integrity\",\"status\":\"PASS\"}\n",
+                    ));
+                }
+                if spec.args.iter().any(|arg| arg == "check") {
+                    return Ok(text(
+                        "{\"schema\":\"leveler.catalog.gate.v1\",\"status\":\"PASS\",\"integrity\":{\"status\":\"PASS\"},\"release_policy\":{\"decision\":\"ALLOW\",\"reasons\":[]},\"surveillance\":{\"status\":\"COMPLETE\"},\"providers\":[{\"id\":\"openai\",\"status\":\"VERIFIED\",\"qualifications\":{\"catalog\":{\"status\":\"VERIFIED\",\"required\":false,\"reason\":\"ok\"},\"runtime\":{\"status\":\"VERIFIED\",\"required\":false,\"reason\":\"ok\"},\"product\":{\"status\":\"VERIFIED\",\"required\":false,\"reason\":\"ok\"}}}]}\n",
+                    ));
+                }
+            }
             return Ok(text("{}"));
         }
         if spec.program == "git" {
