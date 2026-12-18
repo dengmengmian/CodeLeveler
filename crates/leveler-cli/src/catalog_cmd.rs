@@ -2941,32 +2941,39 @@ fn discovery_error_text(error: &DiscoveryError) -> String {
     leveler_core::sanitize_model_visible(&text).0
 }
 
+fn summary_json(run: &CatalogRun, validation_only: bool, mode: &str) -> Value {
+    if validation_only {
+        integrity_report_json(run, mode)
+    } else {
+        report_json(run, mode)
+    }
+}
+
 fn print_summary(
     run: &CatalogRun,
     report: Option<&Path>,
     validation_only: bool,
     json_output: bool,
+    mode: &str,
 ) {
     if json_output {
-        let value = if validation_only {
-            integrity_report_json(run, "validate")
-        } else {
-            report_json(run, "check")
-        };
+        let value = summary_json(run, validation_only, mode);
         println!(
             "{}",
             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string())
         );
         return;
     }
-    println!(
-        "{}",
-        Line::heading(if validation_only {
-            "Model catalog validation"
-        } else {
-            "Model catalog check"
-        })
-    );
+    let heading = if validation_only {
+        "Model catalog validation"
+    } else {
+        match mode {
+            "qualify" => "Model catalog qualification",
+            "refresh" => "Model catalog refresh",
+            _ => "Model catalog check",
+        }
+    };
+    println!("{}", Line::heading(heading));
     println!("  status: {}", run.status());
     if !validation_only {
         println!("  integrity: {}", run.integrity_status());
@@ -3041,7 +3048,7 @@ pub(crate) fn cmd_catalog_validate(
         ..Default::default()
     };
     let report = write_report(&repo, &run, "validate", true);
-    print_summary(&run, report.as_deref(), true, json_output);
+    print_summary(&run, report.as_deref(), true, json_output, "validate");
     Ok(if run.blocks.is_empty() {
         std::process::ExitCode::SUCCESS
     } else {
@@ -3068,7 +3075,7 @@ pub(crate) async fn cmd_catalog_check(
     let repo = repo_root(&layout);
     let run = run_check(&repo, offline).await;
     let report = write_report(&repo, &run, "check", false);
-    print_summary(&run, report.as_deref(), false, json_output);
+    print_summary(&run, report.as_deref(), false, json_output, "check");
     Ok(if check_passes(&run, surveillance_only) {
         std::process::ExitCode::SUCCESS
     } else {
@@ -3114,7 +3121,7 @@ pub(crate) async fn cmd_catalog_qualify(
     )
     .await;
     let report = write_report(&repo, &run, "qualify", false);
-    print_summary(&run, report.as_deref(), false, json_output);
+    print_summary(&run, report.as_deref(), false, json_output, "qualify");
     let failed = !run.blocks.is_empty()
         || run.providers.iter().any(|provider| {
             [
@@ -3140,7 +3147,7 @@ pub(crate) async fn cmd_catalog_refresh(
     let repo = repo_root(&layout);
     let run = run_check(&repo, offline).await;
     let report = write_report(&repo, &run, "refresh", false);
-    print_summary(&run, report.as_deref(), false, json_output);
+    print_summary(&run, report.as_deref(), false, json_output, "refresh");
     if !run.blocks.is_empty() {
         return Ok(std::process::ExitCode::from(2));
     }
@@ -4295,6 +4302,16 @@ mod tests {
         };
         assert!(!check_passes(&failed, true));
         assert!(!check_passes(&failed, false));
+    }
+
+    #[test]
+    fn summary_json_preserves_the_command_mode() {
+        let run = CatalogRun::default();
+        assert_eq!(summary_json(&run, false, "qualify")["mode"], "qualify");
+        assert_eq!(summary_json(&run, false, "check")["mode"], "check");
+        assert_eq!(summary_json(&run, false, "refresh")["mode"], "refresh");
+        assert_eq!(summary_json(&run, true, "validate")["mode"], "validate");
+        assert_eq!(summary_json(&run, true, "validate")["gate"], "integrity");
     }
 
     #[test]
