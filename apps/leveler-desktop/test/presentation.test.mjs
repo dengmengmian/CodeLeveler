@@ -742,3 +742,14 @@ test('the plan confirmation body matches the declared steps and changes identity
     planApprovalKey({ steps: [{ index: 0, description: 'different', status: 'pending' }] }),
   );
 });
+
+test('sidebar keeps explicitly added projects before their first session without duplicating runtime paths', async () => {
+  const { workspaceTaskGroups } = await import('../src/presentation.mjs');
+  const tasks = [{ id: 'chat' }, { id: 'a', primary_workspace: '/one/app' }];
+  const { loose, spaces } = workspaceTaskGroups(tasks, ['/two/app', '/one/app']);
+  assert.deepEqual(loose, [tasks[0]]);
+  assert.deepEqual(spaces, [
+    { path: '/one/app', name: 'app', tasks: [tasks[1]] },
+    { path: '/two/app', name: 'app', tasks: [] },
+  ]);
+});
