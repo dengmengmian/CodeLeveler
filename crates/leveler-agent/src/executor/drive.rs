@@ -4750,16 +4750,6 @@ async fn retained_facts_after_fold(
         text.push_str("\n…[facts truncated to the context budget]\n");
     }
     let (text, _) = leveler_core::sanitize_model_visible(&text);
-    if let Ok(path) = std::env::var("LEVELER_EVAL_FACTS_TRACE") {
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "{text}");
-        }
-    }
     Some(leveler_model::Message::text(
         leveler_model::Role::System,
         text,

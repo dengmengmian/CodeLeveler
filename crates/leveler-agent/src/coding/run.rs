@@ -1648,19 +1648,6 @@ impl CodingRuntime {
             text.push_str("\n\n");
             text.push_str(&row.text_content());
         }
-        // Eval-only: record the projection that is returned into the model
-        // context. Unset in production; this is the same text, not a copy made
-        // by a different path.
-        if let Ok(path) = std::env::var("LEVELER_EVAL_FACTS_TRACE") {
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(file, "{}", facts.text_content());
-            }
-        }
         Ok(place_retained_facts(messages, facts))
     }
 
