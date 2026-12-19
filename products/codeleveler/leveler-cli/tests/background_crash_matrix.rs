@@ -2122,12 +2122,17 @@ fn degraded_host_unavailable_runs_local_and_is_never_labelled_durable() {
                 );
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let stderr = std::fs::read_to_string(env.home.join("degraded-runtime-stderr.txt"))
-                .unwrap_or_default();
+            // Detached serve (--ready-json) writes tracing to the project log.
+            // Require both the cause and its consequence on the same warning.
+            let trace = std::fs::read_to_string(env.state_dir().join("daemon-trace.log"))
+                .expect("detached runtime diagnostic log");
             assert!(
-                stderr.contains("background supervisor unavailable")
-                    || stderr.contains("without durable recovery"),
-                "the degradation must be visible, not silent: {stderr}"
+                trace.lines().any(|line| {
+                    line.contains("WARN")
+                        && line.contains("background supervisor unavailable")
+                        && line.contains("without durable recovery")
+                }),
+                "missing non-durable fallback warning in the detached runtime log"
             );
             // A restart must not retroactively promote the local task.
             let _ = runtime.kill();
