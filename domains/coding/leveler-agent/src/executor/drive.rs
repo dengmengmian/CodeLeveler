@@ -1057,8 +1057,8 @@ impl Executor {
             tools.push(declare_intent_tool_definition());
         }
         // A Chat turn cannot acquire the Goal lifecycle by declaring work.
-        // The axis is a user decision (`/goal <task>`, the mode picker, a
-        // confirmed plan); the model may recommend it in its answer but the
+        // The user chooses Goal through an explicit entry such as `/goal`.
+        // Confirming a plan starts Chat. The model may suggest Goal, but the
         // runtime never lets it bind a durable goal. `commit_task` is therefore
         // absent from every surface, including Chat.
         // Goal mode: the model resolves the objective explicitly.
@@ -8858,7 +8858,7 @@ impl AgentHarness for Drive<'_> {
                 }
                 // A completion claim is not sole evidence. The model's own
                 // verification field is checked against this drive's command
-                // record; a failed test/build cannot be closed as complete,
+                // record. A cited failure cannot establish success,
                 // and a changed workspace must name either a command that
                 // actually passed after the change or an explicit
                 // `not_applicable` reason. No semantic judgement is made here.

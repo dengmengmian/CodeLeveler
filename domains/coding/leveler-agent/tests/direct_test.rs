@@ -4558,10 +4558,11 @@ async fn a_completion_that_cites_an_unrun_command_is_refused_then_not_applicable
     );
 }
 
-/// A failed verification is hard evidence: neither a bare `complete` nor a
-/// `not_applicable` declaration can close the goal over it.
-#[tokio::test]
-async fn a_failed_verification_cannot_be_closed_as_complete() {
+/// A later block can supersede an accepted completion during delivery. Check
+/// the first receipt independently of the final outcome.
+async fn failed_verification_attempt(
+    verification: serde_json::Value,
+) -> (leveler_agent::coding::TaskReport, Vec<EngineEvent>) {
     let (program, args, script_name, script) = if cfg!(windows) {
         (
             "cmd",
@@ -4589,7 +4590,7 @@ async fn a_failed_verification_cannot_be_closed_as_complete() {
                 serde_json::json!({
                     "status": "complete",
                     "summary": "done",
-                    "verification": {"status": "not_applicable", "detail": "treat it as done"}
+                    "verification": verification
                 }),
             ),
             tool_call(
@@ -4604,18 +4605,91 @@ async fn a_failed_verification_cannot_be_closed_as_complete() {
     .await;
     let s = spec(&h);
     let session = h.engine.create_task(&s).await.unwrap();
+    let mut events = Vec::new();
     let report = h
         .engine
-        .run(&session, &s, &mut |_| {}, CancellationToken::new())
+        .run(
+            &session,
+            &s,
+            &mut |event| {
+                if matches!(
+                    event,
+                    EngineEvent::ToolCallFinished { .. } | EngineEvent::GoalIntercepted { .. }
+                ) {
+                    events.push(event);
+                }
+            },
+            CancellationToken::new(),
+        )
         .await
         .unwrap();
 
-    assert_eq!(
-        report.outcome,
-        TaskOutcome::Blocked,
-        "a failing verification cannot resolve as complete: {report:?}"
-    );
+    assert_eq!(report.outcome, TaskOutcome::Blocked, "{report:?}");
     assert_eq!(report.stop_reason, StopReason::Blocked);
+    assert!(
+        matches!(
+            events.first(),
+            Some(EngineEvent::ToolCallFinished { call_id, name, is_error: true, exit_code: Some(1), .. })
+                if call_id == "v1" && name == "command"
+        ),
+        "{events:?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(EngineEvent::ToolCallFinished { call_id, name, is_error: false, preview, .. })
+                if call_id == "g2" && name == "update_goal" && preview == "Goal blocked."
+        ),
+        "{events:?}"
+    );
+    (report, events)
+}
+
+#[tokio::test]
+async fn a_failed_verification_cannot_be_closed_as_complete() {
+    let (report, events) = failed_verification_attempt(serde_json::json!({
+        "status": "passed", "citations": [{"call_id": "v1"}]
+    }))
+    .await;
+
+    assert!(
+        matches!(
+            events.as_slice(),
+            [_, EngineEvent::GoalIntercepted { kind, detail },
+                EngineEvent::ToolCallFinished { call_id, name, is_error: true, preview, .. }, _]
+                if kind == "verification_refused" && detail.contains("command failed")
+                    && detail.contains("v1") && call_id == "g1" && name == "update_goal"
+                    && preview.starts_with("[goal_refused:verification_refused]")
+        ),
+        "{events:?}"
+    );
+    assert!(report.verification.is_none(), "{report:?}");
+}
+
+/// A failed command outside a declared scope or citation does not become
+/// a required check merely because the model described it as one.
+#[tokio::test]
+async fn an_uncited_failed_verification_is_reported_before_a_later_block() {
+    let (report, events) = failed_verification_attempt(serde_json::json!({
+        "status": "not_applicable", "detail": "treat it as done"
+    }))
+    .await;
+
+    assert!(
+        matches!(
+            events.as_slice(),
+            [_, EngineEvent::ToolCallFinished {call_id, name, is_error: false, preview, ..}, _]
+                if call_id == "g1" && name == "update_goal" && preview == "Goal completed."
+        ),
+        "{events:?}"
+    );
+    let verification = report.verification.expect("model judgement");
+    assert_eq!(
+        verification.status,
+        leveler_coding_workflow::VerificationStatus::Reported
+    );
+    assert!(verification.records.is_empty());
+    assert!(verification.notes.is_empty());
 }
 
 /// A `/goal` turn (not a Chat `commit_task`) is bound to the same scope

@@ -462,6 +462,21 @@ async fn explicit_cancel_of_a_running_unbound_window_settles_the_owed_goal() {
         .await
         .unwrap();
     wait_for_running_turn(&f.app, &f.session).await;
+    // A Goal-only text command must not redirect its cancellation onto the
+    // unrelated Chat turn. Explicit CancelTask below addresses the whole task.
+    let result = client
+        .send(ClientCommand::SteerCurrentTurn {
+            session_id: f.session.clone(),
+            content: "/goal cancel".into(),
+            attachments: vec![],
+            message_id: None,
+        })
+        .await;
+    assert!(
+        result.is_err(),
+        "unbound Chat cannot serve a Goal-only cancellation"
+    );
+    assert!(client.has_live_turn(&f.session));
     client
         .send(ClientCommand::CancelTask {
             session_id: f.session.clone(),
@@ -624,6 +639,15 @@ fn yielded_work() -> MockResponse {
 /// `cancelled`, not resumable `interrupted`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn explicit_cancel_of_a_running_task_records_cancelled() {
+    running_cancel(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_goal_cancel_steer_ends_the_running_goal() {
+    running_cancel(true).await;
+}
+
+async fn running_cancel(text_steer: bool) {
     let f = fixture(blocking_work()).await;
     let client = client(&f);
     let mut rx = client.subscribe();
@@ -640,8 +664,17 @@ async fn explicit_cancel_of_a_running_task_records_cancelled() {
     wait_for_running_turn(&f.app, &f.session).await;
 
     client
-        .send(ClientCommand::CancelTask {
-            session_id: f.session.clone(),
+        .send(if text_steer {
+            ClientCommand::SteerCurrentTurn {
+                session_id: f.session.clone(),
+                content: "/goal cancel".into(),
+                attachments: vec![],
+                message_id: None,
+            }
+        } else {
+            ClientCommand::CancelTask {
+                session_id: f.session.clone(),
+            }
         })
         .await
         .unwrap();
@@ -843,4 +876,50 @@ async fn deleting_a_running_session_is_refused_and_does_not_cancel_it() {
         .await
         .unwrap();
     settled(&f.app, &f.session, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_goal_cancel_aliases_settle_an_idle_owed_goal() {
+    for command in ["/goal cancel", "/goal stop", "/goal clear"] {
+        let f = fixture(interrupted_work()).await;
+        interrupted_session(&f).await;
+        let db = f.app.open_database().await.unwrap();
+        assert_eq!(last_outcome(&db, &f.session).await, "budget_limited");
+        let stores = EngineStores::from_database(&db);
+        let task = stores
+            .tasks
+            .task_for_session(&f.session)
+            .await
+            .unwrap()
+            .unwrap();
+        let before = stores.goals.for_task(&task).await.unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].state, GoalState::Running);
+        let client = client(&f);
+        client
+            .send(ClientCommand::SubmitMessage {
+                session_id: f.session.clone(),
+                content: command.to_string(),
+                attachments: vec![],
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            last_outcome(&db, &f.session).await,
+            "cancelled",
+            "{command}"
+        );
+        let after = stores.goals.for_task(&task).await.unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, before[0].id);
+        assert_eq!(after[0].state, GoalState::Settled);
+        assert_eq!(
+            TurnRepository::new(&db)
+                .list(&f.session)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 }

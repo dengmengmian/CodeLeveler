@@ -1339,6 +1339,7 @@ impl Application {
     pub(crate) async fn request_active_task_cancel(
         &self,
         session_id: &leveler_core::SessionId,
+        goal_window: Option<&leveler_core::TurnId>,
     ) -> Result<bool, AppError> {
         let db = self.open_database().await?;
         let engine = self.task_engine(&db)?;
@@ -1359,6 +1360,16 @@ impl Application {
             boot_id: engine.boot.id.clone(),
             owner_epoch: owner.epoch,
         };
+        // Read the target after fixing the ownership epoch. A replacement
+        // turn either fails this check or loses the writer's epoch check.
+        if let Some(window) = goal_window {
+            let turns = engine.stores.turns.list_running(Some(session_id)).await?;
+            if !matches!(turns.as_slice(), [row] if row.id == window.as_str())
+                || crate::session_projection::running_turn_goal(&turns).is_none()
+            {
+                return Ok(false);
+            }
+        }
         leveler_storage::TerminalRepository::new(&db)
             .request_task_cancel(&token, session_id)
             .await

@@ -511,7 +511,18 @@ impl ActiveTurns {
     /// Returns `false` when nothing is running — the caller then commits the
     /// cancellation against the persisted task instead.
     pub(crate) fn cancel_task(&self, session_id: &SessionId) -> bool {
-        if let Some(turn) = self.active.lock().unwrap().get(session_id) {
+        self.cancel_task_for(session_id, None)
+    }
+
+    /// The steering slot is unique to an admission, even across work windows.
+    pub(crate) fn cancel_task_for(
+        &self,
+        session_id: &SessionId,
+        expected: Option<&Arc<ActiveSteering>>,
+    ) -> bool {
+        if let Some(turn) = self.active.lock().unwrap().get(session_id)
+            && expected.is_none_or(|slot| Arc::ptr_eq(slot, &turn.steering))
+        {
             turn.task_cancel.store(true, Ordering::SeqCst);
             turn.cancellation.cancel();
             true
@@ -788,6 +799,18 @@ mod tests {
             !first.cancellation().is_cancelled(),
             "rejected admission must not replace it"
         );
+    }
+
+    #[test]
+    fn text_goal_cancel_cannot_signal_a_new_admission() {
+        let turns = ActiveTurns::default();
+        let session = SessionId::new("swap");
+        let old = turns.admit(&session).unwrap();
+        assert!(turns.finish(&old));
+        let new = turns.admit(&session).unwrap();
+        assert!(!turns.cancel_task_for(&session, Some(&old.steering())));
+        assert!(!new.task_cancel().load(Ordering::SeqCst));
+        assert!(!new.cancellation().is_cancelled());
     }
 
     #[test]

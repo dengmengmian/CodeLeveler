@@ -3201,7 +3201,12 @@ impl InProcessRuntimeClient {
             .session_product_axes(session_id)
             .await
             .is_ok_and(|axis| axis.as_str() != axis_at_start);
-        if !axis_moved && !self.goal_still_owed(session_id).await {
+        if !axis_moved
+            && self
+                .owed_goals(session_id)
+                .await
+                .is_ok_and(|goals| goals.is_empty())
+        {
             return;
         }
         if let Ok(session) = self.snapshot(session_id).await {
@@ -3328,24 +3333,18 @@ impl InProcessRuntimeClient {
         });
     }
 
-    /// Whether the session's durable task still has a running goal.
-    ///
-    /// Best effort, like every other projection read here: a client that cannot
-    /// be told keeps the state it already had, and the next snapshot (or the
-    /// terminal itself) is the authority.
-    async fn goal_still_owed(&self, session_id: &SessionId) -> bool {
-        let Ok(db) = self.app.open_database().await else {
-            return false;
-        };
+    async fn owed_goals(
+        &self,
+        session_id: &SessionId,
+    ) -> anyhow::Result<Vec<leveler_storage::GoalRecord>> {
+        let db = self.app.open_database().await?;
         let stores = leveler_storage::EngineStores::from_database(&db);
-        let Ok(Some(task)) = stores.tasks.task_for_session(session_id).await else {
-            return false;
+        let Some(task) = stores.tasks.task_for_session(session_id).await? else {
+            return Ok(Vec::new());
         };
-        stores.goals.for_task(&task).await.is_ok_and(|goals| {
-            goals
-                .iter()
-                .any(|goal| goal.state == leveler_storage::GoalState::Running)
-        })
+        let mut goals = stores.goals.for_task(&task).await?;
+        goals.retain(|goal| goal.state == leveler_storage::GoalState::Running);
+        Ok(goals)
     }
 
     fn config_from_settings(
@@ -5617,34 +5616,35 @@ impl InProcessRuntimeClient {
     /// Explicit "cancel everything still awaiting delivery" in this session.
     /// Unlike settling one cancelled lineage, this also reaches rows a
     /// stopped turn carried forward and rows left by a dead process.
-    async fn cancel_awaiting_inputs(&self, session_id: &SessionId, reason: &str) {
-        let settled: anyhow::Result<_> = async {
-            let db = self.app.open_database().await?;
-            Ok(SessionInputRepository::new(&db)
-                .cancel_awaiting(session_id, reason, leveler_core::now())
-                .await?)
-        }
-        .await;
-        match settled {
-            Ok(rows) => {
-                for row in rows {
-                    self.app
-                        .plaintext_disclosures()
-                        .remove_input(session_id.as_str(), &row.id);
-                    self.emit_input_settled(
-                        session_id,
-                        &row.id,
-                        UiInputState::Cancelled,
-                        &row.reason,
-                        None,
-                    );
-                }
-            }
-            Err(error) => tracing::warn!(
-                session = session_id.as_str(),
-                error = %error,
-                "could not settle every awaiting input after an explicit cancel"
-            ),
+    async fn cancel_awaiting_inputs(
+        &self,
+        session_id: &SessionId,
+        reason: &str,
+    ) -> anyhow::Result<()> {
+        let db = self.app.open_database().await?;
+        let rows = SessionInputRepository::new(&db)
+            .cancel_awaiting(session_id, reason, leveler_core::now())
+            .await?;
+        self.publish_cancelled_inputs(session_id, rows);
+        Ok(())
+    }
+
+    fn publish_cancelled_inputs(
+        &self,
+        session_id: &SessionId,
+        rows: Vec<leveler_storage::SessionInputRecord>,
+    ) {
+        for row in rows {
+            self.app
+                .plaintext_disclosures()
+                .remove_input(session_id.as_str(), &row.id);
+            self.emit_input_settled(
+                session_id,
+                &row.id,
+                UiInputState::Cancelled,
+                &row.reason,
+                None,
+            );
         }
     }
 
@@ -7340,25 +7340,151 @@ impl InProcessRuntimeClient {
         Ok(())
     }
 
-    /// `/goal clear`: the explicit way back to Chat.
+    /// A text cancellation must not migrate from a Goal to an unrelated Chat
+    /// turn. Keep both the durable window and the live admission it addressed.
+    async fn cancel_goal_window(
+        &self,
+        session_id: &SessionId,
+        active: Arc<crate::active_turns::ActiveSteering>,
+    ) -> anyhow::Result<()> {
+        let mut closed = active.admission_closed.lock().await;
+        let window = active
+            .window
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("当前没有已绑定目标的回合"))?;
+        let db = self.app.open_database().await?;
+        let journal = SessionInputRepository::new(&db);
+        // Explicit task cancellation includes carried-forward inputs, as in
+        // CancelTask. Freeze their IDs before checking the target window so
+        // input accepted for a replacement turn can never be swept up.
+        let mut pending = journal.pending(session_id).await?;
+        pending.extend(journal.promoted(session_id).await?);
+        let ids: Vec<_> = pending.iter().map(|row| row.id.as_str()).collect();
+        anyhow::ensure!(
+            self.app
+                .request_active_task_cancel(session_id, Some(&window))
+                .await?,
+            "当前回合未绑定该目标或已结束，请重新确认要取消的目标"
+        );
+        *closed = true;
+        let rows = journal
+            .cancel_scoped(session_id, &ids, "任务已取消", leveler_core::now())
+            .await;
+        // The durable cancellation won. Signal that lease even when the
+        // input journal failed, then propagate the journal error.
+        self.active.cancel_task_for(session_id, Some(&active));
+        active.changed.notify_waiters();
+        self.publish_cancelled_inputs(session_id, rows?);
+        Ok(())
+    }
+
+    /// The TUI sends CancelTask when a Goal is owed. Text-only clients
+    /// reach the same task terminal without selecting an arbitrary Goal.
     async fn clear_goal_axis(&self, session_id: SessionId) -> Result<(), ClientError> {
+        // Reserve idle admission until settlement and publication. Dropping
+        // a client's future also releases the slot, including on I/O error.
+        struct IdleCancel<'a> {
+            turns: &'a ActiveTurns,
+            lease: crate::active_turns::TurnLease,
+            events: crate::event_bridge::RuntimeEventSender,
+            terminal: Option<leveler_engine::EngineEvent>,
+        }
+        impl Drop for IdleCancel<'_> {
+            fn drop(&mut self) {
+                self.turns.finish_with(&self.lease, || {
+                    if let Some(event) = self.terminal.take() {
+                        EventBridge::new(self.events.clone()).forward(event);
+                    }
+                });
+            }
+        }
+        let active = self.active.steering(&session_id);
+        let mut idle = if active.is_none() {
+            Some(IdleCancel {
+                turns: &self.active,
+                lease: self.admit_context_op(&session_id, "取消目标")?,
+                events: self.events_for(&session_id),
+                terminal: None,
+            })
+        } else {
+            None
+        };
+        let owed = self
+            .owed_goals(&session_id)
+            .await
+            .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        if !owed.is_empty() {
+            let db = self
+                .app
+                .open_database()
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            if SessionRepository::new(&db)
+                .pending_goal(&session_id)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+                .is_some()
+            {
+                return Err(ClientError::Runtime(
+                    "有新的目标尚未绑定，请确认目标后重试".into(),
+                ));
+            }
+        }
+        if owed.is_empty() {
+            self.clear_goal_mode(&session_id).await?;
+        } else if let Some(active) = active {
+            self.cancel_goal_window(&session_id, active)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+        } else if let Some(idle) = idle.as_mut() {
+            if owed.len() != 1 {
+                return Err(ClientError::Runtime(
+                    "有多个未完成的目标，请先恢复要取消的目标".into(),
+                ));
+            }
+            idle.terminal = self
+                .app
+                .cancel_task(&session_id)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?;
+            if idle.terminal.is_none() {
+                return Err(ClientError::Runtime(
+                    "未取消当前目标，请确认目标状态".into(),
+                ));
+            }
+            self.cancel_awaiting_inputs(&session_id, "任务已取消")
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "could not settle input after cancelling the goal");
+                    ClientError::Runtime("目标已取消，但未能清理待处理输入".into())
+                })?;
+        }
+        drop(idle);
+        if let Ok(session) = self.snapshot(&session_id).await {
+            let _ = self
+                .events_for(&session_id)
+                .send(RuntimeEvent::SessionUpdated { session });
+        }
+        Ok(())
+    }
+
+    async fn clear_goal_mode(&self, session_id: &SessionId) -> Result<(), ClientError> {
         self.persist_turn_collaboration(
-            &session_id,
+            session_id,
             leveler_coding_workflow::CollaborationMode::Chat.as_str(),
         )
         .await?;
         {
-            let goal = self.goal_state_for(&session_id);
+            let goal = self.goal_state_for(session_id);
             let mut goal = goal
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             goal.requested = false;
             goal.pending.clear();
         }
-        let events = self.events_for(&session_id);
-        if let Ok(session) = self.snapshot(&session_id).await {
-            let _ = events.send(RuntimeEvent::SessionUpdated { session });
-        }
+        let events = self.events_for(session_id);
         let _ = events.send(RuntimeEvent::Notification {
             level: leveler_client_protocol::NotificationLevel::Info,
             message: "已退出 Goal 模式 · 后续消息按 Chat 处理".to_string(),
@@ -7522,7 +7648,7 @@ impl InProcessRuntimeClient {
                 GoalCommand::Clear => self.clear_goal_axis(session_id).await,
                 GoalCommand::Status => self.goal_status(session_id).await,
                 GoalCommand::Usage => Err(ClientError::Runtime(
-                    "用法: /goal <任务>（/goal clear 返回 Chat，/goal status 查看模式）".into(),
+                    "用法: /goal <任务>（/goal cancel 取消目标，/goal status 查看模式）".into(),
                 )),
             };
         }
@@ -9449,7 +9575,7 @@ impl InProcessRuntimeClient {
                     GoalCommand::Clear => self.clear_goal_axis(session_id.clone()).await,
                     GoalCommand::Status => self.goal_status(session_id.clone()).await,
                     GoalCommand::Usage => Err(ClientError::Runtime(
-                        "用法: /goal <任务>（/goal clear 返回 Chat，/goal status 查看模式）".into(),
+                        "用法: /goal <任务>（/goal cancel 取消目标，/goal status 查看模式）".into(),
                     )),
                 };
                 // A control command that never admits the text (`clear`,
@@ -10729,7 +10855,14 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 self.cancel_pending_inputs(&session_id, "任务已取消").await;
                 // The task itself is over: nothing accepted for it may run
                 // later, including input a stopped turn carried forward.
-                self.cancel_awaiting_inputs(&session_id, "任务已取消").await;
+                if let Err(error) = self.cancel_awaiting_inputs(&session_id, "任务已取消").await
+                {
+                    tracing::warn!(
+                        session = session_id.as_str(),
+                        error = %error,
+                        "could not settle every awaiting input after an explicit cancel"
+                    );
+                }
                 // A running turn carries the flag to its terminal, so the
                 // engine records `cancelled` (not resumable `interrupted`).
                 // With nothing running, commit that terminal here.
@@ -10742,7 +10875,7 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                     .to_string();
                 let delivered = self
                     .app
-                    .request_active_task_cancel(&session_id)
+                    .request_active_task_cancel(&session_id, None)
                     .await
                     .map_err(|error| ClientError::Runtime(error.to_string()))?;
                 // A running LOGICAL turn owns the cancellation even in the
@@ -15547,6 +15680,58 @@ mod recovered_continuation_tests {
             false,
         );
         (temporary, client, session, db)
+    }
+
+    #[tokio::test]
+    async fn text_goal_cancel_holds_idle_admission_across_the_database_read() {
+        let (_temporary, client, session, _db) = fixture().await;
+        let guard = client.app.database.lock().await;
+        let mut cancel = Box::pin(client.clear_goal_axis(session.clone()));
+        assert!(futures::poll!(&mut cancel).is_pending());
+        assert!(matches!(
+            client.active.admit(&session),
+            Err(crate::active_turns::TurnAdmissionError::Busy(_))
+        ));
+        drop(guard);
+        cancel.await.unwrap();
+        assert!(!client.has_live_turn(&session));
+    }
+
+    #[tokio::test]
+    async fn text_goal_cancel_cannot_report_success_from_another_goals_terminal() {
+        let (_temporary, client, session, db) = fixture().await;
+        let engine = client.app.task_engine(&db).unwrap();
+        let token = engine.acquire_ownership(&session).await.unwrap();
+        let goal = engine
+            .stores
+            .goals
+            .open(&token, "still owed", leveler_core::now())
+            .await
+            .unwrap();
+        engine.release_ownership(&token).await.unwrap();
+        let event = leveler_engine::EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Cancelled,
+            reason: None,
+            stop: None,
+            failure: None,
+            warnings: Vec::new(),
+            verification: None,
+        };
+        let (kind, payload) = event.to_row().unwrap();
+        leveler_storage::EventRepository::new(&db)
+            .append(&session, None, &kind, &payload, leveler_core::now())
+            .await
+            .unwrap();
+        let result = client.clear_goal_axis(session.clone()).await;
+        let rows = engine.stores.goals.for_task(&token.task_id).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, goal);
+        assert_eq!(rows[0].state, leveler_storage::GoalState::Running);
+        assert!(
+            result.is_err(),
+            "an old Cancelled terminal cannot acknowledge this Goal"
+        );
+        assert!(!client.has_live_turn(&session));
     }
 
     #[tokio::test]

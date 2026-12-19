@@ -8,15 +8,15 @@
 //! - its last run must have succeeded, and
 //! - it must have run after the most recent file change.
 //!
-//! A Goal that changed files must close in one of two honest ways: cite
+//! Without owed requirements, a Goal that changed files must cite
 //! verification that mechanically matches the record, or declare
 //! `not_applicable` with a reason (the completion is then accepted with a
 //! warning, never as a silently verified success). An undeclared completion is
 //! refused: the runtime does not record Completed while its own warning says
 //! the evidence is insufficient. A read-only goal owes no executable fact:
-//! `not_applicable` there is a normal completion with no boundary. A failed
-//! test/build in the task is hard evidence and cannot be overridden by either
-//! declaration.
+//! `not_applicable` there records model judgement (`Reported`). A failed
+//! citation is refused. Uncited commands are not implicitly required checks.
+//! When requirements are owed, the scope gate evaluates their evidence.
 //!
 //! Everything here is a fact about commands and exit codes. No LLM call, no
 //! keyword reading of the user's goal, no opinion about whether the change is

@@ -574,13 +574,9 @@ pub(crate) fn completion_receipt(resolution: &str, warnings: &[String]) -> Strin
     receipt
 }
 
-/// The name of the injected task-commitment tool (Chat turns only).
-///
-/// This is the goal-commitment entry, not a delegation entry: the model
-/// declares that the user's request is work to be carried to completion, and
-/// the running turn binds itself to a durable goal. No sub-agent is created —
-/// `spawn_agent` is the only tool that delegates. It is not inferred from the
-/// user's words.
+/// Historical task-commitment spelling retained for legacy records.
+/// Current model requests never advertise this tool. Only an explicit
+/// user entry can bind a durable Goal.
 pub const COMMIT_TASK_TOOL: &str = "commit_task";
 
 /// The structured `GoalIntercepted` kind the executor emits when it refuses a
