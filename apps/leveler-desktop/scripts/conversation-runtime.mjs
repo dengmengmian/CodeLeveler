@@ -3,10 +3,8 @@
 import { _electron as electron } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { connect } from 'node:net';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, writeFile, readFile, readdir, lstat } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -23,6 +21,8 @@ const temp = await mkdtemp(path.join(os.tmpdir(), 'cl-p35-')), home = path.join(
 await mkdir(home); await mkdir(path.join(workspace, 'src'), { recursive: true });
 const beforeFile = 'const RECOMMENDED: &[&str] = &["gpt-5.6"];\n';
 const afterFile = 'const RECOMMENDED: &[&str] = &["gpt-6"];\n';
+const openingPrompt = '看下现在最新模型，同步更新配置';
+const finalAnswer = '已同步最新模型。';
 await writeFile(path.join(workspace, 'src/models.rs'), beforeFile);
 await writeFile(path.join(workspace, 'src/config.rs'), 'const MODELS: &str = "recommended";\n');
 const caseIds = ['W1_completed_thought', 'W2_confirmed_applied_diff', 'W3_cross_round_exploration', 'W4_interactive_chat', 'W5_finalization', 'W6_cancellation', 'W7_compaction_resume'];
@@ -33,7 +33,7 @@ async function identity() {
   for (const file of [path.join(source, 'apps/leveler-desktop/scripts/conversation.mjs'), fileURLToPath(import.meta.url), providerPath]) scripts[file] = sha(await readFile(file));
   return { commit: git(['rev-parse', 'HEAD']), source_status: git(['status', '--porcelain']), binary_sha256: sha(await readFile(binary)), binary_version: execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim(), scripts };
 }
-const report = { binary, client, renderer: 'electron', renderer_started: false, identity: await identity(), results: [], failed: 0, home, workspace, scope: 'actual Runtime/Wire/Projection/Renderer; raw IPC is explicitly identified where Desktop exposes no command' };
+const report = { binary, client, renderer: 'electron', renderer_started: false, identity: await identity(), results: [], failed: 0, home, workspace, scope: 'actual Runtime/Wire/Projection/Renderer' };
 const author = process.env.LEVELER_ACCEPTANCE_ALLOW_WIP === '1';
 if (!author) { assert.equal(report.identity.source_status, '', 'candidate must be clean'); assert.ok(report.identity.binary_version.includes(report.identity.commit.slice(0, 12)), 'source/binary revision mismatch'); }
 report.qualification = !author;
@@ -60,36 +60,6 @@ function facts(id) {
   const code = `import sqlite3,pathlib,json,sys\nfor p in pathlib.Path(sys.argv[1]).rglob('sessions.db'):\n c=sqlite3.connect('file:'+str(p)+'?mode=ro',uri=True);c.row_factory=sqlite3.Row\n if c.execute('select 1 from sessions where id=?',(sys.argv[2],)).fetchone():\n  print(json.dumps({'db':str(p),'session':dict(c.execute('select * from sessions where id=?',(sys.argv[2],)).fetchone()),'turns':[dict(x) for x in c.execute('select * from turns where session_id=? order by ordinal',(sys.argv[2],))],'events':[dict(x) for x in c.execute('select * from events where session_id=? order by sequence',(sys.argv[2],))],'messages':[dict(x) for x in c.execute('select * from session_messages where session_id=? order by ordinal',(sys.argv[2],))]},ensure_ascii=False));break\nelse:raise RuntimeError('missing isolated session database')`;
   const result = spawnSync('python3', ['-c', code, home, id], { encoding: 'utf8' }); if (result.status !== 0) throw new Error(result.stderr); return JSON.parse(result.stdout);
 }
-async function rawIPC(command) {
-  assert.ok(ownRuntime?.pid && ownRuntime.runtime_id, 'own runtime identity must already be observed');
-  const sockets = [];
-  async function visit(dir) { for (const name of await readdir(dir)) { const file = path.join(dir, name), stat = await lstat(file); if (stat.isSocket()) sockets.push(file); else if (stat.isDirectory()) await visit(file); } }
-  await visit(path.join(home, 'run'));
-  // The wire major/minor are read from the product's single source of truth:
-  // a script that hardcoded them silently stopped speaking to the runtime the
-  // day the protocol moved, and reported the silence as a product timeout.
-  const protocol = (() => {
-    const text = readFileSync(path.join(source, 'crates/leveler-client-protocol/src/version.rs'), 'utf8');
-    const block = text.match(/pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion \{([\s\S]*?)\};/);
-    if (!block) throw new Error('cannot read PROTOCOL_VERSION from the candidate source');
-    const pick = name => Number(block[1].match(new RegExp(name + ":\\s*(\\d+)"))[1]);
-    return { major: pick('major'), minor: pick('minor') };
-  })();
-  const wrap = body => ({ protocol, capabilities: ['optional_workspace'], body });
-  async function request(socket, body) {
-    return new Promise((resolve, reject) => { const stream = connect(socket); let bytes = Buffer.alloc(0); const timer = setTimeout(() => { stream.destroy(); reject(new Error('raw IPC timeout')); }, 30000);
-      stream.on('connect', () => { const payload = Buffer.from(JSON.stringify(wrap(body))), size = Buffer.alloc(4); size.writeUInt32BE(payload.length); stream.write(Buffer.concat([size, payload])); });
-      stream.on('error', reject); stream.on('data', data => { bytes = Buffer.concat([bytes, data]); if (bytes.length >= 4 && bytes.length >= bytes.readUInt32BE(0) + 4) { clearTimeout(timer); stream.end(); resolve(JSON.parse(bytes.subarray(4, bytes.readUInt32BE(0) + 4)).body); } });
-    });
-  }
-  for (const socket of sockets) {
-    const info = await request(socket, { type: 'runtime_info' });
-    if (info.type !== 'runtime_info' || info.body.pid !== ownRuntime.pid || info.body.runtime_id !== ownRuntime.runtime_id) continue;
-    const response = await request(socket, { type: 'deliver', body: wrap({ command_id: randomUUID(), session_id: command.session_id, issued_at: new Date().toISOString(), expected_version: null, command }) });
-    assert.equal(response.type, 'ack', JSON.stringify(response)); return { socket, runtime_id: info.body.runtime_id, pid: info.body.pid, command, response };
-  }
-  throw new Error('No isolated socket matches observed RuntimeInfo identity');
-}
 async function snapshot(id) { return page.evaluate(id => window.desktop.snapshot(id), id); }
 async function deliver(id, command) {
   const commandId = randomUUID();
@@ -105,6 +75,19 @@ async function thoughts() {
   assert.equal(await page.locator('.thought-row:not(.thought-live)').count(), 0, 'a settled Thought was painted in the conversation');
   return [];
 }
+async function assertReceipt(selector, label, expectedIds) {
+  const group = page.locator(selector);
+  assert.equal(await group.count(), 1);
+  const summary = group.locator(':scope > .execution-summary');
+  assert.equal(await summary.locator('.execution-label').innerText(), label);
+  await summary.click();
+  const items = group.locator(':scope > .execution-body > .tool-row');
+  await items.first().waitFor();
+  const members = await items.evaluateAll(rows => rows.map(row => row.dataset.toolId));
+  assert.deepEqual(members, expectedIds);
+  await summary.click();
+  return { label, members };
+}
 async function assertPresentation(id, name) {
   const bodies = await thoughts();
   let patch;
@@ -117,10 +100,13 @@ async function assertPresentation(id, name) {
   await page.waitForFunction(() => !document.body.classList.contains('rightbar-open'));
   assert.ok(confirmedFile.includes('src/models.rs'), 'the confirmed viewer is not on the edited file');
   for (const marker of ['gpt-5.6', 'gpt-6']) assert.ok(patch.join('').includes(marker), marker);
-  const labels = await page.locator('.execution-group.execution-exploration .execution-label').allTextContents(); assert.equal(labels.length, 1); assert.ok(labels[0].includes('读取 2 次 · 搜索 2 次'));
+  const receipts = [
+    await assertReceipt('.execution-group.execution-exploration', '读取 2 次', ['c1', 'c2']),
+    await assertReceipt('.execution-group.execution-tools[data-group-id="c3"]', '执行了命令', ['c3', 'c4']),
+  ];
   assert.equal((await snapshot(id)).collaboration, 'chat');
   await page.screenshot({ path: path.join(out, name + '.png'), fullPage: true });
-  return { thought_bodies: bodies, receipt_labels: labels, confirmed_diff_text: patch, full_diff_visible: true };
+  return { thought_bodies: bodies, receipts, confirmed_diff_text: patch, full_diff_visible: true };
 }
 async function reopen(id) {
   await page.evaluate(async id => { const index = await window.desktop.listTasks(); const task = index.tasks.find(task => task.id === id); if (!task) throw new Error('own task missing from actual index'); return window.desktop.openTask(task); }, id); await page.locator(`.session-row[aria-selected="true"][data-session-id="${id}"]`).waitFor(); await deliver(id, { type: 'query_session_history', session_id: id, query_id: randomUUID() });
@@ -151,32 +137,52 @@ try {
   await page.evaluate(() => { window.__presentationWire = []; window.desktop.onEvent(frame => window.__presentationWire.push(frame)); });
   page.setDefaultTimeout(20000); page.on('pageerror', error => pageErrors.push(error.message));
   let id;
-  await sendUI('看下现在最新模型，同步更新配置'); id = await poll('selected own Desktop session', selected, Boolean); ownRuntime = await page.evaluate(() => window.desktop.runtimeInfo()); assert.ok(Number.isInteger(ownRuntime.pid) && ownRuntime.pid > 0); report.own_runtime = ownRuntime;
+  await sendUI(openingPrompt); id = await poll('selected own Desktop session', selected, Boolean); ownRuntime = await page.evaluate(() => window.desktop.runtimeInfo()); assert.ok(Number.isInteger(ownRuntime.pid) && ownRuntime.pid > 0); report.own_runtime = ownRuntime;
   report.session_id = id; ownSelectedSession = id;
-  await poll('native final committed', () => snapshot(id), value => value.messages.some(message => message.text.includes('已同步最新模型。')) && value.task_status !== 'running');
+  await poll('native final committed', () => snapshot(id), value => value.messages.some(message => message.text.includes(finalAnswer)) && value.task_status !== 'running');
   const live = await assertPresentation(id, 'full-execution-live'); const durableBefore = facts(id); await writeFile(path.join(out, 'durable-before-compact.json'), JSON.stringify(durableBefore, null, 2));
   const events = (await page.evaluate(() => window.__presentationWire)).filter(frame => frame.event === 'runtime').map(frame => frame.data);
   const completed = events.filter(event => event.type === 'reasoning_completed'); assert.equal(completed.length, 4); assert.deepEqual(completed.map(event => event.elapsed_ms), [0, 0, 0, 0]);
   record(caseIds[0], { wire_completed: completed, ...live });
   const patch = events.find(event => event.type === 'tool_call_completed' && event.id === 'c5'); assert.ok(patch?.applied_diff); assert.equal(await readFile(path.join(workspace, 'src/models.rs'), 'utf8'), afterFile);
   record(caseIds[1], { filesystem_before: beforeFile, filesystem_after: afterFile, matched_tool_id: 'c5', wire_applied_diff: patch.applied_diff, ...live });
-  const exploration = events.filter(event => event.type === 'tool_call_started' && ['c1', 'c2', 'c3', 'c4'].includes(event.id)).map(event => ({ id: event.id, model_step: event.model_step }));
-  assert.deepEqual(exploration, [{ id: 'c1', model_step: 1 }, { id: 'c2', model_step: 1 }, { id: 'c3', model_step: 2 }, { id: 'c4', model_step: 2 }]);
+  const exploration = events.filter(event => event.type === 'tool_call_started' && ['c1', 'c2', 'c3', 'c4'].includes(event.id))
+    .map(({ id, name, model_step, arguments: args }) => ({ id, name, model_step, args: JSON.parse(args) }));
+  assert.deepEqual(exploration, [
+    { id: 'c1', name: 'read', model_step: 1, args: { path: 'src/models.rs' } },
+    { id: 'c2', name: 'read', model_step: 1, args: { path: 'src/config.rs' } },
+    { id: 'c3', name: 'command', model_step: 2, args: { command: 'grep -rn -- recommended .' } },
+    { id: 'c4', name: 'command', model_step: 2, args: { command: 'grep -rn -- MODELS .' } },
+  ]);
+  for (const { id } of exploration) assert.equal(events.find(event => event.type === 'tool_call_completed' && event.id === id)?.ok, true, id);
   record(caseIds[2], { tool_ids: exploration, ...live });
   const collaboration = (await snapshot(id)).collaboration; assert.equal(collaboration, 'chat');
   record(caseIds[3], { ui_created_collaboration: collaboration });
-  assert.equal(await liveThoughts(), 0); assert.equal(await page.getByText('已同步最新模型。', { exact: true }).count(), 1);
+  assert.equal(await liveThoughts(), 0); assert.equal(await page.getByText(finalAnswer, { exact: true }).count(), 1);
   record(caseIds[4], { native_terminal: (await snapshot(id)).task_status, final_count: 1, live_activity_cleared: true });
   // Actually compact the model context, then replay the durable transcript.
-  const beforeContext = await snapshot(id); let compactTransport;
-  report.compact_raw_ipc = await rawIPC({ type: 'compact_context', session_id: id }); compactTransport = 'raw_ipc';
-  const afterCompact = await poll('actual durable ContextCompacted', () => facts(id), value => value.events.some(event => /compact/i.test(event.type)));
-  const compactFacts = afterCompact.events.filter(event => /compact/i.test(event.type)); assert.equal(compactFacts.length, 1);
-  assert.deepEqual(JSON.parse(compactFacts[0].payload).payload, { from: durableBefore.messages.length, to: 1 });
-  const compactSnapshot = await snapshot(id); assert.equal(compactSnapshot.messages.length, 1, 'model context was not compacted to one summary');
-  assert.ok(compactSnapshot.messages.some(message => /摘要|压缩/.test(message.text)), 'actual compacted model context summary missing');
+  const beforeContext = await snapshot(id);
+  const compactAck = await deliver(id, { type: 'compact_context', session_id: id });
+  assert.equal(compactAck.ok, true, JSON.stringify(compactAck));
+  const afterCompact = await poll('actual durable Compacted', () => facts(id), value =>
+    value.events.some(event => event.type === 'compacted') && value.messages.length < durableBefore.messages.length);
+  const compactFacts = afterCompact.events.filter(event => event.type === 'compacted');
+  assert.equal(compactFacts.length, 1);
+  assert.deepEqual(JSON.parse(compactFacts[0].payload).payload, { from: durableBefore.messages.length, to: afterCompact.messages.length });
+  const compactMessages = afterCompact.messages.map(row => JSON.parse(row.payload));
+  const summary = compactMessages[1]?.content?.find(part => part.type === 'text')?.text;
+  assert.equal(compactMessages[1]?.origin?.kind, 'compaction_summary');
+  assert.match(summary, /^\[Earlier context was compacted/);
+  const retainedContext = [
+    { role: 'user', content: openingPrompt },
+    { role: 'user', content: summary },
+    { role: 'assistant', content: finalAnswer },
+  ];
+  assert.deepEqual(compactMessages.map(({ role, content }) => ({ role, content: content.filter(part => part.type === 'text').map(part => part.text).join('\n') })), retainedContext);
+  const compactSnapshot = await snapshot(id);
+  assert.deepEqual(compactSnapshot.messages.map(({ role, text }) => ({ role, content: text })), retainedContext);
   await reopen(id); const replay = await assertPresentation(id, 'after-actual-compact-history-replay');
-  assert.equal(facts(id).messages.length, 1, 'durable replay wrote full history back into model context');
+  assert.deepEqual(facts(id).messages, afterCompact.messages, 'durable replay changed the compact model context');
   phase = 'continue'; await sendUI('继续'); await poll('ordinary continuation after compact', () => snapshot(id), value => value.messages.some(message => message.text.includes('CONTINUATION_AFTER_COMPACT')) && value.task_status !== 'running');
   const afterResume = facts(id); const resumePayload = { kind: afterResume.turns.at(-1)?.kind, payload: JSON.parse(afterResume.turns.at(-1)?.payload ?? '{}') };
   assert.equal(afterResume.turns.length, durableBefore.turns.length + 1, 'continuation turn not persisted');
@@ -189,10 +195,11 @@ try {
   assert.equal(resumePayload.payload.objective.primary, '继续');
   const continuationRequest = requests.find(request => request.phase === 'continue' && request.body.stream === true && request.body.tools?.length);
   assert.ok(continuationRequest, 'actual continuation model request missing');
-  assert.ok(continuationRequest.body.messages.some(message => message.role === 'user' && message.content === compactSnapshot.messages[0].text), 'actual model request did not receive the compacted summary');
-  assert.equal(continuationRequest.body.messages.filter(message => message.role === 'assistant').length, 0, 'replayed assistant history expanded the model context');
+  const sentContext = continuationRequest.body.messages.filter(message => message.role !== 'system');
+  assert.deepEqual(sentContext.map(({ role, content }) => ({ role, content })), [...retainedContext, { role: 'user', content: '继续' }]);
+  assert.ok(sentContext.every(message => !message.tool_calls?.length), 'replayed tool calls entered the model context');
   assert.equal((await snapshot(id)).collaboration, 'chat'); await assertPresentation(id, 'after-compact-continuation');
-  record(caseIds[6], { compact_command_transport: compactTransport, compact_facts: afterCompact.events.filter(event => /compact/i.test(event.type)), model_context_before: beforeContext.messages, model_context_after: compactSnapshot.messages, durable_history_before: durableBefore.events.length, durable_history_after: afterResume.events.length, resume_initiating_kind: resumePayload, replay });
+  record(caseIds[6], { compact_command_transport: 'desktop_preload', compact_ack: compactAck, compact_facts: compactFacts, model_context_before: beforeContext.messages, model_context_after: compactSnapshot.messages, provider_context_after: sentContext, durable_history_before: durableBefore.events.length, durable_history_after: afterResume.events.length, resume_initiating_kind: resumePayload, replay });
   await writeFile(path.join(out, 'durable-after-compact-resume.json'), JSON.stringify(afterResume, null, 2));
   // Cancellation holds a real Python SSE stream after its first delta. Only
   // after native CancelTask ACK+Cancelled is the old response released.
