@@ -1456,23 +1456,37 @@ def scenario_live_provider(report: Report, provider: str, mock):
         pty_.click(head[0], 8)
         folded = pty_.screen.text()
         report.dump("LIVE-live-provider-folded", pty_)
-        match = re.search(r"\+(\d+)/-(\d+)", folded)
-        report.check("LIVE", "clicking the head folds to a +A/-R summary", match is not None, folded[:800])
-        if match:
-            added = int(match.group(1))
-            report.check(
-                "LIVE",
-                "the summary total matches the rows actually painted (%d)" % added,
-                added == painted,
-                "summary +%d vs painted %d" % (added, painted),
-            )
-        pty_.click(head[0], 8)
-        pty_.wait_stable(1.0, 30)
-        report.dump("LIVE-live-provider-reopened", pty_)
+        folded_head = find_edit_head(pty_, "probe_real.go")
+        folded_row = pty_.screen.lines()[folded_head[0]] if folded_head is not None else ""
+        summary = r"\+(\d+) −(\d+)\s*$"
+        match = re.search(summary, folded_row)
         report.check(
             "LIVE",
-            "a second click restores the applied diff",
-            len(diff_rows(pty_)) > 0 and re.search(r"\+\d+/-\d+", pty_.screen.text()) is None,
+            "clicking the head folds the diff to the addition/removal summary",
+            match is not None and not diff_rows(pty_),
+            folded[:800],
+        )
+        counts = tuple(map(int, match.groups())) if match else None
+        report.check(
+            "LIVE",
+            "the summary counts match the 103 added rows that were painted",
+            counts == (103, 0) and painted == 103,
+            "summary %r vs %d painted rows" % (counts, painted),
+        )
+        pty_.click(folded_head[0] if folded_head is not None else head[0], 8)
+        pty_.wait_stable(1.0, 30)
+        report.dump("LIVE-live-provider-reopened", pty_)
+        reopened_head = find_edit_head(pty_, "probe_real.go")
+        reopened_row = pty_.screen.lines()[reopened_head[0]] if reopened_head is not None else ""
+        # The tool row displays its counts in both states. The screen's diff
+        # rows, which disappear on fold, are the evidence of expansion.
+        reopened_match = re.search(summary, reopened_row)
+        report.check(
+            "LIVE",
+            "a second click restores the same complete diff and tool counts",
+            reopened_match is not None
+            and tuple(map(int, reopened_match.groups())) == (103, 0)
+            and diff_rows(pty_) == rows,
             pty_.screen.text()[:600],
         )
         # The complete patch of the model's own edit, through the real
