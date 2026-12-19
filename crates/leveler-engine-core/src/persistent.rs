@@ -38,7 +38,7 @@ pub struct ActiveTurn<'a> {
     session: SessionId,
     id: TurnId,
     start: Option<EventId>,
-    cancellation: CancellationToken,
+    cancellation: Arc<CancellationToken>,
 }
 
 impl PersistentEngine {
@@ -127,13 +127,45 @@ impl PersistentEngine {
             .as_ref()
             .map(TurnInitiationPayload::encode)
             .transpose()?;
-        let (lease, token) = self.claim(session).await?;
+        let lease = RuntimeBootLease::acquire(&self.dir).map_err(StorageError::Io)?;
+        let (token, kind) = self
+            .boot(&lease)
+            .acquire_when(
+                &self.runtime,
+                &self.db,
+                &self.db,
+                &self.db,
+                session,
+                self.turn_kind(session, user.is_some()),
+            )
+            .await?;
+        let row = self
+            .db
+            .start_owned(&token, session, kind, payload.as_deref(), now())
+            .await?;
+        let mut turn = ActiveTurn {
+            engine: self,
+            lease: Arc::new(lease),
+            token,
+            session: session.clone(),
+            id: TurnId::new(row.id),
+            start: None,
+            cancellation: Arc::new(CancellationToken::new()),
+        };
+        turn.publish_start().await?;
+        turn.deliver_pending().await?;
+        if let Some(user) = user {
+            turn.append(&[user]).await?;
+        }
+        Ok(turn)
+    }
+
+    async fn turn_kind(&self, session: &SessionId, has_user: bool) -> Result<&'static str> {
         if TurnRepository::new(&self.db)
             .pending_runtime_turn(session)
             .await?
             .is_some()
         {
-            leveler_storage::OwnershipStore::release(&self.db, &token).await?;
             return Err(EngineError::UnclosedTerminalBoundary(
                 "recover the prior execution first".into(),
             ));
@@ -152,12 +184,9 @@ impl PersistentEngine {
             None => None,
             _ => return Err(EngineError::Corrupt("task terminal event mismatch".into())),
         };
-        let kind = match (user.is_some(), outcome) {
-            (_, Some(TaskOutcome::Cancelled)) => {
-                leveler_storage::OwnershipStore::release(&self.db, &token).await?;
-                return Err(EngineError::Cancelled);
-            }
-            (true, _) => "user",
+        match (has_user, outcome) {
+            (_, Some(TaskOutcome::Cancelled)) => Err(EngineError::Cancelled),
+            (true, _) => Ok("user"),
             (
                 false,
                 Some(
@@ -166,31 +195,9 @@ impl PersistentEngine {
                     | TaskOutcome::BudgetLimited
                     | TaskOutcome::Yielded,
                 ),
-            ) => "resume",
-            _ => {
-                leveler_storage::OwnershipStore::release(&self.db, &token).await?;
-                return Err(EngineError::Config("task is not resumable".into()));
-            }
-        };
-        let row = self
-            .db
-            .start_owned(&token, session, kind, payload.as_deref(), now())
-            .await?;
-        let mut turn = ActiveTurn {
-            engine: self,
-            lease: Arc::new(lease),
-            token,
-            session: session.clone(),
-            id: TurnId::new(row.id),
-            start: None,
-            cancellation: CancellationToken::new(),
-        };
-        turn.publish_start().await?;
-        turn.deliver_pending().await?;
-        if let Some(user) = user {
-            turn.append(&[user]).await?;
+            ) => Ok("resume"),
+            _ => Err(EngineError::Config("task is not resumable".into())),
         }
-        Ok(turn)
     }
 
     /// Repair abandoned WAL input, never redispatch a prior model or tool request.
@@ -256,7 +263,7 @@ impl PersistentEngine {
             session: session.clone(),
             id,
             start,
-            cancellation: CancellationToken::new(),
+            cancellation: Arc::new(CancellationToken::new()),
         };
         if turn.start.is_none() {
             turn.publish_start().await?;
@@ -308,7 +315,7 @@ impl ActiveTurn<'_> {
     pub fn ownership_fence(&self) -> crate::OwnershipFence {
         let mut fence =
             crate::OwnershipFence::new(Arc::new(self.engine.db.clone()), self.token.clone());
-        fence.lease = Some(Arc::downgrade(&self.lease));
+        fence.turn_lifetime = Some(Arc::downgrade(&self.cancellation));
         fence
     }
 
@@ -370,13 +377,28 @@ impl ActiveTurn<'_> {
     }
 
     pub async fn cancel(&self) -> Result<bool> {
-        let accepted = TerminalRepository::new(&self.engine.db)
-            .request_task_cancel(&self.token, &self.session)
-            .await?;
-        if accepted {
-            self.cancellation.cancel();
-        }
-        Ok(accepted)
+        let db = self.engine.db.clone();
+        let session = self.session.clone();
+        let token = self.token.clone();
+        let cancellation = self.cancellation.as_ref().clone();
+        let lease = Arc::clone(&self.lease);
+        // SQLite can commit even if the caller stops waiting for the reply.
+        // Keep this boot live until the worker has propagated the durable result.
+        Ok(tokio::spawn(async move {
+            let _lease = lease;
+            let accepted = TerminalRepository::new(&db)
+                .request_task_cancel(&token, &session)
+                .await?;
+            if accepted {
+                cancellation.cancel();
+            }
+            Ok::<_, OwnershipError>(accepted)
+        })
+        .await
+        .map_err(|error| EngineError::Execution {
+            detail: format!("cancellation worker failed: {error}"),
+            model: None,
+        })??)
     }
 
     async fn persist(&self, event: EventPayload) -> Result<EventEnvelope> {

@@ -1,6 +1,6 @@
 use crate::EngineError;
 use leveler_core::SessionId;
-use std::sync::Arc;
+use std::{future, sync::Arc};
 
 /// A boot as the engine sees it: its id, and the host's answer to whether
 /// some other boot is still alive.
@@ -26,6 +26,27 @@ impl EngineBoot {
         ownership: &dyn leveler_storage::OwnershipStore,
         session_id: &SessionId,
     ) -> Result<leveler_core::OwnershipToken, EngineError> {
+        self.acquire_when(
+            runtime_id,
+            tasks,
+            turns,
+            ownership,
+            session_id,
+            future::ready(Ok(())),
+        )
+        .await
+        .map(|(token, ())| token)
+    }
+
+    pub(crate) async fn acquire_when<T>(
+        &self,
+        runtime_id: &leveler_core::RuntimeId,
+        tasks: &dyn leveler_storage::TaskStore,
+        turns: &dyn leveler_storage::TurnStore,
+        ownership: &dyn leveler_storage::OwnershipStore,
+        session_id: &SessionId,
+        admit: impl future::Future<Output = Result<T, EngineError>>,
+    ) -> Result<(leveler_core::OwnershipToken, T), EngineError> {
         let task_id = tasks
             .ensure_for_session(session_id, leveler_core::now())
             .await?;
@@ -51,11 +72,22 @@ impl EngineBoot {
         if let Some(refusal) = self.owner_refusal(runtime_id, &task_id, &current) {
             return Err(refusal);
         }
+        // Check admission against the epoch observed above. Only an accepted
+        // attempt may advance the epoch, and only if no other boot won it.
+        let admitted = match admit.await {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                let winner = ownership.current(&task_id).await?;
+                return Err(winner
+                    .and_then(|winner| self.owner_refusal(runtime_id, &task_id, &winner))
+                    .unwrap_or(error));
+            }
+        };
         match ownership
             .acquire(&task_id, runtime_id, &self.id, current.epoch)
             .await
         {
-            Ok(token) => Ok(token),
+            Ok(token) => Ok((token, admitted)),
             // Losing the compare-and-swap means someone acquired first. Say
             // who, by the same rules; a change no refusal describes — this
             // boot racing itself, a winner already gone — stays stale.
@@ -120,7 +152,7 @@ pub trait ExecutionFence: Send + Sync {
 pub struct OwnershipFence {
     ownership: Arc<dyn leveler_storage::OwnershipStore>,
     token: leveler_core::OwnershipToken,
-    pub(crate) lease: Option<std::sync::Weak<crate::runtime_boot::RuntimeBootLease>>,
+    pub(crate) turn_lifetime: Option<std::sync::Weak<tokio_util::sync::CancellationToken>>,
 }
 
 impl OwnershipFence {
@@ -131,7 +163,7 @@ impl OwnershipFence {
         Self {
             ownership,
             token,
-            lease: None,
+            turn_lifetime: None,
         }
     }
 }
@@ -144,10 +176,9 @@ impl ExecutionFence for OwnershipFence {
                 if owner.runtime.as_ref() == Some(&self.token.runtime_id)
                     && owner.boot.as_ref() == Some(&self.token.boot_id)
                     && owner.epoch == self.token.owner_epoch
-                    && self
-                        .lease
-                        .as_ref()
-                        .is_none_or(|lease| lease.strong_count() > 0) =>
+                    && self.turn_lifetime.as_ref().is_none_or(|turn| {
+                        turn.upgrade().is_some_and(|signal| !signal.is_cancelled())
+                    }) =>
             {
                 Ok(())
             }
