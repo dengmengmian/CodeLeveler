@@ -871,6 +871,8 @@ mod tests {
             "When work takes a while without a new result",
             "current status and what you are waiting for",
             "Do not turn an extended task into a stream of tools alone",
+            "A text-only reply can end the turn",
+            "send the update alongside the next tool call",
             "Do not narrate every tool call",
             "invent findings or progress",
         ] {
