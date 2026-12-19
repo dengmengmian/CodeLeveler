@@ -9,8 +9,9 @@
 //! not judge whether the work satisfies the user, and does not know what kind
 //! of agent produced it.
 
+use leveler_coding_workflow::{AgentState, VerificationReport};
 use leveler_core::{GoalId, SessionId, TaskId, TurnId};
-use leveler_lifecycle::{AgentState, SessionStatus, StopReason, VerificationReport};
+use leveler_lifecycle::{SessionStatus, StopReason};
 use leveler_storage::{EngineStores, EventStore, SessionRecord};
 
 use crate::log::{DanglingCall, EventLog, SnapshotView};

@@ -45,6 +45,10 @@ pub use injected_tools::{
 pub use leveler_agent_core::{
     BudgetDimension, BudgetExhaustion, DEFAULT_MODEL_STEP_CEILING, ModelStepLimits,
 };
+pub use leveler_coding_workflow::{
+    CollaborationMode, EvidenceLedger, ObjectiveAnchor, ObjectiveSource, PlanOrigin, PlanState,
+    PlanStep, ProgressCaps, ProgressLedger, TurnPhase,
+};
 pub use leveler_context::{COMPACT_KEEP_RECENT, compact_messages, estimate_tokens};
 pub use leveler_engine::{
     ChildToolEvent, EventBarrier, ExecutionFence, ModelCallKind, ModelRequestRecord, PortError,
@@ -54,10 +58,7 @@ pub use leveler_execution::{
     AutoClarify, ClarificationImage, ClarificationImageRef, ClarificationQuestion,
     ClarificationQuestionKind, ClarificationReply, ClarificationRequest, Clarifier, ClarifyOutcome,
 };
-pub use leveler_lifecycle::{
-    ChildLimit, ChildStop, CollaborationMode, EvidenceLedger, ObjectiveAnchor, ObjectiveSource,
-    PlanOrigin, PlanState, PlanStep, ProgressCaps, ProgressLedger, StopReason, TurnPhase,
-};
+pub use leveler_lifecycle::{ChildLimit, ChildStop, StopReason};
 pub use live_model::{
     LiveModelSwitch, LiveModelSwitchHost, ModelSwitchRequest, ModelSwitchStatus, SwitchRejection,
 };

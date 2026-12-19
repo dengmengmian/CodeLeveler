@@ -15,9 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use leveler_agent::agent_registry::AgentRoots;
 use leveler_agent::{AgentEvent, Executor};
+use leveler_coding_workflow::ChildSpawnSpec;
 use leveler_core::{RequestId, ToolCallId};
 use leveler_execution::{PermissionProfile, Workspace};
-use leveler_lifecycle::ChildSpawnSpec;
 use leveler_model::{
     ContentPart, FinishReason, Message, ModelError, ModelEventStream, ModelProfile, ModelRef,
     ModelRequest, ModelResponse, ModelRuntime, ReasoningEffort, Role, TokenUsage, ToolCall,

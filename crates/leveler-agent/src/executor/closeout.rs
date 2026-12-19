@@ -225,7 +225,7 @@ pub struct CloseoutInput {
     /// confirmation. Waiting for authorization is a normal product state, not
     /// an unresolved task, so the closeout must not nudge the model past it.
     pub plan_confirmation_pending: bool,
-    /// The model's own latest plan has reached the [`leveler_lifecycle::PauseBoundary`]
+    /// The model's own latest plan has reached the [`leveler_coding_workflow::PauseBoundary`]
     /// the user authorized through a validated intent declaration.
     ///
     /// This is an authorization fact read from the durable boundary and the

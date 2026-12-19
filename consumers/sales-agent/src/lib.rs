@@ -20,6 +20,7 @@ use leveler_agent_core::{
     ToolOutcome, ToolRuntime, ToolRuntimeError,
 };
 use leveler_core::ToolCallId;
+use leveler_lifecycle::{SessionStatus, TaskOutcome};
 use leveler_model::{
     ContentPart, ModelEventStream, ModelProfile, ModelRef, ModelRequest, ModelResponse,
     ModelRuntime, TokenUsage, ToolCall, ToolDefinition, stream_from_response,
@@ -457,6 +458,32 @@ pub struct RunReport {
     pub events: Vec<AgentEvent>,
     pub calls: Vec<ToolInvocation>,
     pub usage: TokenUsage,
+    pub task_outcome: TaskOutcome,
+    pub session_status: SessionStatus,
+}
+
+/// Consumer-owned completion policy: a natural model end is the business
+/// workflow's completed run; cancellation is terminal; an exhausted budget is
+/// resumable; hitting a host-pinned window ends without a business verdict.
+pub fn outcome_for_stop(reason: &StopReason) -> TaskOutcome {
+    match reason {
+        StopReason::ModelEnd => TaskOutcome::Completed,
+        StopReason::Cancelled => TaskOutcome::Cancelled,
+        StopReason::BudgetExhausted(_) => TaskOutcome::BudgetLimited,
+        StopReason::ModelStepCeiling { .. } => TaskOutcome::Failed,
+        StopReason::ModelStepWindowLimit { .. } => TaskOutcome::Yielded,
+    }
+}
+
+pub fn session_status_for_outcome(outcome: TaskOutcome) -> SessionStatus {
+    match outcome {
+        TaskOutcome::Completed => SessionStatus::Completed,
+        TaskOutcome::Blocked => SessionStatus::Blocked,
+        TaskOutcome::Yielded | TaskOutcome::BudgetLimited => SessionStatus::Incomplete,
+        TaskOutcome::Failed => SessionStatus::Failed,
+        TaskOutcome::Interrupted => SessionStatus::Interrupted,
+        TaskOutcome::Cancelled => SessionStatus::Cancelled,
+    }
 }
 
 pub async fn run_with_runtime(
@@ -525,11 +552,15 @@ pub async fn run_with_runtime(
             }
             total
         });
+    let task_outcome = outcome_for_stop(&stop.reason);
+    let session_status = session_status_for_outcome(task_outcome);
     Ok(RunReport {
         stop,
         events,
         calls,
         usage,
+        task_outcome,
+        session_status,
     })
 }
 

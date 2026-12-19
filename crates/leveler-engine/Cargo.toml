@@ -25,6 +25,7 @@ tracing = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
 
+leveler-coding-workflow = { workspace = true }
 [dev-dependencies]
 leveler-provider = { workspace = true }
 leveler-test-support = { workspace = true }

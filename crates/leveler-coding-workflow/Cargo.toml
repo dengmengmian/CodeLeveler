@@ -1,0 +1,17 @@
+[package]
+name = "leveler-coding-workflow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Coding-domain workflow vocabulary: agent phases, plans, requirements, verification, review findings, goal checkpoints and child spawn identity."
+
+[dependencies]
+leveler-lifecycle = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

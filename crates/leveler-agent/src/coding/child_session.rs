@@ -6,9 +6,9 @@
 //! work, whether the child had already handed its findings over — so it lives
 //! here, and so does rebuilding the child's context from its durable session.
 
+use leveler_coding_workflow::ChildSpawnSpec;
 use leveler_core::SessionId;
 use leveler_engine::{EngineError, EngineEvent, LostChild, MAX_CHILD_RESUMES, ResumedChild};
-use leveler_lifecycle::ChildSpawnSpec;
 use leveler_model::{Message, RuntimeNoticeKind, TranscriptOrigin};
 use leveler_storage::EventStore;
 

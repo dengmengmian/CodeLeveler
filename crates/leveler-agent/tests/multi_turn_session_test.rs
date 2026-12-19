@@ -1163,7 +1163,7 @@ async fn progress_snapshots_are_deduped_but_turn_boundaries_remain() {
         .await
         .expect("second chat");
 
-    let ledgers = |events: &[EngineEvent]| -> Vec<leveler_lifecycle::ProgressLedger> {
+    let ledgers = |events: &[EngineEvent]| -> Vec<leveler_coding_workflow::ProgressLedger> {
         events
             .iter()
             .filter_map(|event| match event {
@@ -1429,8 +1429,8 @@ async fn a_completed_task_ignores_a_later_active_ledger() {
         .await
         .expect("chat1");
 
-    let stale = leveler_lifecycle::ProgressLedger {
-        phase: leveler_lifecycle::TurnPhase::Active,
+    let stale = leveler_coding_workflow::ProgressLedger {
+        phase: leveler_coding_workflow::TurnPhase::Active,
         cumulative_commands: 43,
         cumulative_model_steps: 65,
         cumulative_duration_ms: 775_114,

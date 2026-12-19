@@ -1919,7 +1919,7 @@ async fn a_continuation_authorization_reenters_the_paused_goal() {
                 && record.operations.iter().any(|operation| {
                     matches!(
                         operation,
-                        leveler_lifecycle::UserIntentOperation::ContinueTask
+                        leveler_coding_workflow::UserIntentOperation::ContinueTask
                     )
                 })
                 && !record.pause_in_force

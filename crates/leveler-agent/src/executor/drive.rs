@@ -4,13 +4,13 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-use leveler_context::{
-    FoldRequirement, ProjectInstruction, render_instructions, scoped_rule_sources,
-};
-use leveler_lifecycle::{
+use leveler_coding_workflow::{
     EvidenceLedger, FindingConfidence, FindingDetails, FindingKind, FindingSeverity,
     ObjectiveAnchor, PlanState, ProgressCaps, RequirementKind, ReviewDimension, TurnPhase,
     VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
+};
+use leveler_context::{
+    FoldRequirement, ProjectInstruction, render_instructions, scoped_rule_sources,
 };
 use leveler_model::{
     CompactionLedger, CompactionOutcome, CompactionRecord, CompactionTrigger, ContentPart,
@@ -68,7 +68,7 @@ use leveler_agent_core::{
     Agent, AgentCoreError, AgentHarness, BudgetDimension, BudgetExhaustion, Flow, LoopContext,
     LoopStop, ModelRound, ModelStepLimits, RequestShape, SpentBefore, StopReason as KernelStop,
 };
-use leveler_lifecycle::ProgressLedger;
+use leveler_coding_workflow::ProgressLedger;
 use leveler_model::ToolDefinition;
 
 /// The per-request shape for one model, from the policy the host resolved for
@@ -1990,7 +1990,7 @@ impl<'a> Drive<'a> {
                 .find(|record| {
                     record.tool == "background_task"
                         && record.tool_call_id == key
-                        && record.scope == leveler_lifecycle::MutationScope::Unknown
+                        && record.scope == leveler_coding_workflow::MutationScope::Unknown
                 })
                 .map(|record| record.mutation_ops);
         };
@@ -3294,7 +3294,7 @@ impl Drive<'_> {
     fn delivered_input_authorizes(&self, quote: &str) -> bool {
         self.delivered_user_inputs
             .iter()
-            .any(|text| leveler_lifecycle::quote_is_in_input(quote, text))
+            .any(|text| leveler_coding_workflow::quote_is_in_input(quote, text))
     }
 
     /// The delivered message a quote comes from, newest first.
@@ -3302,7 +3302,7 @@ impl Drive<'_> {
         self.delivered_user_inputs
             .iter()
             .rev()
-            .find(|text| leveler_lifecycle::quote_is_in_input(quote, text))
+            .find(|text| leveler_coding_workflow::quote_is_in_input(quote, text))
             .map(String::as_str)
     }
 
@@ -3314,7 +3314,7 @@ impl Drive<'_> {
     /// state. The model's reading of the messages is the input; the runtime
     /// never re-derives it from keywords.
     async fn apply_user_intent(&mut self, call: &ToolCall) -> Result<String, IntentCall> {
-        use leveler_lifecycle::{
+        use leveler_coding_workflow::{
             IntentError, IntentProjection, UserIntentDeclaration, UserIntentOperation,
             project_intent,
         };
@@ -3341,7 +3341,7 @@ impl Drive<'_> {
             arguments,
             &intent_sources,
             &self.latest_user_input,
-            leveler_lifecycle::INTENT_SOURCE_QUOTE_MAX_CHARS,
+            leveler_coding_workflow::INTENT_SOURCE_QUOTE_MAX_CHARS,
             "declare_intent",
         )
         .map_err(IntentCall::Refused)?;
@@ -3646,7 +3646,7 @@ impl Drive<'_> {
     /// The model supplies the reading; the runtime supplies identity, order
     /// and durability.
     async fn apply_scope_change(&mut self, call: &ToolCall) -> Result<String, IntentCall> {
-        use leveler_lifecycle::ScopeDeclaration;
+        use leveler_coding_workflow::ScopeDeclaration;
 
         let Some(binder) = self.executor.goal_binder().cloned() else {
             return Err(IntentCall::Refused(
@@ -3731,23 +3731,23 @@ impl Drive<'_> {
         // lets the refusal name the exact operation and the fix; the store
         // error alone says which field but not which operation.
         for (index, operation) in declaration.operations.iter().enumerate() {
-            if let Err(error) = leveler_lifecycle::validate_operation_shape(operation) {
+            if let Err(error) = leveler_coding_workflow::validate_operation_shape(operation) {
                 return Err(IntentCall::Refused(scope_shape_refusal(index, &error)));
             }
         }
         let workspace = self.executor.tool_context.execution.workspace.as_deref();
         for (index, operation) in declaration.operations.iter().enumerate() {
             let (kind, target) = match operation {
-                leveler_lifecycle::ScopeOperation::Add { kind, target, .. }
-                | leveler_lifecycle::ScopeOperation::Replace { kind, target, .. } => {
+                leveler_coding_workflow::ScopeOperation::Add { kind, target, .. }
+                | leveler_coding_workflow::ScopeOperation::Replace { kind, target, .. } => {
                     (Some(*kind), target.as_deref())
                 }
-                leveler_lifecycle::ScopeOperation::Amend { kind, target, .. } => {
+                leveler_coding_workflow::ScopeOperation::Amend { kind, target, .. } => {
                     (*kind, target.as_deref())
                 }
                 _ => (None, None),
             };
-            if kind == Some(leveler_lifecycle::RequirementKind::Effect)
+            if kind == Some(leveler_coding_workflow::RequirementKind::Effect)
                 && let Some(tool) =
                     target.and_then(crate::injected_tools::control_tool_effect_target)
             {
@@ -3758,7 +3758,7 @@ impl Drive<'_> {
                     ),
                 ));
             }
-            if kind == Some(leveler_lifecycle::RequirementKind::Effect)
+            if kind == Some(leveler_coding_workflow::RequirementKind::Effect)
                 && let (Some(target), Some(workspace)) = (target, workspace)
                 && let Some(refusal) =
                     crate::injected_tools::unprovable_effect_target(target, workspace.root())
@@ -3775,13 +3775,13 @@ impl Drive<'_> {
         let mut content_notes = Vec::new();
         for (index, operation) in declaration.operations.iter().enumerate() {
             let (kind, target, text) = match operation {
-                leveler_lifecycle::ScopeOperation::Add {
+                leveler_coding_workflow::ScopeOperation::Add {
                     kind, target, text, ..
                 }
-                | leveler_lifecycle::ScopeOperation::Replace {
+                | leveler_coding_workflow::ScopeOperation::Replace {
                     kind, target, text, ..
                 } => (Some(*kind), target.as_deref(), Some(text.as_str())),
-                leveler_lifecycle::ScopeOperation::Amend {
+                leveler_coding_workflow::ScopeOperation::Amend {
                     kind: Some(kind),
                     target,
                     text,
@@ -3789,7 +3789,7 @@ impl Drive<'_> {
                 } => (Some(*kind), target.as_deref(), text.as_deref()),
                 _ => continue,
             };
-            if kind != Some(leveler_lifecycle::RequirementKind::Content) {
+            if kind != Some(leveler_coding_workflow::RequirementKind::Content) {
                 continue;
             }
             let Some(target) = target.map(str::trim).filter(|target| !target.is_empty()) else {
@@ -3910,7 +3910,7 @@ impl Drive<'_> {
                         .events
                         .iter()
                         .filter(|event| {
-                            event.operation == leveler_lifecycle::ScopeOperationKind::Amend
+                            event.operation == leveler_coding_workflow::ScopeOperationKind::Amend
                                 && (event.kind.is_some()
                                     || event.target.is_some()
                                     || event.cwd.is_some())
@@ -4380,7 +4380,7 @@ impl Drive<'_> {
 /// Both facts are STRUCTURED state, never a reading of the conversation:
 /// `goal_paused` is the durable pause flag written by a validated intent
 /// declaration (or by the window that ended at the boundary), and `reached`
-/// asks the declared [`leveler_lifecycle::PauseBoundary`] whether the model's
+/// asks the declared [`leveler_coding_workflow::PauseBoundary`] whether the model's
 /// own plan has completed the step it names. Nothing here classifies the
 /// user's wording.
 async fn user_pause_state(
@@ -4669,8 +4669,8 @@ impl Drive<'_> {
 async fn retained_facts_after_fold(
     binder: Option<std::sync::Arc<dyn leveler_engine::GoalBinder>>,
     objective: String,
-    plan_state: leveler_lifecycle::PlanState,
-    progress: leveler_lifecycle::ProgressLedger,
+    plan_state: leveler_coding_workflow::PlanState,
+    progress: leveler_coding_workflow::ProgressLedger,
     verification_runs: Vec<crate::executor::goal_verification::VerificationRun>,
 ) -> Option<leveler_model::Message> {
     const MAX: usize = 3_500;
@@ -4693,7 +4693,7 @@ async fn retained_facts_after_fold(
             objective.chars().take(400).collect::<String>()
         ));
     }
-    let owed: Vec<&leveler_lifecycle::RequirementItem> =
+    let owed: Vec<&leveler_coding_workflow::RequirementItem> =
         requirements.iter().filter(|item| item.is_owed()).collect();
     if !owed.is_empty() {
         text.push_str("Recorded user requirements (the Gate uses exactly this set):\n");
@@ -6392,7 +6392,7 @@ impl AgentHarness for Drive<'_> {
                 // Replaced steps are history: they are neither current work nor
                 // completed delivery, so the model's own progress context does
                 // not include them in its denominator.
-                "total": self.plan_state.steps.iter().filter(|s| s.status != leveler_lifecycle::ABANDONED).count(),
+                "total": self.plan_state.steps.iter().filter(|s| s.status != leveler_coding_workflow::ABANDONED).count(),
                 "completed": self.plan_state.steps.iter().filter(|s| s.status == "completed").count(),
                 "active": active,
                 "active_omitted": self.plan_state.steps.iter().filter(|s| s.status == "in_progress").count().saturating_sub(3)
@@ -9870,7 +9870,7 @@ impl AgentHarness for Drive<'_> {
                                     )),
                                     Some(item)
                                         if item.kind
-                                            != leveler_lifecycle::RequirementKind::Effect =>
+                                            != leveler_coding_workflow::RequirementKind::Effect =>
                                     {
                                         Some(format!(
                                             "requirement `{effect_id}` is not an `effect` — nothing \
@@ -9915,7 +9915,7 @@ impl AgentHarness for Drive<'_> {
                                         .iter()
                                         .filter(|other| {
                                             other.kind
-                                                == leveler_lifecycle::RequirementKind::Effect
+                                                == leveler_coding_workflow::RequirementKind::Effect
                                                 && other.id != effect_id
                                                 && other.target.as_deref().is_some_and(|target| {
                                                     super::goal_verification::command_line_proves_member(
@@ -10008,10 +10008,10 @@ impl AgentHarness for Drive<'_> {
                     .unwrap_or("");
                 if !command.trim().is_empty() {
                     let items = binder.requirements().await?;
-                    let matching: Vec<&leveler_lifecycle::RequirementItem> = items
+                    let matching: Vec<&leveler_coding_workflow::RequirementItem> = items
                         .iter()
                         .filter(|item| {
-                            item.kind == leveler_lifecycle::RequirementKind::Effect
+                            item.kind == leveler_coding_workflow::RequirementKind::Effect
                                 && item.target.as_deref().is_some_and(|target| {
                                     super::goal_verification::command_line_proves_member(
                                         command, target,
@@ -10836,7 +10836,7 @@ impl AgentHarness for Drive<'_> {
                 String,
                 String,
                 String,
-                leveler_lifecycle::ChildSpawnSpec,
+                leveler_coding_workflow::ChildSpawnSpec,
                 Option<String>,
                 bool, // run in background (runtime-resolved default: true)
                 CancellationToken,
@@ -11071,7 +11071,7 @@ impl AgentHarness for Drive<'_> {
                 };
                 self.emit_progress();
                 let (profile_id, profile_role, read_only) = profile.trace_fields();
-                let spec = leveler_lifecycle::ChildSpawnSpec {
+                let spec = leveler_coding_workflow::ChildSpawnSpec {
                     title,
                     files: files.clone(),
                     background,
@@ -11998,7 +11998,7 @@ impl AgentHarness for Drive<'_> {
 /// cannot reduce truthfulness.
 #[allow(clippy::too_many_arguments)]
 fn fold_child_settlement(
-    progress: &mut leveler_lifecycle::ProgressLedger,
+    progress: &mut leveler_coding_workflow::ProgressLedger,
     commands_run: &mut u32,
     modified_files: &mut Vec<String>,
     ledger: &mut EvidenceLedger,
@@ -12090,9 +12090,12 @@ fn fold_child_settlement(
     // alone can answer "did the parent act on what this child found".
     let profile = ChildProfile::resolve(role);
     let (profile_id, profile_role, read_only) = profile.trace_fields();
-    let contribution =
-        leveler_lifecycle::ChildResultProjection::from_findings(id, role.label(), &ledger.findings)
-            .with_profile(profile_id, profile_role, read_only);
+    let contribution = leveler_coding_workflow::ChildResultProjection::from_findings(
+        id,
+        role.label(),
+        &ledger.findings,
+    )
+    .with_profile(profile_id, profile_role, read_only);
     observer(AgentEvent::SubAgentFinished {
         id: id.to_string(),
         nickname: nickname.to_string(),
@@ -12107,7 +12110,7 @@ fn fold_child_settlement(
 }
 
 /// Remove `id` from the durable outstanding-children record.
-fn clear_outstanding_child(progress: &mut leveler_lifecycle::ProgressLedger, id: &str) {
+fn clear_outstanding_child(progress: &mut leveler_coding_workflow::ProgressLedger, id: &str) {
     progress
         .outstanding_children
         .retain(|entry| entry.split('|').next() != Some(id));
@@ -12128,7 +12131,7 @@ fn join_settlement(
             ),
             stop: leveler_lifecycle::ChildStop::Failed,
             limit: None,
-            progress: leveler_lifecycle::ProgressLedger::default(),
+            progress: leveler_coding_workflow::ProgressLedger::default(),
             modified_files: Vec::new(),
             findings: Vec::new(),
             review: None,
@@ -12148,7 +12151,7 @@ fn join_settlement(
 /// Tokens and cost need no pin: they are an absolute projection of the records
 /// seen so far, not a running local the ledger can overwrite.
 fn pin_parent_batch_work(
-    progress: &mut leveler_lifecycle::ProgressLedger,
+    progress: &mut leveler_coding_workflow::ProgressLedger,
     commands_run: u32,
     modified_files: &[String],
 ) {
@@ -12241,7 +12244,7 @@ pub(crate) fn residual_step_limits(
 
 /// Distinct file count if `drive_files` were merged into the epoch path set.
 fn projected_epoch_file_count(
-    progress: &leveler_lifecycle::ProgressLedger,
+    progress: &leveler_coding_workflow::ProgressLedger,
     drive_files: &[String],
 ) -> usize {
     epoch_modified_paths(progress, drive_files).len()
@@ -12371,7 +12374,7 @@ fn json_preview(value: &serde_json::Value) -> String {
 /// The receipt for one accepted `declare_scope` call: what was recorded and
 /// what the set now is. The model reads identity and state, not a re-reading
 /// of the user's words.
-fn scope_receipt_text(projection: &leveler_lifecycle::ScopeProjection) -> String {
+fn scope_receipt_text(projection: &leveler_coding_workflow::ScopeProjection) -> String {
     const MAX_LISTED: usize = 40;
     let owed = projection
         .items
@@ -12441,15 +12444,20 @@ fn scope_receipt_text(projection: &leveler_lifecycle::ScopeProjection) -> String
 /// not at settlement, that the gate will look for that exact line.
 fn append_single_command_hints<'a>(
     receipt: &mut String,
-    entries: impl IntoIterator<Item = (Option<leveler_lifecycle::RequirementKind>, Option<&'a str>)>,
+    entries: impl IntoIterator<
+        Item = (
+            Option<leveler_coding_workflow::RequirementKind>,
+            Option<&'a str>,
+        ),
+    >,
 ) {
     let mut seen = std::collections::HashSet::new();
     for (kind, target) in entries {
         if !matches!(
             kind,
             Some(
-                leveler_lifecycle::RequirementKind::Tests
-                    | leveler_lifecycle::RequirementKind::Command
+                leveler_coding_workflow::RequirementKind::Tests
+                    | leveler_coding_workflow::RequirementKind::Command
             )
         ) {
             continue;
@@ -12473,7 +12481,7 @@ fn append_single_command_hints<'a>(
 fn structured_scope_text(
     objective: &str,
     acceptance: &[String],
-    items: &[leveler_lifecycle::RequirementItem],
+    items: &[leveler_coding_workflow::RequirementItem],
     history: &[leveler_engine::ports::RequirementEvent],
     evidence: &std::collections::HashMap<String, scope_gate::EvidenceStatus>,
     paused: bool,
@@ -12626,7 +12634,7 @@ fn declared_source_quote(
     let span = match object.get("source_span") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => Some(
-            serde_json::from_value::<leveler_lifecycle::SourceSpan>(value.clone()).map_err(
+            serde_json::from_value::<leveler_coding_workflow::SourceSpan>(value.clone()).map_err(
                 |error| {
                     format!(
                         "`{path}.source_span` must be an object with integer `start_line` and \
@@ -12648,9 +12656,9 @@ fn declared_source_quote(
         )),
         (Some(quote), None) => Ok(quote),
         (None, Some(span)) => {
-            use leveler_lifecycle::SourceSpanError;
+            use leveler_coding_workflow::SourceSpanError;
             for text in source_texts {
-                match leveler_lifecycle::resolve_source_span(span, text, max_chars) {
+                match leveler_coding_workflow::resolve_source_span(span, text, max_chars) {
                     Ok(quote) => return Ok(quote),
                     // These two are malformed ranges regardless of the text.
                     Err(error @ (SourceSpanError::ZeroLine | SourceSpanError::Reversed { .. })) => {
@@ -12700,9 +12708,9 @@ fn scope_declaration_refusal(error: &str) -> String {
 /// The refusal text for one malformed `declare_scope` operation. The store
 /// validates the same shape again; this is presentation, and it names the
 /// operation index the store error alone cannot.
-fn scope_shape_refusal(index: usize, error: &leveler_lifecycle::ScopeError) -> String {
+fn scope_shape_refusal(index: usize, error: &leveler_coding_workflow::ScopeError) -> String {
     let fix = match error {
-        leveler_lifecycle::ScopeError::TargetRequired { purpose, .. } => format!(
+        leveler_coding_workflow::ScopeError::TargetRequired { purpose, .. } => format!(
             "Fix: set `target` to {purpose}; use kind `named` only when the user stated a \
              deliverable with no checkable path or command. Do not drop the requirement."
         ),
@@ -12795,7 +12803,7 @@ fn resolve_scope_source_spans(
             object,
             source_texts,
             newest_text,
-            leveler_lifecycle::SCOPE_SOURCE_QUOTE_MAX_CHARS,
+            leveler_coding_workflow::SCOPE_SOURCE_QUOTE_MAX_CHARS,
             &format!("operations[{index}]"),
         )?;
         object.insert("source_quote".to_string(), serde_json::Value::String(quote));
@@ -13285,7 +13293,7 @@ mod artifact_scope_tests {
 
 /// Epoch + this-drive distinct modified paths (source of truth for residual).
 fn epoch_modified_paths(
-    progress: &leveler_lifecycle::ProgressLedger,
+    progress: &leveler_coding_workflow::ProgressLedger,
     drive_files: &[String],
 ) -> Vec<String> {
     let mut paths = progress.cumulative_modified_paths.clone();
@@ -13306,7 +13314,7 @@ fn file_budget_refusal(
     max_modified_files: Option<usize>,
     epoch_file_count: usize,
     call: &ToolCall,
-    progress: &leveler_lifecycle::ProgressLedger,
+    progress: &leveler_coding_workflow::ProgressLedger,
     drive_files: &[String],
 ) -> Option<String> {
     let max = max_modified_files?;
@@ -13344,7 +13352,7 @@ fn file_budget_refusal(
 /// model stream).
 #[allow(clippy::too_many_arguments)]
 fn sync_epoch_progress(
-    progress: &mut leveler_lifecycle::ProgressLedger,
+    progress: &mut leveler_coding_workflow::ProgressLedger,
     epoch_model_steps_at_start: u32,
     epoch_duration_at_start: std::time::Duration,
     run_started: std::time::Instant,
@@ -13469,7 +13477,7 @@ mod residual_budget_tests {
 
     #[test]
     fn pin_parent_batch_work_keeps_local_commands_before_absorb() {
-        use leveler_lifecycle::ProgressLedger;
+        use leveler_coding_workflow::ProgressLedger;
         // Ledger lags (0); local batch already spent 1 command.
         let mut progress = ProgressLedger {
             cumulative_commands: 0,
@@ -13490,8 +13498,8 @@ mod residual_budget_tests {
 
     #[test]
     fn a_reedit_of_a_budgeted_path_does_not_consume_residual() {
+        use leveler_coding_workflow::ProgressLedger;
         use leveler_core::ToolCallId;
-        use leveler_lifecycle::ProgressLedger;
         use leveler_model::ToolCall;
 
         // Re-edit of an already-budgeted path does not consume residual.
@@ -13857,8 +13865,8 @@ fn finding_details_from_args(arguments: &serde_json::Value) -> Result<FindingDet
 /// comes from the model's prose.
 fn finding_adjudication_from_args(
     arguments: &serde_json::Value,
-) -> Result<(String, leveler_lifecycle::FindingAdjudication), String> {
-    use leveler_lifecycle::{
+) -> Result<(String, leveler_coding_workflow::FindingAdjudication), String> {
+    use leveler_coding_workflow::{
         FindingAdjudication, FindingConfidence, FindingDisposition, FindingSeverity,
     };
 
@@ -14012,8 +14020,8 @@ fn required_text_value(
 /// parser, validates it against the review's durable formal set.
 fn review_verdict_from_args(
     arguments: &serde_json::Value,
-) -> Result<(leveler_lifecycle::ReviewVerdict, Vec<String>), String> {
-    use leveler_lifecycle::{
+) -> Result<(leveler_coding_workflow::ReviewVerdict, Vec<String>), String> {
+    use leveler_coding_workflow::{
         ReviewConclusion, ReviewCoverage, ReviewCoverageStatus, ReviewLimitation,
         ReviewLimitationKind, ReviewVerdict,
     };
@@ -14249,8 +14257,8 @@ fn review_verdict_from_args(
 fn investigation_record_from_args(
     arguments: &serde_json::Value,
     review_revision: Option<&str>,
-) -> Result<leveler_lifecycle::InvestigationRecord, String> {
-    use leveler_lifecycle::{InvestigationFact, InvestigationRecord};
+) -> Result<leveler_coding_workflow::InvestigationRecord, String> {
+    use leveler_coding_workflow::{InvestigationFact, InvestigationRecord};
 
     const MAX_OBJECTIVE: usize = 2 * 1024;
     const MAX_TEXT: usize = 1024;
@@ -14383,7 +14391,7 @@ fn investigation_record_from_args(
 #[cfg(test)]
 mod report_finding_details_tests {
     use super::finding_details_from_args;
-    use leveler_lifecycle::{FindingConfidence, FindingSeverity, ReviewDimension};
+    use leveler_coding_workflow::{FindingConfidence, FindingSeverity, ReviewDimension};
 
     #[test]
     fn an_ordinary_finding_carries_no_review_fields() {
@@ -14392,7 +14400,7 @@ mod report_finding_details_tests {
             "summary": "note"
         }))
         .unwrap();
-        assert_eq!(details, leveler_lifecycle::FindingDetails::default());
+        assert_eq!(details, leveler_coding_workflow::FindingDetails::default());
     }
 
     #[test]
@@ -14458,12 +14466,12 @@ mod report_finding_details_tests {
         .unwrap();
         assert_eq!(
             verdict.conclusion,
-            leveler_lifecycle::ReviewConclusion::IssuesFound
+            leveler_coding_workflow::ReviewConclusion::IssuesFound
         );
         assert_eq!(verdict.coverage.len(), 2);
         assert_eq!(
             verdict.coverage[0].status,
-            leveler_lifecycle::ReviewCoverageStatus::Partial
+            leveler_coding_workflow::ReviewCoverageStatus::Partial
         );
         assert_eq!(verdict.limitations.len(), 1);
         assert_eq!(
@@ -14546,11 +14554,11 @@ mod report_finding_details_tests {
         assert_eq!(id, "f-4");
         assert_eq!(
             decision.disposition,
-            leveler_lifecycle::FindingDisposition::Adopted
+            leveler_coding_workflow::FindingDisposition::Adopted
         );
         assert_eq!(
             decision.severity,
-            Some(leveler_lifecycle::FindingSeverity::P0)
+            Some(leveler_coding_workflow::FindingSeverity::P0)
         );
 
         let error = super::finding_adjudication_from_args(&serde_json::json!({
@@ -14893,7 +14901,7 @@ mod compaction_control_tests {
 #[cfg(test)]
 mod completion_staleness_tests {
     use super::verified_record_is_stale;
-    use leveler_lifecycle::{RequirementKind, VerificationRecord, VerificationRecordState};
+    use leveler_coding_workflow::{RequirementKind, VerificationRecord, VerificationRecordState};
 
     fn verified(kind: RequirementKind, workspace_version: u64) -> VerificationRecord {
         VerificationRecord {

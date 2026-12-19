@@ -95,6 +95,12 @@
         "leveler-core",
         "leveler-model"
       ]
+    },
+    {
+      "package": "leveler-coding-workflow",
+      "allowed_internal": [
+        "leveler-lifecycle"
+      ]
     }
   ],
   "forbidden_reach": [
@@ -115,7 +121,8 @@
         "leveler-vcs",
         "leveler-native",
         "leveler-eval",
-        "leveler-test-support"
+        "leveler-test-support",
+        "leveler-coding-workflow"
       ],
       "targets": [
         "leveler-app",
@@ -223,7 +230,8 @@
       "leveler-win-confine",
       "leveler-linux-confine",
       "leveler-win-local-ipc",
-      "leveler-os-helper"
+      "leveler-os-helper",
+      "leveler-coding-workflow"
     ]
   },
   "ratchet": [
@@ -319,27 +327,6 @@
       "close_phase": "P7+"
     },
     {
-      "id": "R2-C04-lifecycle-workflow-files",
-      "kind": "forbidden_file",
-      "package": "leveler-lifecycle",
-      "files": [
-        "src/axes.rs",
-        "src/checkpoint.rs",
-        "src/findings.rs",
-        "src/ledger.rs",
-        "src/objective.rs",
-        "src/plan.rs",
-        "src/progress.rs",
-        "src/requirement.rs",
-        "src/user_intent.rs",
-        "src/verification.rs",
-        "src/workflow.rs"
-      ],
-      "r1_id": "C-04",
-      "reason": "Coding workflow modules still live in generic lifecycle before R2 P2 split",
-      "close_phase": "R2 P2"
-    },
-    {
       "id": "R2-C06-core-home",
       "kind": "forbidden_symbol",
       "package": "leveler-core",
@@ -390,35 +377,6 @@
       "r1_id": "C-05",
       "reason": "Coding resource universe enum in core; extensible resource contract in P6",
       "close_phase": "P6"
-    },
-    {
-      "id": "R2-C04-lifecycle-exports",
-      "kind": "forbidden_symbol",
-      "package": "leveler-lifecycle",
-      "file": "src/lib.rs",
-      "symbols": [
-        "AgentState",
-        "ChildAgentSnapshot",
-        "ChildSpawnSpec",
-        "VerificationStatus"
-      ],
-      "r1_id": "C-04",
-      "reason": "Public Coding workflow re-exports before R2 P2 split",
-      "close_phase": "R2 P2"
-    },
-    {
-      "id": "R2-C04-lifecycle-runtime",
-      "kind": "forbidden_symbol",
-      "package": "leveler-lifecycle",
-      "file": "src/runtime.rs",
-      "symbols": [
-        "ChildAgentSnapshot",
-        "ChildSpawnSpec",
-        "VerificationStatus"
-      ],
-      "r1_id": "C-04",
-      "reason": "Coding lifecycle/verification types inside runtime module before R2 P2 split",
-      "close_phase": "R2 P2"
     },
     {
       "id": "R2-C07-model-authority",
@@ -474,6 +432,32 @@
       "r1_id": "C-07",
       "reason": "Request projection embeds Coding PromptAuthority variant; extension/alias migration in P4/R3",
       "close_phase": "P4"
+    },
+    {
+      "id": "R2-C01-engine-coding-workflow",
+      "kind": "dependency",
+      "package": "leveler-engine",
+      "target": "leveler-coding-workflow",
+      "chain": [
+        "leveler-engine",
+        "leveler-coding-workflow"
+      ],
+      "r1_id": "C-01/C-04",
+      "reason": "Engine terminal/event contract still carries Coding workflow state (moved to domain crate in R2 P2); P4 generic runtime contract",
+      "close_phase": "P4"
+    },
+    {
+      "id": "R2-C03-storage-coding-workflow",
+      "kind": "dependency",
+      "package": "leveler-storage",
+      "target": "leveler-coding-workflow",
+      "chain": [
+        "leveler-storage",
+        "leveler-coding-workflow"
+      ],
+      "r1_id": "C-01/C-03",
+      "reason": "Storage sessions/terminal rows persist Coding AgentState/verification; separate schema in P7",
+      "close_phase": "P7"
     }
   ],
   "closed_exceptions": [
@@ -534,6 +518,81 @@
       "reason": "Catalog YAML embedded with repo-relative include_str!; moved into leveler-model-catalog assets in R2 P1",
       "close_phase": "R2 P1",
       "closed_in": "R2 P1"
+    },
+    {
+      "id": "R2-C04-lifecycle-workflow-files-closed",
+      "kind": "forbidden_file",
+      "package": "leveler-lifecycle",
+      "files": [
+        "src/axes.rs",
+        "src/checkpoint.rs",
+        "src/findings.rs",
+        "src/ledger.rs",
+        "src/objective.rs",
+        "src/plan.rs",
+        "src/progress.rs",
+        "src/requirement.rs",
+        "src/user_intent.rs",
+        "src/verification.rs",
+        "src/workflow.rs"
+      ],
+      "r1_id": "C-04",
+      "reason": "Coding workflow modules still live in generic lifecycle before R2 P2 split",
+      "close_phase": "R2 P2",
+      "closed_in": "R2 P2"
+    },
+    {
+      "id": "R2-C04-lifecycle-exports-closed",
+      "kind": "forbidden_symbol",
+      "package": "leveler-lifecycle",
+      "file": "src/lib.rs",
+      "symbols": [
+        "AgentState",
+        "ChildAgentSnapshot",
+        "ChildSpawnSpec",
+        "VerificationStatus"
+      ],
+      "r1_id": "C-04",
+      "reason": "Public Coding workflow re-exports before R2 P2 split",
+      "close_phase": "R2 P2",
+      "closed_in": "R2 P2"
+    },
+    {
+      "id": "R2-C04-lifecycle-runtime-closed",
+      "kind": "forbidden_symbol",
+      "package": "leveler-lifecycle",
+      "file": "src/runtime.rs",
+      "symbols": [
+        "ChildAgentSnapshot",
+        "ChildSpawnSpec",
+        "VerificationStatus"
+      ],
+      "r1_id": "C-04",
+      "reason": "Coding lifecycle/verification types inside runtime module before R2 P2 split",
+      "close_phase": "R2 P2",
+      "closed_in": "R2 P2"
+    }
+  ],
+  "consumer_allowlists": [
+    {
+      "path": "consumers/generic-lifecycle",
+      "allowed_internal": [
+        "leveler-lifecycle"
+      ],
+      "r1_id": "C-04",
+      "reason": "Generic Lifecycle consumer must not pull Coding workflow/agent/engine/app/product crates"
+    },
+    {
+      "path": "consumers/sales-agent",
+      "allowed_internal": [
+        "leveler-agent-core",
+        "leveler-core",
+        "leveler-model",
+        "leveler-provider",
+        "leveler-lifecycle"
+      ],
+      "r1_id": "G-07",
+      "reason": "Standalone non-Coding consumer uses only approved generic kernel/model/provider crates"
     }
   ]
 }

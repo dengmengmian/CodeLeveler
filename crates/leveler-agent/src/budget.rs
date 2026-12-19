@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use leveler_lifecycle::ProgressLedger;
+use leveler_coding_workflow::ProgressLedger;
 use leveler_model::{ModelPricing, TokenUsage};
 use tokio::sync::Mutex;
 

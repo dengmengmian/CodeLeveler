@@ -22,8 +22,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use leveler_coding_workflow::{CheckpointReason, GOAL_CHECKPOINT_SCHEMA_VERSION, GoalCheckpoint};
 use leveler_core::{GoalCheckpointId, GoalId, SessionId, Timestamp};
-use leveler_lifecycle::{CheckpointReason, GOAL_CHECKPOINT_SCHEMA_VERSION, GoalCheckpoint};
 
 use crate::{Database, StorageError};
 

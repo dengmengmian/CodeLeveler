@@ -22,8 +22,10 @@ use std::time::Duration;
 
 use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{ClientCommand, InteractiveRuntimeClient, RuntimeEvent};
+use leveler_coding_workflow::{
+    RequirementItem, RequirementKind, RequirementState, ScopeOperationKind,
+};
 use leveler_execution::PermissionProfile;
-use leveler_lifecycle::{RequirementItem, RequirementKind, RequirementState, ScopeOperationKind};
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_storage::{

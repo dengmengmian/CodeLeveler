@@ -627,5 +627,5 @@ async fn engine_stamps_running_and_terminal_session_status_itself() {
         leveler_lifecycle::SessionStatus::Completed,
         "terminal status must come from the engine, with no app-layer writer"
     );
-    assert_eq!(record.state, leveler_lifecycle::AgentState::Complete);
+    assert_eq!(record.state, leveler_coding_workflow::AgentState::Complete);
 }

@@ -52,7 +52,7 @@ async fn full_adopts_the_creation_baseline_and_never_promotes_later_edits() {
             &model,
             "trust baseline",
             PermissionProfile::FullAccess,
-            leveler_lifecycle::CollaborationMode::Chat,
+            leveler_coding_workflow::CollaborationMode::Chat,
         )
         .await
         .unwrap();

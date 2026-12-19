@@ -6,8 +6,8 @@
 //! and re-grow the event payloads the pipeline work trimmed.
 
 use leveler_client_protocol::{CONTRIBUTION_FINDINGS_MAX, UiChildContribution, UiFinding};
+use leveler_coding_workflow::{EvidenceLedger, FindingRecord};
 use leveler_core::SessionId;
-use leveler_lifecycle::{EvidenceLedger, FindingRecord};
 
 /// Project one child's findings out of a ledger snapshot.
 ///
@@ -115,7 +115,7 @@ pub async fn child_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_lifecycle::{FindingKind, FindingRecord};
+    use leveler_coding_workflow::{FindingKind, FindingRecord};
 
     fn rec(id: &str, child: &str) -> FindingRecord {
         FindingRecord {

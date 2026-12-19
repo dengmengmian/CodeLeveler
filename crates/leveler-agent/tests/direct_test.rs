@@ -526,7 +526,7 @@ impl leveler_storage::TerminalStore for FailingTerminal {
         payload: &str,
         outcome: leveler_engine::TaskOutcome,
         status: leveler_lifecycle::SessionStatus,
-        state: leveler_lifecycle::AgentState,
+        state: leveler_coding_workflow::AgentState,
         now: leveler_core::Timestamp,
     ) -> Result<leveler_storage::EventRecord, leveler_storage::StorageError> {
         if matches!(self.failure, TerminalFailure::Task) {
@@ -581,7 +581,7 @@ impl leveler_storage::TerminalStore for FailingTerminal {
         payload: &str,
         outcome: leveler_engine::TaskOutcome,
         status: leveler_lifecycle::SessionStatus,
-        state: leveler_lifecycle::AgentState,
+        state: leveler_coding_workflow::AgentState,
         goal: Option<&leveler_storage::GoalTerminalUpdate>,
         now: leveler_core::Timestamp,
     ) -> Result<leveler_storage::TaskTerminalCommit, leveler_storage::OwnershipError> {
@@ -1313,7 +1313,7 @@ async fn pure_qa_with_green_gates_is_completed_with_verification_not_run() {
     );
     assert_eq!(
         report.verification_status,
-        leveler_lifecycle::VerificationStatus::NotRun
+        leveler_coding_workflow::VerificationStatus::NotRun
     );
 }
 
@@ -1382,7 +1382,7 @@ async fn a_branch_switch_does_not_inherit_the_projects_test_gate() {
     );
     assert_eq!(
         report.verification_status,
-        leveler_lifecycle::VerificationStatus::NotRun,
+        leveler_coding_workflow::VerificationStatus::NotRun,
         "a red source gate is not owed by a repository operation"
     );
 }
@@ -1405,7 +1405,7 @@ async fn edits_with_green_gates_complete_with_checks_passed() {
     assert_eq!(report.outcome, TaskOutcome::Completed);
     assert_eq!(
         report.verification_status,
-        leveler_lifecycle::VerificationStatus::Passed
+        leveler_coding_workflow::VerificationStatus::Passed
     );
     assert!(!report.modified_files.is_empty());
     assert!(report.verification.is_some());
@@ -1439,7 +1439,7 @@ async fn impl_green_gates_are_verified_without_proven_acceptance() {
     assert_eq!(report.outcome, TaskOutcome::Completed);
     assert_eq!(
         report.verification_status,
-        leveler_lifecycle::VerificationStatus::Passed
+        leveler_coding_workflow::VerificationStatus::Passed
     );
 }
 
@@ -1481,7 +1481,7 @@ async fn delete_file_with_green_gates_and_no_understand_is_verified() {
     assert_eq!(report.outcome, TaskOutcome::Completed);
     assert_eq!(
         report.verification_status,
-        leveler_lifecycle::VerificationStatus::Passed
+        leveler_coding_workflow::VerificationStatus::Passed
     );
     assert!(
         report
@@ -2727,7 +2727,7 @@ async fn ceilinged_reviewer_is_bounded_and_keeps_partial_findings() {
 async fn persisted_ledger(
     db: &Database,
     session: &leveler_core::SessionId,
-) -> Option<leveler_lifecycle::EvidenceLedger> {
+) -> Option<leveler_coding_workflow::EvidenceLedger> {
     let store = leveler_storage::EngineStores::from_database(db);
     let mut out = None;
     for row in store.events.load(session).await.unwrap() {
@@ -2919,7 +2919,7 @@ async fn persisted_findings_reload_without_duplication() {
 /// The last `SubAgentFinished` contribution projection for one session.
 fn terminal_contribution(
     seen: &[EngineEvent],
-) -> Option<Option<leveler_lifecycle::ChildResultProjection>> {
+) -> Option<Option<leveler_coding_workflow::ChildResultProjection>> {
     seen.iter().rev().find_map(|e| match e {
         EngineEvent::SubAgentFinished { contribution, .. } => Some(contribution.clone()),
         _ => None,
@@ -2998,7 +2998,7 @@ async fn a_reviewer_finding_reaches_the_terminal_contribution_trace() {
     assert_eq!(
         typed,
         Some((
-            Some(leveler_lifecycle::ChildStatus::CompletedWithFindings),
+            Some(leveler_coding_workflow::ChildStatus::CompletedWithFindings),
             Some(leveler_lifecycle::ChildStop::Completed)
         )),
         "the reviewer terminal is typed like every other child's"
@@ -3103,7 +3103,7 @@ async fn a_failed_engine_gate_is_recorded_as_a_failed_observation() {
     assert_eq!(report.outcome, TaskOutcome::Completed);
     assert_eq!(
         report.verification_status,
-        leveler_lifecycle::VerificationStatus::Failed
+        leveler_coding_workflow::VerificationStatus::Failed
     );
     assert_eq!(
         TurnRepository::new(&h.db)
@@ -3376,7 +3376,7 @@ async fn runtime_spend_admission_reconciles_with_the_durable_ledger() {
 async fn last_ledger(
     db: &Database,
     session: &leveler_core::SessionId,
-) -> leveler_lifecycle::ProgressLedger {
+) -> leveler_coding_workflow::ProgressLedger {
     let store = leveler_storage::EngineStores::from_database(db);
     let mut latest = None;
     for row in store.events.load(session).await.unwrap() {
@@ -4268,7 +4268,7 @@ async fn a_failed_continuation_checkpoint_preserves_owed_goal_and_live_services_
         Some(TaskOutcome::Interrupted)
     );
     assert_eq!(row.status, leveler_lifecycle::SessionStatus::Interrupted);
-    assert_eq!(row.state, leveler_lifecycle::AgentState::Execute);
+    assert_eq!(row.state, leveler_coding_workflow::AgentState::Execute);
     assert!(
         retained,
         "a failed derived checkpoint must not reap the owed goal's service"
@@ -4542,7 +4542,7 @@ async fn a_completion_that_cites_an_unrun_command_is_refused_then_not_applicable
     let verification = report.verification.as_ref().expect("verification report");
     assert_eq!(
         verification.status,
-        leveler_lifecycle::VerificationStatus::Reported,
+        leveler_coding_workflow::VerificationStatus::Reported,
         "a read-only goal's not_applicable is model judgement, not missing evidence: \
          {verification:?}"
     );

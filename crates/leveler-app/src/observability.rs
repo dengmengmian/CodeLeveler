@@ -1174,10 +1174,10 @@ mod tests {
 
     #[tokio::test]
     async fn task_trace_lists_each_assessed_requirement() {
-        use leveler_lifecycle::{
-            StopReason, TaskOutcome, VerificationRecord, VerificationRecordState,
-            VerificationReport, VerificationStatus,
+        use leveler_coding_workflow::{
+            VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
         };
+        use leveler_lifecycle::{StopReason, TaskOutcome};
 
         let db = Database::connect_in_memory().await.unwrap();
         let rec = SessionRecord::new("/repo", "verify connection", "glm/5", now());
@@ -1284,7 +1284,7 @@ mod tests {
                 nickname: "Reviewer".into(),
                 ok: true,
                 summary: "ok".into(),
-                contribution: Some(leveler_lifecycle::ChildResultProjection {
+                contribution: Some(leveler_coding_workflow::ChildResultProjection {
                     child_id: "ag1".into(),
                     role: "reviewer".into(),
                     findings_total: 3,
@@ -1757,8 +1757,8 @@ mod tests {
         SessionRepository::new(&db).create(&rec).await.unwrap();
         let mut started = agent_start("agent-1", "Euclid", "explorer", "Review");
         if let EngineEvent::SubAgentStarted { spec, .. } = &mut started {
-            *spec = Some(leveler_lifecycle::ChildSpawnSpec {
-                agent: Some(Box::new(leveler_lifecycle::ChildAgentSnapshot {
+            *spec = Some(leveler_coding_workflow::ChildSpawnSpec {
+                agent: Some(Box::new(leveler_coding_workflow::ChildAgentSnapshot {
                     name: "security-reviewer".into(),
                     ..Default::default()
                 })),

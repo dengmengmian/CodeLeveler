@@ -331,7 +331,7 @@ fn report_to_result(report: TaskReport) -> Result<AgentOutcome, AppError> {
         stop_detail: report.stop_detail,
         budget_exhaustion: report.budget_exhaustion,
         progress: Default::default(),
-        objective: leveler_lifecycle::ObjectiveAnchor::from_user_message(""),
+        objective: leveler_coding_workflow::ObjectiveAnchor::from_user_message(""),
         completion_warnings: report.completion_warnings,
         verification: report.verification,
         bound_goal: None,
@@ -353,7 +353,7 @@ pub(crate) const MAX_GOAL_RECOVERY_ATTEMPTS: u32 = 3;
 /// empty windows is a model↔runtime loop with no new information: the next
 /// window's context is the same objective plus the previous window's note. The
 /// input is binary (a window either executed a tool or did not), which is the
-/// same shape as [`leveler_lifecycle::ProgressCaps::no_progress_rounds`]. The
+/// same shape as [`leveler_coding_workflow::ProgressCaps::no_progress_rounds`]. The
 /// cap is not a task budget: any window that actually acts resets it, a goal
 /// that still owes work keeps it (the user can continue), and configured
 /// resource limits remain the authority on spend.
@@ -497,7 +497,7 @@ pub(crate) async fn checkpoint_reaped_sessions(
                         failure: None,
                         stop: None,
                         status: leveler_lifecycle::SessionStatus::Cancelled,
-                        state: leveler_lifecycle::AgentState::Cancelled,
+                        state: leveler_coding_workflow::AgentState::Cancelled,
                         goal,
                         warnings: Vec::new(),
                         verification: None,
@@ -529,7 +529,7 @@ pub(crate) async fn checkpoint_reaped_sessions(
             engine,
             &reaped.session_id,
             &scope,
-            leveler_lifecycle::CheckpointReason::Interrupted,
+            leveler_coding_workflow::CheckpointReason::Interrupted,
             None,
             None,
         )
@@ -791,7 +791,7 @@ impl Application {
         goal: &str,
         permission_contract: leveler_execution::PermissionContract,
         mode: PermissionProfile,
-        collaboration: leveler_lifecycle::CollaborationMode,
+        collaboration: leveler_coding_workflow::CollaborationMode,
         model_pinned: bool,
     ) -> Result<leveler_core::SessionId, AppError> {
         let db = self.open_database().await?;
@@ -814,7 +814,7 @@ impl Application {
         goal: &str,
         permission_contract: leveler_execution::PermissionContract,
         mode: PermissionProfile,
-        collaboration: leveler_lifecycle::CollaborationMode,
+        collaboration: leveler_coding_workflow::CollaborationMode,
         model_pinned: bool,
     ) -> Result<leveler_core::SessionId, AppError> {
         let id = self
@@ -1122,7 +1122,7 @@ impl Application {
         &self,
         repo: &SessionRepository<'_>,
         session_id: &leveler_core::SessionId,
-    ) -> Result<leveler_lifecycle::CollaborationMode, AppError> {
+    ) -> Result<leveler_coding_workflow::CollaborationMode, AppError> {
         let Some(record) = repo.get(session_id).await? else {
             return Ok(self.collaboration());
         };
@@ -1371,8 +1371,9 @@ impl Application {
         &self,
         session_id: &leveler_core::SessionId,
     ) -> Result<Option<EngineEvent>, AppError> {
+        use leveler_coding_workflow::AgentState;
         use leveler_engine::TaskTerminal;
-        use leveler_lifecycle::{AgentState, SessionStatus};
+        use leveler_lifecycle::SessionStatus;
 
         let db = self.open_database().await?;
         let engine = self.task_engine(&db)?;

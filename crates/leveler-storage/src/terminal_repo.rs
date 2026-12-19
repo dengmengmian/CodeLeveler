@@ -1,7 +1,8 @@
 //! Atomic terminal transitions for the execution aggregate.
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{SessionId, Timestamp, TurnId};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome, TurnOutcome};
+use leveler_lifecycle::{SessionStatus, TaskOutcome, TurnOutcome};
 
 use crate::event_repo::EVENT_SCHEMA_VERSION;
 use crate::{Database, EventRecord, GoalTerminalUpdate, StorageError, TaskTerminalCommit};

@@ -60,6 +60,7 @@ base64 = { workspace = true }
 iana-time-zone = "0.1"
 chrono-tz = "0.10"
 
+leveler-coding-workflow = { workspace = true }
 [dev-dependencies]
 sqlx = { workspace = true }
 leveler-tools = { workspace = true, features = ["test-support"] }

@@ -17,13 +17,13 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use leveler_coding_workflow::PlanStep;
 use leveler_core::ApprovalId;
 use leveler_execution::{
     ApprovalDecision, ApprovalOutcome, ApprovalRequest, AuthorizationEvidence, CommandView,
     PendingApproval, PolicyDenial, PolicyResolution, Requirement, ResolvedExecutionPolicy,
     ReviewVerdict, RiskLevel, WriteScope, command_is_destructive,
 };
-use leveler_lifecycle::PlanStep;
 use leveler_model::{ContentPart, ToolCall};
 use leveler_tools::{ParallelClass, ToolContext, ToolError, ToolRegistry};
 

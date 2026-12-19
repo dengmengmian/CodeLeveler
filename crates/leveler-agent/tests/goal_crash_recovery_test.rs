@@ -544,7 +544,7 @@ async fn a_bound_turn_without_a_terminal_resumes_the_same_goal() {
         .engine
         .start_task(
             &fx.session,
-            leveler_lifecycle::AgentState::Execute,
+            leveler_coding_workflow::AgentState::Execute,
             &leveler_engine::TaskExecution {
                 mode: "assisted".into(),
                 sandbox: false,
@@ -566,7 +566,7 @@ async fn a_bound_turn_without_a_terminal_resumes_the_same_goal() {
     let payload = serde_json::json!({
         "version": 2,
         "initiating_message": Message::text(Role::User, "开始工作"),
-        "objective": leveler_lifecycle::ObjectiveAnchor::from_session_goal(OBJECTIVE_A),
+        "objective": leveler_coding_workflow::ObjectiveAnchor::from_session_goal(OBJECTIVE_A),
         "goal_id": goal.as_str(),
     })
     .to_string();
@@ -715,7 +715,7 @@ async fn concurrent_sessions_recover_their_own_goals() {
             .engine
             .start_task(
                 session,
-                leveler_lifecycle::AgentState::Execute,
+                leveler_coding_workflow::AgentState::Execute,
                 &leveler_engine::TaskExecution {
                     mode: "assisted".into(),
                     sandbox: false,
@@ -802,7 +802,7 @@ async fn a_pending_goal_adopted_by_resume_roots_its_checkpoint_at_its_own_turn()
         .engine
         .start_task(
             &fx.session,
-            leveler_lifecycle::AgentState::Execute,
+            leveler_coding_workflow::AgentState::Execute,
             &leveler_engine::TaskExecution {
                 mode: "assisted".into(),
                 sandbox: false,

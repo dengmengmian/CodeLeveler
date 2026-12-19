@@ -1,0 +1,15 @@
+[package]
+name = "generic-lifecycle-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Permanent Generic Lifecycle consumer: depends only on leveler-lifecycle and proves mechanical state/wire compatibility."
+
+# Independent consumer, not a member of the CodeLeveler workspace.
+[workspace]
+
+[dependencies]
+leveler-lifecycle = { path = "../../crates/leveler-lifecycle" }
+
+[dev-dependencies]
+serde_json = "1"

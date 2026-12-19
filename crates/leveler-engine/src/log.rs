@@ -2109,8 +2109,8 @@ mod tests {
                 task_id: Some(leveler_core::TaskId::new("task-1")),
             },
             EngineEvent::PhaseChanged {
-                from: leveler_lifecycle::AgentState::Understand,
-                to: leveler_lifecycle::AgentState::Localize,
+                from: leveler_coding_workflow::AgentState::Understand,
+                to: leveler_coding_workflow::AgentState::Localize,
             },
             EngineEvent::TaskFinished {
                 outcome: crate::TaskOutcome::Completed,

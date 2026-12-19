@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use leveler_coding_workflow::{EvidenceLedger, ObjectiveAnchor, PlanState, ProgressLedger};
 use leveler_core::SessionId;
 use leveler_engine::{
     EngineError, EngineEvent, LostChild, LostChildNote, LostChildVoice, TranscriptSink, TurnFacts,
     TurnFailure, TurnPorts,
 };
-use leveler_lifecycle::{EvidenceLedger, ObjectiveAnchor, PlanState, ProgressLedger};
 use leveler_model::{ContentPart, Message, TranscriptOrigin};
 use leveler_storage::EventStore;
 
@@ -336,11 +336,9 @@ pub async fn drive_turn(
     // verification goal up front, so waiting for the drive's request hook
     // would hide `effect_id` on exactly the window that needs to bind it.
     if let Ok(items) = goals.requirements().await {
-        executor.set_goal_has_effect(
-            items.iter().any(|item| {
-                item.kind == leveler_lifecycle::RequirementKind::Effect && item.is_owed()
-            }),
-        );
+        executor.set_goal_has_effect(items.iter().any(|item| {
+            item.kind == leveler_coding_workflow::RequirementKind::Effect && item.is_owed()
+        }));
     }
     if let Some(source) = goal_verification {
         executor = executor.with_goal_verification_source(source);
@@ -467,7 +465,8 @@ pub async fn drive_turn(
             verification: _,
             continuing: _,
         } => {
-            let objective = leveler_lifecycle::ObjectiveAnchor::from_session_goal(goal.as_str());
+            let objective =
+                leveler_coding_workflow::ObjectiveAnchor::from_session_goal(goal.as_str());
             executor
                 .with_objective(objective)
                 .run_conversation_tracked(
@@ -522,9 +521,9 @@ pub async fn drive_turn(
         } => {
             let text = content_objective_text(&content);
             let objective = if is_goal_profile {
-                leveler_lifecycle::ObjectiveAnchor::from_session_goal(text)
+                leveler_coding_workflow::ObjectiveAnchor::from_session_goal(text)
             } else {
-                leveler_lifecycle::ObjectiveAnchor::from_user_message(text)
+                leveler_coding_workflow::ObjectiveAnchor::from_user_message(text)
             };
             executor
                 .with_objective(objective)
@@ -587,7 +586,7 @@ pub(crate) async fn load_goal_verification(
         .requirements(goal_id)
         .await?
         .into_iter()
-        .filter(|item| item.state == leveler_lifecycle::RequirementState::Active)
+        .filter(|item| item.state == leveler_coding_workflow::RequirementState::Active)
         .filter_map(|item| item.verification)
         .map(|check| check.registered_by)
         .collect();
@@ -1008,7 +1007,7 @@ async fn collect_goal_verification(
             EngineEvent::EvidenceLedgerUpdated { ledger } => {
                 mutation_ops = ledger.total_mutation_ops;
                 for record in &ledger.mutations {
-                    if record.scope == leveler_lifecycle::MutationScope::Unknown {
+                    if record.scope == leveler_coding_workflow::MutationScope::Unknown {
                         unknown_mutations.insert(record.tool_call_id.clone(), record.mutation_ops);
                     }
                 }
@@ -1553,7 +1552,7 @@ impl LostChildVoice for CodingLostChildVoice {
         };
         lost.iter()
             .map(|child| {
-                let projection = leveler_lifecycle::ChildResultProjection::from_findings(
+                let projection = leveler_coding_workflow::ChildResultProjection::from_findings(
                     &child.id,
                     &child.role,
                     &ledger.findings,
@@ -1568,13 +1567,13 @@ impl LostChildVoice for CodingLostChildVoice {
                             "{preserved} finding(s) on its ledger record remain adopted"
                         )),
                         contribution: Some(projection),
-                        outcome: Some(leveler_lifecycle::ChildStatus::IncompletePartial),
+                        outcome: Some(leveler_coding_workflow::ChildStatus::IncompletePartial),
                     }
                 } else {
                     LostChildNote {
                         detail: None,
                         contribution: None,
-                        outcome: Some(leveler_lifecycle::ChildStatus::IncompleteNoResult),
+                        outcome: Some(leveler_coding_workflow::ChildStatus::IncompleteNoResult),
                     }
                 };
                 (child.id.clone(), note)
@@ -2053,7 +2052,7 @@ mod goal_verification_replay_tests {
                 .id
                 .clone(),
         );
-        let ledger = leveler_lifecycle::EvidenceLedger {
+        let ledger = leveler_coding_workflow::EvidenceLedger {
             total_mutation_ops: 4,
             ..Default::default()
         };
@@ -2326,15 +2325,15 @@ mod goal_verification_replay_tests {
         })
         .await;
         append(EngineEvent::EvidenceLedgerUpdated {
-            ledger: leveler_lifecycle::EvidenceLedger {
+            ledger: leveler_coding_workflow::EvidenceLedger {
                 total_mutation_ops: unknown_settlement.unwrap_or(2),
                 mutations: unknown_settlement
-                    .map(|settled| leveler_lifecycle::MutationRecord {
+                    .map(|settled| leveler_coding_workflow::MutationRecord {
                         seq: 1,
                         tool_call_id: "background:task-bg".into(),
                         tool: "background_task".into(),
                         paths: Vec::new(),
-                        scope: leveler_lifecycle::MutationScope::Unknown,
+                        scope: leveler_coding_workflow::MutationScope::Unknown,
                         mutation_ops: settled,
                     })
                     .into_iter()
@@ -2375,12 +2374,12 @@ mod budget_legacy_tests {
         SessionRepository::new(&db).create(&record).await.unwrap();
         let session = SessionId::new(record.id);
         let stores = EngineStores::from_database(&db);
-        let legacy = leveler_lifecycle::ProgressLedger {
+        let legacy = leveler_coding_workflow::ProgressLedger {
             budget_scope: None,
             cumulative_model_tokens: 10,
             ..Default::default()
         };
-        let scoped = leveler_lifecycle::ProgressLedger {
+        let scoped = leveler_coding_workflow::ProgressLedger {
             budget_scope: Some("goal-scope".to_string()),
             ..Default::default()
         };
@@ -2413,7 +2412,7 @@ mod budget_legacy_tests {
         SessionRepository::new(&db).create(&record).await.unwrap();
         let session = SessionId::new(record.id);
         let stores = EngineStores::from_database(&db);
-        let scoped = leveler_lifecycle::ProgressLedger {
+        let scoped = leveler_coding_workflow::ProgressLedger {
             budget_scope: Some("goal-scope".to_string()),
             cumulative_model_tokens: 10,
             ..Default::default()
@@ -2450,7 +2449,7 @@ mod cross_scope_budget_tests {
     #[tokio::test]
     async fn a_new_scope_resets_task_epoch_counters() {
         let db = Database::connect_in_memory().await.unwrap();
-        let progress = leveler_lifecycle::ProgressLedger {
+        let progress = leveler_coding_workflow::ProgressLedger {
             budget_scope: Some("old-task".to_string()),
             cumulative_model_tokens: 100,
             cumulative_estimated_model_tokens: 20,
@@ -2479,7 +2478,7 @@ mod cross_scope_budget_tests {
     #[tokio::test]
     async fn the_same_scope_keeps_its_counters() {
         let db = Database::connect_in_memory().await.unwrap();
-        let progress = leveler_lifecycle::ProgressLedger {
+        let progress = leveler_coding_workflow::ProgressLedger {
             budget_scope: Some("goal".to_string()),
             cumulative_commands: 4,
             cumulative_duration_ms: 9_000,
@@ -2696,9 +2695,9 @@ mod file_observation_tests {
         let resume = TurnInput::Resume {
             prior: Vec::new(),
             instruction: None,
-            objective: leveler_lifecycle::ObjectiveAnchor::new(
+            objective: leveler_coding_workflow::ObjectiveAnchor::new(
                 "resume",
-                leveler_lifecycle::ObjectiveSource::ContinueActive,
+                leveler_coding_workflow::ObjectiveSource::ContinueActive,
             ),
             lineage_turn_ids: Vec::new(),
             root_turn_id: leveler_core::TurnId::new("t1"),

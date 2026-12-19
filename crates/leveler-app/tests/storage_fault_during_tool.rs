@@ -177,7 +177,7 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
                     &model,
                     "storage fault",
                     PermissionProfile::FullAccess,
-                    leveler_lifecycle::CollaborationMode::Chat,
+                    leveler_coding_workflow::CollaborationMode::Chat,
                 )
                 .await
                 .unwrap();

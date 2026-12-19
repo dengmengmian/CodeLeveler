@@ -8,7 +8,7 @@
 //! exit-code projection all read this instead of deciding per caller — so a
 //! session row can never be one axis while its executor runs another profile.
 
-use leveler_lifecycle::CollaborationMode;
+use leveler_coding_workflow::CollaborationMode;
 
 /// Execution semantics of one collaboration axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

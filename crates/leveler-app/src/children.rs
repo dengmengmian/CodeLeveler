@@ -181,7 +181,7 @@ mod tests {
             ),
             profile_role: None,
             read_only: files.is_empty(),
-            spec: Some(leveler_lifecycle::ChildSpawnSpec {
+            spec: Some(leveler_coding_workflow::ChildSpawnSpec {
                 files: files.iter().map(|f| f.to_string()).collect(),
                 background,
                 ..Default::default()
@@ -237,7 +237,7 @@ mod tests {
             spec: Some(spec), ..
         } = &mut with_agent
         {
-            spec.agent = Some(Box::new(leveler_lifecycle::ChildAgentSnapshot {
+            spec.agent = Some(Box::new(leveler_coding_workflow::ChildAgentSnapshot {
                 name: "security-reviewer".into(),
                 source: "project".into(),
                 fingerprint: "sha256:abc".into(),
@@ -317,7 +317,7 @@ mod tests {
                 ok: false,
                 summary: "stopped at its cap".into(),
                 contribution: None,
-                outcome: Some(leveler_lifecycle::ChildStatus::IncompletePartial),
+                outcome: Some(leveler_coding_workflow::ChildStatus::IncompletePartial),
                 stop: Some(leveler_lifecycle::ChildStop::Budget),
                 limit: Some(leveler_lifecycle::ChildLimit::Duration),
             },

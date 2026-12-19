@@ -619,7 +619,7 @@ mod jsonl_tests {
             ok: false,
             summary: "stopped".into(),
             contribution: None,
-            outcome: Some(leveler_lifecycle::ChildStatus::IncompleteNoResult),
+            outcome: Some(leveler_coding_workflow::ChildStatus::IncompleteNoResult),
             stop: Some(leveler_lifecycle::ChildStop::Lost),
             limit: None,
         });

@@ -45,7 +45,7 @@ fn event_for_tool_timing_peer(
 /// Re-exported so every client that builds a
 /// [`CreateSessionRequest`] names the collaboration axis through one type
 /// instead of inventing its own string vocabulary.
-pub use leveler_lifecycle::CollaborationMode;
+pub use leveler_coding_workflow::CollaborationMode;
 
 /// What kind of client opened a subscription.
 ///

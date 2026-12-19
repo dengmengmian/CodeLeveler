@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use leveler_lifecycle::{RequirementVerification, VerificationStatus};
+use leveler_coding_workflow::{RequirementVerification, VerificationStatus};
 use sha2::{Digest, Sha256};
 
 /// Bound on the retained execution record. The newest runs are the ones a
@@ -2326,8 +2326,8 @@ mod tests {
         assert!(registered_run(&registered, "wrong-dir", &runs, &[], 0).is_err());
     }
 
-    fn registered_check(cwd: &str) -> leveler_lifecycle::RequirementVerification {
-        leveler_lifecycle::RequirementVerification {
+    fn registered_check(cwd: &str) -> leveler_coding_workflow::RequirementVerification {
+        leveler_coding_workflow::RequirementVerification {
             fingerprint: command_invocation(
                 "shell_command",
                 &serde_json::json!({"cmd": "assert_state", "cwd": cwd}),
@@ -2386,7 +2386,7 @@ mod tests {
             .is_err()
         );
 
-        let new_revision = leveler_lifecycle::RequirementVerification {
+        let new_revision = leveler_coding_workflow::RequirementVerification {
             registered_by: "amended-scope".into(),
             ..registered
         };

@@ -276,7 +276,7 @@ async fn new_chat_summary_has_its_own_durable_budget_before_sending() {
     let first_turn = TurnRepository::new(&fx.db).list(&fx.session).await.unwrap()[0]
         .id
         .clone();
-    let old = leveler_lifecycle::ProgressLedger {
+    let old = leveler_coding_workflow::ProgressLedger {
         budget_scope: Some(first_turn.clone()),
         cumulative_model_tokens: 9_000_000,
         cumulative_cost_usd_micros: 9_000_000,
@@ -471,7 +471,7 @@ async fn legacy_spend_without_scope_refuses_a_capped_resume_before_calling_model
         )
         .await
         .unwrap();
-    let legacy = leveler_lifecycle::ProgressLedger {
+    let legacy = leveler_coding_workflow::ProgressLedger {
         cumulative_model_tokens: 100,
         cumulative_cost_usd_micros: 50,
         ..Default::default()
@@ -520,7 +520,7 @@ async fn manual_loader_refuses_same_lineage_legacy_spend_even_after_a_scoped_row
         .await
         .unwrap();
     let (kind, payload) = EngineEvent::ProgressUpdated {
-        ledger: leveler_lifecycle::ProgressLedger {
+        ledger: leveler_coding_workflow::ProgressLedger {
             cumulative_model_tokens: 100,
             cumulative_cost_usd_micros: 50,
             ..Default::default()

@@ -10,7 +10,7 @@
 //! authorizes a quote against that list instead of against an arbitrary tool
 //! result.
 
-use leveler_lifecycle::quote_is_in_input;
+use leveler_coding_workflow::quote_is_in_input;
 
 /// One answer a person gave to the model's question, with its provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]

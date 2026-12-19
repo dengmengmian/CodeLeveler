@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::UnknownVariant;
+use leveler_lifecycle::UnknownVariant;
 
 /// How the user wants to collaborate this session.
 ///

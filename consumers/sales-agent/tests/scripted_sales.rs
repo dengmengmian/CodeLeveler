@@ -22,6 +22,8 @@ async fn scripted_non_coding_agent_calls_custom_tools_and_matches_oracle() {
 
     assert_eq!(report.stop.reason, leveler_agent_core::StopReason::ModelEnd);
     assert_eq!(report.stop.model_steps, 4);
+    assert_eq!(report.task_outcome, leveler_lifecycle::TaskOutcome::Completed);
+    assert_eq!(report.session_status, leveler_lifecycle::SessionStatus::Completed);
     let names: Vec<&str> = report.calls.iter().map(|call| call.name.as_str()).collect();
     assert_eq!(names, vec!["sales_validate", "sales_summary", "sales_list"]);
     assert!(report.calls.iter().all(|call| !call.is_error));

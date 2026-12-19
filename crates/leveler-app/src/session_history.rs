@@ -1970,13 +1970,13 @@ mod tests {
                 failure: None,
                 stop: Some(StopReason::Completed),
                 warnings: Vec::new(),
-                verification: Some(leveler_lifecycle::VerificationReport::new(
-                    leveler_lifecycle::VerificationStatus::Unverified,
-                    vec![leveler_lifecycle::VerificationRecord {
+                verification: Some(leveler_coding_workflow::VerificationReport::new(
+                    leveler_coding_workflow::VerificationStatus::Unverified,
+                    vec![leveler_coding_workflow::VerificationRecord {
                         requirement_id: "R2".into(),
                         requirement_text: Some("实际连接的数据库与配置一致".into()),
                         kind: "deliverable".into(),
-                        state: leveler_lifecycle::VerificationRecordState::Unverified,
+                        state: leveler_coding_workflow::VerificationRecordState::Unverified,
                         detail: "Internal diagnostic".into(),
                         call_id: None,
                         command: None,

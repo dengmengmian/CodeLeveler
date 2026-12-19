@@ -382,3 +382,70 @@ fn workspace_itself_passes_the_committed_gate() {
         Err(error) => panic!("workspace architecture gate failed:\n{error}"),
     }
 }
+
+#[test]
+fn generic_lifecycle_cannot_depend_on_coding_workflow() {
+    let fixture = Fixture::new();
+    base_workspace(&fixture);
+    fixture.package("leveler-coding-workflow", &[], "");
+    fixture.package("leveler-lifecycle", &[("leveler-coding-workflow", "")], "");
+    let cfg = r#"{
+  "schema": 1,
+  "package_allowlists": [
+    { "package": "leveler-lifecycle", "allowed_internal": [] },
+    { "package": "leveler-coding-workflow", "allowed_internal": ["leveler-lifecycle"] }
+  ],
+  "forbidden_reach": [],
+  "forbidden_files": [],
+  "forbidden_symbols": [],
+  "external_assets": { "packages": [] },
+  "ratchet": [],
+  "closed_exceptions": []
+}"#;
+    let evaluation = fixture.evaluate(cfg);
+    let detail = issue_details(&evaluation);
+    assert!(
+        detail.contains("leveler-lifecycle -> leveler-coding-workflow"),
+        "generic lifecycle must not depend on coding workflow:\n{detail}"
+    );
+}
+
+#[test]
+fn consumer_manifest_rejects_unapproved_internal_dependency() {
+    let fixture = Fixture::new();
+    base_workspace(&fixture);
+    fixture.write(
+        "consumers/generic-lifecycle/Cargo.toml",
+        r#"[package]
+name = "generic-lifecycle-consumer"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+leveler-lifecycle = { path = "../../crates/leveler-lifecycle" }
+leveler-coding-workflow = { path = "../../crates/leveler-coding-workflow" }
+"#,
+    );
+    let cfg = r#"{
+  "schema": 1,
+  "package_allowlists": [],
+  "consumer_allowlists": [
+    { "path": "consumers/generic-lifecycle", "allowed_internal": ["leveler-lifecycle"] }
+  ],
+  "forbidden_reach": [],
+  "forbidden_files": [],
+  "forbidden_symbols": [],
+  "external_assets": { "packages": [] },
+  "ratchet": [],
+  "closed_exceptions": []
+}"#;
+    let evaluation = fixture.evaluate(cfg);
+    let detail = issue_details(&evaluation);
+    assert!(
+        detail.contains("consumer `consumers/generic-lifecycle`")
+            && detail.contains("leveler-coding-workflow"),
+        "consumer boundary must reject unapproved internal crate:\n{detail}"
+    );
+}

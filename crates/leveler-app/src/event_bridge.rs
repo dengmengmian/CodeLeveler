@@ -123,7 +123,7 @@ impl RuntimeEventSender {
 
 /// The client projection of a persisted plan table. One mapping for the live
 /// event and the reconnect snapshot, so the two cannot disagree on a status.
-pub(crate) fn ui_plan(steps: Vec<leveler_lifecycle::PlanStep>) -> UiPlan {
+pub(crate) fn ui_plan(steps: Vec<leveler_coding_workflow::PlanStep>) -> UiPlan {
     UiPlan {
         steps: steps
             .into_iter()
@@ -494,7 +494,7 @@ fn task_finished_event(
     failure: Option<leveler_model::ModelError>,
     stop: Option<StopReason>,
     warnings: Vec<String>,
-    verification: Option<leveler_lifecycle::VerificationReport>,
+    verification: Option<leveler_coding_workflow::VerificationReport>,
     unregistered_task: bool,
 ) -> RuntimeEvent {
     let detail_with_warnings = || {
@@ -536,14 +536,14 @@ fn task_finished_event(
         && matches!(stop, None | Some(StopReason::Completed))
     {
         if let Some(report) = verification
-            && report.status == leveler_lifecycle::VerificationStatus::Unverified
+            && report.status == leveler_coding_workflow::VerificationStatus::Unverified
         {
             return RuntimeEvent::TurnCompletedPartiallyUnverified {
                 requirements: report
                     .records
                     .into_iter()
                     .filter(|record| {
-                        record.state == leveler_lifecycle::VerificationRecordState::Unverified
+                        record.state == leveler_coding_workflow::VerificationRecordState::Unverified
                     })
                     .map(|record| record.requirement_text.unwrap_or(record.requirement_id))
                     .collect(),
@@ -650,10 +650,10 @@ pub struct EventBridge {
 
 /// The wire spelling of the runtime's four-way child reading.
 pub(crate) fn project_child_outcome(
-    outcome: leveler_lifecycle::ChildStatus,
+    outcome: leveler_coding_workflow::ChildStatus,
 ) -> leveler_client_protocol::ChildOutcome {
     use leveler_client_protocol::ChildOutcome as Wire;
-    use leveler_lifecycle::ChildStatus;
+    use leveler_coding_workflow::ChildStatus;
     match outcome {
         ChildStatus::CompletedWithFindings => Wire::CompletedWithFindings,
         ChildStatus::CompletedNoFindings => Wire::CompletedNoFindings,
@@ -703,7 +703,7 @@ pub(crate) fn project_child_limit(
 /// the call site and unrecoverable downstream — which is exactly how
 /// `contribution` was lost before.
 pub(crate) fn project_contribution(
-    c: &leveler_lifecycle::ChildResultProjection,
+    c: &leveler_coding_workflow::ChildResultProjection,
 ) -> ChildContribution {
     ChildContribution {
         role: c.role.clone(),
@@ -1432,12 +1432,12 @@ impl EventBridge {
             EngineEvent::WindowStateUpdated { .. } => {}
             EngineEvent::ProgressUpdated { ledger } => {
                 let phase = match ledger.phase {
-                    leveler_lifecycle::TurnPhase::Active => "active",
-                    leveler_lifecycle::TurnPhase::AwaitingModel => "awaiting_model",
-                    leveler_lifecycle::TurnPhase::ToolBatch => "tool_batch",
-                    leveler_lifecycle::TurnPhase::Closing => "closing",
-                    leveler_lifecycle::TurnPhase::AwaitingUser => "awaiting_user",
-                    leveler_lifecycle::TurnPhase::Closed => "closed",
+                    leveler_coding_workflow::TurnPhase::Active => "active",
+                    leveler_coding_workflow::TurnPhase::AwaitingModel => "awaiting_model",
+                    leveler_coding_workflow::TurnPhase::ToolBatch => "tool_batch",
+                    leveler_coding_workflow::TurnPhase::Closing => "closing",
+                    leveler_coding_workflow::TurnPhase::AwaitingUser => "awaiting_user",
+                    leveler_coding_workflow::TurnPhase::Closed => "closed",
                 };
                 let _ = self.events.send(RuntimeEvent::TurnProgress {
                     phase: phase.to_string(),
@@ -2993,7 +2993,7 @@ mod bridge_tests {
             stop_detail: None,
             budget_exhaustion: None,
             progress: Default::default(),
-            objective: leveler_lifecycle::ObjectiveAnchor::from_user_message(""),
+            objective: leveler_coding_workflow::ObjectiveAnchor::from_user_message(""),
             completion_warnings: Vec::new(),
             bound_goal: None,
             verification: None,
@@ -3838,8 +3838,8 @@ mod projection_equivalence {
             failure: None,
             stop: Some(StopReason::Completed),
             warnings: Vec::new(),
-            verification: Some(leveler_lifecycle::VerificationReport::new(
-                leveler_lifecycle::VerificationStatus::Unverified,
+            verification: Some(leveler_coding_workflow::VerificationReport::new(
+                leveler_coding_workflow::VerificationStatus::Unverified,
                 Vec::new(),
             )),
         });
@@ -3862,13 +3862,13 @@ mod projection_equivalence {
             failure: None,
             stop: Some(StopReason::Completed),
             warnings: Vec::new(),
-            verification: Some(leveler_lifecycle::VerificationReport::new(
-                leveler_lifecycle::VerificationStatus::Reported,
-                vec![leveler_lifecycle::VerificationRecord {
+            verification: Some(leveler_coding_workflow::VerificationReport::new(
+                leveler_coding_workflow::VerificationStatus::Reported,
+                vec![leveler_coding_workflow::VerificationRecord {
                     requirement_id: "R12".into(),
                     requirement_text: Some("用中文总结每个类别的金额、总计和测试结果".into()),
                     kind: "deliverable".into(),
-                    state: leveler_lifecycle::VerificationRecordState::Reported,
+                    state: leveler_coding_workflow::VerificationRecordState::Reported,
                     detail: "delivered on the model's account".into(),
                     call_id: None,
                     command: None,
@@ -3906,13 +3906,13 @@ mod projection_equivalence {
             failure: None,
             stop: Some(StopReason::Completed),
             warnings: Vec::new(),
-            verification: Some(leveler_lifecycle::VerificationReport::new(
-                leveler_lifecycle::VerificationStatus::Unverified,
-                vec![leveler_lifecycle::VerificationRecord {
+            verification: Some(leveler_coding_workflow::VerificationReport::new(
+                leveler_coding_workflow::VerificationStatus::Unverified,
+                vec![leveler_coding_workflow::VerificationRecord {
                     requirement_id: "R1".into(),
                     requirement_text: Some(format!("Check value {secret}")),
                     kind: "deliverable".into(),
-                    state: leveler_lifecycle::VerificationRecordState::Unverified,
+                    state: leveler_coding_workflow::VerificationRecordState::Unverified,
                     detail: "Internal diagnostic".into(),
                     call_id: None,
                     command: None,
@@ -4164,7 +4164,7 @@ mod projection_equivalence {
             goal_id: "goal-1".into(),
             reason: "milestone".into(),
             created_at: "2026-09-14T00:00:00Z".into(),
-            payload: Box::new(leveler_lifecycle::GoalCheckpoint {
+            payload: Box::new(leveler_coding_workflow::GoalCheckpoint {
                 objective: "continue the goal".into(),
                 ..Default::default()
             }),
@@ -4185,8 +4185,12 @@ mod projection_equivalence {
             ok: true,
             summary: "done".into(),
             contribution: Some(
-                leveler_lifecycle::ChildResultProjection::from_findings("a1", "explorer", &[])
-                    .with_profile("explorer", "explorer", true),
+                leveler_coding_workflow::ChildResultProjection::from_findings(
+                    "a1",
+                    "explorer",
+                    &[],
+                )
+                .with_profile("explorer", "explorer", true),
             ),
             outcome: None,
             stop: None,
@@ -4219,7 +4223,7 @@ mod projection_equivalence {
             ok: false,
             summary: "stopped".into(),
             contribution: None,
-            outcome: Some(leveler_lifecycle::ChildStatus::IncompletePartial),
+            outcome: Some(leveler_coding_workflow::ChildStatus::IncompletePartial),
             stop: Some(leveler_lifecycle::ChildStop::Budget),
             limit: None,
         });
@@ -4248,7 +4252,7 @@ mod projection_equivalence {
             ok: false,
             summary: "stopped".into(),
             contribution: None,
-            outcome: Some(leveler_lifecycle::ChildStatus::IncompletePartial),
+            outcome: Some(leveler_coding_workflow::ChildStatus::IncompletePartial),
             stop: Some(leveler_lifecycle::ChildStop::Budget),
             limit: Some(leveler_lifecycle::ChildLimit::Duration),
         });
@@ -4289,9 +4293,9 @@ mod projection_equivalence {
             profile_id: Some("security-reviewer".into()),
             profile_role: Some("explorer".into()),
             read_only: true,
-            spec: Some(leveler_lifecycle::ChildSpawnSpec {
+            spec: Some(leveler_coding_workflow::ChildSpawnSpec {
                 model: Some("deepseek/deepseek-v4-pro".into()),
-                agent: Some(Box::new(leveler_lifecycle::ChildAgentSnapshot {
+                agent: Some(Box::new(leveler_coding_workflow::ChildAgentSnapshot {
                     name: "security-reviewer".into(),
                     source: "project".into(),
                     fingerprint: "sha256:abc".into(),
@@ -4332,7 +4336,7 @@ mod projection_equivalence {
             profile_id: None,
             profile_role: None,
             read_only: false,
-            spec: Some(leveler_lifecycle::ChildSpawnSpec {
+            spec: Some(leveler_coding_workflow::ChildSpawnSpec {
                 files: vec!["src/a.rs".into()],
                 background: true,
                 ..Default::default()
@@ -4552,8 +4556,8 @@ mod projection_equivalence {
                 through_ordinal: None,
             },
             EngineEvent::PhaseChanged {
-                from: leveler_lifecycle::AgentState::Plan,
-                to: leveler_lifecycle::AgentState::Execute,
+                from: leveler_coding_workflow::AgentState::Plan,
+                to: leveler_coding_workflow::AgentState::Execute,
             },
         ]);
         assert!(shapes.is_empty(), "{shapes:?}");

@@ -14,6 +14,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{RuntimeId, SessionId};
 use leveler_engine::{
     EngineEvent, EventLog, ExecutionKind, NewSession, ReapScope, TaskEngine, TranscriptSink,
@@ -21,7 +22,7 @@ use leveler_engine::{
     reap_after_restart,
 };
 use leveler_execution::{ApprovalDecision, ApprovalRequest, Approver, AutoClarify};
-use leveler_lifecycle::{AgentState, SessionStatus, StopReason, TaskOutcome};
+use leveler_lifecycle::{SessionStatus, StopReason, TaskOutcome};
 use leveler_model::{Message, Role};
 use leveler_storage::{Database, EngineStores, SessionRepository, TurnRepository};
 use tokio_util::sync::CancellationToken;
@@ -135,7 +136,7 @@ async fn run_one(
 ) -> (MinimalResult, Vec<EngineEvent>) {
     let engine = engine(db);
     let token = engine
-        .mark_running(session, leveler_lifecycle::AgentState::Understand)
+        .mark_running(session, leveler_coding_workflow::AgentState::Understand)
         .await
         .expect("ownership is acquirable");
     let log = EventLog::new_owned(db, session.clone(), token.clone());
@@ -273,7 +274,7 @@ async fn an_interrupted_turn_is_visible_after_restart_and_the_next_turn_runs() {
     // The crash: a turn row opened by a runtime that never came back.
     let crashing = engine(&db);
     let token = crashing
-        .mark_running(&session, leveler_lifecycle::AgentState::Understand)
+        .mark_running(&session, leveler_coding_workflow::AgentState::Understand)
         .await
         .unwrap();
     let crash_payload = serde_json::json!({

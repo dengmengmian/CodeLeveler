@@ -52,7 +52,7 @@ pub(crate) async fn cmd_run(
     output: OutputFormat,
     ship: leveler_app::ShipOptions,
     sandbox: bool,
-    collaboration: leveler_lifecycle::CollaborationMode,
+    collaboration: leveler_coding_workflow::CollaborationMode,
     max_model_steps: Option<u32>,
     allow_plaintext_secrets: bool,
 ) -> anyhow::Result<std::process::ExitCode> {
@@ -155,7 +155,7 @@ pub(crate) async fn cmd_run_parallel(
     model: Option<String>,
     mode: Option<RunMode>,
     parallel: usize,
-    collaboration: leveler_lifecycle::CollaborationMode,
+    collaboration: leveler_coding_workflow::CollaborationMode,
     auto_approve: bool,
     sandbox: bool,
     max_model_steps: Option<u32>,
@@ -1148,7 +1148,7 @@ fn make_url_opener() -> leveler_tui::UrlOpener {
 /// An interactive terminal session is a conversation, and `/goal <task>` is the
 /// durable way to ask for the goal lifecycle. The statement lives ONCE, on the
 /// axis vocabulary itself
-/// ([`leveler_lifecycle::CollaborationMode::interactive_session`]), because
+/// ([`leveler_coding_workflow::CollaborationMode::interactive_session`]), because
 /// every interactive host states it — the terminal and the Desktop bridge.
 /// Reading `CollaborationMode::default()` instead would hand the
 /// axis to the product's coding-session default, and interactive clients would

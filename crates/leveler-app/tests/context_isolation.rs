@@ -187,7 +187,7 @@ async fn rejected_manual_summaries_preserve_history_and_record_the_attempt() {
         let turn_payload = serde_json::json!({
             "version": 2,
             "initiating_message": leveler_model::Message::text(leveler_model::Role::User, "preserve this goal"),
-            "objective": leveler_lifecycle::ObjectiveAnchor::from_session_goal("preserve this goal"),
+            "objective": leveler_coding_workflow::ObjectiveAnchor::from_session_goal("preserve this goal"),
             "continuation_root_turn_id": null,
             "goal_id": goal
         }).to_string();
@@ -206,9 +206,9 @@ async fn rejected_manual_summaries_preserve_history_and_record_the_attempt() {
                 leveler_storage::NewGoalCheckpoint {
                     goal_id: goal,
                     session_id: session.clone(),
-                    reason: leveler_lifecycle::CheckpointReason::Manual,
+                    reason: leveler_coding_workflow::CheckpointReason::Manual,
                     event_cursor: 0,
-                    payload: leveler_lifecycle::GoalCheckpoint::default(),
+                    payload: leveler_coding_workflow::GoalCheckpoint::default(),
                 },
                 leveler_core::now(),
             )
@@ -275,7 +275,7 @@ async fn manual_compact_respects_the_existing_task_budget_before_calling_provide
     let payload = serde_json::json!({
         "version": 2,
         "initiating_message": leveler_model::Message::text(leveler_model::Role::User, "task"),
-        "objective": leveler_lifecycle::ObjectiveAnchor::from_user_message("task"),
+        "objective": leveler_coding_workflow::ObjectiveAnchor::from_user_message("task"),
         "continuation_root_turn_id": null,
         "goal_id": null
     })
@@ -290,7 +290,7 @@ async fn manual_compact_respects_the_existing_task_budget_before_calling_provide
     .await
     .unwrap();
     let progress = leveler_engine::EngineEvent::ProgressUpdated {
-        ledger: leveler_lifecycle::ProgressLedger {
+        ledger: leveler_coding_workflow::ProgressLedger {
             budget_scope: Some(turn.id),
             cumulative_model_tokens: 1900,
             ..Default::default()
@@ -1135,7 +1135,7 @@ async fn manual_compact_failure_consumes_duration_before_another_request() {
     let payload = serde_json::json!({
         "version":2,
         "initiating_message":leveler_model::Message::text(leveler_model::Role::User,"task"),
-        "objective":leveler_lifecycle::ObjectiveAnchor::from_user_message("task"),
+        "objective":leveler_coding_workflow::ObjectiveAnchor::from_user_message("task"),
         "continuation_root_turn_id":null,"goal_id":null
     })
     .to_string();
@@ -1149,7 +1149,7 @@ async fn manual_compact_failure_consumes_duration_before_another_request() {
     .await
     .unwrap();
     let event = leveler_engine::EngineEvent::ProgressUpdated {
-        ledger: leveler_lifecycle::ProgressLedger {
+        ledger: leveler_coding_workflow::ProgressLedger {
             budget_scope: Some(turn.id.clone()),
             cumulative_duration_ms: 500,
             ..Default::default()

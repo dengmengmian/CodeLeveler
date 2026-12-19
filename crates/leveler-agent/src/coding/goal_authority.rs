@@ -89,8 +89,8 @@ fn push_unique(texts: &mut Vec<String>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leveler_coding_workflow::ObjectiveAnchor;
     use leveler_core::TurnId;
-    use leveler_lifecycle::ObjectiveAnchor;
     use leveler_model::Message;
     use leveler_storage::{
         Database, GoalStore, OwnershipStore, SessionInputRepository, SessionRecord,

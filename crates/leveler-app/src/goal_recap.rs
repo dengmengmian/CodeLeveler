@@ -7,7 +7,7 @@
 //! deterministic structured rendering — a durable checkpoint always presents.
 
 use leveler_client_protocol::UiGoalRecap;
-use leveler_lifecycle::{CheckpointFindings, GoalCheckpoint};
+use leveler_coding_workflow::{CheckpointFindings, GoalCheckpoint};
 use leveler_storage::GoalCheckpointRecord;
 
 /// Project a persisted checkpoint row.
@@ -74,7 +74,7 @@ pub(crate) fn project_goal_recap_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_lifecycle::{CheckpointPlan, CheckpointWindow};
+    use leveler_coding_workflow::{CheckpointPlan, CheckpointWindow};
 
     /// The checkpoint already carries the completed step texts and the
     /// runtime's stop reason; the wire projection must not drop them. The

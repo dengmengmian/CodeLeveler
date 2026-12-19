@@ -1,7 +1,7 @@
 //! What the spawn path needs from a resolved definition: the durable snapshot,
 //! the write-root bound, the child's brief and the parent's catalog.
 
-use leveler_lifecycle::ChildAgentSnapshot;
+use leveler_coding_workflow::ChildAgentSnapshot;
 use leveler_model::{ModelProfile, ReasoningEffort};
 
 use super::{AgentDefinition, AgentRegistry};

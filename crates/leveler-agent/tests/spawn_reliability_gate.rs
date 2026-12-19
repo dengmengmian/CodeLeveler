@@ -549,8 +549,14 @@ async fn a_settled_child_reports_a_contribution_projection() {
         assistant_text("parent synthesis"),
     ];
 
-    let seen: Arc<Mutex<Vec<(String, Option<leveler_lifecycle::ChildResultProjection>)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let seen: Arc<
+        Mutex<
+            Vec<(
+                String,
+                Option<leveler_coding_workflow::ChildResultProjection>,
+            )>,
+        >,
+    > = Arc::new(Mutex::new(Vec::new()));
     let sink = seen.clone();
     let mut observer = move |event: AgentEvent| {
         if let AgentEvent::SubAgentFinished {

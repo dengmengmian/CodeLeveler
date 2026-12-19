@@ -16,8 +16,9 @@
 
 use async_trait::async_trait;
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{GoalId, SessionId, Timestamp, TurnId};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome, TurnOutcome};
+use leveler_lifecycle::{SessionStatus, TaskOutcome, TurnOutcome};
 
 use crate::{Database, EventRecord, StorageError, TerminalRepository};
 

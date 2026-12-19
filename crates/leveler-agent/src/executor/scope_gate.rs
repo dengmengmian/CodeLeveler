@@ -31,7 +31,7 @@
 //! bookkeeping into a refusal.
 
 use crate::executor::goal_verification::{PendingCommand, VerificationRun, registered_run};
-use leveler_lifecycle::{
+use leveler_coding_workflow::{
     RequirementItem, RequirementKind, VerificationRecord, VerificationRecordState,
     VerificationReport, VerificationStatus,
 };
@@ -221,7 +221,7 @@ pub(crate) fn evidence_status(facts: &ScopeFacts<'_>, item: &RequirementItem) ->
 }
 
 fn registered_status(
-    check: &leveler_lifecycle::RequirementVerification,
+    check: &leveler_coding_workflow::RequirementVerification,
     facts: &ScopeFacts<'_>,
 ) -> EvidenceStatus {
     let matches = |start: &crate::executor::goal_verification::RegisteredCheckStart| {
@@ -388,7 +388,7 @@ pub(crate) fn validate_accounting(
     }
     let active: Vec<&RequirementItem> = requirements
         .iter()
-        .filter(|item| item.state == leveler_lifecycle::RequirementState::Active)
+        .filter(|item| item.state == leveler_coding_workflow::RequirementState::Active)
         .collect();
     if active.is_empty() {
         let ids: Vec<&str> = accounts.iter().map(|account| account.id.as_str()).collect();
@@ -1660,7 +1660,7 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_lifecycle::RequirementState;
+    use leveler_coding_workflow::RequirementState;
 
     fn item(id: &str, kind: RequirementKind, text: &str, target: Option<&str>) -> RequirementItem {
         RequirementItem {
@@ -2096,7 +2096,7 @@ mod tests {
     #[test]
     fn a_registered_check_is_auto_accounted_from_its_latest_run() {
         let mut item = item("R1", RequirementKind::Named, "the database is clean", None);
-        item.verification = Some(leveler_lifecycle::RequirementVerification {
+        item.verification = Some(leveler_coding_workflow::RequirementVerification {
             fingerprint: "v1:abc".to_string(),
             registered_by: "reg-1".to_string(),
         });
@@ -2123,7 +2123,7 @@ mod tests {
     #[test]
     fn a_forged_call_id_cannot_cite_an_unknown_execution() {
         let mut item = item("R1", RequirementKind::Named, "the database is clean", None);
-        item.verification = Some(leveler_lifecycle::RequirementVerification {
+        item.verification = Some(leveler_coding_workflow::RequirementVerification {
             fingerprint: "v1:abc".to_string(),
             registered_by: "reg-1".to_string(),
         });
@@ -2160,7 +2160,7 @@ mod tests {
     #[test]
     fn a_registered_check_without_a_cited_id_binds_the_latest_matching_run() {
         let mut item = item("R1", RequirementKind::Named, "the database is clean", None);
-        item.verification = Some(leveler_lifecycle::RequirementVerification {
+        item.verification = Some(leveler_coding_workflow::RequirementVerification {
             fingerprint: "v1:abc".to_string(),
             registered_by: "reg-1".to_string(),
         });
@@ -3944,7 +3944,7 @@ mod tests {
             "the database has no demo accounts",
             None,
         );
-        registered.verification = Some(leveler_lifecycle::RequirementVerification {
+        registered.verification = Some(leveler_coding_workflow::RequirementVerification {
             fingerprint: "v1:check".to_string(),
             registered_by: "call-commit".to_string(),
         });
@@ -3970,7 +3970,7 @@ mod tests {
             "the database has no demo accounts",
             None,
         );
-        registered.verification = Some(leveler_lifecycle::RequirementVerification {
+        registered.verification = Some(leveler_coding_workflow::RequirementVerification {
             fingerprint: "v1:check".to_string(),
             registered_by: "call-commit".to_string(),
         });

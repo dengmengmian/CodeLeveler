@@ -1077,7 +1077,7 @@ async fn run_eval_case(
     // Eval is a benchmark arm, not an interactive product entry. Its cases were
     // written against the Goal completion contract; state that axis explicitly
     // instead of inheriting the product default (now Chat).
-    let app = app.with_collaboration(leveler_lifecycle::CollaborationMode::Goal);
+    let app = app.with_collaboration(leveler_coding_workflow::CollaborationMode::Goal);
     // Ablation arm: pin the flipped resolver input on every execution path.
     // Every eval run (control included) also traces the per-round context;
     // production only persists a context that diverged from the transcript.

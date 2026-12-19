@@ -277,7 +277,7 @@ async fn a_real_goal_completion_carries_only_executions_that_happened() {
     let report = verification.expect("a completed goal carries its verification report");
     assert_eq!(
         report.status,
-        leveler_lifecycle::VerificationStatus::Verified,
+        leveler_coding_workflow::VerificationStatus::Verified,
         "a completion that cited the recorded check must be verified: {report:?}"
     );
 

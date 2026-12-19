@@ -756,7 +756,7 @@ async fn a_reaped_dead_boot_keeps_session_and_projection_consistent() {
     let token = engine
         .start_task(
             &session,
-            leveler_lifecycle::AgentState::Execute,
+            leveler_coding_workflow::AgentState::Execute,
             &leveler_engine::TaskExecution {
                 mode: "assisted".to_string(),
                 sandbox: false,
@@ -991,7 +991,7 @@ async fn a_reaped_dead_boot_does_not_leave_stale_session_status() {
     let token = engine
         .start_task(
             &session,
-            leveler_lifecycle::AgentState::Execute,
+            leveler_coding_workflow::AgentState::Execute,
             &leveler_engine::TaskExecution {
                 mode: "assisted".to_string(),
                 sandbox: false,

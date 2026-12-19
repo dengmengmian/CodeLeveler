@@ -6,8 +6,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{SessionId, Timestamp};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome, UnknownVariant};
+use leveler_lifecycle::{SessionStatus, TaskOutcome, UnknownVariant};
 
 use crate::database::{Database, StorageError};
 

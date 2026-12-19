@@ -17,13 +17,13 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use leveler_core::{GoalId, OwnershipToken, TaskId, Timestamp, TurnId};
-use leveler_lifecycle::{
+use leveler_coding_workflow::{
     AppliedRequirementEvent, IntentProjection, PauseBoundary, RequirementItem, RequirementKind,
     RequirementSeed, RequirementVerification, ScopeDeclaration, ScopeError, ScopeOperationKind,
     ScopeProjection, UserIntentDeclaration, UserIntentOperation,
     apply_scope_declaration_with_evidence, fold_scope_events, initial_scope,
 };
+use leveler_core::{GoalId, OwnershipToken, TaskId, Timestamp, TurnId};
 
 use crate::{Database, OwnershipError, StorageError};
 
@@ -103,7 +103,7 @@ pub struct GoalRecord {
     /// This is an authorization fact, not a verdict: `state` stays `running`
     /// while a paused goal still owes the work the user withheld permission to
     /// start. It is set only from a validated
-    /// [`leveler_lifecycle::UserIntentDeclaration`] that the model quoted from
+    /// [`leveler_coding_workflow::UserIntentDeclaration`] that the model quoted from
     /// the user's own message, and cleared only by a later declaration that
     /// authorizes continuing (or by settling).
     pub user_paused_at: Option<Timestamp>,
@@ -1874,7 +1874,7 @@ mod tests {
     /// Structured intent is the only writer of pause authorization, and its
     /// ordered log is written atomically with the state it produced.
     async fn assert_goal_intent_contract(store: &dyn GoalStore, token: &OwnershipToken) {
-        use leveler_lifecycle::{
+        use leveler_coding_workflow::{
             StageRef, UserIntentDeclaration, UserIntentOperation, project_intent,
         };
 
@@ -1889,19 +1889,19 @@ mod tests {
             answer_only: false,
             independent_task: false,
         };
-        let plan = leveler_lifecycle::PlanState {
+        let plan = leveler_coding_workflow::PlanState {
             steps: vec![
-                leveler_lifecycle::PlanStep {
+                leveler_coding_workflow::PlanStep {
                     step: "stage one".into(),
                     status: "completed".into(),
                     id: Some("s1".into()),
-                    origin: leveler_lifecycle::PlanOrigin::ModelExplicit,
+                    origin: leveler_coding_workflow::PlanOrigin::ModelExplicit,
                 },
-                leveler_lifecycle::PlanStep {
+                leveler_coding_workflow::PlanStep {
                     step: "stage two".into(),
                     status: "pending".into(),
                     id: Some("s2".into()),
-                    origin: leveler_lifecycle::PlanOrigin::ModelExplicit,
+                    origin: leveler_coding_workflow::PlanOrigin::ModelExplicit,
                 },
             ],
         };
@@ -2097,7 +2097,7 @@ mod tests {
     /// command label. Both stores must round-trip the kind and its target so a
     /// resumed window can still decide completion from the execution record.
     async fn assert_effect_requirement_round_trip(store: &dyn GoalStore, token: &OwnershipToken) {
-        use leveler_lifecycle::{RequirementKind, RequirementSeed};
+        use leveler_coding_workflow::{RequirementKind, RequirementSeed};
 
         let goal = store
             .open_scoped(
@@ -2157,7 +2157,7 @@ mod tests {
     /// identity, not display text: a resumed window must match the same run,
     /// and the SQL store must carry the column through the event log.
     async fn assert_command_cwd_round_trip(store: &dyn GoalStore, token: &OwnershipToken) {
-        use leveler_lifecycle::{RequirementKind, RequirementSeed};
+        use leveler_coding_workflow::{RequirementKind, RequirementSeed};
 
         let goal = store
             .open_scoped(
@@ -2243,7 +2243,7 @@ mod tests {
     /// transcript.
     #[tokio::test]
     async fn sqlite_goal_writes_redact_a_bare_key_handoff() {
-        use leveler_lifecycle::{RequirementKind, RequirementSeed};
+        use leveler_coding_workflow::{RequirementKind, RequirementSeed};
 
         let db = Database::connect_in_memory().await.unwrap();
         let (_, token) = seeded_task(&db).await;
@@ -2288,7 +2288,7 @@ mod tests {
     /// durable contract. The current set is always folded from the history, so
     /// a resumed window and a replay see the same obligations.
     async fn assert_goal_requirement_contract(store: &dyn GoalStore, token: &OwnershipToken) {
-        use leveler_lifecycle::{
+        use leveler_coding_workflow::{
             RequirementKind, RequirementSeed, ScopeDeclaration, ScopeError, ScopeOperation,
         };
 
@@ -2410,10 +2410,10 @@ mod tests {
                 .map(|item| (item.id.as_str(), item.state))
                 .collect::<Vec<_>>(),
             vec![
-                ("R1", leveler_lifecycle::RequirementState::Superseded),
-                ("R2", leveler_lifecycle::RequirementState::Active),
-                ("R3", leveler_lifecycle::RequirementState::Active),
-                ("R4", leveler_lifecycle::RequirementState::Active),
+                ("R1", leveler_coding_workflow::RequirementState::Superseded),
+                ("R2", leveler_coding_workflow::RequirementState::Active),
+                ("R3", leveler_coding_workflow::RequirementState::Active),
+                ("R4", leveler_coding_workflow::RequirementState::Active),
             ]
         );
 

@@ -360,7 +360,7 @@ fn ui_problem(problem: &AgentProblem) -> UiAgentProblem {
 
 /// The client projection of a child's spawn-time agent snapshot.
 pub fn child_agent_identity(
-    spec: &leveler_lifecycle::ChildSpawnSpec,
+    spec: &leveler_coding_workflow::ChildSpawnSpec,
 ) -> Option<UiChildAgentIdentity> {
     spec.agent.as_ref().map(|agent| UiChildAgentIdentity {
         name: agent.name.clone(),

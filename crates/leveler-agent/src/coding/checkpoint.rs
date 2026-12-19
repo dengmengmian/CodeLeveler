@@ -15,12 +15,12 @@
 //! barrier, a committed terminal turn, or the reaper's fenced commit), so
 //! the cursor can never point beyond durable EventLog state.
 
-use leveler_core::{GoalId, SessionId, TurnId};
-use leveler_lifecycle::{
+use leveler_coding_workflow::{
     CheckpointChild, CheckpointDecision, CheckpointEvidence, CheckpointExecution,
     CheckpointFindings, CheckpointPlan, CheckpointQuestion, CheckpointReason, CheckpointWindow,
     CheckpointWorkspace, EvidenceLedger, GoalCheckpoint, MAX_EXECUTION_EVIDENCE,
 };
+use leveler_core::{GoalId, SessionId, TurnId};
 use leveler_storage::{
     EventRecord, EventStore, GoalCheckpointRecord, GoalRecord, GoalState, MessageStore,
 };
@@ -517,7 +517,7 @@ async fn create_goal_checkpoint_inner(
         && let Some(terminal) = terminal
         && let Some(turn_id) = scope.turn_ids.last()
     {
-        payload.last_window = Some(leveler_lifecycle::CheckpointWindow {
+        payload.last_window = Some(leveler_coding_workflow::CheckpointWindow {
             index: goal.windows_run.saturating_add(1),
             turn_id: turn_id.as_str().to_string(),
             outcome: terminal.outcome,
@@ -672,7 +672,7 @@ async fn last_plan(
     events: &dyn EventStore,
     session_id: &SessionId,
     scope: &GoalCheckpointScope,
-) -> Result<Option<leveler_lifecycle::PlanState>, EngineError> {
+) -> Result<Option<leveler_coding_workflow::PlanState>, EngineError> {
     let Some(row) = events
         .load_by_types(session_id, &["plan_updated"])
         .await?
@@ -683,7 +683,9 @@ async fn last_plan(
         return Ok(None);
     };
     match EngineEvent::from_payload(&row.payload)? {
-        EngineEvent::PlanUpdated { steps, .. } => Ok(Some(leveler_lifecycle::PlanState { steps })),
+        EngineEvent::PlanUpdated { steps, .. } => {
+            Ok(Some(leveler_coding_workflow::PlanState { steps }))
+        }
         _ => Err(EngineError::Corrupt(
             "plan_updated row carried a different event".into(),
         )),
@@ -1055,8 +1057,8 @@ async fn execution_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leveler_coding_workflow::{FindingKind, FindingRecord};
     use leveler_core::{GoalId, TaskId};
-    use leveler_lifecycle::{FindingKind, FindingRecord};
     use leveler_storage::{MemoryEventStore, MemoryMessageStore};
 
     fn goal() -> GoalRecord {
@@ -1274,7 +1276,7 @@ mod tests {
                 nickname: "Explorer".into(),
                 ok: true,
                 summary: "done".into(),
-                contribution: Some(leveler_lifecycle::ChildResultProjection {
+                contribution: Some(leveler_coding_workflow::ChildResultProjection {
                     child_id: "c1".into(),
                     role: "explorer".into(),
                     ..Default::default()
@@ -1321,15 +1323,15 @@ mod tests {
         let messages = MemoryMessageStore::new();
         let session = SessionId::new("s1");
         let ledger = EvidenceLedger {
-            plan: leveler_lifecycle::PlanState {
+            plan: leveler_coding_workflow::PlanState {
                 steps: vec![
-                    leveler_lifecycle::PlanStep {
+                    leveler_coding_workflow::PlanStep {
                         step: "audit".into(),
                         status: "completed".into(),
                         id: None,
                         origin: Default::default(),
                     },
-                    leveler_lifecycle::PlanStep {
+                    leveler_coding_workflow::PlanStep {
                         step: "implement".into(),
                         status: "pending".into(),
                         id: None,
@@ -1363,14 +1365,14 @@ mod tests {
         let events = MemoryEventStore::new();
         let messages = MemoryMessageStore::new();
         let session = SessionId::new("s1");
-        let step = |name: &str, status: &str| leveler_lifecycle::PlanStep {
+        let step = |name: &str, status: &str| leveler_coding_workflow::PlanStep {
             step: name.into(),
             status: status.into(),
             id: Some(name.to_string()),
             origin: Default::default(),
         };
         let ledger = EvidenceLedger {
-            plan: leveler_lifecycle::PlanState {
+            plan: leveler_coding_workflow::PlanState {
                 steps: vec![
                     step("audit", "completed"),
                     step("implement", "in_progress"),
@@ -1418,7 +1420,7 @@ mod tests {
         let session = SessionId::new("s1");
         let foreign = TurnId::new("old-ci-turn");
         let plan = EngineEvent::PlanUpdated {
-            steps: vec![leveler_lifecycle::PlanStep {
+            steps: vec![leveler_coding_workflow::PlanStep {
                 step: "delete failed CI runs".into(),
                 status: "pending".into(),
                 id: None,

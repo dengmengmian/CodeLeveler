@@ -293,7 +293,7 @@ async fn a_cold_running_session_has_the_same_status_in_list_and_snapshot() {
         .update_status(
             &id,
             leveler_lifecycle::SessionStatus::Running,
-            leveler_lifecycle::AgentState::Plan,
+            leveler_coding_workflow::AgentState::Plan,
             leveler_core::now(),
         )
         .await

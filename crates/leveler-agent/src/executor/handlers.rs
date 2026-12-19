@@ -9,7 +9,7 @@ use leveler_execution::{
 };
 use leveler_model::ToolCall;
 
-use leveler_lifecycle::ProgressLedger;
+use leveler_coding_workflow::ProgressLedger;
 
 use super::{
     AgentError, AgentEvent, ClarificationRequest, Executor, StepLimits, StopReason,
@@ -735,7 +735,7 @@ impl Executor {
         let run = self.run_one_sub_agent_on(
             id,
             AgentRole::Reviewer,
-            leveler_lifecycle::ChildSpawnSpec {
+            leveler_coding_workflow::ChildSpawnSpec {
                 files,
                 max_rounds: reviewer_rounds,
                 ..Default::default()
@@ -785,7 +785,7 @@ impl Executor {
         &self,
         id: String,
         role: AgentRole,
-        spec: leveler_lifecycle::ChildSpawnSpec,
+        spec: leveler_coding_workflow::ChildSpawnSpec,
         brief: Option<String>,
         task: String,
         permit: Arc<tokio::sync::Semaphore>,
@@ -827,7 +827,7 @@ impl Executor {
         &self,
         id: String,
         role: AgentRole,
-        spec: leveler_lifecycle::ChildSpawnSpec,
+        spec: leveler_coding_workflow::ChildSpawnSpec,
         brief: Option<String>,
         task: String,
         permit: Arc<tokio::sync::Semaphore>,
@@ -919,7 +919,7 @@ async fn run_prepared_sub_agent(
     hook_runner: leveler_execution::HookRunner,
     id: String,
     role: AgentRole,
-    spec: leveler_lifecycle::ChildSpawnSpec,
+    spec: leveler_coding_workflow::ChildSpawnSpec,
     start: ChildStart,
     permit: Arc<tokio::sync::Semaphore>,
     progress: tokio::sync::mpsc::UnboundedSender<AgentEvent>,
@@ -1310,15 +1310,15 @@ pub struct DelegatedChildResult {
     pub modified_files: Vec<String>,
     /// Typed findings the child reported (partial ones survive an abnormal
     /// stop). Still keyed by the CHILD's ids — the consumer adopts them.
-    pub findings: Vec<leveler_lifecycle::FindingRecord>,
+    pub findings: Vec<leveler_coding_workflow::FindingRecord>,
     /// The reviewer's structured coverage/limitations/conclusion, when it
     /// declared one. `None` is the honest "not declared"; it is never derived
     /// from findings or prose.
-    pub review: Option<leveler_lifecycle::ReviewVerdict>,
+    pub review: Option<leveler_coding_workflow::ReviewVerdict>,
     /// An investigator's structured facts, scope, questions and limitations,
     /// when it declared them. `None` means it declared nothing; it is never
     /// inferred from prose.
-    pub investigation: Option<leveler_lifecycle::InvestigationRecord>,
+    pub investigation: Option<leveler_coding_workflow::InvestigationRecord>,
     /// The reviewer ledger's evidence revision when it stopped. The review
     /// service compares this with the revision the submitted report was bound
     /// to, so late settlements are visible instead of silently ignored.
@@ -1337,11 +1337,11 @@ pub(crate) struct SubAgentRunResult {
     pub progress: ProgressLedger,
     pub modified_files: Vec<String>,
     /// Typed findings captured from the child's ledger snapshots.
-    pub findings: Vec<leveler_lifecycle::FindingRecord>,
+    pub findings: Vec<leveler_coding_workflow::FindingRecord>,
     /// Structured review declaration captured from the same snapshots.
-    pub review: Option<leveler_lifecycle::ReviewVerdict>,
+    pub review: Option<leveler_coding_workflow::ReviewVerdict>,
     /// Structured investigation declaration captured from the same snapshots.
-    pub investigation: Option<leveler_lifecycle::InvestigationRecord>,
+    pub investigation: Option<leveler_coding_workflow::InvestigationRecord>,
     /// The child ledger's evidence revision at its last snapshot. A review
     /// binds its formal report to this number.
     pub evidence_revision: u64,

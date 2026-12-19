@@ -34,7 +34,7 @@ async fn switching_to_full_adopts_the_creation_baseline() {
             &model,
             "switch to full",
             PermissionProfile::Assisted,
-            leveler_lifecycle::CollaborationMode::Chat,
+            leveler_coding_workflow::CollaborationMode::Chat,
         )
         .await
         .unwrap();

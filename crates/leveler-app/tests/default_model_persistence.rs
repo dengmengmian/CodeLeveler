@@ -424,7 +424,7 @@ async fn an_unresolvable_persisted_default_substitutes_instead_of_bricking_start
     ));
     let request = CreateSessionRequest {
         request_id: None,
-        collaboration: leveler_lifecycle::CollaborationMode::Chat,
+        collaboration: leveler_coding_workflow::CollaborationMode::Chat,
         workspace: leveler_local_transport::CreateWorkspaceSelection::RuntimeDefault,
         goal: "interactive session".to_string(),
         model: None,

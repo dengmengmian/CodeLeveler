@@ -461,8 +461,8 @@ mod tests {
             text: "first".into(),
         });
         emitter.emit(EngineEvent::PhaseChanged {
-            from: leveler_lifecycle::AgentState::Understand,
-            to: leveler_lifecycle::AgentState::Plan,
+            from: leveler_coding_workflow::AgentState::Understand,
+            to: leveler_coding_workflow::AgentState::Plan,
         });
         drop(emitter);
 
@@ -579,8 +579,8 @@ mod tests {
         let (emitter, _rx, state) = EventEmitter::channel(1, cancel.clone());
         emitter.emit(EngineEvent::AssistantDelta { text: "a".into() });
         emitter.emit(EngineEvent::PhaseChanged {
-            from: leveler_lifecycle::AgentState::Understand,
-            to: leveler_lifecycle::AgentState::Plan,
+            from: leveler_coding_workflow::AgentState::Understand,
+            to: leveler_coding_workflow::AgentState::Plan,
         }); // overflows: canonical
         assert!(state.is_overloaded());
         let err = emitter

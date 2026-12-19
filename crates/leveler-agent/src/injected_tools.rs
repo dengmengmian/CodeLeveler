@@ -658,7 +658,7 @@ pub(crate) const DECLARE_SCOPE_TOOL: &str = "declare_scope";
 /// The `kind` enum the model sees, from the runtime's own kind list.
 fn requirement_kind_enum() -> serde_json::Value {
     serde_json::json!(
-        leveler_lifecycle::RequirementKind::ALL
+        leveler_coding_workflow::RequirementKind::ALL
             .iter()
             .map(|kind| kind.as_str())
             .collect::<Vec<_>>()
@@ -672,7 +672,7 @@ fn requirement_kind_enum() -> serde_json::Value {
 /// Generating the kind list keeps the model's copy and the runtime from
 /// drifting apart.
 fn requirement_target_contract() -> String {
-    let kinds = leveler_lifecycle::RequirementKind::ALL
+    let kinds = leveler_coding_workflow::RequirementKind::ALL
         .iter()
         .filter(|kind| kind.requires_target())
         .map(|kind| format!("`{}`", kind.as_str()))
@@ -742,7 +742,7 @@ fn requirement_verification_schema() -> serde_json::Value {
 pub(crate) fn parse_requirement_verification(
     value: &serde_json::Value,
     registered_by: &str,
-) -> Result<leveler_lifecycle::RequirementVerification, &'static str> {
+) -> Result<leveler_coding_workflow::RequirementVerification, &'static str> {
     let shape_error = "expected a verification object with tool and arguments";
     let input = value
         .as_object()
@@ -787,7 +787,7 @@ pub(crate) fn parse_requirement_verification(
             );
         }
     };
-    Ok(leveler_lifecycle::RequirementVerification {
+    Ok(leveler_coding_workflow::RequirementVerification {
         fingerprint,
         registered_by: registered_by.to_string(),
     })
@@ -2768,7 +2768,7 @@ mod tests {
     /// schema said only `content`/`command`/`tests` needed one.
     #[test]
     fn requirement_schemas_state_the_runtime_target_contract() {
-        use leveler_lifecycle::RequirementKind;
+        use leveler_coding_workflow::RequirementKind;
 
         const ALL_KINDS: [&str; 11] = [
             "artifact",

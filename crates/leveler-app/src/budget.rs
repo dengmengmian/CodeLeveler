@@ -19,9 +19,9 @@
 
 use leveler_agent::StepLimits;
 use leveler_client_protocol::{UiBudgetDimension, UiBudgetLevel, UiBudgetLimits, UiBudgetStatus};
+use leveler_coding_workflow::ProgressLedger;
 use leveler_core::SessionId;
 use leveler_engine::EngineEvent;
-use leveler_lifecycle::ProgressLedger;
 use leveler_storage::{Database, EventStore as _};
 
 use crate::AppError;

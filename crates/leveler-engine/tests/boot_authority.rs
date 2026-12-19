@@ -352,7 +352,7 @@ fn completed() -> leveler_engine::TaskTerminal {
         failure: None,
         stop: None,
         status: leveler_lifecycle::SessionStatus::Completed,
-        state: leveler_lifecycle::AgentState::Complete,
+        state: leveler_coding_workflow::AgentState::Complete,
         goal: None,
         warnings: Vec::new(),
         verification: None,

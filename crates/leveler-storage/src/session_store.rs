@@ -16,8 +16,9 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{SessionId, Timestamp};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome};
+use leveler_lifecycle::{SessionStatus, TaskOutcome};
 
 use crate::{Database, SessionRecord, SessionRepository, StorageError};
 

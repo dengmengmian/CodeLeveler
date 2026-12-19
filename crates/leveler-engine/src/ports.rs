@@ -78,7 +78,7 @@ pub struct GoalScope {
     ///
     /// Persisted only from a validated intent declaration; no reader derives
     /// it from the wording of the user's message.
-    pub pause_boundary: Option<leveler_lifecycle::PauseBoundary>,
+    pub pause_boundary: Option<leveler_coding_workflow::PauseBoundary>,
 }
 
 /// One accepted requirement event as the model's query path reads it.
@@ -89,7 +89,7 @@ pub struct RequirementEvent {
     /// The turn whose user message the event quoted.
     pub turn_id: String,
     /// The accepted operation and its payload.
-    pub event: leveler_lifecycle::AppliedRequirementEvent,
+    pub event: leveler_coding_workflow::AppliedRequirementEvent,
 }
 
 /// What one `bind` call did.
@@ -128,13 +128,15 @@ pub trait GoalBinder: Send + Sync {
         &self,
         objective: &str,
         acceptance: &[String],
-        requirements: &[leveler_lifecycle::RequirementSeed],
+        requirements: &[leveler_coding_workflow::RequirementSeed],
         relation: Option<TaskRelation>,
     ) -> Result<BoundGoal, PortError>;
 
     /// The current requirement set of the goal this turn serves, folded from
     /// its recorded history. Empty before a goal exists.
-    async fn requirements(&self) -> Result<Vec<leveler_lifecycle::RequirementItem>, PortError>;
+    async fn requirements(
+        &self,
+    ) -> Result<Vec<leveler_coding_workflow::RequirementItem>, PortError>;
 
     /// The ordered requirement-event history of the bound goal, oldest first.
     async fn requirement_history(&self) -> Result<Vec<RequirementEvent>, PortError>;
@@ -148,9 +150,9 @@ pub trait GoalBinder: Send + Sync {
     /// identity, ownership, transition legality and atomicity.
     async fn record_scope(
         &self,
-        declaration: &leveler_lifecycle::ScopeDeclaration,
+        declaration: &leveler_coding_workflow::ScopeDeclaration,
         evidenced: Option<&[String]>,
-    ) -> Result<leveler_lifecycle::ScopeProjection, PortError>;
+    ) -> Result<leveler_coding_workflow::ScopeProjection, PortError>;
 
     /// The durable scope of the goal this turn serves, once it has one.
     /// Reading it at completion is what makes resume and compaction unable to
@@ -184,8 +186,8 @@ pub trait GoalBinder: Send + Sync {
     /// for it.
     async fn record_intent(
         &self,
-        declaration: &leveler_lifecycle::UserIntentDeclaration,
-        projection: &leveler_lifecycle::IntentProjection,
+        declaration: &leveler_coding_workflow::UserIntentDeclaration,
+        projection: &leveler_coding_workflow::IntentProjection,
     ) -> Result<(), PortError>;
 
     /// Append one verbatim user-authored scope instruction to the bound goal.
@@ -570,9 +572,9 @@ pub struct LostChildNote {
     /// What the child contributed before it was lost. The engine cannot
     /// compute this: it would have to read the harness's role vocabulary and
     /// its evidence record.
-    pub contribution: Option<leveler_lifecycle::ChildResultProjection>,
+    pub contribution: Option<leveler_coding_workflow::ChildResultProjection>,
     /// The harness's four-way reading of what the lost child left behind.
-    pub outcome: Option<leveler_lifecycle::ChildStatus>,
+    pub outcome: Option<leveler_coding_workflow::ChildStatus>,
 }
 
 /// Speaks for the children a runtime lost.

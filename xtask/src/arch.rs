@@ -283,8 +283,14 @@ struct EntryKey {
     key: ViolationKey,
 }
 
+struct ConsumerRule {
+    path: String,
+    allowed: BTreeSet<String>,
+}
+
 struct Config {
     allowlists: Vec<AllowlistRule>,
+    consumers: Vec<ConsumerRule>,
     reaches: Vec<ReachRule>,
     forbidden_files: Vec<FileRule>,
     forbidden_symbols: Vec<SymbolRule>,
@@ -392,6 +398,35 @@ pub fn evaluate(repo: &Path, metadata_json: &str, config_json: &str) -> Result<E
                             )
                         });
                 }
+            }
+        }
+    }
+
+    // 2b. Standalone consumer fixtures: all internal deps (dev included) must
+    // be on the approved generic allowlist.
+    for rule in &config.consumers {
+        rules_checked += 1;
+        let manifest_path = repo.join(&rule.path).join("Cargo.toml");
+        let manifest = std::fs::read_to_string(&manifest_path).map_err(|error| {
+            Fail::new(
+                "ARCH_CONFIG_INVALID",
+                format!(
+                    "consumer manifest {} is unreadable: {error}",
+                    manifest_path.display()
+                ),
+            )
+        })?;
+        for dep in manifest_leveler_deps(&manifest) {
+            if !rule.allowed.contains(&dep) {
+                let chain = vec![rule.path.clone(), dep.clone()];
+                observed
+                    .entry(ViolationKey::dependency(&rule.path, &dep, chain))
+                    .or_insert_with(|| {
+                        format!(
+                            "consumer `{}` may only depend on {:?}; found forbidden internal crate `{dep}`",
+                            rule.path, rule.allowed
+                        )
+                    });
             }
         }
     }
@@ -584,6 +619,7 @@ fn parse_config(value: &Json) -> Result<Config, String> {
     }
     let mut config = Config {
         allowlists: Vec::new(),
+        consumers: Vec::new(),
         reaches: Vec::new(),
         forbidden_files: Vec::new(),
         forbidden_symbols: Vec::new(),
@@ -602,6 +638,20 @@ fn parse_config(value: &Json) -> Result<Config, String> {
             )?;
             config.allowlists.push(AllowlistRule {
                 package: package.to_string(),
+                allowed: allowed.into_iter().collect(),
+            });
+        }
+    }
+    if let Some(items) = value.get("consumer_allowlists").and_then(Json::as_arr) {
+        for item in items {
+            let path = require_str(item, "path")?;
+            let allowed = string_array(
+                item.get("allowed_internal")
+                    .ok_or_else(|| format!("consumer `{path}` needs `allowed_internal`"))?,
+                "allowed_internal",
+            )?;
+            config.consumers.push(ConsumerRule {
+                path: path.to_string(),
                 allowed: allowed.into_iter().collect(),
             });
         }
@@ -980,6 +1030,35 @@ impl WorkspaceModel {
         }
         None
     }
+}
+
+/// Internal `leveler-*` dependencies declared by a standalone consumer manifest
+/// (normal, dev, build and path-renamed forms).
+fn manifest_leveler_deps(manifest: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((key, _value)) = trimmed.split_once('=') {
+            let key = key.trim();
+            if key.starts_with("leveler-") && !key.contains(' ') {
+                out.insert(key.to_string());
+            }
+        }
+        if let Some(at) = trimmed.find("crates/leveler-") {
+            let rest = &trimmed[at + "crates/".len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+                .collect();
+            if name.starts_with("leveler-") {
+                out.insert(name);
+            }
+        }
+    }
+    out
 }
 
 fn feature_dep_target(

@@ -19,6 +19,7 @@ sqlx = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
 
+leveler-coding-workflow = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true }
 tempfile = "3"

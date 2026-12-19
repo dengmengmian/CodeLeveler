@@ -26,8 +26,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{ApprovalId, ClarificationId, TurnId};
-use leveler_lifecycle::{AgentState, TaskOutcome, TurnOutcome};
+use leveler_lifecycle::{TaskOutcome, TurnOutcome};
 
 use crate::EngineError;
 
@@ -178,7 +179,7 @@ impl TurnKind {
 /// shape is tolerated, so a corrupt report still fails the whole replay.
 fn deserialize_verification<'de, D>(
     deserializer: D,
-) -> Result<Option<leveler_lifecycle::VerificationReport>, D::Error>
+) -> Result<Option<leveler_coding_workflow::VerificationReport>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -188,7 +189,7 @@ where
     struct VerificationField;
 
     impl<'de> Visitor<'de> for VerificationField {
-        type Value = Option<leveler_lifecycle::VerificationReport>;
+        type Value = Option<leveler_coding_workflow::VerificationReport>;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a verification report or a legacy verification status")
@@ -226,7 +227,7 @@ where
         where
             A: MapAccess<'de>,
         {
-            leveler_lifecycle::VerificationReport::deserialize(
+            leveler_coding_workflow::VerificationReport::deserialize(
                 de::value::MapAccessDeserializer::new(map),
             )
             .map(Some)
@@ -345,7 +346,7 @@ pub enum EngineEvent {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "deserialize_verification"
         )]
-        verification: Option<leveler_lifecycle::VerificationReport>,
+        verification: Option<leveler_coding_workflow::VerificationReport>,
     },
 
     // ── kernel: model / tools (1:1 from AgentEvent) ──────────────────────
@@ -674,7 +675,7 @@ pub enum EngineEvent {
     /// The model replaced its structured plan (update_plan tool). Full list,
     /// not a delta; step text derives from the task/model output.
     PlanUpdated {
-        steps: Vec<leveler_lifecycle::PlanStep>,
+        steps: Vec<leveler_coding_workflow::PlanStep>,
         /// True when the declaration created the plan.
         ///
         /// Old events omit it. Their only available semantics is the previous
@@ -756,11 +757,11 @@ pub enum EngineEvent {
         created_at: String,
         /// Boxed: the full checkpoint snapshot dwarfs every other variant,
         /// and events are moved through channels by value.
-        payload: Box<leveler_lifecycle::GoalCheckpoint>,
+        payload: Box<leveler_coding_workflow::GoalCheckpoint>,
     },
     /// Delivery process-evidence ledger snapshot (SoT for resume seed).
     EvidenceLedgerUpdated {
-        ledger: leveler_lifecycle::EvidenceLedger,
+        ledger: leveler_coding_workflow::EvidenceLedger,
     },
     /// A local Coding association between an admitted execution and the
     /// acceptance check registrations in force when dispatch began.
@@ -784,7 +785,7 @@ pub enum EngineEvent {
     },
     /// Cross-round progress / closeout ledger (engine continue reads last).
     ProgressUpdated {
-        ledger: leveler_lifecycle::ProgressLedger,
+        ledger: leveler_coding_workflow::ProgressLedger,
     },
     /// Replay-only: the deleted supervisor's window-control state. Old logs
     /// carry these rows; nothing writes or reads them anymore.
@@ -832,7 +833,7 @@ pub enum EngineEvent {
         /// What re-creates this child's activation. `None` on rows written
         /// before children were resumable — such a child cannot be continued.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        spec: Option<leveler_lifecycle::ChildSpawnSpec>,
+        spec: Option<leveler_coding_workflow::ChildSpawnSpec>,
     },
     /// A child's activation died with its runtime window. The child itself —
     /// its identity, spec and transcript — remains, and a later turn of the
@@ -871,11 +872,11 @@ pub enum EngineEvent {
         /// authority. `serde(default)` so events written before contribution
         /// tracing existed still replay.
         #[serde(default)]
-        contribution: Option<leveler_lifecycle::ChildResultProjection>,
+        contribution: Option<leveler_coding_workflow::ChildResultProjection>,
         /// The harness's four-way reading of the child's result. `None` on
         /// rows written before it was typed, or when no harness spoke for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outcome: Option<leveler_lifecycle::ChildStatus>,
+        outcome: Option<leveler_coding_workflow::ChildStatus>,
         /// How the child's activation ended. `None` on rows written before it
         /// was typed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -921,7 +922,7 @@ pub enum EngineEvent {
         modified_files: Vec<String>,
         /// The accepted verification report used to recover an uncommitted terminal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        verification: Option<leveler_lifecycle::VerificationReport>,
+        verification: Option<leveler_coding_workflow::VerificationReport>,
         /// The session transcript boundary (exclusive next ordinal) at which
         /// the accepted answer sits. It binds the delivery to the exact
         /// message prefix instead of comparing answer text; `None` on rows

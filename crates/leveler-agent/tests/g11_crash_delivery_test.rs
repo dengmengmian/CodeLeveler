@@ -19,10 +19,11 @@ use tokio_util::sync::CancellationToken;
 
 use leveler_agent::coding::{CodingRuntime, ExecutorFactory, TaskSpec};
 use leveler_agent::{AutoClarify, StepLimits, StopReason};
+use leveler_coding_workflow::AgentState;
 use leveler_core::{OwnershipToken, SessionId, Timestamp, TurnId};
 use leveler_engine::{EngineBoot, EngineEvent, ExecutionKind};
 use leveler_execution::{AutoApprove, PermissionProfile, Workspace};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome, TurnOutcome};
+use leveler_lifecycle::{SessionStatus, TaskOutcome, TurnOutcome};
 use leveler_model::{
     ContentPart, FinishReason, Message, ModelError, ModelEventStream, ModelProfile, ModelRef,
     ModelRequest, ModelResponse, ModelRuntime, Role, TokenUsage, ToolCall,
@@ -299,7 +300,7 @@ async fn crash_recovery_preserves_the_delivery_verification_report() {
     let verification = report.verification.expect("a verification report");
     assert_eq!(
         verification.status,
-        leveler_lifecycle::VerificationStatus::Reported,
+        leveler_coding_workflow::VerificationStatus::Reported,
         "a read-only goal's explicit not_applicable rests on model judgement, not on missing \
          evidence: {verification:?}"
     );

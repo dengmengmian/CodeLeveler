@@ -6,9 +6,9 @@ use leveler_agent::coding::{
     CheckpointTerminalFact, GoalCheckpointScope, create_goal_checkpoint,
     create_goal_checkpoint_with_terminal, resume_prior_from_checkpoint,
 };
+use leveler_coding_workflow::CheckpointReason;
 use leveler_core::{ClarificationId, OwnerEpoch, RuntimeId, SessionId};
 use leveler_engine::{EngineEvent, ReapScope, reap_after_restart};
-use leveler_lifecycle::CheckpointReason;
 use leveler_model::{Message, Role};
 use leveler_storage::{
     Database, EngineStores, GoalStore, MessageRepository, OwnershipStore, SessionRecord,
@@ -48,7 +48,7 @@ async fn fixture() -> Fixture {
         .unwrap();
     let root_payload = serde_json::json!({
         "version": 2,
-        "objective": leveler_lifecycle::ObjectiveAnchor::from_session_goal("port the parser"),
+        "objective": leveler_coding_workflow::ObjectiveAnchor::from_session_goal("port the parser"),
         "goal_id": goal,
     })
     .to_string();
@@ -359,7 +359,7 @@ async fn latest_session_scope_does_not_fall_back_past_a_chat() {
     let fx = fixture().await;
     let chat_payload = serde_json::json!({
         "version": 2,
-        "objective": leveler_lifecycle::ObjectiveAnchor::from_user_message("configure Ark"),
+        "objective": leveler_coding_workflow::ObjectiveAnchor::from_user_message("configure Ark"),
     })
     .to_string();
     TurnRepository::new(&fx.db)
@@ -439,7 +439,7 @@ async fn a_cursor_beyond_the_log_fails_closed() {
                 session_id: fx.session.clone(),
                 reason: CheckpointReason::Manual,
                 event_cursor: 9_999,
-                payload: leveler_lifecycle::GoalCheckpoint {
+                payload: leveler_coding_workflow::GoalCheckpoint {
                     objective: "x".into(),
                     lineage_root_turn_id: Some(fx.scope.root_turn_id.as_str().to_string()),
                     transcript_ordinal: Some(0),
@@ -1423,11 +1423,11 @@ async fn submitted_user_messages_cross_the_boundary_in_order() {
 #[tokio::test]
 async fn the_checkpoint_plan_is_the_latest_declaration_after_a_rewrite() {
     let fx = fixture().await;
-    let step = |text: &str, status: &str| leveler_lifecycle::PlanStep {
+    let step = |text: &str, status: &str| leveler_coding_workflow::PlanStep {
         step: text.to_string(),
         status: status.to_string(),
         id: None,
-        origin: leveler_lifecycle::PlanOrigin::ModelExplicit,
+        origin: leveler_coding_workflow::PlanOrigin::ModelExplicit,
     };
     append_event(
         &fx,

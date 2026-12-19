@@ -195,7 +195,7 @@ mod tests {
             .update_status(
                 &id,
                 leveler_lifecycle::SessionStatus::Running,
-                leveler_lifecycle::AgentState::Execute,
+                leveler_coding_workflow::AgentState::Execute,
                 leveler_core::now(),
             )
             .await

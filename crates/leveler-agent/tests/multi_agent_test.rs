@@ -4019,7 +4019,7 @@ fn finding_call(id: &str, args: serde_json::Value) -> ContentPart {
 
 /// The last ledger snapshot the PARENT emitted (adoption is a parent-side,
 /// durable act — receipt must be observable, not implied).
-fn last_ledger(events: &[AgentEvent]) -> leveler_lifecycle::EvidenceLedger {
+fn last_ledger(events: &[AgentEvent]) -> leveler_coding_workflow::EvidenceLedger {
     events
         .iter()
         .rev()
@@ -4189,15 +4189,15 @@ async fn an_unjudged_finding_does_not_refuse_completion() {
 
     // A seeded ledger carrying an unjudged correctness finding, exactly as a
     // resumed session that already adopted one would have.
-    let mut seeded = leveler_lifecycle::EvidenceLedger::default();
+    let mut seeded = leveler_coding_workflow::EvidenceLedger::default();
     seeded.adopt_finding(
         "reviewer-1",
         "reviewer",
-        &leveler_lifecycle::FindingRecord {
+        &leveler_coding_workflow::FindingRecord {
             id: "f-1".into(),
             source_child: String::new(),
             role: String::new(),
-            kind: leveler_lifecycle::FindingKind::Correctness,
+            kind: leveler_coding_workflow::FindingKind::Correctness,
             summary: "login() accepts any password".into(),
             file: Some("src/auth.rs".into()),
             symbol: None,

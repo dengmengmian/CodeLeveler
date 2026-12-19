@@ -7359,9 +7359,9 @@ async fn a_host_implicit_plan_never_buys_a_continuation() {
         ModelRef::new("mock", "m"),
         10,
     )
-    .with_seeded_plan(leveler_lifecycle::PlanState::host_implicit_single_step(
-        "do the thing",
-    ));
+    .with_seeded_plan(
+        leveler_coding_workflow::PlanState::host_implicit_single_step("do the thing"),
+    );
     let outcome = executor
         .run(
             "do the thing",
@@ -7930,7 +7930,7 @@ async fn epoch_command_budget_uses_seeded_cumulative_commands() {
         "run_command",
         serde_json::json!({"program": "true", "args": []}),
     )]));
-    let progress = leveler_lifecycle::ProgressLedger {
+    let progress = leveler_coding_workflow::ProgressLedger {
         cumulative_commands: 2,
         ..Default::default()
     };
@@ -8357,7 +8357,7 @@ async fn shell_command_verification_is_recorded_as_command_evidence() {
         .await
         .unwrap();
     let ledger = last_ledger(&events).expect("a ledger update must be emitted");
-    let fingerprint = leveler_lifecycle::EvidenceLedger::normalize_command_fingerprint(
+    let fingerprint = leveler_coding_workflow::EvidenceLedger::normalize_command_fingerprint(
         "cargo",
         &["--version".to_string()],
     );
@@ -8439,11 +8439,11 @@ async fn mixed_command_wrappers_share_one_freshness_rule() {
         .await
         .unwrap();
     let mut ledger = last_ledger(&events).expect("a ledger update must be emitted");
-    let shell_fp = leveler_lifecycle::EvidenceLedger::normalize_command_fingerprint(
+    let shell_fp = leveler_coding_workflow::EvidenceLedger::normalize_command_fingerprint(
         "cargo",
         &["--version".to_string()],
     );
-    let structured_fp = leveler_lifecycle::EvidenceLedger::normalize_command_fingerprint(
+    let structured_fp = leveler_coding_workflow::EvidenceLedger::normalize_command_fingerprint(
         "cargo",
         &["--list".to_string()],
     );
@@ -8572,7 +8572,10 @@ async fn ordinary_shell_command_is_not_verification_evidence() {
 /// Did this exact command run green over the tree as it stands? Answered
 /// from the ledger's own record (mechanical: fingerprint + freshness).
 #[cfg(any())]
-fn fresh_successful_command(ledger: &leveler_lifecycle::EvidenceLedger, fingerprint: &str) -> bool {
+fn fresh_successful_command(
+    ledger: &leveler_coding_workflow::EvidenceLedger,
+    fingerprint: &str,
+) -> bool {
     let last_mut = ledger.last_mutation_seq();
     ledger.verifications.iter().any(|v| {
         v.exit_code == 0
@@ -8583,7 +8586,7 @@ fn fresh_successful_command(ledger: &leveler_lifecycle::EvidenceLedger, fingerpr
 }
 
 #[cfg(any())]
-fn last_ledger(events: &[AgentEvent]) -> Option<leveler_lifecycle::EvidenceLedger> {
+fn last_ledger(events: &[AgentEvent]) -> Option<leveler_coding_workflow::EvidenceLedger> {
     events.iter().rev().find_map(|e| match e {
         AgentEvent::EvidenceLedgerUpdated { ledger } => Some(ledger.clone()),
         _ => None,
@@ -8735,7 +8738,7 @@ async fn execution_context_is_current_bounded_and_not_persisted_as_history() {
         ModelRef::new("mock", "m"),
         8,
     )
-    .with_seeded_progress(leveler_lifecycle::ProgressLedger {
+    .with_seeded_progress(leveler_coding_workflow::ProgressLedger {
         cumulative_model_steps: 7,
         cumulative_model_tokens: 4000,
         cumulative_duration_ms: 90_000,
@@ -8849,7 +8852,7 @@ async fn execution_state_separates_cumulative_usage_caps_and_mechanical_breakers
         ModelRef::new("mock", "m"),
         8,
     )
-    .with_seeded_progress(leveler_lifecycle::ProgressLedger {
+    .with_seeded_progress(leveler_coding_workflow::ProgressLedger {
         cumulative_model_steps: 7,
         cumulative_model_tokens: 4000,
         cumulative_duration_ms: 90_000,
@@ -8933,13 +8936,13 @@ async fn execution_context_bounds_large_declared_plans() {
         assistant_text("No change needed."),
         assistant_text("No change needed."),
     ]));
-    let plan = leveler_lifecycle::PlanState {
+    let plan = leveler_coding_workflow::PlanState {
         steps: (0..100)
-            .map(|_| leveler_lifecycle::PlanStep {
+            .map(|_| leveler_coding_workflow::PlanStep {
                 step: "\0".repeat(10_000),
                 status: "in_progress".into(),
                 id: None,
-                origin: leveler_lifecycle::PlanOrigin::ModelExplicit,
+                origin: leveler_coding_workflow::PlanOrigin::ModelExplicit,
             })
             .collect(),
     };
@@ -11935,7 +11938,7 @@ async fn resumed_spend_continues_from_the_seeded_epoch_without_recounting() {
     });
     // What earlier windows of this epoch already spent, as the ledger records
     // it: 900 tokens of which 100 were never reported by any provider.
-    let seeded = leveler_lifecycle::ProgressLedger {
+    let seeded = leveler_coding_workflow::ProgressLedger {
         cumulative_model_tokens: 900,
         cumulative_estimated_model_tokens: 100,
         cumulative_cost_usd_micros: 4_000,

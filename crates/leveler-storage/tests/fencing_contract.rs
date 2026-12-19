@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{OwnerEpoch, OwnershipToken, RuntimeId, SessionId, TaskId, TurnId};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome, TurnOutcome};
+use leveler_lifecycle::{SessionStatus, TaskOutcome, TurnOutcome};
 use leveler_storage::{
     Database, EventStore, GoalState, GoalStore, GoalTerminalUpdate, MemoryEventStore,
     MemoryGoalStore, MemoryMessageStore, MemoryOwnershipState, MemoryOwnershipStore,

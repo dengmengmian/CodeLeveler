@@ -7,9 +7,10 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use leveler_agent::coding::mode_str;
+use leveler_coding_workflow::AgentState;
 use leveler_engine::{EngineEvent, EventLog, ExecutionKind, NewSession, TaskOutcome};
 use leveler_execution::{Approver, PermissionProfile};
-use leveler_lifecycle::{AgentState, SessionStatus};
+use leveler_lifecycle::SessionStatus;
 use leveler_model::ModelRef;
 use leveler_project::Layout;
 use leveler_vcs::{GitWorkflow, MergeCandidate, slugify, worktree_path};
@@ -80,7 +81,7 @@ impl Application {
         sandbox: bool,
         cancellation: CancellationToken,
     ) -> Result<ParallelEditOutcome, AppError> {
-        if self.collaboration() != leveler_lifecycle::CollaborationMode::Goal {
+        if self.collaboration() != leveler_coding_workflow::CollaborationMode::Goal {
             return Err(AppError::UnsupportedCombination(format!(
                 "--parallel currently requires collaboration=goal (got `{}`): `chat` may end with a textual answer and `plan` is read-only, so neither is guaranteed to produce the integrable changes parallel integration selects on. Use `--collaboration goal`, or drop `--parallel`.",
                 self.collaboration().as_str()
@@ -436,7 +437,7 @@ mod tests {
         .unwrap()
         // `parallel_edit` is a goal-only surface; this probe is about its
         // candidate failure path, not about the chat default.
-        .with_collaboration(leveler_lifecycle::CollaborationMode::Goal);
+        .with_collaboration(leveler_coding_workflow::CollaborationMode::Goal);
         let error = app
             .parallel_edit(
                 &ModelRef::new("unconfigured", "model"),
@@ -538,8 +539,8 @@ mod tests {
     #[tokio::test]
     async fn parallel_edit_refuses_axes_that_cannot_integrate() {
         for axis in [
-            leveler_lifecycle::CollaborationMode::Chat,
-            leveler_lifecycle::CollaborationMode::Plan,
+            leveler_coding_workflow::CollaborationMode::Chat,
+            leveler_coding_workflow::CollaborationMode::Plan,
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let layout = Layout::from_parts(

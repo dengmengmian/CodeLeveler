@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// One finding, as the inspector shows it.
 ///
-/// A projection of `leveler_lifecycle::FindingRecord`, not the record itself:
+/// A projection of `leveler_coding_workflow::FindingRecord`, not the record itself:
 /// this crate is the stable wire, and the ledger must stay free to change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

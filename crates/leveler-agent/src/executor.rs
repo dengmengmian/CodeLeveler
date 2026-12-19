@@ -20,6 +20,9 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use leveler_agent_core::BudgetExhaustion;
+use leveler_coding_workflow::{
+    EvidenceLedger, ObjectiveAnchor, PlanState, PlanStep, ProgressLedger, VerificationReport,
+};
 use leveler_definition_trust::DefinitionTrustView;
 use leveler_engine::{
     ChildToolEvent, EventBarrier, ExecutionFence, ModelRequestRecord, PortError, TranscriptSink,
@@ -28,10 +31,7 @@ use leveler_execution::{
     ApprovalPolicy, Approver, AutoApprove, AutoClarify, AutoReviewer, ClarificationRequest,
     Clarifier, ClarifyOutcome, NeedUserReviewer,
 };
-use leveler_lifecycle::{
-    EvidenceLedger, ObjectiveAnchor, PlanState, PlanStep, ProgressLedger, StopReason,
-    VerificationReport,
-};
+use leveler_lifecycle::StopReason;
 use leveler_model::{
     ContentPart, ControlContext, Message, ModelError, ModelPricing, ModelRef, ModelRuntime,
     PromptAuthority, PromptSegment, PromptSource, ReasoningEffort, ReasoningRetention, Role,
@@ -379,7 +379,7 @@ pub enum AgentEvent {
         /// Whether this child holds a physically read-only toolset.
         read_only: bool,
         /// What re-creates this child's activation, when it can be continued.
-        spec: Option<leveler_lifecycle::ChildSpawnSpec>,
+        spec: Option<leveler_coding_workflow::ChildSpawnSpec>,
     },
     /// One model call made by a sub-agent, carrying the child's id so the
     /// parent can persist it. Boxed because this variant is much larger than
@@ -407,9 +407,9 @@ pub enum AgentEvent {
         ok: bool,
         summary: String,
         /// Absent on events written before contribution tracing existed.
-        contribution: Option<leveler_lifecycle::ChildResultProjection>,
+        contribution: Option<leveler_coding_workflow::ChildResultProjection>,
         /// The four-way reading of the child's result.
-        outcome: Option<leveler_lifecycle::ChildStatus>,
+        outcome: Option<leveler_coding_workflow::ChildStatus>,
         /// How the child's activation ended.
         stop: Option<leveler_lifecycle::ChildStop>,
         /// Which bound fired when `stop` is `Budget`.
@@ -523,7 +523,7 @@ pub enum AgentEvent {
         stop: StopReason,
         model_steps: u32,
         modified_files: Vec<String>,
-        verification: Option<leveler_lifecycle::VerificationReport>,
+        verification: Option<leveler_coding_workflow::VerificationReport>,
         /// The turn's transcript boundary (exclusive next ordinal) when the
         /// delivery was accepted. It binds the answer to the exact message
         /// prefix the model produced, so recovery never has to compare answer
@@ -2564,7 +2564,7 @@ impl Executor {
     /// Apply a named agent definition's own policy to this (child) executor.
     ///
     /// `tools` empty and `max_model_steps` 0 both mean "inherit" (a spawn recorded in
-    /// [`leveler_lifecycle::ChildSpawnSpec`]). Narrowing only: a definition can take
+    /// [`leveler_coding_workflow::ChildSpawnSpec`]). Narrowing only: a definition can take
     /// capability away, never add it back, so an explorer persona cannot name a
     /// write tool into existence.
     pub(crate) fn apply_agent_policy(&mut self, tools: &[String], max_model_steps: u32) {
@@ -2589,7 +2589,7 @@ impl Executor {
     pub(crate) fn child_for_spec(
         &self,
         role: AgentRole,
-        spec: &leveler_lifecycle::ChildSpawnSpec,
+        spec: &leveler_coding_workflow::ChildSpawnSpec,
         brief: Option<String>,
         review_revision: Option<String>,
     ) -> Executor {
@@ -5377,7 +5377,7 @@ mod ownership_authority_tests {
     #[test]
     fn child_for_spec_binds_a_fixed_review_revision() {
         let parent = executor();
-        let spec = leveler_lifecycle::ChildSpawnSpec::default();
+        let spec = leveler_coding_workflow::ChildSpawnSpec::default();
         let child = parent.child_for_spec(
             AgentRole::Reviewer,
             &spec,
@@ -5887,8 +5887,8 @@ mod authority_classification {
         .unwrap();
         std::fs::write(&reference, "Original reference.\n").unwrap();
         let package = leveler_definition_trust::read_skill_package(&body).unwrap();
-        let mut spec = leveler_lifecycle::ChildSpawnSpec {
-            agent: Some(Box::new(leveler_lifecycle::ChildAgentSnapshot {
+        let mut spec = leveler_coding_workflow::ChildSpawnSpec {
+            agent: Some(Box::new(leveler_coding_workflow::ChildAgentSnapshot {
                 skill_reference_versions: [(
                     "child-demo".into(),
                     leveler_definition_trust::DefinitionIdentity::skill_package_digest(&package),

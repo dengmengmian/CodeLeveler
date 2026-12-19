@@ -500,7 +500,7 @@ async fn auto_delivered_background_result_is_citable_without_a_rerun() {
     );
     assert_eq!(
         verification.status,
-        leveler_lifecycle::VerificationStatus::Unverified,
+        leveler_coding_workflow::VerificationStatus::Unverified,
         "this harness declares no owed requirement, so a matched citation is downgraded to \
          Unverified by the requirement-coverage rule: {verification:?}"
     );
@@ -1395,7 +1395,7 @@ async fn an_auto_delivered_background_write_expires_the_verification_it_followed
     // only the pre-change pass was refused, and the rerun was accepted.
     assert_eq!(
         verification.status,
-        leveler_lifecycle::VerificationStatus::Unverified,
+        leveler_coding_workflow::VerificationStatus::Unverified,
         "the accepted rerun is downgraded only by the no-requirement rule: {verification:?}"
     );
     assert!(

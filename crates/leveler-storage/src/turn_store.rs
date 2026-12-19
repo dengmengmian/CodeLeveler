@@ -697,7 +697,7 @@ mod tests {
                 "{}",
                 leveler_lifecycle::TaskOutcome::Cancelled,
                 leveler_lifecycle::SessionStatus::Cancelled,
-                leveler_lifecycle::AgentState::Cancelled,
+                leveler_coding_workflow::AgentState::Cancelled,
                 leveler_core::now(),
             )
             .await

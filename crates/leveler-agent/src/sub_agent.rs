@@ -120,7 +120,7 @@ pub(crate) fn settled_children_redelivery_note(children: &[SettledChildNotice]) 
 /// cannot crowd the parent's context; the durable record remains on the
 /// child's ledger snapshot.
 pub(crate) fn investigation_settlement_text(
-    record: &leveler_lifecycle::InvestigationRecord,
+    record: &leveler_coding_workflow::InvestigationRecord,
 ) -> String {
     const MAX_BYTES: usize = 12 * 1024;
     fn push_list(out: &mut String, label: &str, items: &[String]) {
@@ -173,7 +173,7 @@ pub(crate) struct ResumableChild {
     pub id: String,
     pub nickname: String,
     pub role: AgentRole,
-    pub spec: leveler_lifecycle::ChildSpawnSpec,
+    pub spec: leveler_coding_workflow::ChildSpawnSpec,
     /// The child's own transcript, as persisted.
     pub prior: Vec<leveler_model::Message>,
     /// The host-authored recovery note, appended (and persisted) before the
@@ -316,7 +316,7 @@ pub(crate) fn agent_nickname(seq: usize) -> String {
     }
 }
 
-pub use leveler_lifecycle::ChildStatus;
+pub use leveler_coding_workflow::ChildStatus;
 
 /// What a child hands back to whoever launched it.
 #[derive(Debug, Clone)]
@@ -576,7 +576,7 @@ mod tests {
                 id: "c2".into(),
                 nickname: "Newton".into(),
                 role: AgentRole::Explorer,
-                spec: leveler_lifecycle::ChildSpawnSpec::default(),
+                spec: leveler_coding_workflow::ChildSpawnSpec::default(),
                 prior: Vec::new(),
                 note: leveler_model::Message::text(leveler_model::Role::User, "note"),
             }]),
@@ -603,7 +603,7 @@ mod tests {
             id: "c2".into(),
             nickname: "Newton".into(),
             role: AgentRole::Worker,
-            spec: leveler_lifecycle::ChildSpawnSpec {
+            spec: leveler_coding_workflow::ChildSpawnSpec {
                 files: vec!["src/a.rs".into()],
                 ..Default::default()
             },

@@ -1,4 +1,4 @@
-use leveler_lifecycle::{EvidenceLedger, PlanState, PlanStep};
+use leveler_coding_workflow::{EvidenceLedger, PlanState, PlanStep};
 use leveler_model::{ContentPart, ImageSource, ToolCall, ToolResultContent};
 
 use super::AgentEvent;
@@ -942,11 +942,11 @@ mod mutation_ledger_tests {
     #[test]
     fn an_empty_live_plan_does_not_erase_a_seeded_ledger_plan() {
         let seeded = PlanState {
-            steps: vec![leveler_lifecycle::PlanStep {
+            steps: vec![leveler_coding_workflow::PlanStep {
                 step: "implement core".into(),
                 status: "in_progress".into(),
                 id: Some("s1".into()),
-                origin: leveler_lifecycle::PlanOrigin::ModelExplicit,
+                origin: leveler_coding_workflow::PlanOrigin::ModelExplicit,
             }],
         };
         let mut ledger = EvidenceLedger {
@@ -967,11 +967,11 @@ mod mutation_ledger_tests {
         );
 
         let declared = PlanState {
-            steps: vec![leveler_lifecycle::PlanStep {
+            steps: vec![leveler_coding_workflow::PlanStep {
                 step: "done".into(),
                 status: "completed".into(),
                 id: None,
-                origin: leveler_lifecycle::PlanOrigin::ModelExplicit,
+                origin: leveler_coding_workflow::PlanOrigin::ModelExplicit,
             }],
         };
         note_tool_side_effects(

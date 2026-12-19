@@ -121,7 +121,7 @@ async fn fixture(responses: Vec<MockResponse>) -> Fixture {
             &model,
             "secret broker",
             PermissionProfile::Assisted,
-            leveler_lifecycle::CollaborationMode::Chat,
+            leveler_coding_workflow::CollaborationMode::Chat,
         )
         .await
         .unwrap();
@@ -1391,7 +1391,7 @@ fn a_headless_plaintext_choice_reaches_the_provider_and_not_the_stores() {
             let app = Arc::new(
                 Application::assemble(layout)
                     .unwrap()
-                    .with_collaboration(leveler_lifecycle::CollaborationMode::Chat)
+                    .with_collaboration(leveler_coding_workflow::CollaborationMode::Chat)
                     .with_plaintext_seed_ack(true),
             );
             let model = ModelRef::new("mock", "m");

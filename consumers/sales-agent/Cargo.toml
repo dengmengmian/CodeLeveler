@@ -12,6 +12,7 @@ description = "Standalone non-Coding consumer fixture over the generic Agent Run
 leveler-agent-core = { path = "../../crates/leveler-agent-core" }
 leveler-core = { path = "../../crates/leveler-core" }
 leveler-model = { path = "../../crates/leveler-model" }
+leveler-lifecycle = { path = "../../crates/leveler-lifecycle" }
 leveler-provider = { path = "../../crates/leveler-provider" }
 async-trait = "0.1"
 futures = "0.3"

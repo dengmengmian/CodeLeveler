@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/leveler-core",
     "crates/leveler-lifecycle",
+    "crates/leveler-coding-workflow",
     "crates/leveler-model",
     "crates/leveler-protocol",
     "crates/leveler-provider",
@@ -54,6 +55,7 @@ repository = "https://github.com/dengmengmian/CodeLeveler"
 # Internal crates
 leveler-core = { version = "1.0.30", path = "crates/leveler-core" }
 leveler-lifecycle = { version = "1.0.30", path = "crates/leveler-lifecycle" }
+leveler-coding-workflow = { version = "1.0.30", path = "crates/leveler-coding-workflow" }
 leveler-model = { version = "1.0.30", path = "crates/leveler-model" }
 leveler-protocol = { version = "1.0.30", path = "crates/leveler-protocol" }
 leveler-provider = { version = "1.0.30", path = "crates/leveler-provider" }

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 
 use crate::coding::checkpoint::WorkspaceFacts;
-use leveler_lifecycle::CheckpointWorkspace;
+use leveler_coding_workflow::CheckpointWorkspace;
 
 /// How many changed paths a checkpoint records before it stops listing.
 const MAX_REFS: usize = 20;

@@ -2387,7 +2387,7 @@ impl InProcessRuntimeClient {
                 // A session the transport creates resolves its axis from the
                 // request; this is the fallback for a session attached without
                 // one. Same product default as a fresh Application: Chat.
-                collaboration: leveler_lifecycle::CollaborationMode::default()
+                collaboration: leveler_coding_workflow::CollaborationMode::default()
                     .as_str()
                     .to_string(),
                 // Per-session default; the daemon-wide `auto_approve` still
@@ -3657,7 +3657,7 @@ impl InProcessRuntimeClient {
         SessionRepository::new(&db)
             .set_goal_declaration(
                 session_id,
-                leveler_lifecycle::CollaborationMode::Goal.as_str(),
+                leveler_coding_workflow::CollaborationMode::Goal.as_str(),
                 objective.trim(),
                 leveler_core::now(),
             )
@@ -3788,7 +3788,7 @@ impl InProcessRuntimeClient {
         config.model = Some(model.clone());
         // Imported work is evidence, not a goal declaration: the continuation
         // starts in Chat and the person can promote it with `/goal`.
-        config.collaboration = leveler_lifecycle::CollaborationMode::Chat
+        config.collaboration = leveler_coding_workflow::CollaborationMode::Chat
             .as_str()
             .to_string();
         let title: String = digest
@@ -3812,7 +3812,7 @@ impl InProcessRuntimeClient {
                 &title,
                 leveler_execution::PermissionContract::V2,
                 config.mode,
-                leveler_lifecycle::CollaborationMode::Chat,
+                leveler_coding_workflow::CollaborationMode::Chat,
                 false,
             )
             .await
@@ -7207,7 +7207,7 @@ impl InProcessRuntimeClient {
             .await
             .map_err(refused)?;
         let axis_changed =
-            config.collaboration != leveler_lifecycle::CollaborationMode::Goal.as_str();
+            config.collaboration != leveler_coding_workflow::CollaborationMode::Goal.as_str();
         // The axis and the declaration are one durable fact. Writing the axis
         // first and leaving the text in this process's memory is the window
         // this closes: a crash there used to leave a Goal session whose
@@ -7310,7 +7310,7 @@ impl InProcessRuntimeClient {
     async fn clear_goal_axis(&self, session_id: SessionId) -> Result<(), ClientError> {
         self.persist_turn_collaboration(
             &session_id,
-            leveler_lifecycle::CollaborationMode::Chat.as_str(),
+            leveler_coding_workflow::CollaborationMode::Chat.as_str(),
         )
         .await?;
         {
@@ -7334,11 +7334,12 @@ impl InProcessRuntimeClient {
 
     async fn goal_status(&self, session_id: SessionId) -> Result<(), ClientError> {
         let config = self.runtime_config(&session_id).await?;
-        let label = if config.collaboration == leveler_lifecycle::CollaborationMode::Goal.as_str() {
-            "Goal"
-        } else {
-            "Chat"
-        };
+        let label =
+            if config.collaboration == leveler_coding_workflow::CollaborationMode::Goal.as_str() {
+                "Goal"
+            } else {
+                "Chat"
+            };
         let _ = self
             .events_for(&session_id)
             .send(RuntimeEvent::Notification {
@@ -7977,7 +7978,7 @@ impl InProcessRuntimeClient {
                         &engine,
                         &session_id,
                         &scope,
-                        leveler_lifecycle::CheckpointReason::Manual,
+                        leveler_coding_workflow::CheckpointReason::Manual,
                         app.layout
                             .primary_workspace()
                             .map(leveler_agent::coding::GitWorkspace::new)
@@ -14056,7 +14057,7 @@ fn epoch_event_rows(
             through_ordinal: Some(through_ordinal),
         },
         leveler_engine::EngineEvent::ProgressUpdated {
-            ledger: leveler_lifecycle::ProgressLedger::new_context_epoch(),
+            ledger: leveler_coding_workflow::ProgressLedger::new_context_epoch(),
         },
         leveler_engine::EngineEvent::PlanUpdated {
             steps: vec![],
@@ -14064,7 +14065,7 @@ fn epoch_event_rows(
             call_id: None,
         },
         leveler_engine::EngineEvent::EvidenceLedgerUpdated {
-            ledger: leveler_lifecycle::EvidenceLedger::default(),
+            ledger: leveler_coding_workflow::EvidenceLedger::default(),
         },
     ];
     events.into_iter().map(|e| Ok(e.to_row()?)).collect()
@@ -14748,7 +14749,7 @@ mod resumable_task_tests {
 #[cfg(test)]
 mod context_ops_tests {
     use super::*;
-    use leveler_lifecycle::{ProgressLedger, TurnPhase};
+    use leveler_coding_workflow::{ProgressLedger, TurnPhase};
     use leveler_model::{Message, Role};
     use leveler_storage::{Database, EventRepository, SessionRecord, SessionRepository};
 
@@ -15349,7 +15350,8 @@ fn spawn_schedule_dispatch(app: &Application, occurrence: &str) -> Result<(), St
 mod session_declaration_tests {
     use super::*;
     use leveler_client_protocol::UiTaskDeclaration;
-    use leveler_lifecycle::{AgentState, SessionStatus, StopReason, TaskOutcome};
+    use leveler_coding_workflow::AgentState;
+    use leveler_lifecycle::{SessionStatus, StopReason, TaskOutcome};
 
     #[tokio::test]
     async fn session_list_projects_latest_durable_declaration_without_rewriting_lifecycle() {

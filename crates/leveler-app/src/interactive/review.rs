@@ -30,11 +30,10 @@ use leveler_client_protocol::{
     UiReviewReport, UiReviewReportSource, UiReviewScope, UiReviewScopeFacts, UiReviewSeverity,
     UiReviewStatus, UiReviewSummary, UiReviewUsage, UiReviewVerdict, UiRole,
 };
+use leveler_coding_workflow::{FindingConfidence, FindingRecord, FindingSeverity, ReviewDimension};
 use leveler_core::{RequestId, SessionId};
 use leveler_execution::PermissionProfile;
-use leveler_lifecycle::{
-    ChildStop, FindingConfidence, FindingRecord, FindingSeverity, ReviewDimension,
-};
+use leveler_lifecycle::ChildStop;
 use leveler_model::{Message, ModelRef, ModelRuntime, Role, RuntimeNoticeKind, TranscriptOrigin};
 use leveler_storage::{
     Database, EventRepository, MessageRepository, NewReview, ReviewFinish, ReviewRecord,
@@ -4340,7 +4339,7 @@ fn counts(findings: &[FindingRecord]) -> UiReviewCounts {
             }
             continue;
         }
-        if finding.kind == leveler_lifecycle::FindingKind::Observation {
+        if finding.kind == leveler_coding_workflow::FindingKind::Observation {
             counts.observations += 1;
         }
         match finding.details.severity {
@@ -4450,7 +4449,7 @@ pub(crate) fn report_from_record(record: &ReviewRecord) -> Result<UiReviewReport
 /// fact of this surface, while "I did not examine the deployment config" is the
 /// reviewer's own statement. Neither is inferred from the final prose.
 fn compose_verdict(
-    declared: Option<&leveler_lifecycle::ReviewVerdict>,
+    declared: Option<&leveler_coding_workflow::ReviewVerdict>,
     resolved: &ResolvedScope,
     object_changed: bool,
     object_checked: bool,
@@ -4520,9 +4519,11 @@ fn compose_verdict(
         .map(|verdict| verdict.coverage.iter().map(ui_coverage).collect())
         .unwrap_or_default();
     let conclusion = declared.map(|verdict| match verdict.conclusion {
-        leveler_lifecycle::ReviewConclusion::IssuesFound => UiReviewConclusion::IssuesFound,
-        leveler_lifecycle::ReviewConclusion::NoIssuesFound => UiReviewConclusion::NoIssuesFound,
-        leveler_lifecycle::ReviewConclusion::Inconclusive => UiReviewConclusion::Inconclusive,
+        leveler_coding_workflow::ReviewConclusion::IssuesFound => UiReviewConclusion::IssuesFound,
+        leveler_coding_workflow::ReviewConclusion::NoIssuesFound => {
+            UiReviewConclusion::NoIssuesFound
+        }
+        leveler_coding_workflow::ReviewConclusion::Inconclusive => UiReviewConclusion::Inconclusive,
     });
     if let Some(verdict) = declared {
         limitations.extend(
@@ -4543,7 +4544,7 @@ fn compose_verdict(
     })
 }
 
-fn ui_coverage(declared: &leveler_lifecycle::ReviewCoverage) -> UiReviewCoverage {
+fn ui_coverage(declared: &leveler_coding_workflow::ReviewCoverage) -> UiReviewCoverage {
     UiReviewCoverage {
         dimension: ui_dimension(declared.dimension),
         status: ui_coverage_status(declared.status),
@@ -4553,8 +4554,10 @@ fn ui_coverage(declared: &leveler_lifecycle::ReviewCoverage) -> UiReviewCoverage
     }
 }
 
-fn ui_coverage_status(status: leveler_lifecycle::ReviewCoverageStatus) -> UiReviewCoverageStatus {
-    use leveler_lifecycle::ReviewCoverageStatus;
+fn ui_coverage_status(
+    status: leveler_coding_workflow::ReviewCoverageStatus,
+) -> UiReviewCoverageStatus {
+    use leveler_coding_workflow::ReviewCoverageStatus;
     match status {
         ReviewCoverageStatus::NotApplicable => UiReviewCoverageStatus::NotApplicable,
         ReviewCoverageStatus::NotReviewed => UiReviewCoverageStatus::NotReviewed,
@@ -4563,8 +4566,10 @@ fn ui_coverage_status(status: leveler_lifecycle::ReviewCoverageStatus) -> UiRevi
     }
 }
 
-fn ui_limitation_kind(kind: leveler_lifecycle::ReviewLimitationKind) -> UiReviewLimitationKind {
-    use leveler_lifecycle::ReviewLimitationKind;
+fn ui_limitation_kind(
+    kind: leveler_coding_workflow::ReviewLimitationKind,
+) -> UiReviewLimitationKind {
+    use leveler_coding_workflow::ReviewLimitationKind;
     match kind {
         ReviewLimitationKind::Environment => UiReviewLimitationKind::Environment,
         ReviewLimitationKind::Permission => UiReviewLimitationKind::Permission,
@@ -4604,10 +4609,10 @@ fn ui_finding(finding: &FindingRecord) -> UiReviewFinding {
 }
 
 fn ui_disposition(
-    disposition: leveler_lifecycle::FindingDisposition,
+    disposition: leveler_coding_workflow::FindingDisposition,
 ) -> leveler_client_protocol::UiReviewFindingDisposition {
     use leveler_client_protocol::UiReviewFindingDisposition;
-    use leveler_lifecycle::FindingDisposition;
+    use leveler_coding_workflow::FindingDisposition;
     match disposition {
         FindingDisposition::Candidate => UiReviewFindingDisposition::Candidate,
         FindingDisposition::Adopted => UiReviewFindingDisposition::Adopted,

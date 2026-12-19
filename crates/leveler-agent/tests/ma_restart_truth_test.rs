@@ -285,7 +285,7 @@ async fn event_rows(db: &Database, session: &SessionId) -> Vec<(Option<String>, 
 /// The last persisted evidence ledger, replayed from durable events only.
 fn last_ledger(
     events: &[(Option<String>, EngineEvent)],
-) -> Option<leveler_lifecycle::EvidenceLedger> {
+) -> Option<leveler_coding_workflow::EvidenceLedger> {
     events.iter().rev().find_map(|(_, e)| match e {
         EngineEvent::EvidenceLedgerUpdated { ledger } => Some(ledger.clone()),
         _ => None,
@@ -401,7 +401,7 @@ async fn a_ghost_worker_from_a_dead_window_settles_as_an_incomplete_terminal() {
     assert_eq!(*stop, Some(leveler_lifecycle::ChildStop::Lost));
     assert_eq!(
         *outcome,
-        Some(leveler_lifecycle::ChildStatus::IncompleteNoResult),
+        Some(leveler_coding_workflow::ChildStatus::IncompleteNoResult),
         "the harness knows it adopted nothing from this child"
     );
 
@@ -499,7 +499,7 @@ async fn a_durably_finished_child_is_redelivered_not_reclassified_as_lost() {
         },
     )
     .await;
-    let stale = leveler_lifecycle::ProgressLedger {
+    let stale = leveler_coding_workflow::ProgressLedger {
         outstanding_children: vec!["agent-1|finch|explorer|".to_string()],
         ..Default::default()
     };
@@ -623,17 +623,19 @@ async fn a_ghost_with_adopted_findings_keeps_them_in_its_terminal() {
     let session = engine.create_task(&spec).await.unwrap();
 
     let origin = seed_ghost_child(&db, &session, "agent-1", "wren", "worker").await;
-    let mut ledger = leveler_lifecycle::EvidenceLedger::default();
-    ledger.findings.push(leveler_lifecycle::FindingRecord {
-        id: "f-9".into(),
-        source_child: "agent-1".into(),
-        role: "worker".into(),
-        kind: leveler_lifecycle::FindingKind::Observation,
-        summary: "parser drops trailing comments".into(),
-        file: None,
-        symbol: None,
-        details: Default::default(),
-    });
+    let mut ledger = leveler_coding_workflow::EvidenceLedger::default();
+    ledger
+        .findings
+        .push(leveler_coding_workflow::FindingRecord {
+            id: "f-9".into(),
+            source_child: "agent-1".into(),
+            role: "worker".into(),
+            kind: leveler_coding_workflow::FindingKind::Observation,
+            summary: "parser drops trailing comments".into(),
+            file: None,
+            symbol: None,
+            details: Default::default(),
+        });
     append_event(
         &db,
         &session,
@@ -678,7 +680,7 @@ async fn a_ghost_with_adopted_findings_keeps_them_in_its_terminal() {
     assert_eq!(*stop, Some(leveler_lifecycle::ChildStop::Lost));
     assert_eq!(
         *outcome,
-        Some(leveler_lifecycle::ChildStatus::IncompletePartial),
+        Some(leveler_coding_workflow::ChildStatus::IncompletePartial),
         "adopted findings make a lost child partial, not empty"
     );
 
@@ -834,7 +836,7 @@ async fn the_total_child_cap_survives_a_restart() {
 
     let turn = crashed_turn(&db, &session, "user").await;
     let t1 = TurnId::new(turn.id);
-    let consumed = leveler_lifecycle::ProgressLedger {
+    let consumed = leveler_coding_workflow::ProgressLedger {
         children_spawned_total: 6,
         ..Default::default()
     };
@@ -1041,7 +1043,7 @@ async fn a_spawned_child_records_its_spec_and_its_own_transcript() {
         .expect("the explorer must have started");
     assert_eq!(
         recorded,
-        Some(leveler_lifecycle::ChildSpawnSpec {
+        Some(leveler_coding_workflow::ChildSpawnSpec {
             background: false,
             ..Default::default()
         }),
@@ -1233,7 +1235,7 @@ async fn seed_ghost_child_with_model(
                 profile_id: None,
                 profile_role: None,
                 read_only: role != "worker",
-                spec: Some(leveler_lifecycle::ChildSpawnSpec {
+                spec: Some(leveler_coding_workflow::ChildSpawnSpec {
                     files,
                     model,
                     background: true,
@@ -1607,7 +1609,7 @@ async fn seed_interrupted_agent_child(
     session: &SessionId,
     id: &str,
     role: &str,
-    snapshot: leveler_lifecycle::ChildAgentSnapshot,
+    snapshot: leveler_coding_workflow::ChildAgentSnapshot,
     brief: &str,
 ) {
     let turn = crashed_turn(db, session, "user").await;
@@ -1625,7 +1627,7 @@ async fn seed_interrupted_agent_child(
             profile_id: Some(snapshot.name.clone()),
             profile_role: Some(role.to_string()),
             read_only: role == "explorer",
-            spec: Some(leveler_lifecycle::ChildSpawnSpec {
+            spec: Some(leveler_coding_workflow::ChildSpawnSpec {
                 background: true,
                 agent: Some(Box::new(snapshot)),
                 ..Default::default()
@@ -1697,7 +1699,7 @@ async fn a_restarted_agent_child_keeps_its_spawn_time_definition() {
         &session,
         "agent-sr",
         "explorer",
-        leveler_lifecycle::ChildAgentSnapshot {
+        leveler_coding_workflow::ChildAgentSnapshot {
             name: "security-reviewer".into(),
             source: "project".into(),
             fingerprint: "sha256:v1".into(),
@@ -1803,7 +1805,7 @@ async fn a_restarted_agent_child_survives_deletion_and_keeps_its_write_roots() {
         &session,
         "agent-fw",
         "default",
-        leveler_lifecycle::ChildAgentSnapshot {
+        leveler_coding_workflow::ChildAgentSnapshot {
             name: "frontend-writer".into(),
             source: "project".into(),
             fingerprint: "sha256:v1".into(),

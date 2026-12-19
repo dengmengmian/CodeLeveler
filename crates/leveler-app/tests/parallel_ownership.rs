@@ -3,9 +3,10 @@
 //! CandidateStarted / CandidateFinished, fenced terminal), proven against a
 //! stale parent token.
 
+use leveler_coding_workflow::AgentState;
 use leveler_core::{OwnerEpoch, RuntimeId};
 use leveler_engine::{EngineEvent, EventLog, ExecutionKind, NewSession, TaskEngine};
-use leveler_lifecycle::{AgentState, SessionStatus, TaskOutcome};
+use leveler_lifecycle::{SessionStatus, TaskOutcome};
 use leveler_storage::{
     Database, EngineStores, EventStore, OwnershipStore, SessionRepository, SessionStore, TaskStore,
 };

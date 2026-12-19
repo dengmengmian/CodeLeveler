@@ -709,6 +709,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-lifecycle"
+version = "1.0.30"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "leveler-model"
 version = "1.0.30"
 dependencies = [
@@ -1104,6 +1112,7 @@ dependencies = [
  "futures",
  "leveler-agent-core",
  "leveler-core",
+ "leveler-lifecycle",
  "leveler-model",
  "leveler-provider",
  "serde",

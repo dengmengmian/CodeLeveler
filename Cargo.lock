@@ -2029,6 +2029,7 @@ dependencies = [
  "futures",
  "jsonschema",
  "leveler-agent-core",
+ "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
  "leveler-definition-trust",
@@ -2084,6 +2085,7 @@ dependencies = [
  "leveler-agent",
  "leveler-browser",
  "leveler-client-protocol",
+ "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
  "leveler-cua",
@@ -2155,6 +2157,7 @@ dependencies = [
  "leveler-agent",
  "leveler-app",
  "leveler-client-protocol",
+ "leveler-coding-workflow",
  "leveler-core",
  "leveler-definition-trust",
  "leveler-engine",
@@ -2204,6 +2207,16 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "leveler-coding-workflow"
+version = "1.0.30"
+dependencies = [
+ "leveler-lifecycle",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -2266,6 +2279,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "futures",
+ "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
  "leveler-execution",
@@ -2366,7 +2380,7 @@ dependencies = [
  "fs2",
  "getrandom 0.2.17",
  "leveler-client-protocol",
- "leveler-lifecycle",
+ "leveler-coding-workflow",
  "leveler-win-local-ipc",
  "nix 0.29.0",
  "serde",
@@ -2597,6 +2611,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "chrono",
+ "leveler-coding-workflow",
  "leveler-core",
  "leveler-lifecycle",
  "serde",

@@ -474,7 +474,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
             let task = task.ok_or_else(|| {
                 anyhow::anyhow!("a task is required (or pass --resume <id> to continue a run)")
             })?;
-            let collab: leveler_lifecycle::CollaborationMode =
+            let collab: leveler_coding_workflow::CollaborationMode =
                 collaboration.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
             // pr implies push implies commit.
             let ship = leveler_app::ShipOptions {

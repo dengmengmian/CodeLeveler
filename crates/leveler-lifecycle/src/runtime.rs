@@ -1,11 +1,11 @@
 //! Generic **runtime lifecycle** vocabulary — the states and verdicts any
 //! domain (Coding today; others later) can understand.
 //!
-//! This module must stay free of Coding workflow concepts: it does not (and
-//! must not) reference [`crate::workflow`]. A runtime consumer — engine
-//! lifecycle writes, storage projections, client status displays — can depend
-//! on these types without importing Coding phase semantics. The reverse edge
-//! (workflow refining runtime states) is allowed; this direction is not.
+//! This module is the generic lifecycle contract. It must stay free of Coding
+//! workflow concepts (AgentState, plans, requirements, verification reports,
+//! goal checkpoints, child spawn identity): those live in
+//! `leveler-coding-workflow`, which depends on this crate. A generic consumer
+//! depends only on these types.
 
 use std::str::FromStr;
 
@@ -26,8 +26,8 @@ pub struct UnknownVariant {
 /// authoritative "how did it end" lives in the outcome column.
 ///
 /// This is the runtime lifecycle axis: created / running / blocked /
-/// interrupted / terminal. It carries no Coding phase information — that
-/// lives in [`crate::workflow::AgentState`] as a separate breadcrumb column.
+/// interrupted / terminal. It carries no Coding phase information; a domain
+/// keeps its own workflow breadcrumb in a separate column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -181,71 +181,6 @@ impl FromStr for TaskOutcome {
     }
 }
 
-/// How far the runtime could verify an accepted completion.
-///
-/// Present only on a completion the runtime accepted. `Verified` means every
-/// recorded requirement was checked mechanically and held. `Reported` means
-/// no required evidence is missing: every mechanical check that applies held,
-/// and the remaining completion rests on a delivered model judgement (a
-/// read-only goal's explicit `not_applicable` is the empty-record case). The
-/// records keep that distinction, and no boundary is raised. `Unverified`
-/// means the completion is accepted with at least one requirement whose
-/// required evidence is missing, contradicted, or explicitly unavailable.
-///
-/// None of these is a claim that the user's objective was met, and none
-/// blocks an accepted completion or waits for user confirmation.
-///
-/// The other two completion semantics are not verification states:
-/// `Incomplete` is [`TaskOutcome`] plus a non-delivery [`StopReason`], and
-/// `Blocked` is [`TaskOutcome::Blocked`]. A task that never declared a
-/// verification obligation carries `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerificationStatus {
-    /// Every requirement was established by a mechanical check.
-    ///
-    /// A `tests` requirement's mechanical check is the exact command it
-    /// declared: that line ran and exited 0 after the last change. This is the
-    /// requirement's declared evidence contract, not an independent
-    /// observation that the command executed any test.
-    Verified,
-    /// Delivered model work remains, and every mechanical check that applies
-    /// held. The report's records say which requirements rest on the model's
-    /// account; the completion itself is normal.
-    Reported,
-    /// At least one requirement's required evidence is missing or could not be
-    /// established.
-    Unverified,
-}
-
-impl VerificationStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            VerificationStatus::Verified => "verified",
-            VerificationStatus::Reported => "reported",
-            VerificationStatus::Unverified => "unverified",
-        }
-    }
-}
-
-impl FromStr for VerificationStatus {
-    type Err = UnknownVariant;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Ok(match s {
-            "verified" => VerificationStatus::Verified,
-            "reported" => VerificationStatus::Reported,
-            "unverified" => VerificationStatus::Unverified,
-            other => {
-                return Err(UnknownVariant {
-                    kind: "verification status",
-                    value: other.to_string(),
-                });
-            }
-        })
-    }
-}
-
 /// A turn's terminal execution status.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -315,78 +250,6 @@ impl ChildStop {
             ChildStop::Lost => "lost",
         }
     }
-}
-
-/// What re-creates a delegated child's activation, plus the spawn-time
-/// identity fixed with it: everything its spawn determined that is not in its
-/// own transcript. Recorded on the child's durable start so a later window can
-/// continue the same child instead of guessing.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildSpawnSpec {
-    /// The child's short task title, fixed at spawn: a stable, scannable name
-    /// for the delegated task, distinct from the full `task` instructions the
-    /// child runs on. Persisted with the spawn record so replay and resume
-    /// reconstruct the same identity. `None` on children recorded before
-    /// titles existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// The exclusive write scope fixed at spawn (empty for late-bound or
-    /// read-only children).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    /// A pinned `provider/model`, when the child does not run on its parent's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// A tool subset the child was restricted to (empty = its role's set).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<String>,
-    /// A round cap the child was given (0 = its role's default).
-    #[serde(default)]
-    pub max_rounds: u32,
-    /// Whether the parent continued while the child ran.
-    #[serde(default)]
-    pub background: bool,
-    /// The declarative agent definition this child was spawned from, as
-    /// resolved at spawn. A restarted child continues under this snapshot and
-    /// never re-reads the definition's files: editing or deleting the agent
-    /// affects future spawns only. `None` for built-in role spawns and for
-    /// children recorded before agent definitions existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<Box<ChildAgentSnapshot>>,
-}
-
-/// The spawn-time identity and bounds of a declarative agent. The rest of the
-/// resolved definition travels in [`ChildSpawnSpec`] (`model`, `tools`,
-/// `max_rounds`) and in the child's own transcript (its instructions and bound
-/// skills, which are part of its first system message).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildAgentSnapshot {
-    /// The agent's name, e.g. `security-reviewer`.
-    pub name: String,
-    /// `project`, `user` or `builtin`.
-    pub source: String,
-    /// `sha256:<hex>` of the resolved definition.
-    pub fingerprint: String,
-    /// `read_only`, `writer` or `scoped_writer`.
-    pub capability: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-    /// Versions of bound skills whose references are read on demand.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub skill_reference_versions: std::collections::BTreeMap<String, String>,
-    /// The most this child may ever claim, repository-relative.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub write_roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_duration_secs: Option<u64>,
-    /// The child's rendered brief (definition instructions plus bound skill
-    /// content), resolved at spawn. Persisted so a resumed child keeps exactly
-    /// the instructions it started with, even after the definition on disk
-    /// changes; `None` on children recorded before this field existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brief: Option<String>,
 }
 
 /// Why the loop stopped. Serialized (snake_case) into terminal engine events
@@ -521,32 +384,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(TaskOutcome::Completed).unwrap(),
             serde_json::json!("completed")
-        );
-    }
-
-    /// The child's short task title is part of the durable spawn record, so a
-    /// `SubAgentStarted` replayed after restart still names the task. It is
-    /// optional: rows written before titles existed deserialize with `None`
-    /// rather than failing, and `None` is skipped on the wire.
-    #[test]
-    fn child_spawn_spec_carries_an_optional_task_title() {
-        let with_title = ChildSpawnSpec {
-            title: Some("audit the refund path".into()),
-            ..ChildSpawnSpec::default()
-        };
-        let json = serde_json::to_value(&with_title).unwrap();
-        assert_eq!(json["title"], "audit the refund path");
-        assert_eq!(
-            serde_json::from_value::<ChildSpawnSpec>(json).unwrap(),
-            with_title
-        );
-
-        let legacy: ChildSpawnSpec = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert_eq!(legacy.title, None);
-        let encoded = serde_json::to_value(&legacy).unwrap();
-        assert!(
-            encoded.get("title").is_none(),
-            "an absent title is not written as null: {encoded}"
         );
     }
 }

@@ -12,15 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio_util::sync::CancellationToken;
 
+use leveler_coding_workflow::{AgentState, PlanState, ProgressLedger, VerificationReport};
 use leveler_core::{SessionId, ToolCallId, TurnId};
 use leveler_engine::{
     EngineError, EngineEvent, EventLog, ExecutionKind, TaskEngine, TaskOutcome, TurnKind,
     TurnOutcome, TurnRunner,
 };
 use leveler_execution::{Approver, Clarifier, PermissionProfile};
-use leveler_lifecycle::{
-    AgentState, PlanState, ProgressLedger, SessionStatus, StopReason, VerificationReport,
-};
+use leveler_lifecycle::{SessionStatus, StopReason};
 use leveler_model::{
     ContentPart, Message, Role, RuntimeNoticeKind, ToolCall, ToolResultContent, TranscriptOrigin,
 };
@@ -146,7 +145,7 @@ enum ResumeTurnKind {
 
 struct ResumeLineage {
     kind: ResumeTurnKind,
-    objective: leveler_lifecycle::ObjectiveAnchor,
+    objective: leveler_coding_workflow::ObjectiveAnchor,
     root_turn_id: TurnId,
     turn_ids: Vec<TurnId>,
     goal_id: Option<leveler_core::GoalId>,
@@ -315,10 +314,10 @@ const MAX_COMPACTION_FACTS_CHARS: usize = 3_500;
 
 struct CompactionFactsInput<'a> {
     objective: Option<&'a str>,
-    effective: &'a [leveler_lifecycle::RequirementItem],
+    effective: &'a [leveler_coding_workflow::RequirementItem],
     amendments: &'a [String],
-    plan: Option<&'a leveler_lifecycle::PlanState>,
-    progress: Option<&'a leveler_lifecycle::ProgressLedger>,
+    plan: Option<&'a leveler_coding_workflow::PlanState>,
+    progress: Option<&'a leveler_coding_workflow::ProgressLedger>,
     verification: &'a [crate::executor::goal_verification::VerificationRun],
     dangling: &'a [(String, String)],
     background: &'a [(String, String, String)],
@@ -385,7 +384,7 @@ fn render_compaction_facts(input: &CompactionFactsInput<'_>) -> Option<String> {
     if let Some(objective) = input.objective.map(str::trim).filter(|s| !s.is_empty()) {
         out.push_str(&format!("Task objective: {}\n", clip(objective, 400)));
     }
-    let owed: Vec<&leveler_lifecycle::RequirementItem> = input
+    let owed: Vec<&leveler_coding_workflow::RequirementItem> = input
         .effective
         .iter()
         .filter(|item| item.is_owed())
@@ -1000,7 +999,7 @@ impl CodingRuntime {
                 }
                 resolved = Some(ResumeLineage {
                     kind: ResumeTurnKind::Goal,
-                    objective: leveler_lifecycle::ObjectiveAnchor::from_session_goal(
+                    objective: leveler_coding_workflow::ObjectiveAnchor::from_session_goal(
                         fallback_objective,
                     ),
                     root_turn_id: TurnId::new(turn.id.clone()),
@@ -1096,10 +1095,10 @@ impl CodingRuntime {
                 };
                 let objective = match kind {
                     ResumeTurnKind::Chat => {
-                        leveler_lifecycle::ObjectiveAnchor::from_user_message(text)
+                        leveler_coding_workflow::ObjectiveAnchor::from_user_message(text)
                     }
                     ResumeTurnKind::Goal => {
-                        leveler_lifecycle::ObjectiveAnchor::from_session_goal(text)
+                        leveler_coding_workflow::ObjectiveAnchor::from_session_goal(text)
                     }
                 };
                 resolved = Some(ResumeLineage {
@@ -1152,7 +1151,9 @@ impl CodingRuntime {
         let goal_id = self.unique_legacy_running_goal(session_id).await?;
         Ok(ResumeLineage {
             kind: ResumeTurnKind::Goal,
-            objective: leveler_lifecycle::ObjectiveAnchor::from_session_goal(fallback_objective),
+            objective: leveler_coding_workflow::ObjectiveAnchor::from_session_goal(
+                fallback_objective,
+            ),
             root_turn_id: TurnId::new(root.id.clone()),
             turn_ids: vec![TurnId::new(root.id.clone())],
             goal_id,
@@ -1991,7 +1992,7 @@ impl CodingRuntime {
             &self.engine,
             session_id,
             scope,
-            leveler_lifecycle::CheckpointReason::ContextCompaction,
+            leveler_coding_workflow::CheckpointReason::ContextCompaction,
             workspace,
             crate::coding::checkpoint::SemanticRecap::briefing(Some(&summary)),
         )
@@ -2242,7 +2243,7 @@ impl CodingRuntime {
             .collaboration(session_id)
             .await?
             .as_deref()
-            == Some(leveler_lifecycle::CollaborationMode::Goal.as_str());
+            == Some(leveler_coding_workflow::CollaborationMode::Goal.as_str());
         // A cooperative stop is `interrupted` (resumable) by default. When the
         // user explicitly cancelled the LOGICAL task, the same stop is
         // `cancelled`: terminal, so no later `继续` can reopen the work.
@@ -2373,7 +2374,7 @@ impl CodingRuntime {
                             &self.engine,
                             session_id,
                             &scope,
-                            leveler_lifecycle::CheckpointReason::Milestone,
+                            leveler_coding_workflow::CheckpointReason::Milestone,
                             repo.map(GitWorkspace::new)
                                 .as_ref()
                                 .map(|w| w as &dyn crate::coding::checkpoint::WorkspaceFacts),
@@ -2889,7 +2890,7 @@ impl CodingRuntime {
                     TurnKind::Chat,
                     leveler_engine::TurnStart::Anchored {
                         message: initiating_message,
-                        objective: leveler_lifecycle::ObjectiveAnchor::from_user_message(
+                        objective: leveler_coding_workflow::ObjectiveAnchor::from_user_message(
                             content_objective_text(&content),
                         ),
                         goal_id: None,
@@ -3548,7 +3549,7 @@ impl CodingRuntime {
             .collaboration(session_id)
             .await?
             .as_deref()
-            == Some(leveler_lifecycle::CollaborationMode::Goal.as_str());
+            == Some(leveler_coding_workflow::CollaborationMode::Goal.as_str());
         // A bound goal id is sufficient on its own: a Chat turn can commit an
         // explicitly delegated task (`commit_task`) without changing the
         // session's axis, and the goal it bound still owes the work. The axis
@@ -3679,7 +3680,7 @@ impl CodingRuntime {
             && let Some(record) = self.engine.stores.goals.get(goal_id).await?
         {
             lineage.objective =
-                leveler_lifecycle::ObjectiveAnchor::from_session_goal(record.objective);
+                leveler_coding_workflow::ObjectiveAnchor::from_session_goal(record.objective);
         }
         // A crash between the goal bind and the request-row reassignment
         // leaves the upgraded window's spend under the Chat lineage root.
@@ -4902,7 +4903,7 @@ impl CodingRuntime {
                 TurnKind::User,
                 leveler_engine::TurnStart::Anchored {
                     message: task.clone(),
-                    objective: leveler_lifecycle::ObjectiveAnchor::from_session_goal(
+                    objective: leveler_coding_workflow::ObjectiveAnchor::from_session_goal(
                         objective_text.clone(),
                     ),
                     goal_id: Some(goal_id.clone()),
@@ -5396,7 +5397,7 @@ async fn run_harness_child(
         // the same ledger the findings were adopted into. Scoping it to the
         // adoption branch is what left `contribution: None` on every reviewer
         // that ran — the data was there, one block too deep.
-        let mut adopted_ledger: Option<leveler_lifecycle::EvidenceLedger> = None;
+        let mut adopted_ledger: Option<leveler_coding_workflow::EvidenceLedger> = None;
         if !result.findings.is_empty() {
             let mut ledger = crate::coding::turn::last_persisted_ledger(
                 runner.stores.events.as_ref(),
@@ -5448,7 +5449,7 @@ async fn run_harness_child(
                     // apart and reported five zero-finding reviewers that had
                     // every one of them reported.
                     contribution: Some(
-                        leveler_lifecycle::ChildResultProjection::from_findings(
+                        leveler_coding_workflow::ChildResultProjection::from_findings(
                             &id,
                             nickname,
                             adopted_ledger
@@ -6063,7 +6064,7 @@ mod session_review_tests {
 #[cfg(test)]
 mod seed_tests {
     use super::*;
-    use leveler_lifecycle::{PlanOrigin, PlanStep};
+    use leveler_coding_workflow::{PlanOrigin, PlanStep};
 
     fn plan_with(status: &str) -> PlanState {
         PlanState {
@@ -6186,7 +6187,7 @@ mod continuation_lineage_tests {
         let payload = serde_json::json!({
             "version": 2,
             "initiating_message": Message::text(Role::User, "start"),
-            "objective": leveler_lifecycle::ObjectiveAnchor::from_session_goal("task"),
+            "objective": leveler_coding_workflow::ObjectiveAnchor::from_session_goal("task"),
             "goal_id": goal_id,
         })
         .to_string();
@@ -6329,26 +6330,26 @@ mod compaction_facts_tests {
         render_compaction_facts,
     };
 
-    fn requirement(id: &str, text: &str) -> leveler_lifecycle::RequirementItem {
-        leveler_lifecycle::RequirementItem {
+    fn requirement(id: &str, text: &str) -> leveler_coding_workflow::RequirementItem {
+        leveler_coding_workflow::RequirementItem {
             id: id.into(),
             text: text.into(),
-            kind: leveler_lifecycle::RequirementKind::Named,
+            kind: leveler_coding_workflow::RequirementKind::Named,
             target: None,
             cwd: None,
             source_quote: text.into(),
             check: None,
             verification: None,
-            state: leveler_lifecycle::RequirementState::Active,
+            state: leveler_coding_workflow::RequirementState::Active,
             superseded_by: None,
         }
     }
 
     fn render(
         objective: Option<&str>,
-        effective: &[leveler_lifecycle::RequirementItem],
+        effective: &[leveler_coding_workflow::RequirementItem],
         amendments: &[String],
-        progress: Option<&leveler_lifecycle::ProgressLedger>,
+        progress: Option<&leveler_coding_workflow::ProgressLedger>,
     ) -> Option<String> {
         render_compaction_facts(&CompactionFactsInput {
             objective,
@@ -6385,7 +6386,7 @@ mod compaction_facts_tests {
     #[test]
     fn a_waived_requirement_is_not_rendered_as_owed() {
         let mut waived = requirement("R1", "old docs");
-        waived.state = leveler_lifecycle::RequirementState::Waived;
+        waived.state = leveler_coding_workflow::RequirementState::Waived;
         let active = requirement("R2", "new docs");
         let text = render(Some("task"), &[waived, active], &[], None).unwrap();
         assert!(text.contains("R2"), "{text}");
@@ -6417,7 +6418,7 @@ mod compaction_facts_tests {
 
     #[test]
     fn progress_facts_are_included_without_raw_tool_output() {
-        let progress = leveler_lifecycle::ProgressLedger {
+        let progress = leveler_coding_workflow::ProgressLedger {
             cumulative_commands: 7,
             cumulative_modified_files: 2,
             cumulative_modified_paths: vec!["src/a.rs".into(), "src/b.rs".into()],
@@ -6483,24 +6484,24 @@ mod effective_acceptance_facts_tests {
         assert!(is_retained_facts_row(&facts));
     }
 
-    fn req(id: usize, text: &str) -> leveler_lifecycle::RequirementItem {
-        leveler_lifecycle::RequirementItem {
+    fn req(id: usize, text: &str) -> leveler_coding_workflow::RequirementItem {
+        leveler_coding_workflow::RequirementItem {
             id: format!("R{id}"),
             text: text.into(),
-            kind: leveler_lifecycle::RequirementKind::Named,
+            kind: leveler_coding_workflow::RequirementKind::Named,
             target: None,
             cwd: None,
             source_quote: text.into(),
             check: None,
             verification: None,
-            state: leveler_lifecycle::RequirementState::Active,
+            state: leveler_coding_workflow::RequirementState::Active,
             superseded_by: None,
         }
     }
 
     #[test]
     fn more_than_eight_recorded_requirements_are_not_claimed_as_complete() {
-        let effective: Vec<leveler_lifecycle::RequirementItem> = (0..10)
+        let effective: Vec<leveler_coding_workflow::RequirementItem> = (0..10)
             .map(|i| req(i, &format!("deliverable-{i}")))
             .collect();
         let text = render_compaction_facts(&CompactionFactsInput {

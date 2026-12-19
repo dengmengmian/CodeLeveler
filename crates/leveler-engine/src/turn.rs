@@ -15,9 +15,10 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use leveler_coding_workflow::ObjectiveAnchor;
 use leveler_core::{GoalId, SessionId, TurnId};
 use leveler_execution::{Approver, Clarifier};
-use leveler_lifecycle::{ObjectiveAnchor, StopReason};
+use leveler_lifecycle::StopReason;
 use leveler_model::{Message, Role};
 use leveler_storage::{EngineStores, EventStore, MessageStore, ModelRequestStore};
 
@@ -608,7 +609,7 @@ impl crate::ports::GoalBinder for TurnGoalBinder {
         &self,
         objective: &str,
         acceptance: &[String],
-        requirements: &[leveler_lifecycle::RequirementSeed],
+        requirements: &[leveler_coding_workflow::RequirementSeed],
         relation: Option<crate::ports::TaskRelation>,
     ) -> Result<crate::ports::BoundGoal, PortError> {
         if let Some(bound) = self
@@ -734,7 +735,9 @@ impl crate::ports::GoalBinder for TurnGoalBinder {
         Ok(crate::ports::BoundGoal { goal, opened })
     }
 
-    async fn requirements(&self) -> Result<Vec<leveler_lifecycle::RequirementItem>, PortError> {
+    async fn requirements(
+        &self,
+    ) -> Result<Vec<leveler_coding_workflow::RequirementItem>, PortError> {
         let Some(goal_id) = self.bound() else {
             return Ok(Vec::new());
         };
@@ -767,9 +770,9 @@ impl crate::ports::GoalBinder for TurnGoalBinder {
 
     async fn record_scope(
         &self,
-        declaration: &leveler_lifecycle::ScopeDeclaration,
+        declaration: &leveler_coding_workflow::ScopeDeclaration,
         evidenced: Option<&[String]>,
-    ) -> Result<leveler_lifecycle::ScopeProjection, PortError> {
+    ) -> Result<leveler_coding_workflow::ScopeProjection, PortError> {
         let Some(goal_id) = self.bound() else {
             return Err(PortError::Persistence(
                 "no goal is bound to this turn; a scope declaration needs a target".to_string(),
@@ -891,8 +894,8 @@ impl crate::ports::GoalBinder for TurnGoalBinder {
 
     async fn record_intent(
         &self,
-        declaration: &leveler_lifecycle::UserIntentDeclaration,
-        projection: &leveler_lifecycle::IntentProjection,
+        declaration: &leveler_coding_workflow::UserIntentDeclaration,
+        projection: &leveler_coding_workflow::IntentProjection,
     ) -> Result<(), PortError> {
         let Some(goal_id) = self.bound() else {
             return Err(PortError::Persistence(
@@ -1628,7 +1631,7 @@ impl TurnRunner<'_> {
 #[cfg(test)]
 mod lineage_tests {
     use super::*;
-    use leveler_lifecycle::ObjectiveSource;
+    use leveler_coding_workflow::ObjectiveSource;
 
     #[test]
     fn v1_initiating_payload_remains_readable() {

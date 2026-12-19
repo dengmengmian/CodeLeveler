@@ -227,8 +227,8 @@ mod tests {
         Database, EventRepository, GoalCheckpointStore, GoalStore, MessageRepository,
         NewGoalCheckpoint, OwnershipStore, SessionRecord, SessionRepository, TaskStore,
     };
+    use leveler_coding_workflow::{CheckpointReason, GoalCheckpoint};
     use leveler_core::{OwnerEpoch, RuntimeId, SessionId};
-    use leveler_lifecycle::{CheckpointReason, GoalCheckpoint};
 
     #[tokio::test]
     async fn a_checkpoint_reads_both_positions_and_refuses_unavailable_storage() {

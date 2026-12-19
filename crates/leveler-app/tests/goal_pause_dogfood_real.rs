@@ -548,7 +548,7 @@ async fn goal_after_step_boundary_pauses_and_resumes() {
         "the user's pause is durable: {after_pause:?}"
     );
     match &after_pause[0].pause_boundary {
-        Some(leveler_lifecycle::PauseBoundary::AfterStep { step }) => {
+        Some(leveler_coding_workflow::PauseBoundary::AfterStep { step }) => {
             assert_eq!(
                 step.step_id, "stage-1",
                 "the boundary names the declared stage id: {step:?}"

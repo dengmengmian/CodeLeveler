@@ -5,7 +5,7 @@
 //! agent's class, never change it; everything the definition names must be
 //! available exactly, or the spawn is refused with the reason.
 
-use leveler_lifecycle::ChildSpawnSpec;
+use leveler_coding_workflow::ChildSpawnSpec;
 use leveler_model::ModelRef;
 
 use super::Executor;

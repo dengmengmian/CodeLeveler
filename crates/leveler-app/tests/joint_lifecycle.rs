@@ -1319,7 +1319,8 @@ async fn an_unknown_tool_outcome_preserves_the_steer_without_replay() {
         dead.boot.id = BootId::generate();
         let token = dead.acquire_ownership(&f.session).await.unwrap();
         let message = Message::text(Role::User, "fix the reports");
-        let objective = leveler_lifecycle::ObjectiveAnchor::from_user_message("fix the reports");
+        let objective =
+            leveler_coding_workflow::ObjectiveAnchor::from_user_message("fix the reports");
         let payload = serde_json::json!({
             "version": 2,
             "initiating_message": message,
@@ -1628,7 +1629,9 @@ async fn a_restarted_runtime_resumes_the_goal_and_accepts_its_earlier_check() {
             leveler_engine::EngineEvent::TaskFinished {
                 verification: Some(report),
                 ..
-            } if report.status == leveler_lifecycle::VerificationStatus::Verified => Some(report),
+            } if report.status == leveler_coding_workflow::VerificationStatus::Verified => {
+                Some(report)
+            }
             _ => None,
         }
     });
@@ -1863,7 +1866,7 @@ async fn a_compacted_transcript_still_resolves_the_earlier_check() {
                 leveler_engine::EngineEvent::TaskFinished {
                     verification: Some(report),
                     ..
-                } if report.status == leveler_lifecycle::VerificationStatus::Verified => {
+                } if report.status == leveler_coding_workflow::VerificationStatus::Verified => {
                     Some(report)
                 }
                 _ => None,
@@ -1960,7 +1963,7 @@ async fn a_one_time_effect_before_the_last_edit_does_not_withdraw_the_completion
                 leveler_engine::EngineEvent::TaskFinished {
                     verification: Some(report),
                     ..
-                } if report.status == leveler_lifecycle::VerificationStatus::Verified => {
+                } if report.status == leveler_coding_workflow::VerificationStatus::Verified => {
                     Some(report)
                 }
                 _ => None,

@@ -1,10 +1,10 @@
 //! **Coding workflow** vocabulary — the domain-specific phases a Coding run
 //! moves through.
 //!
-//! These states refine the generic runtime lifecycle in [`crate::runtime`];
+//! These states refine the generic runtime lifecycle in `leveler_lifecycle`;
 //! they never replace it. `AgentState` is a Coding-domain breadcrumb
 //! (persisted in `sessions.state`), not the runtime's operational status —
-//! that is [`crate::runtime::SessionStatus`], and the two are written as
+//! that is `leveler_lifecycle::SessionStatus`, and the two are written as
 //! separate columns by the engine's single lifecycle writer. A future domain
 //! (NPC, container-hosted work) gets its own workflow module; it must not
 //! grow new variants here or reinterpret runtime semantics through them.
@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::UnknownVariant;
+use leveler_lifecycle::UnknownVariant;
 
 /// The explicit Coding phases the orchestrator moves through (spec §22).
 /// Modeled as a real enum rather than an implicit loop. Persisted in
