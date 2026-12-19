@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(any(unix, windows))]
+use anyhow::Context;
+#[cfg(any(unix, windows))]
 use leveler_client_protocol::{
     ClientCommand, InteractiveRuntimeClient, RestartReason, RetireRequest,
 };
@@ -2097,11 +2099,37 @@ pub async fn ensure_default_runtime(
             "the local runtime started but did not answer the identity handshake: {error}"
         ),
     };
-    let expected_config = leveler_app::runtime_config_fingerprint(layout)?;
-    if reported.config_fingerprint.as_deref() != Some(expected_config.as_str()) {
-        anyhow::bail!("the replacement runtime did not load the current configuration generation");
-    }
+    confirm_startup_config(&client, layout, &reported).await?;
     Ok(client)
+}
+
+#[cfg(any(unix, windows))]
+async fn confirm_startup_config(
+    client: &LocalSocketRuntimeClient,
+    layout: &Layout,
+    reported: &RuntimeInfo,
+) -> anyhow::Result<()> {
+    const CONFIG_MISMATCH: &str =
+        "the replacement runtime did not load the current configuration generation";
+    let expected_config = leveler_app::runtime_config_fingerprint(layout)?;
+    if reported.config_fingerprint.as_deref() == Some(expected_config.as_str()) {
+        return Ok(());
+    }
+
+    // The sources can change between assembly and readiness. A reload can be
+    // acknowledged even when the runtime keeps its previous generation.
+    reload_runtime_config(client)
+        .await
+        .context(CONFIG_MISMATCH)?;
+    let current = LocalRuntimeService::runtime_info(client)
+        .await
+        .context(CONFIG_MISMATCH)?;
+    let expected_config = leveler_app::runtime_config_fingerprint(layout)?;
+    anyhow::ensure!(
+        current.config_fingerprint.as_deref() == Some(expected_config.as_str()),
+        CONFIG_MISMATCH
+    );
+    Ok(())
 }
 
 /// Ensure a runtime for a Desktop bridge.
@@ -2583,14 +2611,19 @@ mod generation_attach_tests {
         retire_calls: AtomicUsize,
         retire_before_confirmation: AtomicBool,
         commands: AtomicUsize,
+        reloads: AtomicUsize,
+        config_after_reload: std::sync::OnceLock<String>,
         events: broadcast::Sender<RuntimeEvent>,
         retired: Arc<Notify>,
     }
 
     #[async_trait::async_trait]
     impl InteractiveRuntimeClient for Runtime {
-        async fn send(&self, _command: ClientCommand) -> Result<(), ClientError> {
+        async fn send(&self, command: ClientCommand) -> Result<(), ClientError> {
             self.commands.fetch_add(1, Ordering::SeqCst);
+            if matches!(command, ClientCommand::ReloadConfig { .. }) {
+                self.reloads.fetch_add(1, Ordering::SeqCst);
+            }
             Ok(())
         }
         fn subscribe(&self) -> broadcast::Receiver<RuntimeEvent> {
@@ -2611,6 +2644,11 @@ mod generation_attach_tests {
         }
         async fn runtime_info(&self) -> Result<RuntimeInfo, ClientError> {
             let mut info = self.info.clone();
+            if self.reloads.load(Ordering::SeqCst) > 0
+                && let Some(fingerprint) = self.config_after_reload.get()
+            {
+                info.config_fingerprint = Some(fingerprint.clone());
+            }
             if self.replace_after_first_observation.load(Ordering::SeqCst)
                 && self.info_reads.fetch_add(1, Ordering::SeqCst) > 0
             {
@@ -2723,6 +2761,8 @@ mod generation_attach_tests {
             retire_calls: AtomicUsize::new(0),
             retire_before_confirmation: AtomicBool::new(false),
             commands: AtomicUsize::new(0),
+            reloads: AtomicUsize::new(0),
+            config_after_reload: std::sync::OnceLock::new(),
             events: broadcast::channel(8).0,
             retired: Arc::new(Notify::new()),
         });
@@ -2743,6 +2783,57 @@ mod generation_attach_tests {
             }
         });
         (runtime, serving)
+    }
+
+    async fn startup_config_after_change(reload_applies: bool) -> (anyhow::Result<()>, usize) {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = layout(tmp.path());
+        let (runtime, serving) = runtime(
+            &layout,
+            leveler_core::BuildIdentity::current(),
+            RetireDecision::Accepted,
+        )
+        .await;
+        let client = LocalSocketRuntimeClient::connect(&layout.socket_path())
+            .await
+            .unwrap();
+        let reported = LocalRuntimeService::runtime_info(&client).await.unwrap();
+        let boot_fingerprint = leveler_app::runtime_config_fingerprint(&layout).unwrap();
+        assert_eq!(
+            reported.config_fingerprint.as_deref(),
+            Some(boot_fingerprint.as_str())
+        );
+
+        std::fs::write(layout.home().config_file(), "# Generation changed\n").unwrap();
+        let expected = leveler_app::runtime_config_fingerprint(&layout).unwrap();
+        assert_ne!(expected, boot_fingerprint);
+        if reload_applies {
+            runtime.config_after_reload.set(expected).unwrap();
+        }
+
+        let result = confirm_startup_config(&client, &layout, &reported).await;
+        let commands = runtime.commands.load(Ordering::SeqCst);
+        assert_eq!(runtime.retire_calls.load(Ordering::SeqCst), 0);
+        serving.abort();
+        (result, commands)
+    }
+
+    #[tokio::test]
+    async fn startup_config_adopts_the_ready_runtime_after_one_confirmed_reload() {
+        let (result, commands) = startup_config_after_change(true).await;
+        result.unwrap();
+        assert_eq!(commands, 1);
+    }
+
+    #[tokio::test]
+    async fn startup_config_rejects_acknowledged_reload_with_a_stale_generation() {
+        let (result, commands) = startup_config_after_change(false).await;
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the replacement runtime did not load the current configuration generation"
+        );
+        assert_eq!(commands, 1);
     }
 
     fn previous_build() -> leveler_core::BuildIdentity {
