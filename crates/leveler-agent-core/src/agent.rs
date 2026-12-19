@@ -871,6 +871,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tool_runtime_receives_model_step_when_provider_reuses_call_id() {
+        struct StepAware;
+
+        #[async_trait]
+        impl ToolRuntime for StepAware {
+            fn definitions(&self) -> Vec<ToolDefinition> {
+                Echo.definitions()
+            }
+
+            async fn execute(
+                &self,
+                _call: ToolCall,
+                _cancellation: CancellationToken,
+            ) -> Result<ToolOutcome, ToolRuntimeError> {
+                Ok(ToolOutcome::ok("missing model step"))
+            }
+
+            async fn execute_at_step(
+                &self,
+                _call: ToolCall,
+                step: u32,
+                _cancellation: CancellationToken,
+            ) -> Result<ToolOutcome, ToolRuntimeError> {
+                Ok(ToolOutcome::ok(format!("step {step}")))
+            }
+        }
+
+        let (agent, model) = agent(Scripted::new(vec![
+            call("echo", serde_json::json!({"text": "one"})),
+            call("echo", serde_json::json!({"text": "two"})),
+            text("done"),
+        ]));
+        agent
+            .run(
+                vec![Message::text(Role::User, "go")],
+                &mut BasicHarness::new(StepAware),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let requests = model.requests.lock().unwrap();
+        let results: Vec<_> = requests[2]
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|part| match part {
+                ContentPart::ToolResult { result } => {
+                    Some((result.call_id.as_str(), result.content.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, [("c1", "step 1"), ("c1", "step 2")]);
+    }
+
+    #[tokio::test]
     async fn request_observations_are_fresh_and_count_against_unreported_usage() {
         struct Observed(BasicHarness<Echo>, u64, Vec<u64>);
         #[async_trait]

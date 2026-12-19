@@ -68,6 +68,17 @@ pub trait ToolRuntime: Send + Sync {
         call: ToolCall,
         cancellation: CancellationToken,
     ) -> Result<ToolOutcome, ToolRuntimeError>;
+
+    /// Execute a call in the kernel's current model step. Hosts that bind
+    /// execution identity can distinguish call IDs reused in a later step.
+    async fn execute_at_step(
+        &self,
+        call: ToolCall,
+        _step: u32,
+        cancellation: CancellationToken,
+    ) -> Result<ToolOutcome, ToolRuntimeError> {
+        self.execute(call, cancellation).await
+    }
 }
 
 /// Execute a round's calls in order, one at a time, and fold the results into
@@ -76,6 +87,16 @@ pub trait ToolRuntime: Send + Sync {
 pub async fn dispatch_calls(
     tools: &dyn ToolRuntime,
     calls: Vec<ToolCall>,
+    cancellation: &CancellationToken,
+    on_event: &mut (dyn FnMut(AgentEvent) + Send),
+) -> Result<Message, ToolRuntimeError> {
+    dispatch_calls_at_step(tools, calls, None, cancellation, on_event).await
+}
+
+pub(crate) async fn dispatch_calls_at_step(
+    tools: &dyn ToolRuntime,
+    calls: Vec<ToolCall>,
+    step: Option<u32>,
     cancellation: &CancellationToken,
     on_event: &mut (dyn FnMut(AgentEvent) + Send),
 ) -> Result<Message, ToolRuntimeError> {
@@ -90,6 +111,10 @@ pub async fn dispatch_calls(
         let name = call.name.clone();
         let outcome = if cancellation.is_cancelled() {
             ToolOutcome::error("cancelled before this call ran")
+        } else if let Some(step) = step {
+            tools
+                .execute_at_step(call, step, cancellation.child_token())
+                .await?
         } else {
             tools.execute(call, cancellation.child_token()).await?
         };

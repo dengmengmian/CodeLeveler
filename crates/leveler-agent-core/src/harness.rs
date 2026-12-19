@@ -27,7 +27,7 @@ use crate::limits::{
 };
 use crate::model_round::ModelRound;
 use crate::stop::{LoopStop, StopReason};
-use crate::tool_runtime::{ToolRuntime, dispatch_calls};
+use crate::tool_runtime::{ToolRuntime, dispatch_calls_at_step};
 use crate::usage::UsageProjection;
 
 /// What the loop does after a seam returns.
@@ -547,8 +547,14 @@ impl<T: ToolRuntime> AgentHarness for BasicHarness<T> {
         calls: Vec<ToolCall>,
         messages: &mut Vec<Message>,
     ) -> Result<Flow<Self::Stop>, Self::Error> {
-        let results =
-            dispatch_calls(&self.tools, calls, ctx.cancellation(), &mut *self.events).await?;
+        let results = dispatch_calls_at_step(
+            &self.tools,
+            calls,
+            Some(ctx.model_steps()),
+            ctx.cancellation(),
+            &mut *self.events,
+        )
+        .await?;
         messages.push(results);
         Ok(Flow::Continue)
     }
