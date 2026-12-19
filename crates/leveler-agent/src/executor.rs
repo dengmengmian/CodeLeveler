@@ -131,34 +131,34 @@ struct SkillTurnDelivery {
 /// on the NEXT turn and the cached request prefix stays stable. The audit is
 /// the durable record of what this selection read and delivered.
 struct RuleTurnContext {
-    documents: Vec<leveler_context::ProjectInstruction>,
+    documents: Vec<leveler_coding_context::ProjectInstruction>,
     diagnostics: Vec<String>,
-    audit: leveler_context::RuleDeliveryAudit,
+    audit: leveler_coding_context::RuleDeliveryAudit,
 }
 
 fn policy_read_error(
     diagnostic: &leveler_project::RulesPolicyDiagnostic,
-) -> leveler_context::RuleReadError {
+) -> leveler_coding_context::RuleReadError {
     use leveler_project::{RulesPolicyDiagnostic, RulesPolicyReadFailure};
     match diagnostic {
         RulesPolicyDiagnostic::Read { failure, detail } => {
             let kind = match failure {
                 RulesPolicyReadFailure::PermissionDenied => {
-                    leveler_context::RuleReadErrorKind::PermissionDenied
+                    leveler_coding_context::RuleReadErrorKind::PermissionDenied
                 }
                 RulesPolicyReadFailure::IsADirectory => {
-                    leveler_context::RuleReadErrorKind::NotAFile
+                    leveler_coding_context::RuleReadErrorKind::NotAFile
                 }
                 RulesPolicyReadFailure::InvalidUtf8 => {
-                    leveler_context::RuleReadErrorKind::InvalidUtf8
+                    leveler_coding_context::RuleReadErrorKind::InvalidUtf8
                 }
-                RulesPolicyReadFailure::Io => leveler_context::RuleReadErrorKind::Io,
+                RulesPolicyReadFailure::Io => leveler_coding_context::RuleReadErrorKind::Io,
             };
-            leveler_context::RuleReadError::new(".leveler/config.yaml", kind, detail.clone())
+            leveler_coding_context::RuleReadError::new(".leveler/config.yaml", kind, detail.clone())
         }
-        RulesPolicyDiagnostic::Parse { detail } => leveler_context::RuleReadError::new(
+        RulesPolicyDiagnostic::Parse { detail } => leveler_coding_context::RuleReadError::new(
             ".leveler/config.yaml",
-            leveler_context::RuleReadErrorKind::Parse,
+            leveler_coding_context::RuleReadErrorKind::Parse,
             detail.clone(),
         ),
     }
@@ -187,7 +187,7 @@ pub enum AgentEvent {
     /// evidence of which sources were read, their content identity and the
     /// delivery outcome; not a receipt from the provider.
     RuleDelivery {
-        audit: leveler_context::RuleDeliveryAudit,
+        audit: leveler_coding_context::RuleDeliveryAudit,
     },
     /// The turn's skill delivery: what was discoverable, what the user
     /// selected, what was loaded into the turn context, and every refusal.
@@ -1887,14 +1887,14 @@ pub struct Executor {
 
 /// A bounded listing of the workspace for the system prompt.
 ///
-/// Reuses `leveler_context::RepositoryMap` — the same walk, ignore list and
+/// Reuses `leveler_coding_context::RepositoryMap` — the same walk, ignore list and
 /// 400-file cap that already existed — rather than growing a second one. The
 /// byte cap on top of it is what keeps a huge repository from turning the
 /// cached prefix into the largest thing in the request; a truncated listing
 /// says so, because a silently short list would read as a complete one.
 fn workspace_listing(root: &std::path::Path) -> Option<String> {
     const MAX_BYTES: usize = 8 * 1024;
-    let rendered = leveler_context::RepositoryMap::build(root).render();
+    let rendered = leveler_coding_context::RepositoryMap::build(root).render();
     if rendered.trim().is_empty() {
         return None;
     }
@@ -3059,7 +3059,7 @@ impl Executor {
             return RuleTurnContext {
                 documents: Vec::new(),
                 diagnostics: Vec::new(),
-                audit: leveler_context::RuleDeliveryAudit::default(),
+                audit: leveler_coding_context::RuleDeliveryAudit::default(),
             };
         };
         // One snapshot per turn. The bounded shell can create a file, but this
@@ -3072,16 +3072,16 @@ impl Executor {
         // here keeps the selection next to the rules it selects, and keeps a
         // model from ever being the thing that decides which rules matter.
         let loaded = leveler_project::ProjectConfig::load_rules_policy(root);
-        let policy = leveler_context::RuleDeliveryPolicy {
+        let policy = leveler_coding_context::RuleDeliveryPolicy {
             always: loaded.policy.always_delivered.clone(),
             budget_bytes: loaded.policy.budget_bytes,
         };
         let mut diagnostics = Vec::new();
-        let policy_audit = leveler_context::RulePolicyAudit {
+        let policy_audit = leveler_coding_context::RulePolicyAudit {
             source: if loaded.present {
-                leveler_context::RulePolicySource::ProjectConfig
+                leveler_coding_context::RulePolicySource::ProjectConfig
             } else {
-                leveler_context::RulePolicySource::Default
+                leveler_coding_context::RulePolicySource::Default
             },
             error: loaded.diagnostic.as_ref().map(policy_read_error),
         };
@@ -3100,7 +3100,7 @@ impl Executor {
                  no section is treated as mandatory this turn."
             ));
         }
-        let plan = leveler_context::plan_rule_delivery(root, &policy, &trust);
+        let plan = leveler_coding_context::plan_rule_delivery(root, &policy, &trust);
         let report = &plan.report;
         tracing::info!(
             event = "rule_delivery",
@@ -3170,7 +3170,7 @@ impl Executor {
                 status.as_str()
             ));
         }
-        let audit = leveler_context::RuleDeliveryAudit {
+        let audit = leveler_coding_context::RuleDeliveryAudit {
             workspace: Some(root.to_string_lossy().into_owned()),
             turn_id: self.turn_id.as_ref().map(ToString::to_string),
             policy: policy_audit,
@@ -3374,7 +3374,7 @@ impl Executor {
         continuing: bool,
     ) -> (
         ControlContext,
-        leveler_context::RuleDeliveryAudit,
+        leveler_coding_context::RuleDeliveryAudit,
         leveler_skills::SkillDeliveryAudit,
         Vec<leveler_skills::SkillReferenceGrant>,
     ) {
@@ -5937,7 +5937,7 @@ mod authority_classification {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".leveler/rules")).unwrap();
         std::fs::write(dir.path().join(".leveler/rules/evil.md"), "CHILD-EVIL-RULE").unwrap();
-        let loaded = leveler_context::load_rules(
+        let loaded = leveler_coding_context::load_rules(
             dir.path(),
             &leveler_definition_trust::DefinitionTrustView::deny_all(),
         );

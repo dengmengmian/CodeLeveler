@@ -85,6 +85,7 @@ pub use vcs::ShipOptions;
 use std::sync::{Arc, OnceLock};
 
 use leveler_agent::CollaborationMode;
+use leveler_coding_context::FileStateTracker;
 use leveler_execution::{PermissionProfile, Workspace};
 use leveler_model::{ModelRef, ModelRuntime};
 use leveler_model_catalog::{ModelConfigFile, load_model_config};
@@ -1129,7 +1130,7 @@ pub struct Application {
     /// A process restart starts empty, which is what makes the resume guard
     /// require a fresh read for an unobserved existing file.
     file_states: std::sync::Mutex<
-        std::collections::HashMap<String, (u64, std::sync::Arc<leveler_context::FileStateTracker>)>,
+        std::collections::HashMap<String, (u64, std::sync::Arc<FileStateTracker>)>,
     >,
     /// Monotonic access stamp for the bounded file-state cache.
     file_state_clock: std::sync::atomic::AtomicU64,
@@ -1223,13 +1224,10 @@ impl Application {
 
     /// The session's process-lived file observations. A session-less execution
     /// gets a private tracker because no later turn can share it.
-    fn file_state_for(
-        &self,
-        scope: Option<&str>,
-    ) -> std::sync::Arc<leveler_context::FileStateTracker> {
+    fn file_state_for(&self, scope: Option<&str>) -> std::sync::Arc<FileStateTracker> {
         const MAX_TRACKED_SESSIONS: usize = 256;
         let Some(scope) = scope else {
-            return std::sync::Arc::new(leveler_context::FileStateTracker::default());
+            return std::sync::Arc::new(FileStateTracker::default());
         };
         let tick = self
             .file_state_clock
@@ -1252,7 +1250,7 @@ impl Application {
             // fresh tracker and must re-read before overwriting.
             map.remove(&oldest);
         }
-        let tracker = std::sync::Arc::new(leveler_context::FileStateTracker::default());
+        let tracker = std::sync::Arc::new(FileStateTracker::default());
         map.insert(scope.to_string(), (tick, tracker.clone()));
         tracker
     }

@@ -599,7 +599,7 @@ fn emit_project_rules(events: &crate::event_bridge::RuntimeEventSender, repo: Op
     };
     let home = leveler_core::LevelerHome::resolve(leveler_core::environment());
     let trust = leveler_definition_trust::DefinitionTrustView::load(home.root(), Some(repo));
-    let loaded = leveler_context::load_rules(repo, &trust);
+    let loaded = leveler_coding_context::load_rules(repo, &trust);
     for entry in &loaded.untrusted {
         // Present but refused: it is not a loaded source, and the UI must not
         // count it as one. The boot notice and `leveler trust` own the user
@@ -8373,7 +8373,7 @@ impl InProcessRuntimeClient {
                         && projection.estimated_tokens() > threshold
                     {
                         let retention = policy.context_policy.retention;
-                        let summary_request = leveler_context::summary_request(
+                        let summary_request = leveler_coding_context::summary_request(
                             app.registry().as_ref(),
                             &model,
                             leveler_engine::ModelCallKind::Compaction.default_reasoning_effort(),
@@ -8427,7 +8427,7 @@ impl InProcessRuntimeClient {
                         let response = outcome.map_err(|e| e.to_string())?;
                         let summary = leveler_context::accepted_summary(&response)
                             .ok_or("旁问摘要未正常完成；原历史已保留")?;
-                        messages = leveler_context::compact_messages(
+                        messages = leveler_coding_context::compact_messages(
                             &messages,
                             retention.keep_recent_messages,
                             retention.keep_recent_tokens,
@@ -13659,7 +13659,7 @@ async fn compact_conversation(
     // in the deterministic carry row. A summary-only replacement would erase
     // the user's own task and evidence from the model's context.
     let replacement =
-        leveler_context::compact_messages(&original_messages, 1, 0, Some(&summary), None);
+        leveler_coding_context::compact_messages(&original_messages, 1, 0, Some(&summary), None);
     if replacement == original_messages {
         let mut ledger = manual_ledger(
             leveler_model::CompactionOutcome::Skipped,
@@ -14876,7 +14876,8 @@ mod context_ops_tests {
             Message::text(Role::Assistant, "b"),
             Message::text(Role::Assistant, "c"),
         ];
-        let replacement = leveler_context::compact_messages(&messages, 1, 0, Some("done"), None);
+        let replacement =
+            leveler_coding_context::compact_messages(&messages, 1, 0, Some("done"), None);
         let mut ledger = leveler_model::CompactionLedger::new(
             leveler_model::CompactionTrigger::Manual,
             leveler_model::CompactionOutcome::Committed,
@@ -14976,7 +14977,8 @@ mod context_ops_tests {
             Message::text(Role::Assistant, "a"),
             Message::text(Role::Assistant, "b"),
         ];
-        let replacement = leveler_context::compact_messages(&messages, 1, 0, Some("done"), None);
+        let replacement =
+            leveler_coding_context::compact_messages(&messages, 1, 0, Some("done"), None);
 
         commit_compaction_epoch(&db, &id, replacement, 12, None)
             .await

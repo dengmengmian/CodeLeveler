@@ -686,28 +686,32 @@ async fn summary_output_uses_resolved_capacity_and_leaves_room_after_fixed_think
             )
         })
         .collect();
-    let request =
-        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 6000, None)
-            .await
-            .unwrap();
+    let request = leveler_coding_context::summary_request(
+        &runtime, &model, None, &messages, 2, 0, 6000, None,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         request.max_output_tokens,
         Some(6000),
         "resolved output capacity must fund both fixed thinking and the briefing"
     );
-    let request =
-        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 20000, None)
-            .await
-            .unwrap();
+    let request = leveler_coding_context::summary_request(
+        &runtime, &model, None, &messages, 2, 0, 20000, None,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         request.max_output_tokens,
         Some(8192),
         "summary must respect the provider limit"
     );
     assert!(
-        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 4096, None)
-            .await
-            .is_none(),
+        leveler_coding_context::summary_request(
+            &runtime, &model, None, &messages, 2, 0, 4096, None
+        )
+        .await
+        .is_none(),
         "no valid briefing budget remains after fixed thinking; retain history instead of sending an invalid request"
     );
 }
@@ -737,9 +741,11 @@ async fn summary_briefing_uses_the_measured_provider_density_for_its_output_budg
     // The estimator puts the briefing over the raw 100k window (the 2x prose
     // overestimate that stalled real long-session compaction).
     assert!(
-        leveler_context::summary_request(&runtime, &model, None, &messages, 2, 0, 8_192, None)
-            .await
-            .is_none(),
+        leveler_coding_context::summary_request(
+            &runtime, &model, None, &messages, 2, 0, 8_192, None
+        )
+        .await
+        .is_none(),
         "without a measured density the raw projection refuses"
     );
     // A provider measurement whose density is ~0.1 (provider tokens per
@@ -750,7 +756,7 @@ async fn summary_briefing_uses_the_measured_provider_density_for_its_output_budg
         50_000,
     )
     .unwrap();
-    let request = leveler_context::summary_request(
+    let request = leveler_coding_context::summary_request(
         &runtime,
         &model,
         None,
@@ -763,4 +769,45 @@ async fn summary_briefing_uses_the_measured_provider_density_for_its_output_budg
     .await
     .expect("the anchor-scaled briefing fits and must be sent");
     assert_eq!(request.max_output_tokens, Some(8_192));
+}
+
+// Captured from f0f6eedb before extracting the Coding policy.
+#[tokio::test]
+async fn coding_summary_wire_golden() {
+    use leveler_coding_context::{
+        compact_messages,
+        compaction::{COMPACT_FULL_REPLACE_PROMPT, COMPACT_TURN_PREFIX_PROMPT},
+        summary_request,
+    };
+    let fx = fixture().await;
+    let model = ModelRef::new("mock", "m");
+    let runtime = ProfileOnly(fx.runtime.profile(&model).await.unwrap());
+    let expected = include_bytes!("fixtures/coding-summary.json");
+    let (mut middle, _, _, _, _): (Vec<Message>, Vec<Message>, Vec<Message>, String, String) =
+        serde_json::from_slice(expected).unwrap();
+    middle.pop();
+    let mut history = vec![
+        Message::text(Role::System, "rules"),
+        Message::text(Role::User, "task"),
+    ];
+    history.extend(middle);
+    let step = |i| Message::text(Role::Assistant, format!("step {i}"));
+    history.extend((8..10).map(step));
+    let fresh = summary_request(&runtime, &model, None, &history, 2, 0, 6000, None)
+        .await
+        .unwrap();
+    let mut folded = compact_messages(&history, 2, 0, Some("brief"), Some("objective"));
+    folded.extend((10..20).map(step));
+    let update = summary_request(&runtime, &model, None, &folded, 2, 0, 6000, None)
+        .await
+        .unwrap();
+    let bytes = serde_json::to_vec(&(
+        fresh.messages,
+        folded,
+        update.messages,
+        COMPACT_TURN_PREFIX_PROMPT,
+        COMPACT_FULL_REPLACE_PROMPT,
+    ))
+    .unwrap();
+    assert_eq!(bytes, expected.as_slice());
 }

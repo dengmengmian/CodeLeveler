@@ -4,14 +4,13 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use leveler_coding_context::{ProjectInstruction, render_instructions, scoped_rule_sources};
 use leveler_coding_workflow::{
     EvidenceLedger, FindingConfidence, FindingDetails, FindingKind, FindingSeverity,
     ObjectiveAnchor, PlanState, ProgressCaps, RequirementKind, ReviewDimension, TurnPhase,
     VerificationRecord, VerificationRecordState, VerificationReport, VerificationStatus,
 };
-use leveler_context::{
-    FoldRequirement, ProjectInstruction, render_instructions, scoped_rule_sources,
-};
+use leveler_context::FoldRequirement;
 use leveler_model::{
     CompactionLedger, CompactionOutcome, CompactionRecord, CompactionTrigger, ContentPart,
     ControlContext, FinishReason, Message, ModelError, ModelRef, PromptAuthority, PromptSegment,
@@ -62,7 +61,7 @@ use crate::sub_agent::{
     should_inject_delegation_hint,
 };
 use async_trait::async_trait;
-use leveler_context::compact_messages;
+use leveler_coding_context::compact_messages;
 
 use leveler_agent_core::{
     Agent, AgentCoreError, AgentHarness, BudgetDimension, BudgetExhaustion, Flow, LoopContext,
@@ -4260,9 +4259,9 @@ impl Drive<'_> {
 
     /// The nested rule documents that scope over `paths` (whether or not they
     /// are already in the context), plus any read failures.
-    fn applicable_scoped_rules(&self, paths: &[String]) -> leveler_context::ScopedRules {
+    fn applicable_scoped_rules(&self, paths: &[String]) -> leveler_coding_context::ScopedRules {
         let Some(root) = self.scoped_rule_root() else {
-            return leveler_context::ScopedRules::default();
+            return leveler_coding_context::ScopedRules::default();
         };
         scoped_rule_sources(&root, paths, &self.definition_trust)
     }
@@ -4273,7 +4272,7 @@ impl Drive<'_> {
     /// producing a stale warning.
     fn set_scoped_rule_errors(
         &mut self,
-        errors: &[leveler_context::RuleReadError],
+        errors: &[leveler_coding_context::RuleReadError],
         untrusted: &[leveler_definition_trust::TrustAuditEntry],
     ) {
         self.control_context
@@ -5160,7 +5159,7 @@ impl Drive<'_> {
             self.verification_runs.clone(),
         )
         .await?;
-        Some(leveler_context::merge_facts_and_working_set(
+        Some(leveler_coding_context::merge_facts_and_working_set(
             facts,
             elided,
             retained,
@@ -5437,7 +5436,7 @@ impl Drive<'_> {
                         .map(|(start, _, _)| tail_start + *start)
                         .unwrap_or(working_messages.len());
                 if shrink_end > tail_start {
-                    let (count, saved) = leveler_context::shrink_recoverable_results(
+                    let (count, saved) = leveler_coding_context::shrink_recoverable_results(
                         &mut working_messages[..shrink_end],
                         tail_start,
                         keep_recent_tokens,
@@ -5493,12 +5492,12 @@ impl Drive<'_> {
                     .lock()
                     .ok()
                     .and_then(|guard| *guard);
-                let request = leveler_context::summary_request_for_scope(
+                let request = leveler_coding_context::summary_request_for_scope(
                     runtime.as_ref(),
                     &self.model,
                     crate::ModelCallKind::Compaction.default_reasoning_effort(),
                     &scrubbed_elided,
-                    leveler_context::SummaryScope::History,
+                    leveler_coding_context::SummaryScope::History,
                     self.max_output_tokens,
                     usage_anchor.as_ref(),
                 )
@@ -5674,12 +5673,12 @@ impl Drive<'_> {
                                 .lock()
                                 .ok()
                                 .and_then(|guard| *guard);
-                            let Some(request) = leveler_context::summary_request_for_scope(
+                            let Some(request) = leveler_coding_context::summary_request_for_scope(
                                 runtime.as_ref(),
                                 &self.model,
                                 crate::ModelCallKind::Compaction.default_reasoning_effort(),
                                 &dropped,
-                                leveler_context::SummaryScope::TurnPrefix,
+                                leveler_coding_context::SummaryScope::TurnPrefix,
                                 self.max_output_tokens,
                                 usage_anchor.as_ref(),
                             )
@@ -5702,13 +5701,14 @@ impl Drive<'_> {
                                         let merged = format!(
                                             "{base_summary}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix}"
                                         );
-                                        let mut out = leveler_context::compact_messages_at_span(
-                                            &working_messages,
-                                            head_end,
-                                            kept_start,
-                                            Some(&merged),
-                                            Some(&objective_for_fold),
-                                        );
+                                        let mut out =
+                                            leveler_coding_context::compact_messages_at_span(
+                                                &working_messages,
+                                                head_end,
+                                                kept_start,
+                                                Some(&merged),
+                                                Some(&objective_for_fold),
+                                            );
                                         if let Some(aux_row) = self
                                             .fold_aux_row(
                                                 &objective_for_fold,
@@ -5815,12 +5815,12 @@ impl Drive<'_> {
                             .lock()
                             .ok()
                             .and_then(|guard| *guard);
-                        let request = leveler_context::summary_request_for_scope(
+                        let request = leveler_coding_context::summary_request_for_scope(
                             runtime.as_ref(),
                             &self.model,
                             crate::ModelCallKind::Compaction.default_reasoning_effort(),
                             &fitted,
-                            leveler_context::SummaryScope::FullReplace,
+                            leveler_coding_context::SummaryScope::FullReplace,
                             self.max_output_tokens,
                             usage_anchor.as_ref(),
                         )
@@ -5905,18 +5905,19 @@ impl Drive<'_> {
                             .then_some(objective_for_fold.as_str());
                         let measure =
                             |msgs: &[leveler_model::Message]| self.projected_for_fold(rt, msgs);
-                        let (out, _tail_included) = leveler_context::typed_full_replace_with_facts(
-                            messages,
-                            l3_summary.as_deref(),
-                            objective_opt,
-                            facts,
-                            previous_facts.as_deref(),
-                            &self.executor.tool_context.execution.file_state,
-                            pressure,
-                            required_headroom,
-                            context_policy.hard_capacity(),
-                            &measure,
-                        );
+                        let (out, _tail_included) =
+                            leveler_coding_context::typed_full_replace_with_facts(
+                                messages,
+                                l3_summary.as_deref(),
+                                objective_opt,
+                                facts,
+                                previous_facts.as_deref(),
+                                &self.executor.tool_context.execution.file_state,
+                                pressure,
+                                required_headroom,
+                                context_policy.hard_capacity(),
+                                &measure,
+                            );
                         let post = self.projected_for_fold(rt, &out);
                         let eval = headroom_requirement.evaluate(post);
                         let legal = eval.hard_capacity_ok;

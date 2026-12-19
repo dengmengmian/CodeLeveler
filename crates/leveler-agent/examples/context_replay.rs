@@ -49,7 +49,7 @@
 //! contacted offline. The model is stated in [`summary_output_tokens`]; the
 //! real figure must come from a real compaction call.
 
-use leveler_context::compact_messages;
+use leveler_coding_context::compact_messages;
 use leveler_model::{
     ContentPart, ContextAccounting, Message, ReasoningReplayContract, ReasoningReplayScope,
     ReasoningRetention, RequestProjection, ToolDefinition,

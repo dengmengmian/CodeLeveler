@@ -85,7 +85,7 @@ async fn full_adopts_the_creation_baseline_and_never_promotes_later_edits() {
     );
     // The rule loader uses the same view: the AGENTS.md is actually delivered
     // as project instruction, not merely reported as admitted.
-    let loaded = leveler_context::load_rules(&repo, &view);
+    let loaded = leveler_coding_context::load_rules(&repo, &view);
     assert!(
         loaded
             .documents
@@ -131,7 +131,7 @@ async fn full_adopts_the_creation_baseline_and_never_promotes_later_edits() {
         (*engine.factory.tool_context.execution.definition_trust).check(&agents_id, &edited),
         DefinitionTrust::DefaultLoaded
     );
-    let loaded = leveler_context::load_rules(
+    let loaded = leveler_coding_context::load_rules(
         &repo,
         &engine.factory.tool_context.execution.definition_trust,
     );

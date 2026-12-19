@@ -32,6 +32,7 @@ leveler-agent = { workspace = true }
 leveler-vcs = { workspace = true }
 leveler-engine = { workspace = true }
 leveler-context = { workspace = true }
+leveler-coding-context = { workspace = true }
 leveler-client-protocol = { workspace = true }
 leveler-local-transport = { workspace = true }
 leveler-schedule = { workspace = true }

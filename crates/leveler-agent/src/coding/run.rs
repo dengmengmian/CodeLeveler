@@ -691,6 +691,10 @@ pub struct ModelSummarizer<'a> {
 
 #[async_trait::async_trait]
 impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
+    fn references(&self, messages: &[leveler_model::Message]) -> String {
+        leveler_coding_context::file_references(messages)
+    }
+
     async fn summarize(
         &self,
         messages: &[leveler_model::Message],
@@ -715,7 +719,7 @@ impl leveler_engine::ContextSummarizer for ModelSummarizer<'_> {
             .context_usage_anchor
             .as_ref()
             .and_then(|slot| slot.lock().ok().and_then(|guard| *guard));
-        let Some(request) = leveler_context::summary_request(
+        let Some(request) = leveler_coding_context::summary_request(
             self.runtime,
             self.model,
             crate::ModelCallKind::Compaction.default_reasoning_effort(),
@@ -1638,7 +1642,7 @@ impl CodingRuntime {
         // resume-time folds too, not only inside the turn loop.
         if let Some(previous) = previous_facts.as_deref()
             && previous.contains(leveler_context::WORKING_SET_REFERENCES_MARKER)
-            && let Some(row) = leveler_context::working_set_references_with_previous(
+            && let Some(row) = leveler_coding_context::working_set_references_with_previous(
                 &[],
                 &messages,
                 &self.factory.tool_context.execution.file_state,
@@ -1683,7 +1687,7 @@ impl CodingRuntime {
                 )
                 .await?
         {
-            let prior = leveler_context::compact_messages(
+            let prior = leveler_coding_context::compact_messages(
                 &prior,
                 usize::MAX,
                 u64::MAX,
@@ -1773,7 +1777,7 @@ impl CodingRuntime {
         let summary_metrics = summarizer.summary_metrics();
         let compacted = context.compacted;
         let folded = context.folded;
-        let mut prior = leveler_context::compact_messages(
+        let mut prior = leveler_coding_context::compact_messages(
             &context.prior,
             usize::MAX,
             u64::MAX,

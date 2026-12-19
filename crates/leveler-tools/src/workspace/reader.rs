@@ -9,7 +9,7 @@
 use tokio::io::AsyncBufReadExt;
 use tokio_util::sync::CancellationToken;
 
-use leveler_context::ContentFingerprint;
+use leveler_coding_context::ContentFingerprint;
 
 /// How much of a file to read, and how much output the caller can hold.
 #[derive(Debug, Clone, Copy)]
@@ -397,7 +397,7 @@ mod tests {
         );
         assert_eq!(
             whole.observation.fingerprint,
-            leveler_context::FileStateTracker::fingerprint(b"one\ntwo\nthree\n")
+            leveler_coding_context::FileStateTracker::fingerprint(b"one\ntwo\nthree\n")
         );
     }
 }

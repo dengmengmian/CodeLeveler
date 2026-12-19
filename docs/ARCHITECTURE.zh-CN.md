@@ -8,7 +8,9 @@
 
 - **决策：** ADR-0001 — CodeLeveler 是基于通用、领域无关 Agent Runtime 建设的生产级 Coding Agent；CodeLeveler 是消费者，不是 Runtime 的领域边界。
 - **当前状态：** Runtime 边界按阶段强制。本文档同时描述当前已强制内容与有意延期的内容，不宣称完整 Runtime 已抽取完成。
-- **当前硬边界：** 内核（`leveler-agent-core`）、模型词汇（`leveler-model`）、协议适配（`leveler-protocol`）、Provider Runtime（`leveler-provider`）、通用生命周期（`leveler-lifecycle`）与可选共享目录（`leveler-model-catalog`）已做依赖边界检查。`leveler-engine`、`leveler-storage`、`leveler-context`、`leveler-tools`、`leveler-execution` 与 Coding Harness 仍带有登记在精确 ratchet 中的耦合。
+- **当前硬边界：** 内核（`leveler-agent-core`）、模型词汇（`leveler-model`）、协议适配（`leveler-protocol`）、Provider Runtime（`leveler-provider`）、通用生命周期（`leveler-lifecycle`）与可选共享目录（`leveler-model-catalog`）已做依赖边界检查。`leveler-engine`、`leveler-storage`、`leveler-tools`、`leveler-execution` 与 Coding Harness 仍带有登记在精确 ratchet 中的耦合。
+
+- `leveler-context` 接收领域提供的摘要指令。默认折叠不解释工具参数中的路径。CodeLeveler 用 `leveler-coding-context` 选择首次或增量摘要指令，并通过 `ContextSummarizer::references` 提供会话恢复时的文件引用。无摘要时仍按原有窗口与失败契约处理。
 
 R1 审计发现与剩余耦合台账见 `docs/dev/general-agent-runtime-r1/` 与 `docs/dev/general-agent-runtime-r2/remaining-coupling-register.md`。
 
@@ -39,11 +41,11 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 ### 允许与禁止的依赖方向
 
-- Generic Runtime crate 只能依赖通用契约与可插拔基础设施，**不得**触达 Product Host（`leveler-app`、`leveler-cli`、`leveler-tui`、`leveler-runtime-host`、`leveler-update`）、Coding/Domain（`leveler-agent`、`leveler-coding-workflow`、`leveler-project`、`leveler-vcs`、`leveler-lsp`、`leveler-definition-trust`、`leveler-foreign-session`、`leveler-context`、`leveler-skills`、`leveler-tools`、`leveler-execution`）或 Evaluation crate。
+- Generic Runtime crate 只能依赖通用契约与可插拔基础设施，**不得**触达 Product Host（`leveler-app`、`leveler-cli`、`leveler-tui`、`leveler-runtime-host`、`leveler-update`）、Coding/Domain（`leveler-agent`、`leveler-coding-workflow`、`leveler-project`、`leveler-vcs`、`leveler-lsp`、`leveler-definition-trust`、`leveler-foreign-session`、`leveler-coding-context`、`leveler-skills`、`leveler-tools`、`leveler-execution`）或 Evaluation crate。
 - Optional Capability（如共享 Model Catalog）可以依赖通用 Runtime/Infrastructure crate，**不得**依赖 Product Host 或 Domain crate。
 - Domain crate 可以依赖通用契约和其他 Domain crate，但不得被通用 crate 引入。
 - Product Host 可以组合 Runtime、Optional Capability 与 Domain crate；下层绝不得反向依赖。
-- 暂未解耦的 Mixed crate（`leveler-engine`、`leveler-storage`、`leveler-context`、`leveler-tools`、`leveler-execution`、`leveler-memory`、`leveler-skills`、`leveler-schedule`、`leveler-local-transport`、`leveler-core` 内部、`leveler-model` 内部）只能通过 `.leveler/architecture-boundaries.json` 中的精确 ratchet 条目保留现有边。条目必须写明源、目标/实际依赖路径或符号/文件、R1 耦合 ID、现存原因与计划关闭阶段。禁止 wildcard 和自动刷新；已关闭条目列入 `closed_exceptions`，不得重新出现。
+- 暂未解耦的 Mixed crate（`leveler-engine`、`leveler-storage`、`leveler-tools`、`leveler-execution`、`leveler-memory`、`leveler-skills`、`leveler-schedule`、`leveler-local-transport`、`leveler-core` 内部、`leveler-model` 内部）只能通过 `.leveler/architecture-boundaries.json` 中的精确 ratchet 条目保留现有边。条目必须写明源、目标/实际依赖路径或符号/文件、R1 耦合 ID、现存原因与计划关闭阶段。禁止 wildcard 和自动刷新；已关闭条目列入 `closed_exceptions`，不得重新出现。
 
 ### Authority 与机制分离
 
@@ -68,7 +70,8 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | `crates/leveler-core` | Foundation（混合） | `runtime/crates/leveler-core` | 部分：基础原语可复用；home/resource ID 混合 | 无内部依赖 | R1 C-05/C-06：Coding 资源宇宙与 `.leveler` home 布局需扩展契约+兼容 | 延期；符号/资产门禁生效；P6/P7 关闭 |
 | `crates/leveler-engine` | Generic Runtime（混合） | `runtime/crates/leveler-engine` | 部分：`workspace=None` 可运行但导入 Coding 类型 | 混合：`context`、`skills`、`execution`、`coding-workflow` 已 ratchet | R1 C-01/C-02/C-26：terminal/event/ports 契约仍绑定 Coding；需 P4 | 延期；精确 ratchet；P4 关闭 |
 | `crates/leveler-storage` | Generic Runtime（混合） | `runtime/crates/leveler-storage` | 部分：SQLite store 可复用，schema 混合 | `leveler-core`、`leveler-lifecycle`、`leveler-coding-workflow` 已 ratchet | R1 C-03/C-27：共享 sessions.db 与 69 个迁移；需 P7 增量拆分 | 延期；精确 ratchet；P7 关闭 |
-| `crates/leveler-context` | Generic Runtime（混合） | `runtime/crates/leveler-context` | 部分：compaction 机制混合 Coding 提示词/规则 | `leveler-core`、`leveler-model`、`leveler-definition-trust` 已 ratchet | R1 C-08/C-09：策略注入与 Coding provider；仅在 R3 范围 | 延期；精确 ratchet；R3 |
+| `crates/leveler-context` | Generic Runtime | `runtime/crates/leveler-context` | 是 | `leveler-model` | 窗口预算、消息配对、折叠、附件身份和历史标记 | R3 已拆分 |
+| `crates/leveler-coding-context` | Coding Domain | `domains/coding/leveler-coding-context` | 仅领域 | `leveler-context`、`leveler-definition-trust`、`leveler-model`、`leveler-core` | 编程摘要、工作集、仓库、规则与文件状态 | R4 迁出 Engine 中的规则审计事件 |
 | `crates/leveler-tools` | Generic Runtime / Coding tools（混合） | `runtime/crates/leveler-tools` + domain tools | 部分：MCP/registry 核心混合 Coding 工具上下文 | 多个 domain crate 已 ratchet | R1 C-10/C-11：ToolHost 准入 + 通用 ToolContext + effect 声明；P5 | 延期；精确 ratchet；P5 关闭 |
 | `crates/leveler-execution` | Pluggable Infrastructure / Coding Authority（混合） | `capabilities/execution` + `domains/coding/authority` | 部分：process/PTY/OS sandbox 可复用；Git/shell/workspace 规则混合 | `leveler-core`、confine crates | R1 C-13/C-14：拆分通用 OS Authority 与 Coding Authority；P5/P6 | 延期；精确 ratchet；P5/P6 关闭 |
 | `crates/leveler-memory` | Optional Capability（混合） | `capabilities/memory` | 部分：机制混合 workspace/git scope | 无内部依赖 | R1 C-19：scope/policy 注入；其他产品需非 Coding memory | 延期；P7+ 候选 |

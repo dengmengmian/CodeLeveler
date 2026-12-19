@@ -449,3 +449,30 @@ leveler-coding-workflow = { path = "../../crates/leveler-coding-workflow" }
         "consumer boundary must reject unapproved internal crate:\n{detail}"
     );
 }
+
+#[test]
+fn generic_context_cannot_reintroduce_definition_trust() {
+    let fixture = Fixture::new();
+    fixture
+        .workspace(&["leveler-context", "leveler-definition-trust"])
+        .package("leveler-definition-trust", &[], "")
+        .package("leveler-context", &[("leveler-definition-trust", "")], "");
+    let config = r#"{
+        "schema":1,
+        "package_allowlists":[{"package":"leveler-context","allowed_internal":["leveler-model","leveler-core"]}],
+        "closed_exceptions":[{
+            "id":"R2-C09-context-definition-trust","kind":"dependency","r1_id":"C-09",
+            "package":"leveler-context","target":"leveler-definition-trust",
+            "chain":["leveler-context","leveler-definition-trust"],"closed_in":"R3"
+        }]
+    }"#;
+    let detail = issue_details(&fixture.evaluate(config));
+    assert!(
+        detail
+            .lines()
+            .any(|line| line.contains("ARCH_CLOSED_REVIVAL")
+                && line.contains("leveler-context")
+                && line.contains("leveler-definition-trust")),
+        "{detail}"
+    );
+}

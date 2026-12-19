@@ -67,6 +67,11 @@ pub struct SummaryCallMetrics {
 ///   configuration). It must not be hidden behind a soft continue.
 #[async_trait::async_trait]
 pub trait ContextSummarizer: Send + Sync {
+    /// Domain references for the elided span, independent of summary success.
+    fn references(&self, _messages: &[leveler_model::Message]) -> String {
+        String::new()
+    }
+
     async fn summarize(
         &self,
         messages: &[leveler_model::Message],
@@ -402,12 +407,13 @@ impl RawTranscript {
                         // no budget). The request cannot legally be sent
                         // unfolded, so fold MECHANICALLY, then prove the result
                         // is sendable BEFORE it is committed.
-                        let mut folded = leveler_context::compact_messages(
+                        let mut folded = leveler_context::compaction::compact_with_references(
                             &base,
                             keep_recent,
                             keep_recent_tokens,
                             summary.as_deref(),
                             active_objective,
+                            |span| summarizer.map_or_else(String::new, |s| s.references(span)),
                         );
                         leveler_context::append_preserved_typed_rows(&mut folded, &base);
                         if let Some(note) =
@@ -452,12 +458,13 @@ impl RawTranscript {
                         if summarizer.is_some() && summary.is_none() {
                             (base, false, false)
                         } else {
-                            let mut folded = leveler_context::compact_messages(
+                            let mut folded = leveler_context::compaction::compact_with_references(
                                 &base,
                                 keep_recent,
                                 keep_recent_tokens,
                                 summary.as_deref(),
                                 active_objective,
+                                |span| summarizer.map_or_else(String::new, |s| s.references(span)),
                             );
                             leveler_context::append_preserved_typed_rows(&mut folded, &base);
                             if let Some(note) =

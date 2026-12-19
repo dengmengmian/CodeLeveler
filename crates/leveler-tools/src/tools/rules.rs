@@ -6,7 +6,7 @@
 //! nothing about correctness depends on the model choosing to call it.
 //!
 //! It is a thin, read-only lens over the SAME loader the prompt uses
-//! ([`leveler_context::load_rules`] and [`leveler_context::read_rule_source`]),
+//! ([`leveler_coding_context::load_rules`] and [`leveler_coding_context::read_rule_source`]),
 //! so a section read here is byte-identical to a delivered one, and a nested
 //! `src/AGENTS.md` is readable here for the same reason the scoped loader can
 //! deliver it. It decides nothing about authority, precedence or relevance.
@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use leveler_context::{
+use leveler_coding_context::{
     READ_PROJECT_RULES_TOOL, RuleReadErrorKind, RuleSourceRead, load_rules, read_rule_source,
     read_rule_source_with, split_rule_sections,
 };
@@ -377,7 +377,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!section.is_error);
-        let loaded = leveler_context::scoped_rule_sources(
+        let loaded = leveler_coding_context::scoped_rule_sources(
             dir.path(),
             &["src/lib.rs".to_string()],
             &leveler_definition_trust::DefinitionTrustView::trust_everything_for_tests(),

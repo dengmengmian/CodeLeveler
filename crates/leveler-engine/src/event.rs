@@ -374,7 +374,7 @@ pub enum EngineEvent {
     /// the turn's control context was built. Records selection into the turn's
     /// context, not proof that a provider received or followed the text.
     RuleDelivery {
-        audit: leveler_context::RuleDeliveryAudit,
+        audit: leveler_coding_context::RuleDeliveryAudit,
     },
     /// Durable skill-delivery audit, emitted once at turn start. Records which
     /// skills were discoverable, which the user selected, which package bodies
@@ -1870,29 +1870,29 @@ mod contract_tests {
     #[test]
     fn rule_delivery_audit_is_persisted_local_only_and_round_trips() {
         let event = EngineEvent::RuleDelivery {
-            audit: leveler_context::RuleDeliveryAudit {
+            audit: leveler_coding_context::RuleDeliveryAudit {
                 workspace: Some("/workspace/demo".to_string()),
                 turn_id: Some("turn-1".to_string()),
-                policy: leveler_context::RulePolicyAudit {
-                    source: leveler_context::RulePolicySource::ProjectConfig,
+                policy: leveler_coding_context::RulePolicyAudit {
+                    source: leveler_coding_context::RulePolicySource::ProjectConfig,
                     error: None,
                 },
-                sources: vec![leveler_context::RuleSourceAudit {
+                sources: vec![leveler_coding_context::RuleSourceAudit {
                     source: "AGENTS.md".to_string(),
                     bytes: 21,
                     sha256: Some("a".repeat(64)),
-                    status: leveler_context::RuleSourceStatus::Delivered,
+                    status: leveler_coding_context::RuleSourceStatus::Delivered,
                     trust: None,
                 }],
-                report: leveler_context::RuleDeliveryReport {
+                report: leveler_coding_context::RuleDeliveryReport {
                     budget_bytes: 65_536,
                     delivered_sections: vec!["AGENTS.md#rules".to_string()],
-                    read_errors: vec![leveler_context::RuleReadError::new(
+                    read_errors: vec![leveler_coding_context::RuleReadError::new(
                         "src/AGENTS.md",
-                        leveler_context::RuleReadErrorKind::InvalidUtf8,
+                        leveler_coding_context::RuleReadErrorKind::InvalidUtf8,
                         "invalid UTF-8 at byte 3",
                     )],
-                    ..leveler_context::RuleDeliveryReport::default()
+                    ..leveler_coding_context::RuleDeliveryReport::default()
                 },
             },
         };

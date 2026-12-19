@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use leveler_context::{
+use leveler_coding_context::{
     RuleDeliveryPolicy, RuleReadErrorKind, load_rules, plan_rule_delivery, read_rule_source,
     scoped_rule_sources,
 };

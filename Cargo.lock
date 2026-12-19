@@ -2029,6 +2029,7 @@ dependencies = [
  "futures",
  "jsonschema",
  "leveler-agent-core",
+ "leveler-coding-context",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
@@ -2085,6 +2086,7 @@ dependencies = [
  "leveler-agent",
  "leveler-browser",
  "leveler-client-protocol",
+ "leveler-coding-context",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
@@ -2210,6 +2212,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-coding-context"
+version = "1.0.30"
+dependencies = [
+ "cap-std",
+ "leveler-context",
+ "leveler-core",
+ "leveler-definition-trust",
+ "leveler-model",
+ "leveler-project",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "leveler-coding-workflow"
 version = "1.0.30"
 dependencies = [
@@ -2224,12 +2241,8 @@ name = "leveler-context"
 version = "1.0.30"
 dependencies = [
  "base64 0.22.1",
- "cap-std",
  "leveler-core",
- "leveler-definition-trust",
  "leveler-model",
- "leveler-project",
- "serde",
  "serde_json",
  "sha2 0.10.9",
 ]
@@ -2279,6 +2292,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "futures",
+ "leveler-coding-context",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
@@ -2317,7 +2331,7 @@ dependencies = [
  "cap-std",
  "fs2",
  "getrandom 0.2.17",
- "leveler-context",
+ "leveler-coding-context",
  "leveler-core",
  "leveler-definition-trust",
  "leveler-linux-confine",
@@ -2649,7 +2663,7 @@ dependencies = [
  "image",
  "jsonschema",
  "leveler-browser",
- "leveler-context",
+ "leveler-coding-context",
  "leveler-core",
  "leveler-cua",
  "leveler-definition-trust",

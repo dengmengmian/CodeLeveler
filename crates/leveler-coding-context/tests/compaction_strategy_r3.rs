@@ -1,7 +1,7 @@
 //! R3 deterministic tests: headroom contract, Level-0 recoverable shrink,
 //! briefing bounding, typed preservation and typed full replace.
 
-use leveler_context::FileStateTracker;
+use leveler_coding_context::FileStateTracker;
 use leveler_context::compaction::briefing_input;
 use leveler_core::ToolCallId;
 use leveler_model::{
@@ -114,7 +114,7 @@ fn level0_shrinks_externalized_preview_and_unchanged_read_preserving_pairing() {
         tool_results(&[("c1", &content), ("c2", &saved_preview)]),
     ];
     let (count, saved) =
-        leveler_context::shrink_recoverable_results(&mut messages, 1, 120, &tracker);
+        leveler_coding_context::shrink_recoverable_results(&mut messages, 1, 120, &tracker);
     assert_eq!(
         count, 2,
         "both the unchanged read and saved preview are recoverable"
@@ -180,7 +180,8 @@ fn level0_refuses_stale_reads_and_unrecoverable_results() {
         tool_results(&[("c1", &original), ("c2", &command)]),
     ];
     let before = estimate_tokens(&messages);
-    let (count, _) = leveler_context::shrink_recoverable_results(&mut messages, 1, 1, &tracker);
+    let (count, _) =
+        leveler_coding_context::shrink_recoverable_results(&mut messages, 1, 1, &tracker);
     assert_eq!(count, 0, "stale and unrecoverable results stay verbatim");
     assert_eq!(estimate_tokens(&messages), before);
     let _ = std::fs::remove_dir_all(&dir);
@@ -464,7 +465,7 @@ fn typed_full_replace_tail_only_when_headroom_allows() {
         "## Retained execution facts (deterministic, not the model summary)\nTask objective: task anchor",
     );
     let measure = |msgs: &[Message]| estimate_tokens(msgs);
-    let (generous, tail) = leveler_context::typed_full_replace_with_facts(
+    let (generous, tail) = leveler_coding_context::typed_full_replace_with_facts(
         &messages,
         Some("summary"),
         Some("task anchor"),
@@ -481,7 +482,7 @@ fn typed_full_replace_tail_only_when_headroom_allows() {
         "generous headroom keeps the newest complete exchange unit"
     );
     assert!(estimate_tokens(&generous) > 0);
-    let (tight, tail) = leveler_context::typed_full_replace_with_facts(
+    let (tight, tail) = leveler_coding_context::typed_full_replace_with_facts(
         &messages,
         Some("summary"),
         Some("task anchor"),
@@ -606,7 +607,7 @@ fn compact_at_span_keeps_the_exact_safe_boundary_and_split_turn_summary() {
     assert_eq!(units.len(), 4);
     let tail_start = units[3].0;
     let summary = "history\n\n---\n\n**Turn Context (split turn):**\n\nprefix work";
-    let folded = leveler_context::compact_messages_at_span(
+    let folded = leveler_coding_context::compact_messages_at_span(
         &messages,
         1,
         tail_start,

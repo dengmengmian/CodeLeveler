@@ -30,7 +30,7 @@ const IGNORED_DIRS: &[&str] = &[
 
 /// Workspace-relative source files under `dir`, bounded by [`MAX_SCAN_FILES`].
 ///
-/// "Source" means whatever [`leveler_context::repo_map::is_source`] says, so
+/// "Source" means whatever [`leveler_coding_context::repo_map::is_source`] says, so
 /// the scan and the repository map agree about the same tree.
 #[cfg(test)]
 pub(crate) fn collect_source_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -94,7 +94,7 @@ fn scan(
             }
         } else if let Ok(rel) = path.strip_prefix(root) {
             let rel = rel.to_string_lossy().replace('\\', "/");
-            if leveler_context::repo_map::is_source(&rel) {
+            if leveler_coding_context::repo_map::is_source(&rel) {
                 files.push(rel);
             }
         }

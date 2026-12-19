@@ -79,7 +79,8 @@
         "leveler-core",
         "leveler-model",
         "leveler-lifecycle",
-        "leveler-storage"
+        "leveler-storage",
+        "leveler-context"
       ]
     },
     {
@@ -122,7 +123,8 @@
         "leveler-native",
         "leveler-eval",
         "leveler-test-support",
-        "leveler-coding-workflow"
+        "leveler-coding-workflow",
+        "leveler-coding-context"
       ],
       "targets": [
         "leveler-app",
@@ -166,6 +168,15 @@
         "src/catalog.rs",
         "src/presets.rs",
         "src/official_facts.rs"
+      ]
+    },
+    {
+      "package": "leveler-context",
+      "files": [
+        "src/guard.rs",
+        "src/repo_map.rs",
+        "src/rules.rs",
+        "src/symbols.rs"
       ]
     }
   ],
@@ -213,6 +224,16 @@
         "GoalId",
         "GoalCheckpointId"
       ]
+    },
+    {
+      "package": "leveler-context",
+      "symbols": [
+        "FileStateTracker",
+        "RepositoryMap",
+        "ProjectInstruction",
+        "COMPACT_PROMPT",
+        "COMPACT_UPDATE_PROMPT"
+      ]
     }
   ],
   "external_assets": {
@@ -231,35 +252,23 @@
       "leveler-linux-confine",
       "leveler-win-local-ipc",
       "leveler-os-helper",
-      "leveler-coding-workflow"
+      "leveler-coding-workflow",
+      "leveler-context"
     ]
   },
   "ratchet": [
     {
-      "id": "R2-C09-context-definition-trust",
-      "kind": "dependency",
-      "package": "leveler-context",
-      "target": "leveler-definition-trust",
-      "chain": [
-        "leveler-context",
-        "leveler-definition-trust"
-      ],
-      "r1_id": "C-09",
-      "reason": "Context rules/ownership import definition-trust Coding definitions; extraction is R3",
-      "close_phase": "R3"
-    },
-    {
-      "id": "R2-C26-engine-context",
+      "id": "R3-C26-engine-rule-audit",
       "kind": "dependency",
       "package": "leveler-engine",
-      "target": "leveler-context",
+      "target": "leveler-coding-context",
       "chain": [
         "leveler-engine",
-        "leveler-context"
+        "leveler-coding-context"
       ],
       "r1_id": "C-26/C-01",
-      "reason": "Engine session_context imports Coding context fold/token helpers; P4 contract extraction",
-      "close_phase": "P4"
+      "reason": "Existing EngineEvent::RuleDelivery carries the local Coding audit wire type, moved from leveler-context. Extract domain events in R4.",
+      "close_phase": "R4"
     },
     {
       "id": "R2-C26-engine-execution",
@@ -571,6 +580,20 @@
       "reason": "Coding lifecycle/verification types inside runtime module before R2 P2 split",
       "close_phase": "R2 P2",
       "closed_in": "R2 P2"
+    },
+    {
+      "id": "R2-C09-context-definition-trust",
+      "kind": "dependency",
+      "package": "leveler-context",
+      "target": "leveler-definition-trust",
+      "chain": [
+        "leveler-context",
+        "leveler-definition-trust"
+      ],
+      "r1_id": "C-09",
+      "reason": "Coding rules and file observations moved to leveler-coding-context",
+      "close_phase": "R3",
+      "closed_in": "R3"
     }
   ],
   "consumer_allowlists": [
@@ -589,7 +612,8 @@
         "leveler-core",
         "leveler-model",
         "leveler-provider",
-        "leveler-lifecycle"
+        "leveler-lifecycle",
+        "leveler-context"
       ],
       "r1_id": "G-07",
       "reason": "Standalone non-Coding consumer uses only approved generic kernel/model/provider crates"

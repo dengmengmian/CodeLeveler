@@ -10,11 +10,11 @@
 
 use std::collections::HashSet;
 
+use leveler_coding_context::{FileStateTracker, compact_messages, working_set_references};
 use leveler_context::compaction::{
     CARRIED_USER_MESSAGES_MARKER, COMPACTION_SUMMARY_BUDGET_TOKENS, briefing_input,
-    compact_messages, compaction_span, retention_tail_budget, working_set_references,
+    compaction_span, retention_tail_budget,
 };
-use leveler_context::guard::FileStateTracker;
 use leveler_model::{ContentPart, ContextLimitSource, Message, ModelLimits, Role};
 use serde::Deserialize;
 

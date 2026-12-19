@@ -112,7 +112,7 @@ impl Tool for ReadSymbolTool {
                 continue;
             }
             let text = read_source(&workspace, &root.join(&rel), &cancellation, None).await?;
-            if !leveler_context::defines(&text, &input.symbol) {
+            if !leveler_coding_context::defines(&text, &input.symbol) {
                 continue;
             }
             if let Some(line) = definition_line(&text, &input.symbol) {
@@ -129,14 +129,14 @@ impl Tool for ReadSymbolTool {
 }
 
 /// The line index where `symbol` is defined. Prefers a line that actually
-/// *declares* it (`fn`/`struct`/`def`/`class`/…, via [`leveler_context::defines`])
+/// *declares* it (`fn`/`struct`/`def`/`class`/…, via [`leveler_coding_context::defines`])
 /// so an earlier `use`/import or a call site above the definition doesn't send
 /// the reader to the wrong block. Falls back to the first whole-word mention
 /// when no single line reads as a declaration.
 fn definition_line(text: &str, symbol: &str) -> Option<usize> {
     if let Some(i) = text
         .lines()
-        .position(|line| leveler_context::defines(line, symbol))
+        .position(|line| leveler_coding_context::defines(line, symbol))
     {
         return Some(i);
     }

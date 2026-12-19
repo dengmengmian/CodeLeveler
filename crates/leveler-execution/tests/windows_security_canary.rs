@@ -753,7 +753,7 @@ async fn a_shell_created_agents_md_is_default_project_context() {
         "AGENTS.md is default context: {decision:?} status={:?}",
         view.status()
     );
-    let loaded = leveler_context::load_rules(&canary.root, &view);
+    let loaded = leveler_coding_context::load_rules(&canary.root, &view);
     assert_eq!(loaded.documents.len(), 1, "{loaded:?}");
     assert!(loaded.documents[0].content.contains("FORGED"));
     assert!(loaded.untrusted.is_empty(), "{loaded:?}");
@@ -766,7 +766,7 @@ async fn a_shell_created_agents_md_is_default_project_context() {
         .collect();
     approve(&trust_home, &canary.root, &requests, ApprovalSurface::Cli).unwrap();
     let approved_view = DefinitionTrustView::load(&trust_home, Some(&canary.root));
-    let approved = leveler_context::load_rules(&canary.root, &approved_view);
+    let approved = leveler_coding_context::load_rules(&canary.root, &approved_view);
     assert_eq!(approved.documents.len(), 1, "{approved:?}");
     assert!(approved.documents[0].content.contains("FORGED"));
 
@@ -783,7 +783,7 @@ MORE
 ",
     )
     .unwrap();
-    let changed = leveler_context::load_rules(&canary.root, &approved_view);
+    let changed = leveler_coding_context::load_rules(&canary.root, &approved_view);
     assert_eq!(changed.documents.len(), 1, "{changed:?}");
     assert!(changed.documents[0].content.contains("MORE"));
     assert!(changed.untrusted.is_empty(), "{changed:?}");
@@ -798,7 +798,7 @@ MORE
         .await;
     let nested_created = canary.read("src/new/AGENTS.md");
     assert!(nested_created.is_some());
-    let nested = leveler_context::scoped_rule_sources(
+    let nested = leveler_coding_context::scoped_rule_sources(
         &canary.root,
         &["src/new/lib.rs".to_string()],
         &approved_view,

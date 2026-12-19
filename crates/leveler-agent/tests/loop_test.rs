@@ -1651,14 +1651,14 @@ async fn project_agents_md_is_injected_before_the_first_user_message() {
     );
     assert_eq!(
         audit.policy.source,
-        leveler_context::RulePolicySource::Default
+        leveler_coding_context::RulePolicySource::Default
     );
     assert!(audit.policy.error.is_none());
     assert_eq!(audit.sources.len(), 1);
     assert_eq!(audit.sources[0].source, "AGENTS.md");
     assert_eq!(
         audit.sources[0].status,
-        leveler_context::RuleSourceStatus::Delivered
+        leveler_coding_context::RuleSourceStatus::Delivered
     );
     assert_eq!(
         audit.sources[0].bytes,
@@ -1745,24 +1745,27 @@ async fn unreadable_rules_are_diagnosed_and_never_laundered_into_the_prompt() {
         .expect("the turn must emit its rule-delivery audit");
     assert_eq!(
         audit.policy.source,
-        leveler_context::RulePolicySource::ProjectConfig
+        leveler_coding_context::RulePolicySource::ProjectConfig
     );
     let policy_error = audit
         .policy
         .error
         .as_ref()
         .expect("the unparsable policy must be audited");
-    assert_eq!(policy_error.kind, leveler_context::RuleReadErrorKind::Parse);
+    assert_eq!(
+        policy_error.kind,
+        leveler_coding_context::RuleReadErrorKind::Parse
+    );
     assert_eq!(audit.sources.len(), 1);
     assert_eq!(
         audit.sources[0].status,
-        leveler_context::RuleSourceStatus::Unreadable
+        leveler_coding_context::RuleSourceStatus::Unreadable
     );
     assert_eq!(audit.sources[0].sha256, None);
     assert_eq!(audit.report.read_errors.len(), 1);
     assert_eq!(
         audit.report.read_errors[0].kind,
-        leveler_context::RuleReadErrorKind::InvalidUtf8
+        leveler_coding_context::RuleReadErrorKind::InvalidUtf8
     );
     assert!(audit.report.delivered_sections.is_empty());
 
@@ -1833,7 +1836,7 @@ async fn an_unapproved_rule_is_diagnosed_and_never_delivered() {
         audit
             .sources
             .iter()
-            .any(|source| source.status == leveler_context::RuleSourceStatus::Untrusted)
+            .any(|source| source.status == leveler_coding_context::RuleSourceStatus::Untrusted)
     );
     drop(events);
     drop(requests);

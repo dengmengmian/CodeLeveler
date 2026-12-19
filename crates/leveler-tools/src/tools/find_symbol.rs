@@ -103,7 +103,7 @@ impl Tool for FindSymbolTool {
                 Some(MAX_SCAN_BYTES),
             )
             .await?;
-            if leveler_context::defines(&text, &input.symbol) {
+            if leveler_coding_context::defines(&text, &input.symbol) {
                 hits.push(rel);
             }
         }

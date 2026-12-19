@@ -18,6 +18,7 @@ members = [
     "crates/leveler-agent-core",
     "crates/leveler-agent",
     "crates/leveler-context",
+    "crates/leveler-coding-context",
     "crates/leveler-definition-trust",
     "crates/leveler-vcs",
     "crates/leveler-lsp",
@@ -71,6 +72,7 @@ leveler-memory = { version = "1.0.30", path = "crates/leveler-memory" }
 leveler-agent-core = { version = "1.0.30", path = "crates/leveler-agent-core" }
 leveler-agent = { version = "1.0.30", path = "crates/leveler-agent" }
 leveler-context = { version = "1.0.30", path = "crates/leveler-context" }
+leveler-coding-context = { version = "1.0.30", path = "crates/leveler-coding-context" }
 leveler-definition-trust = { version = "1.0.30", path = "crates/leveler-definition-trust" }
 leveler-vcs = { version = "1.0.30", path = "crates/leveler-vcs" }
 leveler-lsp = { version = "1.0.30", path = "crates/leveler-lsp" }

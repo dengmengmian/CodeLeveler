@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use leveler_context::FileStateTracker;
+use leveler_coding_context::FileStateTracker;
 use leveler_execution::{
     Checkpoint, CommandRunner, NetworkScope, PermissionProfile, ProcessError,
     ResolvedExecutionPolicy, RiskLevel, SharedPermissionProfile, Workspace, WorkspaceError,

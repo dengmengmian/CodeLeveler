@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use leveler_context::{ProjectInstruction, render_instructions};
+use leveler_coding_context::{ProjectInstruction, render_instructions};
 use leveler_execution::{NetworkScope, PermissionProfile};
 use leveler_model::{ModelRef, PromptAuthority, PromptSegment, PromptSource, SegmentLifecycle};
 
@@ -1359,7 +1359,7 @@ mod tests {
     #[test]
     fn project_rules_are_delivered_before_the_workspace_listing() {
         let mut ctx = context(PermissionProfile::Assisted, true);
-        ctx.project_rules = vec![leveler_context::ProjectInstruction {
+        ctx.project_rules = vec![leveler_coding_context::ProjectInstruction {
             source: "AGENTS.md".to_string(),
             content: "## Release marker\nwrite the token".to_string(),
         }];
@@ -1471,11 +1471,11 @@ mod prompt_budget {
         let Ok(config) = leveler_project::ProjectConfig::load(&root).ok_or(()) else {
             return; // a checkout without the repository's own config
         };
-        let policy = leveler_context::RuleDeliveryPolicy {
+        let policy = leveler_coding_context::RuleDeliveryPolicy {
             always: config.rules.always_delivered,
             budget_bytes: config.rules.budget_bytes,
         };
-        let plan = leveler_context::plan_rule_delivery(
+        let plan = leveler_coding_context::plan_rule_delivery(
             &root,
             &policy,
             &leveler_definition_trust::DefinitionTrustView::trust_everything_for_tests(),

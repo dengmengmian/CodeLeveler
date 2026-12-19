@@ -62,7 +62,7 @@ libc = { workspace = true }
 leveler-linux-confine = { workspace = true }
 
 [dev-dependencies]
-leveler-context = { workspace = true }
+leveler-coding-context = { workspace = true }
 leveler-definition-trust = { workspace = true }
 leveler-test-support = { workspace = true }
 tokio = { workspace = true }
