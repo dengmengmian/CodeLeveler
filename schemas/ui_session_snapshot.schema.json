@@ -8757,7 +8757,7 @@
       }
     },
     "UiFinding": {
-      "description": "One finding, as the inspector shows it.\n\nA projection of `leveler_lifecycle::FindingRecord`, not the record itself: this crate is the stable wire, and the ledger must stay free to change.",
+      "description": "One finding, as the inspector shows it.\n\nA projection of `leveler_coding_workflow::FindingRecord`, not the record itself: this crate is the stable wire, and the ledger must stay free to change.",
       "type": "object",
       "required": [
         "id",
