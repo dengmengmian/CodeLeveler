@@ -3209,17 +3209,17 @@ impl Drive<'_> {
     ) -> Result<super::goal_verification::CitationResolution, AgentError> {
         use super::goal_verification::{CitationMiss, CitationResolution};
         let mut resolution = CitationResolution::new();
-        let Some(goal) = self
-            .executor
-            .goal_binder()
-            .and_then(|binder| binder.bound())
-        else {
+        let Some(binder) = self.executor.goal_binder() else {
+            return Ok(resolution);
+        };
+        let Some(goal) = binder.bound() else {
             return Ok(resolution);
         };
         let Some(source) = self.executor.goal_verification_source().cloned() else {
             return Ok(resolution);
         };
-        let mut ids = cited_call_ids(arguments);
+        let all_ids = cited_call_ids(arguments);
+        let mut ids = all_ids.clone();
         ids.retain(|id| {
             !self
                 .verification_runs
@@ -3239,12 +3239,13 @@ impl Drive<'_> {
             .load_calls(&goal, &ids)
             .await
             .map_err(AgentError::Persistence)?;
+        let items = binder.requirements().await?;
         // Durable history first, then the live record: a later failure of the
         // same command must stay after the cited run it invalidates.
         let live = std::mem::take(&mut self.verification_runs);
         let live_calls: HashSet<String> =
             live.iter().filter_map(|run| run.call_id.clone()).collect();
-        let cited: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let cited: HashSet<&str> = all_ids.iter().map(String::as_str).collect();
         let mut merged: Vec<_> = durable
             .related_runs
             .into_iter()
@@ -3257,18 +3258,7 @@ impl Drive<'_> {
             })
             .collect();
         merged.extend(live);
-        // The durable history is for the gate's "failed later" check, not an
-        // unbounded ledger. Keep the newest window plus the cited runs.
-        if merged.len() > super::goal_verification::MAX_VERIFICATION_RUNS {
-            let cutoff = merged.len() - super::goal_verification::MAX_VERIFICATION_RUNS;
-            let mut index = 0;
-            merged.retain(|run| {
-                let keep =
-                    index >= cutoff || run.call_id.as_deref().is_some_and(|id| cited.contains(id));
-                index += 1;
-                keep
-            });
-        }
+        super::goal_verification::retain_verification_runs(&mut merged, &items, &cited);
         self.verification_runs = merged;
         for (id, call) in durable.resolved {
             match call {
@@ -9977,12 +9967,8 @@ impl AgentHarness for Drive<'_> {
             // the process starts, so nothing has executed.
             let effect_value = call.arguments.get("effect_id");
             let mut effect_refusal: Option<String> = None;
-            if let Some(effect_value) = effect_value {
-                effect_refusal = match effect_value
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                {
+            if effect_value.is_some() {
+                effect_refusal = match super::goal_verification::bound_effect_id(&call.arguments) {
                     None => Some(
                         "`effect_id` must be a non-empty requirement id (for example R4) — \
                          nothing was executed. Omit it for an ordinary command."
@@ -10062,9 +10048,10 @@ impl AgentHarness for Drive<'_> {
                                             "the command line does not prove effect `{effect_id}` \
                                              ran — nothing was executed. Its declared target is \
                                              `{target}`; run that line alone, or as a member of a \
-                                             line joined only by `&&`. `;`, `||`, a pipeline, a \
+                                             line joined only by `&&`. `;`, `||`, a pipeline, an added \
                                              redirect, a background start and an environment \
-                                             assignment cannot prove the member ran."
+                                             assignment cannot prove the member ran. Run a declared \
+                                             literal output redirect alone exactly as written."
                                         ))
                                     } else if let Some(other) = items
                                         .iter()
@@ -10073,7 +10060,7 @@ impl AgentHarness for Drive<'_> {
                                                 == leveler_coding_workflow::RequirementKind::Effect
                                                 && other.id != effect_id
                                                 && other.target.as_deref().is_some_and(|target| {
-                                                    super::goal_verification::command_line_proves_member(
+                                                    super::goal_verification::command_line_requires_binding(
                                                         command, target,
                                                     )
                                                 })
@@ -10148,11 +10135,6 @@ impl AgentHarness for Drive<'_> {
                     }
                 };
             } else if call.name == "command"
-                && call
-                    .arguments
-                    .get("background")
-                    .and_then(serde_json::Value::as_bool)
-                    != Some(true)
                 && let Some(binder) = self.executor.goal_binder()
                 && binder.bound().is_some()
             {
@@ -10168,7 +10150,7 @@ impl AgentHarness for Drive<'_> {
                         .filter(|item| {
                             item.kind == leveler_coding_workflow::RequirementKind::Effect
                                 && item.target.as_deref().is_some_and(|target| {
-                                    super::goal_verification::command_line_proves_member(
+                                    super::goal_verification::command_line_requires_binding(
                                         command, target,
                                     )
                                 })
@@ -10860,11 +10842,10 @@ impl AgentHarness for Drive<'_> {
                             started_mutation_ops: execution_versions.map(|(start, _)| start),
                             finished_mutation_ops: execution_versions.map(|(_, end)| end),
                             call_id: Some(call.id.as_str().to_string()),
-                            bound_effect: call
-                                .arguments
-                                .get("effect_id")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string),
+                            bound_effect: super::goal_verification::bound_effect_id(
+                                &call.arguments,
+                            )
+                            .map(str::to_string),
                             check_start,
                         });
                     // A new execution result is a new fact for the completion
@@ -10876,7 +10857,15 @@ impl AgentHarness for Drive<'_> {
                     if self.verification_runs.len()
                         > super::goal_verification::MAX_VERIFICATION_RUNS
                     {
-                        self.verification_runs.remove(0);
+                        let items = match self.executor.goal_binder() {
+                            Some(binder) => binder.requirements().await?,
+                            None => Vec::new(),
+                        };
+                        super::goal_verification::retain_verification_runs(
+                            &mut self.verification_runs,
+                            &items,
+                            &HashSet::new(),
+                        );
                     }
                     // A pending start is retired only by ITS task's terminal
                     // result (see `register_background_result`). Clearing by
@@ -10888,11 +10877,10 @@ impl AgentHarness for Drive<'_> {
                     // running, and must be able to name the task to wait on.
                     self.pending_commands
                         .push(super::goal_verification::PendingCommand {
-                            bound_effect: call
-                                .arguments
-                                .get("effect_id")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string),
+                            bound_effect: super::goal_verification::bound_effect_id(
+                                &call.arguments,
+                            )
+                            .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
                             shell: Some(call.name == "command"),

@@ -1892,8 +1892,9 @@ pub(crate) fn advertise_effect_binding(tools: &mut [ToolDefinition]) {
                         (for example R4). The command line must be the requirement's declared \
                         target, either alone or as a member of a line joined only by `&&`. The \
                         runtime binds the successful execution to the requirement. `;`, `||`, \
-                        a pipeline, a redirect, a background start or an environment assignment \
-                        cannot prove the member ran and is refused before execution."
+                        a pipeline, an added redirect, a background start or an environment assignment \
+                        cannot prove the member ran and is refused before execution. On Unix, a \
+                        declared literal stdout redirect must run alone exactly as written."
                 }),
             );
         }

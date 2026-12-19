@@ -29,8 +29,7 @@ use std::collections::HashSet;
 use leveler_coding_workflow::{RequirementVerification, VerificationStatus};
 use sha2::{Digest, Sha256};
 
-/// Bound on the retained execution record. The newest runs are the ones a
-/// completion can cite; older entries only cost memory and mismatch work.
+/// Ordinary citation window, in addition to evidence for durable requirements.
 pub(crate) const MAX_VERIFICATION_RUNS: usize = 64;
 
 /// One command execution the runtime observed.
@@ -253,13 +252,25 @@ pub(crate) fn registered_run<'a>(
     Ok(run)
 }
 
-/// Preserve the latest result for active acceptance registrations beyond the
-/// bounded ordinary citation window. A goal can owe more than 64 checks.
+/// Keep one bounded view across live execution, citation hydration and replay.
+/// A registered check needs its newest result. A one-time effect needs two
+/// witnesses to distinguish a single execution from a repeated action.
 pub(crate) fn retain_verification_runs(
     runs: &mut Vec<VerificationRun>,
-    active_registrations: &HashSet<String>,
+    items: &[leveler_coding_workflow::RequirementItem],
+    cited: &HashSet<&str>,
 ) {
+    use leveler_coding_workflow::{RequirementKind, RequirementState};
     let ordinary_window = runs.len().saturating_sub(MAX_VERIFICATION_RUNS);
+    if ordinary_window == 0 {
+        return;
+    }
+    let active_registrations: HashSet<&str> = items
+        .iter()
+        .filter(|item| item.state == RequirementState::Active)
+        .filter_map(|item| item.verification.as_ref())
+        .map(|check| check.registered_by.as_str())
+        .collect();
     let mut latest = std::collections::HashMap::new();
     for (index, run) in runs.iter().enumerate() {
         let Some(start) = &run.check_start else {
@@ -276,10 +287,48 @@ pub(crate) fn retain_verification_runs(
             }
         }
     }
-    let keep: HashSet<usize> = latest.values().map(|&(_, index)| index).collect();
+    let mut keep: HashSet<usize> = latest.values().map(|&(_, index)| index).collect();
+    for item in items
+        .iter()
+        .filter(|item| item.kind == RequirementKind::Effect)
+    {
+        let Some(target) = item.target.as_deref() else {
+            continue;
+        };
+        // Use the same identities as effect_matching_runs, including older
+        // unbound actions. A failed compound line or uncertain redirect can
+        // independently make an otherwise single success ambiguous.
+        let mut matches = 0;
+        let mut redirect = None;
+        let mut failed = None;
+        for (index, run) in runs[..ordinary_window].iter().enumerate().rev() {
+            if run.bound_effect.as_deref().is_none_or(|id| id == item.id)
+                && effect_run_matches(run, target)
+            {
+                if matches < 2 {
+                    keep.insert(index);
+                    matches += 1;
+                }
+            } else if redirect.is_none() && may_perform_redirect(&run.label, target) {
+                redirect = Some(index);
+            } else if failed.is_none()
+                && !run.ok
+                && effect_line_mentions_command(&run.label, target)
+            {
+                failed = Some(index);
+            }
+            if matches == 2 && redirect.is_some() {
+                break;
+            }
+        }
+        // Both block a success claim, but the redirect also blocks dispatch.
+        keep.extend(redirect.or(failed));
+    }
     let mut index = 0;
-    runs.retain(|_| {
-        let retain = index >= ordinary_window || keep.contains(&index);
+    runs.retain(|run| {
+        let retain = index >= ordinary_window
+            || keep.contains(&index)
+            || run.call_id.as_deref().is_some_and(|id| cited.contains(id));
         index += 1;
         retain
     });
@@ -1544,20 +1593,32 @@ pub(crate) fn member_proof(run: &VerificationRun, command: &str) -> Option<Membe
     })
 }
 
-/// Whether a successful shell line proves this one-time action ran.
-///
-/// A one-time action is an execution fact, not a check of the current tree, so
-/// a redirect inside the action does not weaken the identity proof the way it
-/// does for a current-state check: if a line joined solely by `&&` exited
-/// zero, every member before each `&&` ran and exited zero, redirect included.
-/// The line must contain only `&&` between members; `;`, `||`, a pipeline,
-/// background, or a subshell means the exit status is not a statement about
-/// every member, so nothing is proven.
-pub(crate) fn effect_member_proof(run: &VerificationRun, command: &str) -> bool {
-    if run.shell != Some(true) || !run.ok || run.exit_code != Some(0) {
-        return false;
+/// Keep the identity accepted at admission for live and replayed records.
+pub(crate) fn bound_effect_id(args: &serde_json::Value) -> Option<&str> {
+    args.get("effect_id")?
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// The redirect operator must survive comparison with the original shell
+/// source. Quoting it produces an ordinary argument with the same argv text.
+fn redirected_action(command: &str) -> bool {
+    cfg!(unix) && command.contains('>') && leveler_execution::is_standalone_output_redirect(command)
+}
+
+/// Include failed exact attempts in the history. A compound line can only
+/// establish a member when the shell actually exited successfully.
+pub(crate) fn effect_run_matches(run: &VerificationRun, command: &str) -> bool {
+    let successful_shell = run.shell == Some(true) && run.ok && run.exit_code == Some(0);
+    if redirected_action(command) {
+        return (run.shell != Some(false) && run.label.trim() == command.trim())
+            || (successful_shell
+                && leveler_execution::has_single_redirected_member(&run.label, command));
     }
-    line_has_member(&run.label, command)
+    run_matches_command(&run.label, run.argv.as_deref(), command)
+        || member_proof(run, command).is_some()
+        || (successful_shell && line_has_member(&run.label, command))
 }
 
 /// Whether a command line, if it exits zero, will prove that `command` ran.
@@ -1567,8 +1628,11 @@ pub(crate) fn effect_member_proof(run: &VerificationRun, command: &str) -> bool 
 /// after the run — so admission and settlement cannot disagree about which
 /// shell operators prove a member. `proven_executed_commands` returns nothing
 /// for `;`, `||`, pipelines, redirects, background, environment assignments and
-/// unreadable words; those shapes are refused before they execute.
+/// unreadable words. An exact standalone redirected action proves only itself.
 pub(crate) fn command_line_proves_member(line: &str, command: &str) -> bool {
+    if redirected_action(command) {
+        return line.trim() == command.trim();
+    }
     let cited = command_tokens(strip_trailing_note(command));
     if cited.is_empty() {
         return false;
@@ -1577,6 +1641,19 @@ pub(crate) fn command_line_proves_member(line: &str, command: &str) -> bool {
     leveler_execution::proven_executed_commands(&program, &args)
         .iter()
         .any(|member| member == &cited)
+}
+
+/// A redirected action may already have run in a compound line that cannot
+/// prove exactly one execution. Keep its retry guard separate from proof.
+pub(crate) fn may_perform_redirect(line: &str, command: &str) -> bool {
+    cfg!(unix)
+        && command.contains('>')
+        && line.contains('>')
+        && leveler_execution::mentions_output_redirect(line, command)
+}
+
+pub(crate) fn command_line_requires_binding(line: &str, command: &str) -> bool {
+    command_line_proves_member(line, command) || may_perform_redirect(line, command)
 }
 
 /// Whether a still-running start names this one-time action as a member of a
@@ -4348,6 +4425,90 @@ print(f'  text={len(t)}')
             command_invocation("command", &arguments),
             command_invocation("command", &with_effect)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_standalone_effect_includes_its_own_literal_output_redirect() {
+        let action = "echo RUN-742 >> audit.log";
+        assert!(leveler_execution::has_single_redirected_member(
+            "true && echo RUN-742 >> audit.log",
+            action
+        ));
+        assert!(!leveler_execution::has_single_redirected_member(
+            "exit 0 && echo RUN-742 >> audit.log",
+            action
+        ));
+        assert!(!leveler_execution::has_single_redirected_member(
+            "true || echo RUN-742 >> audit.log",
+            action
+        ));
+
+        assert!(command_line_requires_binding(
+            "echo RUN-742>>audit.log",
+            action
+        ));
+        assert!(command_line_requires_binding(
+            "echo RUN-742 >>audit.log && true",
+            action
+        ));
+        assert!(!command_line_requires_binding(
+            "echo RUN-742 '>>' audit.log",
+            action
+        ));
+
+        assert!(command_line_requires_binding(
+            "echo RUN-742 >> audit.log && true",
+            action
+        ));
+        assert!(command_line_requires_binding(
+            "false || echo RUN-742 >> audit.log",
+            action
+        ));
+        assert!(!command_line_requires_binding(
+            "echo RUN-742 >> another.log",
+            action
+        ));
+        assert!(!command_line_requires_binding(
+            "echo 'echo RUN-742 >> audit.log'",
+            action
+        ));
+        assert!(command_line_proves_member(
+            "echo '*' >> file",
+            "echo '*' >> file"
+        ));
+        assert!(!command_line_proves_member(
+            "echo *.txt >> file",
+            "echo *.txt >> file"
+        ));
+        assert!(command_line_proves_member(action, action));
+        assert!(command_line_proves_member(
+            "printf ok > 'file name'",
+            "printf ok > 'file name'"
+        ));
+        for line in [
+            "echo RUN-742",
+            "echo RUN-742 >> another.log",
+            "echo RUN-742 '>>' audit.log",
+            "echo RUN-742 >> audit.log && true",
+            "false || echo RUN-742 >> audit.log",
+            "echo RUN-742 >> audit.log &",
+        ] {
+            assert!(!command_line_proves_member(line, action), "{line}");
+        }
+        for line in [
+            "false || echo ok >> file",
+            "echo ok >> file &",
+            "echo ok | cat >> file",
+            "echo ok >> file; true",
+            "echo ok >> file\ntrue",
+            "NAME=value echo ok >> file",
+            "echo ok >> $FILE",
+            "echo ok >> $(get-path)",
+            "exit 0 >> file",
+        ] {
+            assert!(!command_line_proves_member(line, line), "{line}");
+        }
     }
 
     /// The pre-execution shape check uses the same structural proof the

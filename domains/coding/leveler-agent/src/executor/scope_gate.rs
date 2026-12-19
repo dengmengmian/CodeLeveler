@@ -641,11 +641,11 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                     // blocked.
                     let attempt = mention
                         .and_then(|run| run.call_id.as_deref())
-                        .map(|id| format!("; a failed command (`{id}`) also names it"))
+                        .map(|id| format!("; command `{id}` may also have performed it"))
                         .unwrap_or_default();
                     refusals.push(format!(
                         "requirement `{}` [{}] `{}` is unverifiable ({}); exactly-once could \
-                         not be established: {executions} matching execution(s){attempt}. \
+                         not be established: at least {executions} matching execution(s){attempt}. \
                          Establish the one-time fact or report blocked.",
                         item.id,
                         item.kind.label(),
@@ -1055,10 +1055,10 @@ fn check_mechanical<'a>(
                 } => {
                     let attempt = mention
                         .and_then(|run| run.call_id.as_deref())
-                        .map(|id| format!(" A failed command (`{id}`) also names it."))
+                        .map(|id| format!(" Command `{id}` may also have performed it."))
                         .unwrap_or_default();
                     Mechanical::Failed(format!(
-                        "`{}` [effect] `{target}` was matched by {executions} recorded \
+                        "`{}` [effect] `{target}` was matched by at least {executions} recorded \
                          execution(s).{attempt} The runtime cannot establish that this one-time \
                          action ran exactly once, so it cannot be marked done. Report blocked \
                          naming the recorded executions; `unverifiable` alone cannot complete \
@@ -1467,10 +1467,11 @@ fn effect_execution<'a>(facts: &ScopeFacts<'a>, item: &RequirementItem) -> RunCh
     let mention = item.target.as_deref().and_then(|target| {
         facts.runs.iter().rev().find(|run| {
             !matching.iter().any(|matched| std::ptr::eq(*matched, *run))
-                && !run.ok
-                && crate::executor::goal_verification::effect_line_mentions_command(
-                    &run.label, target,
-                )
+                && ((!run.ok
+                    && crate::executor::goal_verification::effect_line_mentions_command(
+                        &run.label, target,
+                    ))
+                    || crate::executor::goal_verification::may_perform_redirect(&run.label, target))
         })
     });
     if matching.len() > 1 || mention.is_some() {
@@ -1504,22 +1505,25 @@ pub(crate) fn effect_matching_runs<'a>(
             run.bound_effect
                 .as_deref()
                 .is_none_or(|bound| bound == item.id)
-                && (crate::executor::goal_verification::run_matches_command(
-                    &run.label,
-                    run.argv.as_deref(),
-                    command,
-                ) || crate::executor::goal_verification::member_proof(run, command).is_some()
-                    || crate::executor::goal_verification::effect_member_proof(run, command))
+                && crate::executor::goal_verification::effect_run_matches(run, command)
         })
         .collect()
 }
 
-/// The newest run that is evidence for this effect requirement.
+/// Block a retry even if a past redirect cannot establish exactly one execution.
 pub(crate) fn effect_matching_run<'a>(
     runs: &'a [VerificationRun],
     item: &RequirementItem,
 ) -> Option<&'a VerificationRun> {
-    effect_matching_runs(runs, item).last().copied()
+    let target = item.target.as_deref()?;
+    effect_matching_runs(runs, item)
+        .last()
+        .copied()
+        .or_else(|| {
+            runs.iter().rev().find(|run| {
+                crate::executor::goal_verification::may_perform_redirect(&run.label, target)
+            })
+        })
 }
 
 /// A still-running start of this effect requirement's command.
@@ -1599,13 +1603,7 @@ pub(crate) fn requirement_has_evidence(
                         .bound_effect
                         .as_deref()
                         .is_none_or(|bound| bound == item.id)
-                    && (crate::executor::goal_verification::run_matches_command(
-                        &run.label,
-                        run.argv.as_deref(),
-                        target,
-                    ) || crate::executor::goal_verification::member_proof(run, target)
-                        .is_some()
-                        || crate::executor::goal_verification::effect_member_proof(run, target))
+                    && crate::executor::goal_verification::effect_run_matches(run, target)
             })
         }
         RequirementKind::Artifact => {
@@ -1651,12 +1649,7 @@ fn observed_effect_execution<'a>(
         run.bound_effect
             .as_deref()
             .is_none_or(|bound| bound == item.id)
-            && (crate::executor::goal_verification::run_matches_command(
-                &run.label,
-                run.argv.as_deref(),
-                command,
-            ) || crate::executor::goal_verification::member_proof(run, command).is_some()
-                || crate::executor::goal_verification::effect_member_proof(run, command))
+            && crate::executor::goal_verification::effect_run_matches(run, command)
     })
 }
 
@@ -2511,6 +2504,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn effect_evidence_survives_the_ordinary_citation_window() {
+        use super::super::goal_verification::{MAX_VERIFICATION_RUNS, retain_verification_runs};
+        let effect = item(
+            "R1",
+            RequirementKind::Effect,
+            "record once",
+            Some("sh record.sh"),
+        );
+        for (bound, executions) in [(true, 1), (false, 1), (true, 8), (false, 8)] {
+            let mut runs = Vec::new();
+            for index in 0..executions {
+                let mut action = run("sh record.sh", true, 0, &format!("action-{index}"));
+                action.bound_effect = bound.then(|| effect.id.clone());
+                runs.push(action);
+            }
+            for index in 0..MAX_VERIFICATION_RUNS {
+                runs.push(run("cargo test", true, 0, &format!("test-{index}")));
+            }
+            let mut live = Vec::new();
+            let items = std::slice::from_ref(&effect);
+            for run in &runs {
+                live.push(run.clone());
+                retain_verification_runs(&mut live, items, &Default::default());
+            }
+            retain_verification_runs(&mut runs, items, &Default::default());
+            assert_eq!(live, runs);
+            let matching = effect_matching_runs(&runs, &effect);
+            assert_eq!(matching.len(), executions.min(2), "bound={bound}");
+            assert_eq!(runs.len(), MAX_VERIFICATION_RUNS + matching.len());
+            assert!(effect_matching_run(&runs, &effect).is_some());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_uncertain_redirect_survives_hydrating_an_old_citation() {
+        use super::super::goal_verification::{MAX_VERIFICATION_RUNS, retain_verification_runs};
+        let effect = item(
+            "R1",
+            RequirementKind::Effect,
+            "record once",
+            Some("echo ok >> output"),
+        );
+        let mut runs = vec![
+            run("cargo test", true, 0, "cited"),
+            shell_run("echo ok >> output || true", true, 0, "uncertain"),
+            // A failed line with quoted data must not mask the actual redirect.
+            shell_run("echo ok '>>' output && false", false, 0, "quoted"),
+        ];
+        for index in 0..MAX_VERIFICATION_RUNS {
+            runs.push(run("cargo check", true, 0, &format!("check-{index}")));
+        }
+        retain_verification_runs(&mut runs, std::slice::from_ref(&effect), &["cited"].into());
+        assert_eq!(runs[0].call_id.as_deref(), Some("cited"));
+        assert!(effect_matching_runs(&runs, &effect).is_empty());
+        let prior = effect_matching_run(&runs, &effect).expect("a retry would risk a second write");
+        assert_eq!(prior.call_id.as_deref(), Some("uncertain"));
+    }
+
     /// A one-time action is an execution fact, not a current-state check.
     /// Its successful run stays the evidence after unrelated later edits; the
     /// goal must not force the same irreversible command to run again.
@@ -2959,6 +3012,60 @@ mod tests {
         assert!(message.contains("unverifiable"), "{message}");
         assert!(message.contains("effect"), "{message}");
         assert!(message.contains("do not rerun"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quoted_redirect_argument_does_not_prove_a_write() {
+        let target = item(
+            "R2",
+            RequirementKind::Effect,
+            "append once",
+            Some("echo ok >> output"),
+        );
+        for label in [
+            "echo ok '>>' output",
+            "echo ok '>>' output && true",
+            "echo ok >> output && echo ok >> output",
+        ] {
+            let runs = [shell_run(label, true, 3, "call-append")];
+            assert!(effect_matching_runs(&runs, &target).is_empty(), "{label}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_uncertain_redirect_history_never_authorizes_a_retry() {
+        let target = item(
+            "R2",
+            RequirementKind::Effect,
+            "append once",
+            Some("echo ok >> output"),
+        );
+        for label in [
+            "echo ok >> output && echo ok >> output",
+            "echo ok >> output && echo ok >> second",
+            "echo ok >> output && exit 0",
+            "echo ok >> output || true",
+        ] {
+            let runs = [
+                shell_run(label, true, 3, "call-first"),
+                shell_run("echo ok >> output", true, 4, "call-next"),
+            ];
+            assert!(
+                effect_matching_run(&runs[..1], &target).is_some(),
+                "{label}"
+            );
+            let decision = accept_with(
+                std::slice::from_ref(&target),
+                &[account("R2", AccountStatus::Done, "once")],
+                &runs,
+                4,
+                &absent,
+                &unknown_literal,
+            );
+            assert!(matches!(decision, ScopeDecision::Refuse(_)), "{label}");
+        }
     }
 
     /// A one-time action is often verified in the same successful line that

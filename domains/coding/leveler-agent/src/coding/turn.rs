@@ -579,22 +579,11 @@ pub(crate) async fn load_goal_verification(
     goal_id: &leveler_core::GoalId,
 ) -> Result<VerificationFacts, EngineError> {
     let mut facts = collect_goal_verification(stores, session_id, goal_id).await?;
-    // The live collector keeps the newest 64; a rebuilt record must answer
-    // the same questions a live one would. A check that is still owed beyond
-    // that window keeps its latest run, so a long goal can resolve a
-    // registered acceptance check it declared early.
-    let active_registrations: std::collections::HashSet<String> = stores
-        .goals
-        .requirements(goal_id)
-        .await?
-        .into_iter()
-        .filter(|item| item.state == leveler_coding_workflow::RequirementState::Active)
-        .filter_map(|item| item.verification)
-        .map(|check| check.registered_by)
-        .collect();
+    let items = stores.goals.requirements(goal_id).await?;
     crate::executor::goal_verification::retain_verification_runs(
         &mut facts.runs,
-        &active_registrations,
+        &items,
+        &Default::default(),
     );
     Ok(facts)
 }
@@ -716,6 +705,106 @@ pub(crate) async fn load_goal_verification_calls(
     Ok(calls)
 }
 
+/// The built-in serial command increments its scoped command budget before
+/// dispatch, then publishes its execution window before the terminal. A
+/// refusal goes straight from announcement to result without spending a
+/// command. Require both budget observations and consult the exact journal
+/// key so a partially recorded execution cannot be mistaken for a refusal.
+async fn confirmed_effect_refusal(
+    stores: &leveler_storage::EngineStores,
+    session: &SessionId,
+    goal: &leveler_core::GoalId,
+    rows: &[leveler_storage::EventRecord],
+    finish_index: usize,
+    call_id: &str,
+    arguments: &serde_json::Value,
+) -> Result<bool, EngineError> {
+    use leveler_engine_core::tool_host::OperationScope;
+    let finish = &rows[finish_index];
+    let (Some(store), Some(turn), Some(start)) = (
+        &stores.operations,
+        &finish.turn_id,
+        rows[..finish_index].last(),
+    ) else {
+        return Ok(false);
+    };
+    if start.turn_id != finish.turn_id || start.sequence.checked_add(1) != Some(finish.sequence) {
+        return Ok(false);
+    }
+    let Ok(EngineEvent::ToolCallStarted {
+        call_id: id,
+        name,
+        parallel: false,
+        risk: Some(_),
+        agent_id: None,
+        model_step: Some(step),
+        ..
+    }) = EngineEvent::from_payload(&start.payload)
+    else {
+        return Ok(false);
+    };
+    if id != call_id || name != "command" || step == 0 {
+        return Ok(false);
+    }
+    let progress = |row: &&leveler_storage::EventRecord| {
+        row.turn_id == finish.turn_id && row.event_type == "progress_updated"
+    };
+    let spend = |row: &leveler_storage::EventRecord| {
+        // Older ledgers default omitted counters to zero when deserialized.
+        // A default is not an observation.
+        let event: serde_json::Value = serde_json::from_str(&row.payload).ok()?;
+        if event.get("type")?.as_str()? != "progress_updated" {
+            return None;
+        }
+        let ledger = event.get("payload")?.get("ledger")?;
+        if ledger.get("budget_scope")?.as_str()? != goal.as_str() {
+            return None;
+        }
+        Some((
+            u32::try_from(ledger.get("cumulative_rounds")?.as_u64()?).ok()?,
+            u32::try_from(ledger.get("cumulative_commands")?.as_u64()?).ok()?,
+        ))
+    };
+    let before = rows[..finish_index]
+        .iter()
+        .rev()
+        .find(progress)
+        .and_then(spend);
+    let after = rows[finish_index + 1..]
+        .iter()
+        .find(progress)
+        .and_then(spend);
+    let (Some((round, count)), Some((next_round, next_count))) = (before, after) else {
+        return Ok(false);
+    };
+    if round < step || next_round < round || count != next_count || count == u32::MAX {
+        return Ok(false);
+    }
+    // Mirror the two effect admission paths. Ordinary verification failures
+    // still belong in the history, even if they have no process exit code.
+    if arguments.get("effect_id").is_none() {
+        let Some(line) = arguments.get("command").and_then(serde_json::Value::as_str) else {
+            return Ok(false);
+        };
+        if !stores.goals.requirements(goal).await?.iter().any(|item| {
+            item.kind == leveler_coding_workflow::RequirementKind::Effect
+                && item.target.as_deref().is_some_and(|target| {
+                    crate::executor::goal_verification::command_line_requires_binding(line, target)
+                })
+        }) {
+            return Ok(false);
+        }
+    }
+    let command = OperationScope::command_id(
+        &leveler_core::TurnId::new(turn.clone()),
+        "main",
+        step,
+        call_id,
+    );
+    let id = OperationScope::operation_id(session, &command);
+    Ok(store.get(session, &id).await?.is_none())
+}
+
 /// Rebuild the goal's complete execution record from its durable events.
 async fn collect_goal_verification(
     stores: &leveler_storage::EngineStores,
@@ -766,7 +855,7 @@ async fn collect_goal_verification(
     let mut unknown_mutations: std::collections::HashMap<String, u64> =
         std::collections::HashMap::new();
     let mut runs = Vec::new();
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let Ok(event) = EngineEvent::from_payload(&row.payload) else {
             continue;
         };
@@ -856,7 +945,7 @@ async fn collect_goal_verification(
                             .and_then(serde_json::Value::as_bool)
                             != Some(true)
                     {
-                        row.turn_id
+                        row.turn_id.clone()
                     } else {
                         None
                     };
@@ -887,10 +976,10 @@ async fn collect_goal_verification(
                     pending.insert(
                         call_id.clone(),
                         PendingCommand {
-                            bound_effect: arguments
-                                .get("effect_id")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string),
+                            bound_effect: crate::executor::goal_verification::bound_effect_id(
+                                arguments,
+                            )
+                            .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
                             shell: Some(name == "command"),
@@ -957,10 +1046,9 @@ async fn collect_goal_verification(
                     if let Some(OpenCall {
                         name, arguments, ..
                     }) = calls.remove(&call_id)
-                        && let Some(bound) = arguments
-                            .get("effect_id")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string)
+                        && let Some(bound) =
+                            crate::executor::goal_verification::bound_effect_id(&arguments)
+                                .map(str::to_string)
                         && let Some(identity) =
                             crate::executor::goal_verification::command_identity(&name, &arguments)
                     {
@@ -998,6 +1086,19 @@ async fn collect_goal_verification(
                 else {
                     continue;
                 };
+                if is_error
+                    && exit_code.is_none()
+                    && stop.is_none()
+                    && agent_id.is_none()
+                    && finished_name == name
+                    && confirmed_effect_refusal(
+                        stores, session_id, goal_id, &rows, index, &call_id, &arguments,
+                    )
+                    .await?
+                {
+                    started.remove(&call_id);
+                    continue;
+                }
                 // A successful result with no exit code is a command that only
                 // STARTED (a background task, or a foreground run handed to the
                 // background). The live collector skips the same shape
@@ -1030,10 +1131,10 @@ async fn collect_goal_verification(
                         started_mutation_ops: window.map(|(start, _)| start),
                         finished_mutation_ops: window.map(|(_, end)| end),
                         call_id: Some(call_id),
-                        bound_effect: arguments
-                            .get("effect_id")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string),
+                        bound_effect: crate::executor::goal_verification::bound_effect_id(
+                            &arguments,
+                        )
+                        .map(str::to_string),
                         check_start,
                     });
                 } else {
@@ -1051,10 +1152,10 @@ async fn collect_goal_verification(
                     pending.insert(
                         call_id.clone(),
                         PendingCommand {
-                            bound_effect: arguments
-                                .get("effect_id")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string),
+                            bound_effect: crate::executor::goal_verification::bound_effect_id(
+                                &arguments,
+                            )
+                            .map(str::to_string),
                             label: identity.label,
                             argv: Some(identity.argv),
                             shell: Some(name == "command"),
@@ -1148,9 +1249,7 @@ fn background_result_run(
         started_mutation_ops: None,
         finished_mutation_ops: None,
         call_id: Some(call_id.to_string()),
-        bound_effect: arguments
-            .get("effect_id")
-            .and_then(serde_json::Value::as_str)
+        bound_effect: crate::executor::goal_verification::bound_effect_id(arguments)
             .map(str::to_string),
         check_start: None,
     })
@@ -1891,6 +1990,126 @@ mod goal_verification_replay_tests {
             )
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_effect_is_not_an_execution_when_replaying_the_goal() {
+        let (stores, session, goal) = goal_with_one_call(false, Some(0), "ok").await;
+        let turn = leveler_core::TurnId::new(
+            stores.turns.list_for_session(&session).await.unwrap()[0]
+                .id
+                .clone(),
+        );
+        let progress = |step, count| EngineEvent::ProgressUpdated {
+            ledger: ProgressLedger {
+                budget_scope: Some(goal.as_str().into()),
+                cumulative_model_steps: step,
+                cumulative_commands: count,
+                ..Default::default()
+            },
+        };
+        let start = |id: &str, step| EngineEvent::ToolCallStarted {
+            call_id: id.into(),
+            name: "command".into(),
+            arguments:
+                serde_json::json!({"command":"echo RUN-742 >> audit.log","effect_id":" R1 "})
+                    .to_string(),
+            parallel: false,
+            risk: Some(leveler_execution::RiskLevel::WorkspaceWrite),
+            agent_id: None,
+            model_step: Some(step),
+        };
+        let finish = |id: &str, exit_code| EngineEvent::ToolCallFinished {
+            call_id: id.into(),
+            name: "command".into(),
+            is_error: exit_code != Some(0),
+            preview: "same preview".into(),
+            agent_id: None,
+            applied_diff: None,
+            exit_code,
+            stop: None,
+        };
+        let window = |id: &str| EngineEvent::CommandExecutionVersions {
+            call_id: id.into(),
+            started_mutation_ops: 0,
+            returned_mutation_ops: 0,
+            executed_tests: None,
+        };
+        for event in [
+            progress(4, 1),
+            start("refused", 4),
+            finish("refused", None),
+            progress(4, 1),
+            progress(5, 1),
+            start("real", 5),
+            window("real"),
+            finish("real", Some(0)),
+            progress(5, 2),
+            // Reusing a call id in a later step must not erase the real run.
+            progress(6, 2),
+            start("real", 6),
+            finish("real", None),
+            progress(6, 2),
+            // Preserve failed dispatches, including old data without a
+            // version window and a last call missing its budget flush.
+            progress(7, 2),
+            start("failed", 7),
+            window("failed"),
+            finish("failed", None),
+            progress(7, 3),
+            progress(8, 3),
+            start("spent", 8),
+            finish("spent", None),
+            progress(8, 4),
+            progress(9, 4),
+            start("incomplete", 9),
+            finish("incomplete", None),
+        ] {
+            let (tag, payload) = event.to_row().unwrap();
+            stores
+                .events
+                .append(&session, Some(&turn), &tag, &payload, leveler_core::now())
+                .await
+                .unwrap();
+        }
+        let facts = load_goal_verification(&stores, &session, &goal)
+            .await
+            .unwrap();
+        let matching: Vec<_> = facts
+            .runs
+            .iter()
+            .filter(|run| run.bound_effect.as_deref() == Some("R1"))
+            .map(|run| (run.call_id.as_deref().unwrap(), run.ok))
+            .collect();
+        assert_eq!(
+            matching,
+            [
+                ("real", true),
+                ("failed", false),
+                ("spent", false),
+                ("incomplete", false)
+            ]
+        );
+        let mut legacy = stores.clone();
+        legacy.operations = None;
+        let legacy_facts = load_goal_verification(&legacy, &session, &goal)
+            .await
+            .unwrap();
+        assert_eq!(
+            legacy_facts
+                .runs
+                .iter()
+                .filter(|run| run.bound_effect.as_deref() == Some("R1"))
+                .count(),
+            6
+        );
+        let durable = load_goal_verification_calls(&stores, &session, &goal, &["refused".into()])
+            .await
+            .unwrap();
+        assert!(matches!(
+            durable.resolved.get("refused"),
+            Some(crate::executor::DurableCall::Missing)
+        ));
     }
 
     #[tokio::test]

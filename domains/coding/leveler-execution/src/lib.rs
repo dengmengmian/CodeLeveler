@@ -43,8 +43,9 @@ pub mod secret_vault;
 mod shell_ast;
 pub use encoding::decode_output;
 pub use shell_ast::{
-    ExecutedCommands, executed_commands, literal_command_words, literal_program_names,
-    proven_executed_commands,
+    ExecutedCommands, executed_commands, has_single_redirected_member,
+    is_standalone_output_redirect, literal_command_words, literal_program_names,
+    mentions_output_redirect, proven_executed_commands,
 };
 pub mod snapshot;
 pub mod trust;

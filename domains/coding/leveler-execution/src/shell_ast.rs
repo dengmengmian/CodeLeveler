@@ -644,6 +644,151 @@ pub fn proven_executed_commands(program: &str, args: &[String]) -> Vec<Vec<Strin
     vec![command]
 }
 
+#[derive(PartialEq)]
+struct OutputRedirect {
+    argv: Vec<String>,
+    append: bool,
+    destination: String,
+}
+
+fn literal_redirect(action: Node<'_>, src: &[u8], possible: bool) -> Option<OutputRedirect> {
+    if action.kind() != "redirected_statement" || action.child_count() != 2 {
+        return None;
+    }
+    let mut body = action.child(0)?;
+    // In a list or pipeline, the parser can attach a final redirect to the
+    // entire statement. Its last command may have run, but that is not proof.
+    while possible && matches!(body.kind(), "list" | "pipeline") {
+        body = body.named_child(body.named_child_count().checked_sub(1)?)?;
+    }
+    let file = action.child(1)?;
+    if body.kind() != "command" || file.kind() != "file_redirect" || file.child_count() != 2 {
+        return None;
+    }
+    let append = match file.child(0)?.kind() {
+        ">" => false,
+        ">>" => true,
+        _ => return None,
+    };
+    let literal = |node: Node<'_>| {
+        let value = resolve_literal(&node, src)?;
+        (node.kind() != "word" || !value.contains(['*', '?', '[', '{', '~'])).then_some(value)
+    };
+    let destination = literal(file.child_by_field_name("destination")?)?;
+    let program = literal(body.child_by_field_name("name")?.named_child(0)?)?;
+    let mut argv = vec![program];
+    let mut cursor = body.walk();
+    for arg in body.children_by_field_name("argument", &mut cursor) {
+        argv.push(literal(arg)?);
+    }
+    if body.named_child_count() != argv.len()
+        || destination.is_empty()
+        || shell_state_change(&argv[0], &argv)
+    {
+        return None;
+    }
+    Some(OutputRedirect {
+        argv,
+        append,
+        destination,
+    })
+}
+
+fn parse_redirect(script: &str) -> Option<OutputRedirect> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_bash::LANGUAGE.into())
+        .ok()?;
+    let tree = parser.parse(script, None)?;
+    let root = tree.root_node();
+    if root.has_error() || root.child_count() != 1 {
+        return None;
+    }
+    literal_redirect(root.child(0)?, script.as_bytes(), false)
+}
+
+/// The entire script must be one literal command with one stdout redirect.
+pub fn is_standalone_output_redirect(script: &str) -> bool {
+    parse_redirect(script).is_some()
+}
+
+/// A possible prior execution must block retries even when the script does
+/// not prove success. Compare syntax, preserving operators and quoted data.
+pub fn mentions_output_redirect(line: &str, target: &str) -> bool {
+    let Some(expected) = parse_redirect(target) else {
+        return false;
+    };
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&tree_sitter_bash::LANGUAGE.into())
+        .is_err()
+    {
+        return false;
+    }
+    let Some(tree) = parser.parse(line, None) else {
+        return false;
+    };
+    let mut nodes = vec![tree.root_node()];
+    while let Some(node) = nodes.pop() {
+        if literal_redirect(node, line.as_bytes(), true).as_ref() == Some(&expected) {
+            return true;
+        }
+        let mut cursor = node.walk();
+        nodes.extend(node.named_children(&mut cursor));
+    }
+    false
+}
+
+/// Match one exact redirected action inside an earlier successful shell line.
+/// A quoted operator is data. Splitting into argv would erase that distinction.
+pub fn has_single_redirected_member(line: &str, target: &str) -> bool {
+    fn count(node: Node<'_>, src: &[u8], target: &str) -> Option<usize> {
+        if node.kind() == "list" && node.child_count() == 3 && node.child(1)?.kind() == "&&" {
+            return Some(count(node.child(0)?, src, target)? + count(node.child(2)?, src, target)?);
+        }
+        if node.kind() == "redirected_statement" {
+            if node.utf8_text(src).ok()? == target {
+                return Some(1);
+            }
+            // A trailing redirect can attach to the entire list. Prove
+            // the prefix before comparing the final member's exact source.
+            let list = node.child(0)?;
+            if list.kind() == "list" && list.child_count() == 3 && list.child(1)?.kind() == "&&" {
+                let last = list.child(2)?;
+                if last.kind() == "command"
+                    && src.get(last.start_byte()..node.end_byte())? == target.as_bytes()
+                {
+                    return Some(count(list.child(0)?, src, target)? + 1);
+                }
+            }
+            return None;
+        }
+        let mut commands = Vec::new();
+        if node.kind() != "command" || !collect_proven(&node, src, &mut commands) {
+            return None;
+        }
+        let argv = commands.first()?;
+        (!shell_state_change(argv.first()?, argv)).then_some(0)
+    }
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&tree_sitter_bash::LANGUAGE.into())
+        .is_err()
+    {
+        return false;
+    }
+    let Some(tree) = parser.parse(line, None) else {
+        return false;
+    };
+    let root = tree.root_node();
+    !root.has_error()
+        && root.child_count() == 1
+        && root
+            .child(0)
+            .and_then(|n| count(n, line.as_bytes(), target.trim()))
+            == Some(1)
+}
+
 /// [`proven_executed_commands`] for a shell script body.
 fn proven_commands(script: &str) -> Vec<Vec<String>> {
     let mut parser = Parser::new();
