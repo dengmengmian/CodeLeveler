@@ -93,12 +93,18 @@ jobs:
       - name: Independent runtime library, host and client (Linux)
         if: runner.os == 'Linux'
         run: |
-          copy=$(mktemp -d)
-          cargo fetch --locked --manifest-path consumers/sales-agent/Cargo.toml
-          python3 consumers/sales-agent/scripts/asset_free.py "$PWD" "$copy"
-          cd "$copy/consumers/sales-agent"
-          cargo test --offline --locked
-          cargo build --offline --locked --bins
+          for consumer in generic-lifecycle sales-agent; do
+            copy=$(mktemp -d)
+            cargo fetch --locked --manifest-path "consumers/$consumer/Cargo.toml"
+            python3 consumers/sales-agent/scripts/asset_free.py "$PWD" "$copy" --consumer "$consumer" --offline
+            (
+              cd "$copy/consumers/$consumer"
+              cargo test --offline --locked
+              if [[ "$consumer" == sales-agent ]]; then
+                cargo build --offline --locked --bins
+              fi
+            )
+          done
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -290,7 +296,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          mapfile -t targets < <(ls crates/leveler-app/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')
+          mapfile -t targets < <(ls products/codeleveler/leveler-app/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')
           total=${#targets[@]}
           per=$(( (total + 3) / 4 ))
           start=$(( SHARD * per ))
@@ -399,7 +405,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          mapfile -t targets < <(ls crates/leveler-cli/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')
+          mapfile -t targets < <(ls products/codeleveler/leveler-cli/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')
           total=${#targets[@]}
           per=$(( (total + 3) / 4 ))
           start=$(( SHARD * per ))

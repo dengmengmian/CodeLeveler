@@ -42,7 +42,7 @@ import pty_dogfood as dog  # noqa: E402
 ROOT = dog.ROOT
 BIN = os.environ.get("LEVELER_BIN", os.path.join(ROOT, "target/debug/leveler"))
 EVIDENCE = os.path.join(ROOT, "target", "review-pty")
-REVIEW_TARGET = "crates/leveler-execution/src/read_allowlist.rs"
+REVIEW_TARGET = "domains/coding/leveler-execution/src/read_allowlist.rs"
 FOCUS = "检查只读座位的读取范围、Git 元数据授权和失败关闭路径"
 SETTLED_MARKERS = ("审查完成", "审查未完成", "审查已取消", "审查失败")
 

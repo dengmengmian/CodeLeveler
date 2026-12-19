@@ -2,7 +2,7 @@
 
 [中文](ARCHITECTURE.zh-CN.md) · [Documentation index](README.md)
 
-This document is the version-controlled architecture contract for the general-purpose Agent Runtime that CodeLeveler is built on. It records the decision (ADR-0001), layer responsibilities, allowed dependency direction, the directory ownership and migration table, and the source/build/distribution strategy. The executable enforcement lives in `.leveler/architecture-boundaries.json` and `./dev arch`; the normative contributor rules live in [AGENTS.md](../AGENTS.md).
+This document is the version-controlled architecture contract for the general-purpose Agent Runtime that CodeLeveler is built on. It records the decision (ADR-0001), layer responsibilities, allowed dependency direction, the directory ownership, and the source/build/distribution strategy. The executable enforcement lives in `.leveler/architecture-boundaries.json` and `./dev arch`; the normative contributor rules live in [AGENTS.md](../AGENTS.md).
 
 ## Status and scope
 
@@ -45,7 +45,7 @@ they are never a mandatory prerequisite of the Generic Runtime.
 - Optional Capabilities (for example the shared catalog) may depend on generic Runtime/Infrastructure crates and **must not** depend on Product Host or Domain crates.
 - Domain crates may depend on generic contracts and other domain crates; they may not be imported by generic crates.
 - Product Hosts may compose Runtime, Optional Capabilities and Domain crates; lower layers must never depend back on them.
-- Three recorded exceptions are confined to product hosting, scheduling and client transport. Closed generic edges cannot be restored.
+- The product host, scheduler and local transport each have an explicit dependency allowlist. Removed generic dependencies must stay removed.
 
 ### Authority and mechanism separation
 
@@ -74,21 +74,23 @@ Bind a `SecureToolHost` to an ActiveTurn, a trusted `ToolAuthority` and an appro
 
 Both paths share `OperationScope`. A command ID within a session binds the caller, authorization source, ownership generation, arguments and resource fingerprint. Provider IDs are scoped to a round. Use an explicit stable command ID when deduplicating across restarts. Preparation precedes generic approval. Dispatch time records consumption of the authorization. Execution alone cannot attest to a business effect. Reconcile unknown results externally before any retry. User command receipts and Goal evidence retain their original responsibilities.
 
-## Directory ownership and migration table
+## Directory ownership
 
-Package names omit the `leveler-` prefix. The table lists migration targets. Packages currently live in `crates/` with `xtask` at the repository root.
+Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler-engine` contains package `leveler-coding-engine`, library `leveler_engine`. Coding owns `leveler-eval` because the CLI uses it for failure attribution at runtime.
 
-| Target | Packages | Responsibility |
+| Directory | Children | Responsibility |
 | --- | --- | --- |
 | `runtime/crates/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | Execution, provider adapters, persistence and host protocol |
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | Optional capabilities and platform infrastructure |
-| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper | Coding adapters, authorities, product data compatibility and specialized host services |
+| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper, eval | Coding adapters, authorities, product data compatibility and specialized host services |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | Product composition, client protocol, scheduling and local transport |
-| `tools/` | test-support, eval, xtask | Development, evaluation and test support |
+| `tools/` | test-support, xtask | Development and test support |
 | `apps/` | leveler-desktop | Desktop |
 | `consumers/` | sales-agent, generic-lifecycle | Independent consumption tests |
 
-`configs/` remains the repository-local config bundle location (for developers' per-repo `configs/{providers,models}` overrides). The canonical shipped model/provider presets now live with their owner in `crates/leveler-model-catalog/assets/{models,providers}` and are embedded from there. `configs/example.yaml` remains reference documentation.
+The reusable host protocol and driver live in `runtime/crates/leveler-engine-core`. The standalone process in `consumers/sales-agent` supplies domain tools and configuration. The product process `leveler-runtime-host` serves CodeLeveler clients. Follow the [standalone build](../consumers/sales-agent/README.md) to verify versions, lockfile and minimal sources outside this repository. Source distributions preserve workspace inheritance and relative dependency paths. Registry publication requires compatible internal packages to be available first.
+
+`configs/` remains the repository-local config bundle location (for developers' per-repo `configs/{providers,models}` overrides). The canonical shipped model/provider presets now live with their owner in `capabilities/leveler-model-catalog/assets/{models,providers}` and are embedded from there. `configs/example.yaml` remains reference documentation.
 
 ## Source organization, dependency distribution, and deployment
 

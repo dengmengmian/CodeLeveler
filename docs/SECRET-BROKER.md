@@ -204,13 +204,13 @@ process isolation between same-user processes.
 
 | Component | Location |
 | --- | --- |
-| Detection and use-scope extraction | `crates/leveler-core/src/secret.rs` |
-| Vault, references, use scope | `crates/leveler-execution/src/secret_vault.rs` |
-| Admission transform | `crates/leveler-app/src/secret_input.rs` |
-| Wire types | `crates/leveler-client-protocol/src/secret.rs` |
-| Broker tools (`secret_apply`, `secret_inspect`, `secret_generate`) | `crates/leveler-tools/src/tools/secret_apply.rs` |
-| Path authority | `crates/leveler-execution/src/workspace.rs` |
-| Atomic editor | `crates/leveler-tools/src/workspace/editor.rs` |
-| TUI review and `/secret` | `crates/leveler-tui/src/overlay/secret.rs`, `reducer/` |
-| Headless input refusal | `crates/leveler-cli/src/run_cmds.rs` |
-| Windows private DACL | `crates/leveler-win-confine/src/lib.rs` |
+| Detection and use-scope extraction | `runtime/crates/leveler-core/src/secret.rs` |
+| Vault, references, use scope | `domains/coding/leveler-execution/src/secret_vault.rs` |
+| Admission transform | `products/codeleveler/leveler-app/src/secret_input.rs` |
+| Wire types | `products/codeleveler/leveler-client-protocol/src/secret.rs` |
+| Broker tools (`secret_apply`, `secret_inspect`, `secret_generate`) | `domains/coding/leveler-tools/src/tools/secret_apply.rs` |
+| Path authority | `domains/coding/leveler-execution/src/workspace.rs` |
+| Atomic editor | `domains/coding/leveler-tools/src/workspace/editor.rs` |
+| TUI review and `/secret` | `products/codeleveler/leveler-tui/src/overlay/secret.rs`, `reducer/` |
+| Headless input refusal | `products/codeleveler/leveler-cli/src/run_cmds.rs` |
+| Windows private DACL | `capabilities/leveler-win-confine/src/lib.rs` |

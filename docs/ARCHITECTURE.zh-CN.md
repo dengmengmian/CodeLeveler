@@ -2,7 +2,7 @@
 
 [English](ARCHITECTURE.md) · [文档索引](README.zh-CN.md)
 
-本文档是 CodeLeveler 所基于的通用 Agent Runtime 的受版本控制架构契约。它记录架构决策（ADR-0001）、分层职责、允许的依赖方向、目录归属与迁移表，以及源码/构建/分发策略。可执行门禁位于 `.leveler/architecture-boundaries.json` 与 `./dev arch`；规范性贡献者规则位于 [AGENTS.md](../AGENTS.md)。
+本文档是 CodeLeveler 所基于的通用 Agent Runtime 的受版本控制架构契约。它记录架构决策（ADR-0001）、分层职责、允许的依赖方向、目录归属，以及源码/构建/分发策略。可执行门禁位于 `.leveler/architecture-boundaries.json` 与 `./dev arch`；规范性贡献者规则位于 [AGENTS.md](../AGENTS.md)。
 
 ## 状态与范围
 
@@ -44,7 +44,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 - Optional Capability（如共享 Model Catalog）可以依赖通用 Runtime/Infrastructure crate，**不得**依赖 Product Host 或 Domain crate。
 - Domain crate 可以依赖通用契约和其他 Domain crate，但不得被通用 crate 引入。
 - Product Host 可以组合 Runtime、Optional Capability 与 Domain crate；下层绝不得反向依赖。
-- 三条存量例外限定在产品宿主、调度和客户端传输。已关闭的通用依赖禁止重新引入。
+- 产品宿主、调度和本地传输的依赖由各自的允许列表限定。关闭的通用依赖禁止重新引入。
 
 ### Authority 与机制分离
 
@@ -73,21 +73,23 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 两个入口共用 `OperationScope`。会话内稳定的 command ID 绑定调用、主体、授权来源、所有者代次、参数和资源指纹。常规模型调用按轮次区分重复 ID。需要跨重启去重的业务应传入稳定的 command ID。准备记录先于通用审批，派发时间记录授权被消费的时刻。执行成功不证明业务生效。只有权威证据能确认生效，未知结果需外部核验，不能自动重发。用户命令回执与 Goal 证据仍各自负责原有事实。
 
-## 目录归属与迁移表
+## 目录归属
 
-包名省略 `leveler-` 前缀，目录列为下一阶段目标。当前包在 `crates/`，开发入口 `xtask` 位于仓库根目录。
+子目录省略共享前缀 `leveler-`。目录 `domains/coding/leveler-engine` 对应包 `leveler-coding-engine` 和库 `leveler_engine`。CLI 在运行时使用 `leveler-eval` 做失败归因，因此该包归 Coding。
 
-| 目标目录 | 包 | 职责 |
+| 目录 | 子目录 | 职责 |
 | --- | --- | --- |
 | `runtime/crates/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | 通用执行、模型适配、存储和宿主协议 |
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
-| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper | Coding 适配、权限、产品数据兼容及专用宿主能力 |
+| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper, eval | Coding 适配、权限、产品数据兼容及专用宿主能力 |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | 产品组合、客户端协议、调度和本地传输 |
-| `tools/` | test-support, eval, xtask | 开发、评估与测试 |
+| `tools/` | test-support, xtask | 开发与测试 |
 | `apps/` | leveler-desktop | Desktop |
 | `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
 
-`configs/` 继续作为仓库本地配置包位置（开发者按仓库覆盖 `configs/{providers,models}`）。随产品发布的正式模型/Provider 预设现在与其所有者一起位于 `crates/leveler-model-catalog/assets/{models,providers}` 并从那里内嵌。`configs/example.yaml` 保留为参考文档。
+通用宿主协议和驱动位于 `runtime/crates/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
+
+`configs/` 继续作为仓库本地配置包位置（开发者按仓库覆盖 `configs/{providers,models}`）。随产品发布的正式模型/Provider 预设现在与其所有者一起位于 `capabilities/leveler-model-catalog/assets/{models,providers}` 并从那里内嵌。`configs/example.yaml` 保留为参考文档。
 
 ## 源码组织、依赖分发与部署形态
 

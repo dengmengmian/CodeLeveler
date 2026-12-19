@@ -44,8 +44,8 @@
 dist/
 
 # Execution-test leftovers
-crates/leveler-execution/leveler-ac-*/
-crates/leveler-execution/leveler-tool-cache/
+domains/coding/leveler-execution/leveler-ac-*/
+domains/coding/leveler-execution/leveler-tool-cache/
 
 # /export conversation dumps
 leveler-chat-*.md
@@ -103,6 +103,6 @@ leveler-chat-*.md
 /docs/CUA_IMPLEMENTATION.md
 /docs/WELCOME_IMPLEMENTATION_PROMPT.zh-CN.md
 /assets/brand/README.md
-/crates/leveler-storage/migrations/README.md
+/domains/coding/leveler-storage/migrations/README.md
 /testdata/context_statistics/v1/README.md
 /testdata/conversation_presentation/v1/README.md

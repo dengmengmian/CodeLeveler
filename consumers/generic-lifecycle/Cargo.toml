@@ -2,6 +2,7 @@
 name = "generic-lifecycle-consumer"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.90"
 publish = false
 description = "Permanent Generic Lifecycle consumer: depends only on leveler-lifecycle and proves mechanical state/wire compatibility."
 
@@ -9,7 +10,7 @@ description = "Permanent Generic Lifecycle consumer: depends only on leveler-lif
 [workspace]
 
 [dependencies]
-leveler-lifecycle = { path = "../../crates/leveler-lifecycle" }
+leveler-lifecycle = { version = "1.0.30", path = "../../runtime/crates/leveler-lifecycle" }
 
 [dev-dependencies]
 serde_json = "1"

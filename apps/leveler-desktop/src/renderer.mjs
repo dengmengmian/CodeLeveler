@@ -8317,7 +8317,7 @@ function paintReviewDialog() {
     else input.type = 'text';
     input.id = paths ? 'review-paths' : commit ? 'review-rev' : 'review-base';
     label.htmlFor = input.id;
-    input.placeholder = paths ? '例如 src/lib.rs, crates/leveler-app/src' : commit ? '例如 HEAD~1 或完整 SHA' : '例如 origin/main';
+    input.placeholder = paths ? '例如 src/lib.rs, products/codeleveler/leveler-app/src' : commit ? '例如 HEAD~1 或完整 SHA' : '例如 origin/main';
     input.value = draft[key];
     const detail = el('p', 'review-field-note', reviewScopeDetail(selected.scope));
     detail.id = 'review-scope-detail';

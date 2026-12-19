@@ -2,6 +2,7 @@
 name = "sales-agent-consumer"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.90"
 publish = false
 description = "Standalone non-Coding consumer fixture over the generic Agent Runtime (no Git, workspace, coding tools, or CodeLeveler app)."
 
@@ -9,13 +10,13 @@ description = "Standalone non-Coding consumer fixture over the generic Agent Run
 [workspace]
 
 [dependencies]
-leveler-agent-core = { path = "../../crates/leveler-agent-core" }
-leveler-context = { path = "../../crates/leveler-context" }
-leveler-core = { path = "../../crates/leveler-core" }
-leveler-engine-core = { path = "../../crates/leveler-engine-core" }
-leveler-model = { path = "../../crates/leveler-model" }
-leveler-lifecycle = { path = "../../crates/leveler-lifecycle" }
-leveler-provider = { path = "../../crates/leveler-provider" }
+leveler-agent-core = { version = "1.0.30", path = "../../runtime/crates/leveler-agent-core" }
+leveler-context = { version = "1.0.30", path = "../../runtime/crates/leveler-context" }
+leveler-core = { version = "1.0.30", path = "../../runtime/crates/leveler-core" }
+leveler-engine-core = { version = "1.0.30", path = "../../runtime/crates/leveler-engine-core" }
+leveler-model = { version = "1.0.30", path = "../../runtime/crates/leveler-model" }
+leveler-lifecycle = { version = "1.0.30", path = "../../runtime/crates/leveler-lifecycle" }
+leveler-provider = { version = "1.0.30", path = "../../runtime/crates/leveler-provider" }
 async-trait = "0.1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

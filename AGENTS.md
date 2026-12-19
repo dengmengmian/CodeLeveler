@@ -111,7 +111,7 @@ Generic Agent Runtime
 - **产品回归消费者**：CodeLeveler 是强制性的生产级回归消费者。Runtime 改动必须保持现有行为、安全契约、数据/wire 兼容、恢复、可靠性与可接受的效率。
 - **证据要求**：按适用范围执行架构门禁（`./dev arch`）、独立 Consumer、真实 Provider 与真实产品回归；仅 Mock / Scripted 证据不能证明生产级 Runtime 就绪。
 
-现有分工底线继续有效：
+目录归属见[架构契约](docs/ARCHITECTURE.zh-CN.md#目录归属)。共享内核在 `runtime/crates/`，可选能力在 `capabilities/`，Coding 在 `domains/coding/`，产品入口在 `products/codeleveler/` 和 `apps/`。独立消费者在 `consumers/`，开发工具在 `tools/`。移动包时同步核对 `./dev arch`、独立构建与实际生产依赖。
 
 - Runtime Core 负责机械生命周期、类型化状态、工具调度、权限、执行事实、持久化与恢复。
 - Coding Harness 负责工作区、Git、Diff、编程提示词、代码工具、测试、Review 和编程任务完成判断。
@@ -121,7 +121,7 @@ Generic Agent Runtime
 - Leveler Core 是可被 CodeLeveler、MuxLayer assistant-host 及未来其他 AI 产品共同使用的共享内核；共享内核不得反向依赖 CodeLeveler 产品层。
 - 仅因未来可能复用，不足以新增 Crate、trait、manager 或框架；抽象必须对应真实消费者、依赖倒置或已经证实的边界问题。
 
-触及 Runtime、Session、Tool、Approval、Memory、Secret、Provider、Persistence、Recovery 或子 Agent 时，必须检查是否把 Coding 或其他产品语义引入共享核心。共享边界变化属于架构职责变更，需先说明方案、影响和替代路径并获得批准。架构边界、目录归属表与门禁配置由版本控制下的 `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE.zh-CN.md` 与 `.leveler/architecture-boundaries.json` 维护；临时进度与实现记录保留在 `docs/dev/general-agent-runtime-r2/`。
+触及 Runtime、Session、Tool、Approval、Memory、Secret、Provider、Persistence、Recovery 或子 Agent 时，必须检查是否把 Coding 或其他产品语义引入共享核心。共享边界变化属于架构职责变更，需先说明方案、影响和替代路径并获得批准。架构边界、目录归属表与门禁配置由版本控制下的 `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE.zh-CN.md` 与 `.leveler/architecture-boundaries.json` 维护；临时进度与实现记录按阶段保留在 `docs/dev/`。
 
 ## Permission Mode 产品契约
 
