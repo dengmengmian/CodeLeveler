@@ -1413,3 +1413,171 @@ fn a_promoted_steer_moves_into_the_next_turn_under_one_identity() {
         1
     );
 }
+
+fn with_promoted_steer(terminal: RuntimeEvent) -> (AppState, leveler_client_protocol::UiMessage) {
+    let mut s = state();
+    type_and_tab(&mut s, "queued later");
+    let message = leveler_client_protocol::UiMessage {
+        id: MessageId::new("reserved"),
+        role: leveler_client_protocol::UiRole::User,
+        text: "promoted first".into(),
+        ordinal: None,
+        kind: Some(leveler_client_protocol::UiMessageKind::PendingInput),
+        images: 0,
+        image_refs: vec![],
+    };
+    for event in [
+        RuntimeEvent::SteerUpdated {
+            steer: leveler_client_protocol::UiPendingSteer {
+                message_id: message.id.clone(),
+                text: message.text.clone(),
+                attachments: vec![],
+                revision: 1,
+                edit_expires_ms: None,
+                priority: false,
+                promoted: true,
+            },
+        },
+        terminal,
+    ] {
+        let effects = reduce(&mut s, Action::Runtime(event));
+        assert!(submits(&effects).is_empty(), "Tab raced the promoted turn");
+        assert!(s.pending_inputs[0].is_queued());
+    }
+    (s, message)
+}
+
+#[test]
+fn session_rebuild_keeps_the_promoted_turn_reserved() {
+    let (mut s, mut message) = with_promoted_steer(RuntimeEvent::TurnInterrupted);
+    let mut session = idle_snapshot();
+    message.text = "newer snapshot".into();
+    session.messages.push(message);
+    let effects = reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionOpened { session }),
+    );
+    assert!(submits(&effects).is_empty(), "snapshot released Tab");
+    assert_eq!(s.transcript.journal_inputs()[0].text, "newer snapshot");
+    assert!(s.transcript.journal_inputs()[0].promoted);
+    assert!(s.pending_inputs[0].is_queued());
+}
+
+#[test]
+fn a_different_pending_id_waits_for_settlement_without_inheriting_promotion() {
+    let (mut s, mut message) = with_promoted_steer(RuntimeEvent::TurnInterrupted);
+    let mut session = idle_snapshot();
+    message.id = MessageId::new("different");
+    session.messages.push(message.clone());
+    let effects = reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionOpened { session }),
+    );
+    assert!(submits(&effects).is_empty());
+    assert!(!s.transcript.journal_inputs()[0].promoted);
+    let effects = reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::InputSettled {
+            message_id: message.id,
+            state: leveler_client_protocol::UiInputState::Cancelled,
+            reason: String::new(),
+            ordinal: None,
+        }),
+    );
+    assert!(matches!(submits(&effects).as_slice(),
+        [ClientCommand::SubmitMessage { content, .. }] if content == "queued later"));
+}
+
+#[test]
+fn a_reconnected_seed_can_arrive_before_the_steer_list() {
+    let (mut s, mut message) = with_promoted_steer(RuntimeEvent::TurnInterrupted);
+    let mut session = idle_snapshot();
+    message.id = MessageId::new("missed-promotion");
+    session.messages.push(message.clone());
+    let id = message.id.clone();
+    for event in [
+        RuntimeEvent::SessionOpened { session },
+        RuntimeEvent::UserMessageAdded { message },
+        RuntimeEvent::InputSettled {
+            message_id: id,
+            state: leveler_client_protocol::UiInputState::Delivered,
+            reason: String::new(),
+            ordinal: Some(2),
+        },
+    ] {
+        let effects = reduce(&mut s, Action::Runtime(event));
+        assert!(submits(&effects).is_empty(), "Tab raced an opening seed");
+    }
+    assert!(s.is_busy());
+    let effects = reduce(&mut s, Action::Runtime(RuntimeEvent::TurnAnswered));
+    assert_eq!(submits(&effects).len(), 1);
+}
+
+#[test]
+fn history_rebuild_keeps_the_promoted_turn_reserved() {
+    let (mut s, _) = with_promoted_steer(RuntimeEvent::TurnInterrupted);
+    let query_id = CommandId::generate();
+    s.history_query = Some(query_id.clone());
+    let effects = reduce(
+        &mut s,
+        Action::Runtime(RuntimeEvent::SessionHistoryLoaded {
+            session_id: SessionId::new("s1"),
+            query_id: Some(query_id),
+            entries: vec![leveler_client_protocol::UiHistoryEntry {
+                at: None,
+                turn_elapsed_ms: 0,
+                turn_start: false,
+                event: RuntimeEvent::TurnInterrupted,
+            }],
+            omitted_turns: 0,
+        }),
+    );
+    assert!(submits(&effects).is_empty(), "history released Tab");
+    assert!(s.transcript.journal_inputs()[0].promoted);
+    assert!(s.pending_inputs[0].is_queued());
+}
+
+/// A promoted steer reserves the next window before that window is visible
+/// in a snapshot. The terminal ending the old window must not drain Tab.
+#[test]
+fn tab_waits_for_the_promoted_turn_to_finish() {
+    use leveler_client_protocol::UiInputState;
+
+    for (terminal, settlement) in [
+        (RuntimeEvent::TurnCancelled, UiInputState::Delivered),
+        (RuntimeEvent::TurnInterrupted, UiInputState::Delivered),
+        (RuntimeEvent::TurnInterrupted, UiInputState::Cancelled),
+    ] {
+        let (mut s, message) = with_promoted_steer(terminal);
+        let id = message.id.clone();
+        let effects = reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::UserMessageAdded { message }),
+        );
+        assert!(submits(&effects).is_empty(), "Tab raced the promoted turn");
+        assert!(s.pending_inputs[0].is_queued());
+        let effects = reduce(
+            &mut s,
+            Action::Runtime(RuntimeEvent::InputSettled {
+                message_id: id,
+                state: settlement,
+                reason: String::new(),
+                ordinal: Some(2),
+            }),
+        );
+        let effects = match settlement {
+            UiInputState::Delivered => {
+                assert!(
+                    submits(&effects).is_empty(),
+                    "delivery is not turn completion"
+                );
+                assert!(s.is_busy());
+                reduce(&mut s, Action::Runtime(RuntimeEvent::TurnAnswered))
+            }
+            UiInputState::Cancelled => effects,
+        };
+        assert!(matches!(submits(&effects).as_slice(),
+            [ClientCommand::SubmitMessage { content, .. }] if content == "queued later"));
+        assert!(submits(&reduce(&mut s, Action::Resize(100, 50))).is_empty());
+    }
+}

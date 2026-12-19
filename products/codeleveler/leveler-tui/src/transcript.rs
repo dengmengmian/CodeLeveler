@@ -966,6 +966,18 @@ impl TranscriptState {
         true
     }
 
+    /// A seed announcement or a prior snapshot can establish promotion
+    /// independently of the steer list. It cannot revive settled input.
+    pub(crate) fn mark_input_promoted(&mut self, id: &MessageId) {
+        if let Some(row) = self.journal_inputs.iter_mut().find(|row| &row.id == id)
+            && row.state == InputDelivery::Pending
+            && !row.promoted
+        {
+            row.promoted = true;
+            self.bump();
+        }
+    }
+
     pub(crate) fn apply_pending_steer(&mut self, steer: leveler_client_protocol::UiPendingSteer) {
         if matches!(
             self.input_state(&steer.message_id),

@@ -453,9 +453,12 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
                 // lifecycle shares. Painting by that identity — never by text —
                 // is what keeps a retried or replayed announcement one row.
                 Some(leveler_client_protocol::UiMessageKind::PendingInput) => {
+                    // UserMessageAdded announces the turn seed, unlike
+                    // InputAdmitted. It can precede the steer list on resync.
                     state
                         .transcript
-                        .push_input(message.id, shown, InputDelivery::Pending);
+                        .push_input(message.id.clone(), shown, InputDelivery::Pending);
+                    state.transcript.mark_input_promoted(&message.id);
                 }
                 Some(leveler_client_protocol::UiMessageKind::DeliveredInput) => {
                     state
@@ -540,6 +543,13 @@ pub(super) fn apply_runtime(state: &mut AppState, event: RuntimeEvent) {
             // snapshot remains the authority.
             match settled {
                 UiInputState::Delivered => {
+                    // A promoted input is the new turn's opening message. Its
+                    // delivery may precede the first busy snapshot or delta.
+                    if state.transcript.journal_inputs().iter().any(|row| {
+                        row.id == message_id && row.promoted && row.state == InputDelivery::Pending
+                    }) {
+                        mark_turn_busy(state);
+                    }
                     state
                         .transcript
                         .set_input_state(&message_id, InputDelivery::Delivered);
@@ -3048,7 +3058,7 @@ fn restore_history(
                     revision: row.revision,
                     edit_expires_ms: row.edit_expires_ms,
                     priority: row.priority,
-                    promoted: false,
+                    promoted: row.promoted,
                 });
         } else if !state.transcript.has_input(&row.id) {
             state.transcript.push_input(row.id, row.text, row.state);
@@ -3828,6 +3838,15 @@ fn apply_session_with(
 
     // Rebuild the transcript from the session's persisted messages. Opening a
     // different session (or a lagged resync) replaces the current view.
+    // PendingInput snapshots omit promotion. Keep known reservations only
+    // for identical pending rows in this session until ManageSteer refreshes.
+    let promoted: std::collections::HashSet<_> = state
+        .transcript
+        .journal_inputs()
+        .iter()
+        .filter(|row| !switching && row.promoted && row.state == InputDelivery::Pending)
+        .map(|row| row.id.clone())
+        .collect();
     state.transcript.clear();
     state.plan_detail_item = None;
     crate::image_preview::forget_sent_images(state);
@@ -3882,6 +3901,9 @@ fn apply_session_with(
                     message.text.clone(),
                     InputDelivery::Pending,
                 );
+                if promoted.contains(&message.id) {
+                    state.transcript.mark_input_promoted(&message.id);
+                }
             }
             UiRole::User
                 if message.kind == Some(leveler_client_protocol::UiMessageKind::DeliveredInput) =>

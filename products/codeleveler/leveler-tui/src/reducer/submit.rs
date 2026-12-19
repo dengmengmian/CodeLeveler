@@ -682,6 +682,17 @@ pub(super) fn drain_pending_input(state: &mut AppState) -> Option<Effect> {
     if !head.is_queued() || head.session_id != state.session_id {
         return None;
     }
+    // Accepted input goes first. A reconnect snapshot may still be waiting
+    // for ManageSteer to report that Esc reserved it for the next turn.
+    // Only automatic Tab delivery waits; manual send and withdrawal stay live.
+    if state
+        .transcript
+        .journal_inputs()
+        .iter()
+        .any(|row| row.state == InputDelivery::Pending)
+    {
+        return None;
+    }
     // A queued message with pictures cannot start on a model that cannot read
     // them. Pause silently: the item stays queued, and the user is told when
     // they try to send it by hand (or after switching models).
