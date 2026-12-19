@@ -1118,6 +1118,65 @@ async fn chat_turn(
         .await
 }
 
+#[tokio::test]
+async fn cancellation_while_waiting_for_the_command_gate_pairs_the_announced_call_once() {
+    let call_id = "cancel-at-gate";
+    let fx = chat_fixture(vec![tool_call(
+        call_id,
+        "command",
+        serde_json::json!({"command": "printf applied > should-not-run.txt"}),
+    )])
+    .await;
+    let _command_lease = fx
+        .coding
+        .factory
+        .tool_context
+        .execution
+        .command_gate
+        .lock()
+        .await;
+    let cancellation = CancellationToken::new();
+    let mut cancelled_on_start = false;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        fx.coding.chat(
+            &fx.session,
+            &spec(&fx),
+            vec![ContentPart::Text {
+                text: "Run the test command.".into(),
+            }],
+            &mut |event| {
+                if !cancelled_on_start
+                    && matches!(event, EngineEvent::ToolCallStarted { call_id: id, .. } if id == call_id)
+                {
+                    cancelled_on_start = true;
+                    cancellation.cancel();
+                }
+            },
+            cancellation.clone(),
+        ),
+    )
+    .await
+    .expect("cancellation must release the wait for the command gate");
+    assert!(cancelled_on_start);
+    assert!(matches!(
+        result,
+        Err(leveler_engine::EngineError::Cancelled)
+    ));
+    assert!(!fx.dir.path().join("should-not-run.txt").exists());
+
+    let lifecycle: Vec<_> = events(&fx)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::ToolCallStarted { call_id: id, .. } if id == call_id => Some("started"),
+            EngineEvent::ToolCallFinished { call_id: id, .. } if id == call_id => Some("finished"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifecycle, ["started", "finished"]);
+}
+
 /// A Chat answer is a formal delivery too. Cutting the task terminal after the
 /// turn left `DeliveryCommitted` durable; resume must replay that answer and
 /// commit the terminal without asking the model again.

@@ -10436,6 +10436,11 @@ impl AgentHarness for Drive<'_> {
                     // surfacing `Cancelled`.
                     if matches!(error, AgentError::Cancelled) {
                         mark_web("admission_end", "cancelled");
+                        results[index] = Some(super::dispatch::finish_denied_call(
+                            &mut *self.observer,
+                            call_snapshot[index].clone(),
+                            "cancelled by the user before this call ran".to_string(),
+                        ));
                         cancelled_mid_batch = true;
                         break;
                     }

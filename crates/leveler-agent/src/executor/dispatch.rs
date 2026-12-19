@@ -621,6 +621,15 @@ pub(crate) fn deny_call(
         parallel: false,
         model_step: Some(model_step),
     });
+    finish_denied_call(observer, call, message)
+}
+
+/// Pair an already announced call without publishing a second start.
+pub(crate) fn finish_denied_call(
+    observer: &mut (dyn FnMut(AgentEvent) + Send),
+    call: ToolCall,
+    message: String,
+) -> ContentPart {
     observer(AgentEvent::ToolResult {
         exit_code: None,
         stop: None,
