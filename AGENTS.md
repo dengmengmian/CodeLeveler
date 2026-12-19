@@ -111,7 +111,7 @@ Generic Agent Runtime
 - **产品回归消费者**：CodeLeveler 是强制性的生产级回归消费者。Runtime 改动必须保持现有行为、安全契约、数据/wire 兼容、恢复、可靠性与可接受的效率。
 - **证据要求**：按适用范围执行架构门禁（`./dev arch`）、独立 Consumer、真实 Provider 与真实产品回归；仅 Mock / Scripted 证据不能证明生产级 Runtime 就绪。
 
-目录归属见[架构契约](docs/ARCHITECTURE.zh-CN.md#目录归属)。共享内核在 `runtime/crates/`，可选能力在 `capabilities/`，Coding 在 `domains/coding/`，产品入口在 `products/codeleveler/` 和 `apps/`。独立消费者在 `consumers/`，开发工具在 `tools/`。移动包时同步核对 `./dev arch`、独立构建与实际生产依赖。
+目录归属见[架构契约](docs/ARCHITECTURE.zh-CN.md#目录归属)。共享内核在 `runtime/`，可选能力在 `capabilities/`，Coding 在 `domains/coding/`，产品入口在 `products/codeleveler/`，其中 `desktop/` 是桌面端，`packages/` 存放产品展示组件。独立消费者在 `consumers/`，开发工具在 `tools/`。移动包时同步核对 `./dev arch`、独立构建与实际生产依赖。
 
 - Runtime Core 负责机械生命周期、类型化状态、工具调度、权限、执行事实、持久化与恢复。
 - Coding Harness 负责工作区、Git、Diff、编程提示词、代码工具、测试、Review 和编程任务完成判断。

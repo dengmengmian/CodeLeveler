@@ -85,7 +85,7 @@ fn the_model_foundation_holds_no_coding_tool_names() {
         .ancestors()
         .find(|dir| dir.join("rust-toolchain.toml").is_file() && dir.join("Cargo.toml").is_file())
         .expect("workspace root");
-    for path in crate_sources(&workspace.join("runtime/crates/leveler-model/src")) {
+    for path in crate_sources(&workspace.join("runtime/leveler-model/src")) {
         let source =
             production_code(&std::fs::read_to_string(&path).expect("source must be readable"));
         for name in CODING_TOOL_NAMES {

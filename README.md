@@ -67,7 +67,7 @@ For Homebrew installs, run `brew upgrade leveler`. For other installs, run `leve
 ## Documentation, help, and contributing
 
 - [Documentation index](docs/README.md) · [Everyday use and troubleshooting](docs/USAGE.md) · [Version history](CHANGELOG.md)
-- [Contributing guide](CONTRIBUTING.md) · [Coding agent instructions](AGENTS.md)
+- [Contributing guide](CONTRIBUTING.md) · [Source layout](docs/ARCHITECTURE.md#directory-ownership) · [Coding agent instructions](AGENTS.md)
 - [Report a bug or request a feature](https://github.com/dengmengmian/CodeLeveler/issues/new/choose) · [Report a vulnerability privately](SECURITY.md#reporting-a-vulnerability)
 
 ## License

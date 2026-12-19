@@ -97,7 +97,7 @@ pub(crate) fn write_versions(repo: &Path, version: &str) {
     std::fs::write(
         repo.join("Cargo.toml"),
         format!(
-            "[workspace.package]\nversion = \"{version}\"\nrepository = \"https://github.com/example/codeleveler\"\n\n[workspace.dependencies]\nleveler-core = {{ version = \"{version}\", path = \"runtime/crates/leveler-core\" }}\ntokio = {{ version = \"1.0.8\" }}\n"
+            "[workspace.package]\nversion = \"{version}\"\nrepository = \"https://github.com/example/codeleveler\"\n\n[workspace.dependencies]\nleveler-core = {{ version = \"{version}\", path = \"runtime/leveler-core\" }}\ntokio = {{ version = \"1.0.8\" }}\n"
         ),
     )
     .unwrap();

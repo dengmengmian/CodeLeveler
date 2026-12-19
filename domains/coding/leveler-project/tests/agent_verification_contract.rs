@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use leveler_project::ProjectConfig;
 
 const PACKAGE_ROOTS: &[&str] = &[
-    "runtime/crates",
+    "runtime",
     "capabilities",
     "domains/coding",
     "products/codeleveler",

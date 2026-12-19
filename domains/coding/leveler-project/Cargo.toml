@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Project/language detection and CodeLeveler filesystem layout."
 
 [dependencies]
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../leveler-coding-core" }
 fs2 = { workspace = true }
 serde = { workspace = true }
 serde_yaml = { workspace = true }

@@ -75,19 +75,20 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 ## 目录归属
 
-子目录省略共享前缀 `leveler-`。目录 `domains/coding/leveler-engine` 对应包 `leveler-coding-engine` 和库 `leveler_engine`。CLI 在运行时使用 `leveler-eval` 做失败归因，因此该包归 Coding。
+子目录省略共享前缀 `leveler-`。目录 `domains/coding/leveler-engine` 对应包 `leveler-coding-engine` 和库 `leveler_engine`。CLI 在运行时使用 `leveler-eval` 做失败归因，因此该包归 Coding。`leveler-coding-core` 为 Coding 和产品层提供构建身份、主目录、Git 辅助函数和任务标识。通用基础类型仍由 `leveler-core` 提供。
 
 | 目录 | 子目录 | 职责 |
 | --- | --- | --- |
-| `runtime/crates/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | 通用执行、模型适配、存储和宿主协议 |
+| `runtime/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | 通用执行、模型适配、存储和宿主协议 |
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
-| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper, eval | Coding 适配、权限、产品数据兼容及专用宿主能力 |
+| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding 适配、权限、产品数据兼容及专用宿主能力 |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | 产品组合、客户端协议、调度和本地传输 |
+| `products/codeleveler/` | desktop | 桌面客户端 |
+| `products/codeleveler/packages/` | conversation-presentation | 桌面端使用的会话展示规则，与 TUI 共用测试样例 |
 | `tools/` | test-support, xtask | 开发与测试 |
-| `apps/` | leveler-desktop | Desktop |
 | `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
 
-通用宿主协议和驱动位于 `runtime/crates/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
+通用宿主协议和驱动位于 `runtime/leveler-engine-core`。独立进程示例由 `consumers/sales-agent` 编译，按领域注入工具和配置。产品进程 `leveler-runtime-host` 负责 CodeLeveler 客户端协议。使用 [独立构建步骤](../consumers/sales-agent/README.md) 在仓库外验证版本、锁文件和最小源码。向其他项目提供源码时保留 workspace 继承及包间相对路径。公开注册表发布需要先发布兼容的内部依赖。
 
 `configs/` 继续作为仓库本地配置包位置（开发者按仓库覆盖 `configs/{providers,models}`）。随产品发布的正式模型/Provider 预设现在与其所有者一起位于 `capabilities/leveler-model-catalog/assets/{models,providers}` 并从那里内嵌。`configs/example.yaml` 保留为参考文档。
 

@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Global schedule definitions, occurrences, run history and a lightweight dispatcher."
 
 [dependencies]
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../../../domains/coding/leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../../../domains/coding/leveler-coding-core" }
 leveler-client-protocol = { workspace = true }
 leveler-local-transport = { workspace = true }
 leveler-os-helper = { workspace = true }

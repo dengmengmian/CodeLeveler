@@ -4,7 +4,7 @@ This independent Rust package runs an audit over synthetic Sales records. Its th
 
 ## Build the standalone package
 
-Run from the repository root with Rust 1.90.0 and Python 3.9 or later. The Sales manifest combines `1.0.30`-compatible version requirements with source paths under `runtime/crates/`. The generated workspace preserves those paths, the checked-in manifests and the locked Sales package. The dependency check defaults to the Rust host target. These commands build from source and the recorded registry dependencies. Package publication is a separate step.
+Run from the repository root with Rust 1.90.0 and Python 3.9 or later. The Sales manifest combines `1.0.30`-compatible version requirements with source paths under `runtime/`. The generated workspace preserves those paths, the checked-in manifests and the locked Sales package. The dependency check defaults to the Rust host target. These commands build from source and the recorded registry dependencies. Package publication is a separate step.
 
 ```sh
 source_tree="$PWD"

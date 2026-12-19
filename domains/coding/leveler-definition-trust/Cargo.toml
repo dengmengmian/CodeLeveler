@@ -12,7 +12,7 @@ description = "Content-addressed admission gate for instructions, agent and skil
 test-support = []
 
 [dependencies]
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../leveler-coding-core" }
 serde = { workspace = true }
 serde_yaml = { workspace = true }
 leveler-extensions.workspace = true

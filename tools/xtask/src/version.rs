@@ -438,14 +438,16 @@ mod tests {
 version = \"1.0.8\"
 
 [workspace.dependencies]
-leveler-core = { version = \"1.0.8\", path = \"runtime/crates/leveler-core\" }
+leveler-core = { version = \"1.0.8\", path = \"runtime/leveler-core\" }
 tokio = { version = \"1.0.8\" }
 ";
         let next = render_bumped_manifest(manifest, parse_stable("1.0.9").unwrap()).unwrap();
         assert!(next.contains("[workspace.package]\nversion = \"1.0.9\""));
-        assert!(next.contains(
-            "leveler-core = { version = \"1.0.9\", path = \"runtime/crates/leveler-core\" }"
-        ));
+        assert!(
+            next.contains(
+                "leveler-core = { version = \"1.0.9\", path = \"runtime/leveler-core\" }"
+            )
+        );
         assert!(next.contains("tokio = { version = \"1.0.8\" }"));
     }
 

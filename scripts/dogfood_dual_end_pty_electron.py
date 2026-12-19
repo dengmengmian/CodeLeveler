@@ -5,7 +5,7 @@ The orchestrator owns:
 
   - a real model endpoint (deterministic OpenAI-compatible SSE server);
   - a real TUI in a PTY, daemon transport, against an isolated LEVELER_HOME;
-  - a real Electron window (apps/leveler-desktop) through a small line
+  - a real Electron window (products/codeleveler/desktop) through a small line
     protocol, with the same home, workspace and binary.
 
 It asserts continuity facts from the two screens, the durable Session DB, the
@@ -398,7 +398,8 @@ def wait_model_request(needle: str, timeout: float = 120.0, require_image: bool 
 
 class Desktop:
     def __init__(self, env: dict[str, str], workspace: Path) -> None:
-        driver = HERE.parent / "apps/leveler-desktop/scripts/dual-end-driver.mjs"
+        desktop = HERE.parent / "products/codeleveler/desktop"
+        driver = desktop / "scripts/dual-end-driver.mjs"
         driver_env = dict(env)
         driver_env.update(
             {
@@ -415,7 +416,7 @@ class Desktop:
             driver_env["DUAL_DESKTOP_APP"] = packaged
         self.proc = subprocess.Popen(
             ["node", str(driver)],
-            cwd=str(HERE.parent / "apps/leveler-desktop"),
+            cwd=str(desktop),
             env=driver_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

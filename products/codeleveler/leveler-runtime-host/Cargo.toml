@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Shared local runtime lifecycle orchestration for CodeLeveler shells."
 
 [dependencies]
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../../../domains/coding/leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../../../domains/coding/leveler-coding-core" }
 leveler-app = { workspace = true }
 leveler-engine = { workspace = true }
 leveler-project = { workspace = true }

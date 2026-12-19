@@ -14,7 +14,7 @@ cargo run --locked -p leveler-cli -- --version
 
 ## Run the desktop client locally
 
-See the [desktop build instructions](apps/leveler-desktop/README.md).
+See the [desktop build instructions](products/codeleveler/desktop/README.md).
 
 ## Make and verify a change
 

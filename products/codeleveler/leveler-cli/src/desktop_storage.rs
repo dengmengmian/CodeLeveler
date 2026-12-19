@@ -503,7 +503,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = LevelerHome::from_root(temp.path().canonicalize().unwrap());
         let dir = home.no_workspace_state_dir();
-        std::fs::create_dir(&home.state_dir()).unwrap();
+        std::fs::create_dir(home.state_dir()).unwrap();
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("sessions.db");
         let db = leveler_storage::Database::connect(&path).await.unwrap();

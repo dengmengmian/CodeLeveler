@@ -16,7 +16,7 @@ test-crash-barrier = ["leveler-agent/test-crash-barrier"]
 blake3 = "1"
 dunce = "1"
 leveler-definition-trust = { workspace = true }
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../../../domains/coding/leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../../../domains/coding/leveler-coding-core" }
 leveler-coding-grants = { workspace = true }
 leveler-model = { workspace = true }
 leveler-provider = { workspace = true }

@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Stable client protocol (ClientCommand / RuntimeEvent) between UI clients and the CodeLeveler runtime."
 
 [dependencies]
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../../../domains/coding/leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../../../domains/coding/leveler-coding-core" }
 leveler-coding-grants = { workspace = true }
 leveler-model = { workspace = true }
 serde = { workspace = true }

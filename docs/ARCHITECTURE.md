@@ -76,19 +76,20 @@ Both paths share `OperationScope`. A command ID within a session binds the calle
 
 ## Directory ownership
 
-Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler-engine` contains package `leveler-coding-engine`, library `leveler_engine`. Coding owns `leveler-eval` because the CLI uses it for failure attribution at runtime.
+Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler-engine` contains package `leveler-coding-engine`, library `leveler_engine`. Coding owns `leveler-eval` because the CLI uses it for failure attribution at runtime. `leveler-coding-core` provides build identity, home paths, Git helpers and task identifiers to Coding and product packages. The shared runtime uses the generic `leveler-core` foundation.
 
 | Directory | Children | Responsibility |
 | --- | --- | --- |
-| `runtime/crates/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | Execution, provider adapters, persistence and host protocol |
+| `runtime/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | Execution, provider adapters, persistence and host protocol |
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | Optional capabilities and platform infrastructure |
-| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper, eval | Coding adapters, authorities, product data compatibility and specialized host services |
+| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding adapters, authorities, product data compatibility and specialized host services |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | Product composition, client protocol, scheduling and local transport |
+| `products/codeleveler/` | desktop | Desktop client |
+| `products/codeleveler/packages/` | conversation-presentation | Conversation display rules for Desktop, tested against the same fixtures as the TUI |
 | `tools/` | test-support, xtask | Development and test support |
-| `apps/` | leveler-desktop | Desktop |
 | `consumers/` | sales-agent, generic-lifecycle | Independent consumption tests |
 
-The reusable host protocol and driver live in `runtime/crates/leveler-engine-core`. The standalone process in `consumers/sales-agent` supplies domain tools and configuration. The product process `leveler-runtime-host` serves CodeLeveler clients. Follow the [standalone build](../consumers/sales-agent/README.md) to verify versions, lockfile and minimal sources outside this repository. Source distributions preserve workspace inheritance and relative dependency paths. Registry publication requires compatible internal packages to be available first.
+The reusable host protocol and driver live in `runtime/leveler-engine-core`. The standalone process in `consumers/sales-agent` supplies domain tools and configuration. The product process `leveler-runtime-host` serves CodeLeveler clients. Follow the [standalone build](../consumers/sales-agent/README.md) to verify versions, lockfile and minimal sources outside this repository. Source distributions preserve workspace inheritance and relative dependency paths. Registry publication requires compatible internal packages to be available first.
 
 `configs/` remains the repository-local config bundle location (for developers' per-repo `configs/{providers,models}` overrides). The canonical shipped model/provider presets now live with their owner in `capabilities/leveler-model-catalog/assets/{models,providers}` and are embedded from there. `configs/example.yaml` remains reference documentation.
 

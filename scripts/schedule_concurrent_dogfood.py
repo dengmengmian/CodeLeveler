@@ -49,9 +49,10 @@ def cli_json(env: dict[str, str], args: list[str]) -> dict | list:
 
 class Desktop:
     def __init__(self, env: dict[str, str], workspace: str):
+        desktop = os.path.join(ROOT, "products", "codeleveler", "desktop")
         self.proc = subprocess.Popen(
-            [NODE, os.path.join(ROOT, "apps", "leveler-desktop", "scripts", "schedule_concurrent.mjs")],
-            cwd=os.path.join(ROOT, "apps", "leveler-desktop"),
+            [NODE, os.path.join(desktop, "scripts", "schedule_concurrent.mjs")],
+            cwd=desktop,
             env={**env, "LEVELER_BINARY": BIN, "LEVELER_WORKSPACE": workspace},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

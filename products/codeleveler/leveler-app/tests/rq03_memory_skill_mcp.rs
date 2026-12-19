@@ -231,7 +231,7 @@ async fn rq03_memory_skill_and_mcp_complete_one_business_audit() {
     unsafe {
         std::env::set_var("LEVELER_HOME", home.path());
     }
-    let mcp_server = root.join("apps/leveler-desktop/scripts/mcp-test-server.mjs");
+    let mcp_server = root.join("products/codeleveler/desktop/scripts/mcp-test-server.mjs");
     write_config(home.path(), &mcp_server);
     write_skill(home.path());
     copy_memory(&repo);

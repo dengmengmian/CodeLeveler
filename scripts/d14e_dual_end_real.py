@@ -271,7 +271,8 @@ def kill_runtime(home: Path, repo: Path) -> int | None:
 
 class Desktop:
     def __init__(self, env: dict[str, str], workspace: Path) -> None:
-        driver = HERE.parent / "apps/leveler-desktop/scripts/dual-end-driver.mjs"
+        desktop = HERE.parent / "products/codeleveler/desktop"
+        driver = desktop / "scripts/dual-end-driver.mjs"
         self.env = env
         self.workspace = workspace
         driver_env = dict(env)
@@ -284,7 +285,7 @@ class Desktop:
         )
         self.proc = subprocess.Popen(
             ["node", str(driver)],
-            cwd=str(HERE.parent / "apps/leveler-desktop"),
+            cwd=str(desktop),
             env=driver_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

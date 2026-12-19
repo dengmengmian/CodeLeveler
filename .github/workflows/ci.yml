@@ -201,7 +201,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: apps/leveler-desktop/package-lock.json
+          cache-dependency-path: products/codeleveler/desktop/package-lock.json
 
       - name: Desktop smoke (macOS)
         if: runner.os == 'macOS'
@@ -210,7 +210,7 @@ jobs:
           LEVELER_ACCEPTANCE_OUTPUT: ${{ github.workspace }}/docs/dev/desktop-ci
         run: |
           cargo build -p leveler-cli --bin leveler --locked
-          cd apps/leveler-desktop
+          cd products/codeleveler/desktop
           npm ci
           npm run test:smoke
 
@@ -446,14 +446,14 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: apps/leveler-desktop
+        working-directory: products/codeleveler/desktop
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: apps/leveler-desktop/package-lock.json
+          cache-dependency-path: products/codeleveler/desktop/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: npm run typecheck

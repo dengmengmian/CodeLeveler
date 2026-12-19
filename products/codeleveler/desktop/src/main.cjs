@@ -1,0 +1,565 @@
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, protocol, net, session, shell, clipboard, nativeImage, screen }=require('electron');
+const path=require('node:path');
+const { pathToFileURL }=require('node:url');
+const { randomUUID }=require('node:crypto');
+const { existsSync,mkdtempSync,realpathSync,rmSync,statSync }=require('node:fs');
+const { spawn,execFile }=require('node:child_process');
+const os=require('node:os');
+const { Bridge }=require('./bridge.cjs');
+const { validateEnvelope }=require('./security.cjs');
+const { ManualBrowser }=require('./browser.cjs');
+const { installedCatalog,resolveTarget,applicationIcon }=require('./open-in-app.cjs');
+const { RecentWorkspaceSelection,taskListOptions }=require('./workspace-selection.cjs');
+const { AttachmentIngress }=require('./attachment-ingress.cjs');
+const { copyText }=require('./clipboard-write.cjs');
+const { settingsMenuItem }=require('./settings-menu.cjs');
+const { WorkspaceFiles }=require('./workspace-files.cjs');
+const managedWorkspace=require('./managed-workspace.cjs');
+const { installTerminalIpc }=require('./terminal-ipc.cjs');
+const { installUserShellIpc }=require('./user-shell-ipc.cjs');
+let closeTerminals=async()=>{};
+let userShellIpc=null;
+protocol.registerSchemesAsPrivileged([{scheme:'leveler-desktop',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
+// The source run uses the repository's brand asset for the Dock/window icon;
+// a packaged app carries its own icon in the bundle and must ignore this path.
+const brandIcon=path.join(__dirname,'../../../../assets/brand/codeleveler-desktop-icon-512.png');
+let window,bridge,browser;const folders=new Map();
+let quitApproved=false,quitPromptOpen=false,quitInspection=null;
+let selectedSource=null;
+let indexReadGeneration=0;
+// The session this window last confirmed with a snapshot. Reconnect restores
+// this pair by id; it is never used to create anything.
+let lastTask=null,restoring=false;
+const allowedRoots=new Set();
+const sessionRoots=new Map();
+const managedSessionRoots=new Map();
+const appIcons=new Map();
+// The runtime is an explicit input, never a PATH lookup: an installed CLI must
+// not silently become this Desktop's execution authority. A packaged build
+// carries its matching runtime in Contents/Resources/runtime; a source run
+// keeps the historical target/debug default and the LEVELER_BINARY override.
+function runtimeBinary(){
+  if(process.env.LEVELER_BINARY)return process.env.LEVELER_BINARY;
+  if(app.isPackaged)return path.join(process.resourcesPath,'runtime',process.platform==='win32'?'leveler.exe':'leveler');
+  return path.resolve(__dirname,'../../../../target/debug/leveler');
+}
+function listSkillCatalog(workspace){
+  let repo=workspace;
+  let temporary=null;
+  if(!repo){
+    temporary=mkdtempSync(path.join(os.tmpdir(),'leveler-skills-'));
+    repo=temporary;
+  }
+  return new Promise((resolve,reject)=>{
+    execFile(runtimeBinary(),['--repo',repo,'skills','list','--json'],{timeout:20000,maxBuffer:8*1024*1024},(error,stdout,stderr)=>{
+      if(temporary){try{rmSync(temporary,{recursive:true,force:true});}catch{/* the empty stand-in is disposable */}}
+      if(error){reject(new Error(String(stderr||error.message||'无法读取技能').trim().slice(0,400)));return;}
+      try{resolve(JSON.parse(stdout));}
+      catch{reject(new Error('技能列表不是有效的 JSON'));}
+    });
+  });
+}
+function addRoot(value){if(typeof value!=='string'||!value||value.length>4096)return;try{allowedRoots.add(realpathSync(value));}catch{/* a missing root is not an authorized path */}}
+function trackSnapshot(snapshot){
+  if(typeof snapshot?.id!=='string')return;
+  if(typeof snapshot.repository==='string'){
+    addRoot(snapshot.repository);
+    try{sessionRoots.set(snapshot.id,realpathSync(snapshot.repository));}catch{sessionRoots.delete(snapshot.id);}
+  }
+  if(typeof snapshot.execution_workspace==='string'){
+    managedSessionRoots.set(snapshot.id,snapshot.execution_workspace);
+  }else{
+    managedSessionRoots.delete(snapshot.id);
+  }
+}
+function managedPreferenceFile(){return path.join(app.getPath('userData'),'managed-workspace.json');}
+function getManagedWorkspaceBase(){
+  return managedWorkspace.readBase(managedPreferenceFile(),path.join(app.getPath('documents'),'Leveler'));
+}
+function managedRootFor(sessionId){
+  const workspace=managedSessionRoots.get(sessionId);
+  return workspace ? managedWorkspace.ownedRoot(workspace,sessionId) : null;
+}
+let fileRequests=0;
+const MAX_FILE_REQUESTS=4;
+function withFileSlot(action){
+  if(fileRequests>=MAX_FILE_REQUESTS)return Promise.reject(new Error('文件读取繁忙，请稍后重试'));
+  fileRequests+=1;
+  return Promise.resolve().then(action).finally(()=>{fileRequests-=1;});
+}
+function workspaceFiles(sessionId){
+  if(typeof sessionId!=='string'||!sessionId)throw new Error('Invalid session');
+  const root=sessionRoots.get(sessionId)??managedRootFor(sessionId);
+  if(!root)throw new Error('当前会话没有可读取的工作区');
+  return new WorkspaceFiles({root});
+}
+async function appIcon(bundle){
+  if(appIcons.has(bundle))return appIcons.get(bundle);
+  let icon=null;
+  try{icon=await applicationIcon(bundle);}
+  catch(error){
+    console.warn('Application bundle icon unavailable:',path.basename(bundle),error.message);
+    try{const image=await app.getFileIcon(bundle,{size:'small'});if(!image.isEmpty())icon=image.toDataURL();}
+    catch(error){console.warn('System application icon unavailable:',path.basename(bundle),error.message);}
+  }
+  appIcons.set(bundle,icon);
+  return icon;
+}
+const attachments=new AttachmentIngress({pickFile:async()=>{const result=await dialog.showOpenDialog(window,{title:'添加图片',properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','gif','webp']}]});return result.canceled?null:result.filePaths[0]??null;},deliver:envelope=>bridge.request('deliver',{envelope})});
+function attachmentSession(snapshot){if(selectedSource&&snapshot?.id)attachments.activate({sourceId:selectedSource,sessionId:snapshot.id,vision:snapshot.vision===true});}
+const recentWorkspaces=new RecentWorkspaceSelection(folders);
+function authorize(event){if(!window || event.sender!==window.webContents || event.senderFrame!==window.webContents.mainFrame || !event.senderFrame.url.startsWith('leveler-desktop://desktop/'))throw new Error('Unauthorized desktop frame');}
+function handle(channel,action){ipcMain.handle(channel,(event,...args)=>{authorize(event);return action(...args);});}
+function text(value,label){if(typeof value!=='string'||!value||value.length>4096)throw new Error(`Invalid ${label}`);return value;}
+// The renderer owns the live task list; the Host cannot be asked for a cheap
+// running-only inspection, so quit asks the page once and treats a missed
+// answer as "something may still be running" — the same warning, never a
+// silent interrupt.
+function inspectQuit(){
+  if(!window||window.isDestroyed()||window.webContents.isDestroyed())return Promise.resolve(false);
+  return new Promise(resolve=>{
+    const finish=running=>{const pending=quitInspection;if(!pending)return;quitInspection=null;clearTimeout(pending.timer);ipcMain.removeListener('desktop:quit-inspect-result',pending.listener);resolve(running);};
+    const listener=(event,payload)=>{if(!window||event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)return;finish(payload?.running===true);};
+    const timer=setTimeout(()=>finish(true),1500);
+    quitInspection={finish,listener,timer};
+    ipcMain.on('desktop:quit-inspect-result',listener);
+    window.webContents.send('desktop:quit-inspect');
+  });
+}
+async function requestQuit(){
+  if(quitApproved||quitPromptOpen)return;
+  quitPromptOpen=true;
+  let proceed=false;
+  try{
+    proceed=!(await inspectQuit());
+    if(!proceed&&window&&!window.isDestroyed()){
+      const result=await dialog.showMessageBox(window,{type:'warning',title:'CodeLeveler',message:'退出 CodeLeveler？',detail:'当前正在运行的任务将会中断',buttons:['退出','取消'],defaultId:0,cancelId:1,noLink:true});
+      proceed=result.response===0;
+    }
+  }finally{quitPromptOpen=false;}
+  if(!proceed)return;
+  quitApproved=true;
+  app.quit();
+}
+function sendFrame(frame){if(window && !window.isDestroyed())window.webContents.send('desktop:event',frame);}
+function rememberTask(snapshot){if(!snapshot||typeof snapshot.id!=='string'||!selectedSource)return;lastTask={source_id:selectedSource,id:snapshot.id};}
+// A lost bridge is the only connection that Desktop itself can repair: the
+// Runtime Host already revives a dead daemon behind it. Restore the session
+// the person was looking at, by the ids a successful snapshot confirmed.
+// Never create here — an unconfirmed create must not become a duplicate.
+async function restoreSession(){
+  if(restoring||!lastTask)return;
+  restoring=true;
+  const target={...lastTask};
+  try{
+    sendFrame({event:'connection',state:'restoring',attempt:bridge.attempt});
+    const result=await bridge.request('open',{source_id:target.source_id,session_id:target.id});
+    if(!lastTask||lastTask.id!==target.id||lastTask.source_id!==target.source_id)return;
+    selectedSource=result.source_id;rememberTask(result.session);trackSnapshot(result.session);attachmentSession(result.session);
+    sendFrame({event:'restored',data:result});
+  }catch(error){
+    if(!window||window.isDestroyed())return;
+    sendFrame({event:'connection',state:'restore_failed',message:error.message,next_step:error.nextStep});
+  }finally{restoring=false;}
+}
+async function createWindow(){
+  bridge=new Bridge(runtimeBinary(),{
+    onEvent:frame=>{
+      userShellIpc?.observe(frame);
+      const update=frame.event==='snapshot'?frame.data
+        :frame.event==='runtime'&&frame.data?.type==='session_updated'?frame.data.session:null;
+      if(update){
+        trackSnapshot(update);
+        if(frame.session_id===attachments.selected?.sessionId)attachmentSession(update);
+      }
+      if(frame.event==='snapshot')rememberTask(frame.data);
+      attachments.observe(frame);
+      sendFrame(frame);
+    },
+    onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();},
+  });
+  const workArea=screen.getPrimaryDisplay().workAreaSize;
+  // Open comfortably inside the screen: at most 1280×820, never more than ~86% of the work area.
+  window=new BrowserWindow({width:Math.max(960,Math.min(1280,Math.round(workArea.width*.86))),height:Math.max(640,Math.min(820,Math.round(workArea.height*.86))),center:true,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:26},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
+  browser=new ManualBrowser({window,WebContentsView,session,shell,onState:state=>{if(window&&!window.isDestroyed())window.webContents.send('desktop:browser-event',state);}});
+  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  window.webContents.on('will-navigate',event=>event.preventDefault());
+  window.webContents.on('will-attach-webview',event=>event.preventDefault());
+  window.on('resize',()=>browser.layout());
+  window.on('close',event=>{if(!quitApproved){event.preventDefault();requestQuit();return;}browser.destroy();});
+  window.on('closed',()=>{attachments.activate(null);window=null;browser=null;folders.clear();app.quit();});
+  await window.loadURL('leveler-desktop://desktop/index.html');
+}
+app.whenReady().then(async()=>{
+  if(process.platform==='darwin'&&app.dock&&!app.isPackaged&&existsSync(brandIcon))app.dock.setIcon(nativeImage.createFromPath(brandIcon));
+  const assets=new Set(['index.html','terminal.mjs','user-shell.mjs','renderer.mjs','state.mjs','presentation.mjs','markdown.mjs','trajectory.mjs','telemetry.mjs','styles.css','command-policy.gen.mjs','icons.mjs','ui.mjs','schedules.mjs','secret-review.mjs','provider-settings.mjs','mcp-settings.mjs','skills-settings.mjs','review.mjs','memory-action.mjs','connection-state.mjs']);
+  protocol.handle('leveler-desktop',request=>{const url=new URL(request.url);const name=url.pathname.slice(1);if(url.hostname!=='desktop')return new Response('Not found',{status:404});if(name==='packages/conversation-presentation/conversation.mjs')return net.fetch(pathToFileURL(path.join(__dirname,app.isPackaged?'../../..':'../..',name)).toString());if(name==='node_modules/marked/lib/marked.esm.js')return net.fetch(pathToFileURL(path.join(__dirname,'../node_modules/marked/lib/marked.esm.js')).toString());if(['node_modules/@xterm/xterm/lib/xterm.mjs','node_modules/@xterm/xterm/css/xterm.css','node_modules/@xterm/addon-fit/lib/addon-fit.mjs'].includes(name))return net.fetch(pathToFileURL(path.join(__dirname,'..',name)).toString());if(!assets.has(name))return new Response('Not found',{status:404});return net.fetch(pathToFileURL(path.join(__dirname,name)).toString());});
+  session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
+  session.defaultSession.setPermissionCheckHandler(()=>false);
+  handle('desktop:list',options=>{const params=taskListOptions(options);const generation=++indexReadGeneration;return bridge.request('list_tasks',params).then(index=>{recentWorkspaces.update(index,params.include_archived,generation);return index;});});
+  closeTerminals=installTerminalIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
+  userShellIpc=installUserShellIpc({handle,bridge:{request:(...args)=>bridge.request(...args)}});
+  handle('desktop:info',()=>bridge.request('runtime_info'));
+  // The badge matches the TUI: the serving binary's CARGO_PKG_VERSION, not the
+  // Electron package version. A missing binary falls back so the badge still
+  // has a version string.
+  handle('desktop:app-info',()=>new Promise(resolve=>{
+    execFile(runtimeBinary(),['--version'],{timeout:8000,maxBuffer:64*1024},(_error,stdout)=>{
+      const reported=String(stdout||'').trim().split(/\s+/)[0];
+      resolve({version:reported||app.getVersion()});
+    });
+  }));
+  handle('desktop:update-check',()=>new Promise((resolve,reject)=>{
+    const binary=runtimeBinary();
+    execFile(binary,['update','--check'],{timeout:20000,maxBuffer:1024*1024},(error,stdout)=>{
+      const text=String(stdout||'');
+      const current=/current:\s*v?([^\s]+)/.exec(text)?.[1];
+      const latest=/latest:\s*v?([^\s]+)/.exec(text)?.[1];
+      if(current&&latest&&(error===null||error?.code===2))return resolve({current,latest,available:error!==null});
+      reject(new Error(error?.killed?'检查更新超时':'检查更新失败'));
+    });
+  }));
+  handle('desktop:files-list',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid file request');
+    if(Object.keys(request).some(key=>!['sessionId','path'].includes(key)))throw new Error('Invalid file request');
+    return withFileSlot(()=>workspaceFiles(request.sessionId).list(request.path??''));
+  });
+  handle('desktop:files-read',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid file request');
+    if(Object.keys(request).some(key=>!['sessionId','path'].includes(key)))throw new Error('Invalid file request');
+    return withFileSlot(()=>workspaceFiles(request.sessionId).read(request.path));
+  });
+  handle('desktop:files-image',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid file request');
+    if(Object.keys(request).some(key=>!['sessionId','path'].includes(key)))throw new Error('Invalid file request');
+    return withFileSlot(()=>workspaceFiles(request.sessionId).readImage(request.path));
+  });
+  // Resolve one content-addressed image the runtime showed this client (a
+  // user attachment or a tool-returned picture). The page names a hash, never
+  // a path; the runtime's media store is the only reader, and the renderer
+  // decides how to display the returned bytes.
+  handle('desktop:fetch-image',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid image request');
+    if(Object.keys(request).length!==1||!Object.hasOwn(request,'sha256'))throw new Error('Invalid image request');
+    if(typeof request.sha256!=='string'||!/^[a-f0-9]{64}$/.test(request.sha256))throw new Error('Invalid image request');
+    return bridge.request('fetch_attachment',{sha256:request.sha256});
+  });
+  handle('desktop:copy-text',value=>copyText(value,clipboard));
+  handle('desktop:open-external',async value=>{const url=new URL(text(value,'url'));if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('Invalid external URL');await shell.openExternal(url.href);return {ok:true};});
+  handle('desktop:open-config',async()=>{const base=process.env.LEVELER_HOME??path.join(os.homedir(),'.leveler');const file=path.join(base,'config.toml');if(!existsSync(file))throw new Error('配置文件不存在');const error=await shell.openPath(file);if(error)throw new Error(error);return {ok:true};});
+  handle('desktop:recent-folder',path=>recentWorkspaces.select(path));
+  handle('desktop:attachment',sessionId=>attachments.choose(text(sessionId,'session')));
+  // A pasted image carries bytes, not a path. Main bounds and decodes them and
+  // only forwards real image content; the Runtime revalidates the payload.
+  handle('desktop:attachment-paste',value=>{
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid pasted attachment');
+    if(Object.keys(value).length!==3||!Object.hasOwn(value,'sessionId')||!Object.hasOwn(value,'name')||!Object.hasOwn(value,'data_base64'))throw new Error('Invalid pasted attachment');
+    if(typeof value.name!=='string'||!value.name||value.name.length>1024)throw new Error('Invalid pasted attachment');
+    if(typeof value.data_base64!=='string'||!value.data_base64||value.data_base64.length>(20*1024*1024*4)/3+8)throw new Error('Invalid pasted attachment');
+    return attachments.importData(text(value.sessionId,'session'),{name:value.name,data_base64:value.data_base64});
+  });
+  // Windows paste events do not expose an image as a renderer File; Chromium
+  // delivers an empty clipboardData. Main is the host clipboard authority, so
+  // the renderer asks for the image bytes and uploads them through the same
+  // bounded ingress. Null means the clipboard has no image.
+  handle('desktop:clipboard-image',async()=>{
+    const items=await clipboard.read();
+    for(const item of items){
+      const type=(item.types??[]).find(candidate=>typeof candidate==='string'&&candidate.startsWith('image/'));
+      if(!type)continue;
+      const blob=await item.getType(type);
+      const bytes=Buffer.from(await blob.arrayBuffer());
+      if(!bytes.length||bytes.length>20*1024*1024)throw new Error('剪贴板图片无法读取或超过 20 MiB');
+      return {name:`粘贴图片-${Date.now()}.png`,data_base64:bytes.toString('base64')};
+    }
+    return null;
+  });
+  handle('desktop:discard-upload',value=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||!Object.hasOwn(value,'sessionId')||!Object.hasOwn(value,'importId'))throw new Error('Invalid upload discard');return attachments.discard(text(value.sessionId,'session'),text(value.importId,'import'));});
+  handle('desktop:folder',async()=>{const result=await dialog.showOpenDialog(window,{title:'选择 Workspace 文件夹',properties:['openDirectory']});if(result.canceled)return null;const id=randomUUID();folders.set(id,result.filePaths[0]);return {id,path:result.filePaths[0]};});
+  handle('desktop:managed-workspace-base',getManagedWorkspaceBase);
+  handle('desktop:managed-workspace-choose-base',async()=>{
+    const result=await dialog.showOpenDialog(window,{title:'选择会话工作目录的存放位置',properties:['openDirectory','createDirectory']});
+    if(result.canceled||!result.filePaths[0])return null;
+    return managedWorkspace.saveBase(managedPreferenceFile(),result.filePaths[0]);
+  });
+  handle('desktop:managed-workspace-reset-base',()=>{
+    rmSync(managedPreferenceFile(),{force:true});
+    return getManagedWorkspaceBase();
+  });
+  handle('desktop:managed-workspace-open-base',async()=>{
+    const {path:base}=getManagedWorkspaceBase();
+    if(!existsSync(base))throw new Error('会话工作目录的存放位置尚未创建');
+    const target=realpathSync(base);
+    if(!statSync(target).isDirectory())throw new Error('会话工作目录的存放位置无法访问');
+    const error=await shell.openPath(target);
+    if(error)throw new Error(error);
+    return {ok:true};
+  });
+  handle('desktop:managed-workspace-open-outputs',async sessionId=>{
+    const root=managedRootFor(text(sessionId,'session'));
+    if(!root)throw new Error('当前会话还没有输出文件夹');
+    const target=managedWorkspace.existingManagedDirectory(path.join(root,'outputs'));
+    const error=await shell.openPath(target);
+    if(error)throw new Error(error);
+    return {ok:true};
+  });
+  handle('desktop:create',async selection=>{let workspace=null;if(selection!==null){workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}attachments.activate(null);const connection=await bridge.request('connect',{workspace});selectedSource=connection.source_id;const result=await bridge.request('create',{goal:''});addRoot(workspace);trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
+  handle('desktop:create-identified',async ({selection,requestId,model,collaboration})=>{
+    if(typeof requestId!=='string'||!requestId)throw new Error('identified creation requires request_id');
+    const workspace=selection===null?null:folders.get(selection);
+    if(selection!==null&&!workspace)throw new Error('请重新选择 Workspace 文件夹');
+    const pinned=model??null;
+    if(pinned!==null&&(typeof pinned!=='object'||Array.isArray(pinned)||Object.keys(pinned).length!==2
+      ||typeof pinned.provider!=='string'||!pinned.provider||pinned.provider.length>256
+      ||typeof pinned.model!=='string'||!pinned.model||pinned.model.length>256))throw new Error('Invalid model selection');
+    if(collaboration!=null&&!['chat','plan','goal'].includes(collaboration))throw new Error('Invalid collaboration selection');
+    const managed=workspace===null?{managed_workspace_base:getManagedWorkspaceBase().path}:{};
+    attachments.activate(null);
+    const connection=await bridge.request('connect',{workspace});
+    selectedSource=connection.source_id;
+    const result=await bridge.request('create_identified',{
+      goal:'',request_id:requestId,model:pinned,...managed,...(collaboration?{collaboration}:{}),
+    });
+    addRoot(workspace);
+    trackSnapshot(result.session);
+    rememberTask(result.session);
+    attachmentSession(result.session);
+    return result;
+  });
+  handle('desktop:open',async task=>{if(!task||typeof task!=='object')throw new Error('Invalid task');attachments.activate(null);let result;try{result=await bridge.request('open',{source_id:text(task.source_id,'source'),session_id:text(task.id,'session')});}catch(error){// A missing workspace is an external state the person can restore; the
+    // raw OS error names neither the cause nor the next step.
+    if(/No such file or directory|os error 2/i.test(String(error?.message??'')))throw new Error('会话的工作区文件夹不存在或无法访问。请恢复该文件夹后重新打开会话。');
+    throw error;}selectedSource=result.source_id;trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
+  handle('desktop:delete-session',async task=>{
+    if(!task||typeof task!=='object'||Array.isArray(task)||Object.keys(task).length!==2||!Object.hasOwn(task,'id')||!Object.hasOwn(task,'source_id'))throw new Error('Invalid task');
+    const target={session_id:text(task.id,'session'),source_id:text(task.source_id,'source')};
+    try{await bridge.request('delete_session',target);}
+    catch(error){
+      if(['outcome_unknown','transport'].includes(error.kind))return {status:'unknown'};
+      throw error;
+    }
+    sessionRoots.delete(target.session_id);
+    managedSessionRoots.delete(target.session_id);
+    if(lastTask?.id===target.session_id&&lastTask.source_id===target.source_id){
+      lastTask=null;
+      selectedSource=null;
+      attachments.activate(null);
+    }
+    return {status:'deleted'};
+  });
+  handle('desktop:snapshot',async sessionId=>{const snapshot=await bridge.request('snapshot',{session_id:text(sessionId,'session')});trackSnapshot(snapshot);rememberTask(snapshot);attachmentSession(snapshot);return snapshot;});
+  // Session-less, read-only model list for the composer picker. Opening the
+  // picker must never create a session.
+  handle('desktop:models',async selection=>{let workspace=null;if(selection!==null){if(typeof selection!=='string'||!selection)throw new Error('Invalid workspace selection');workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}return bridge.request('models',{workspace});});
+  // The home composer has no session, so it cannot send ListSkills. This reads
+  // the same registry `leveler skills list` uses. A chosen workspace is one
+  // Main already authorized; with none, an empty directory stands in so the
+  // scan still sees user and built-in skills and no foreign project.
+  handle('desktop:skills',async selection=>{let workspace=null;if(selection!==null){if(typeof selection!=='string'||!selection)throw new Error('Invalid workspace selection');workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}return listSkillCatalog(workspace);});
+  // Provider management is host-side user configuration. The renderer only
+  // receives masked facts; a key travels once in the request and is never sent
+  // back. The workspace is resolved from state Main already authorized (the
+  // open session's tracked root, or a folder the native picker returned).
+  const providerRequest=(request,keys)=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid provider request');
+    if(Object.keys(request).length!==keys.length||keys.some(key=>!Object.hasOwn(request,key)))throw new Error('Invalid provider request');
+    return request;
+  };
+  const providerWorkspace=request=>{
+    providerRequest(request,Object.keys(request));
+    if(request.sessionId!==null){
+      if(typeof request.sessionId!=='string'||!request.sessionId)throw new Error('Invalid provider request');
+      return sessionRoots.get(request.sessionId)??null;
+    }
+    if(request.selection===null)return null;
+    if(typeof request.selection!=='string'||!request.selection)throw new Error('Invalid provider request');
+    const workspace=folders.get(request.selection);
+    if(!workspace)throw new Error('请重新选择 Workspace 文件夹');
+    return workspace;
+  };
+  const providerContext=['selection','sessionId'];
+  const providerObject=(value,{models})=>{
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid provider');
+    const keys=['id','protocol','base_url','api_key_env','api_key',...(models?['models']:[])];
+    if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key)))throw new Error('Invalid provider');
+    for(const key of ['id','protocol'])if(typeof value[key]!=='string'||!value[key]||value[key].length>2048)throw new Error('Invalid provider');
+    // An edit may omit the base URL ("null = keep the stored one"); the bridge
+    // still requires a non-empty endpoint on add.
+    if(value.base_url!==null&&(typeof value.base_url!=='string'||value.base_url.length>2048))throw new Error('Invalid provider');
+    for(const key of ['api_key_env','api_key'])if(value[key]!==null&&(typeof value[key]!=='string'||value[key].length>16*1024))throw new Error('Invalid provider');
+    if(models){
+      if(!Array.isArray(value.models)||value.models.length>8)throw new Error('Invalid provider models');
+      for(const model of value.models){
+        if(!model||typeof model!=='object'||Array.isArray(model)||Object.keys(model).length!==2||!Object.hasOwn(model,'id')||!Object.hasOwn(model,'context_window'))throw new Error('Invalid provider model');
+        if(typeof model.id!=='string'||!model.id||model.id.length>128)throw new Error('Invalid provider model');
+        if(model.context_window!==null&&(!Number.isSafeInteger(model.context_window)||model.context_window<1024||model.context_window>16777216))throw new Error('Invalid context window');
+      }
+    }
+    return {id:value.id,protocol:value.protocol,base_url:value.base_url,api_key_env:value.api_key_env,api_key:value.api_key,...(models?{models:value.models}:{})};
+  };
+  handle('desktop:providers',request=>{providerRequest(request,providerContext);return bridge.request('providers',{workspace:providerWorkspace(request)});});
+  handle('desktop:provider-save',async request=>{
+    providerRequest(request,[...providerContext,'mode','provider']);
+    const workspace=providerWorkspace(request);
+    const mode=request.mode;
+    if(!['add','edit'].includes(mode))throw new Error('Invalid provider mode');
+    const provider=providerObject(request.provider,{models:true});
+    return bridge.request('provider_save',{workspace,mode,provider});
+  });
+  handle('desktop:provider-remove',async request=>{
+    providerRequest(request,[...providerContext,'id']);
+    const workspace=providerWorkspace(request);
+    if(typeof request.id!=='string'||!request.id||request.id.length>64)throw new Error('Invalid provider request');
+    return bridge.request('provider_remove',{workspace,id:request.id});
+  });
+  handle('desktop:provider-models',async request=>{
+    providerRequest(request,[...providerContext,'id','provider']);
+    const workspace=providerWorkspace(request);
+    const provider=request.provider===null?null:providerObject(request.provider,{models:false});
+    if(provider===null&&(typeof request.id!=='string'||!request.id||request.id.length>64))throw new Error('Invalid provider request');
+    if(provider!==null&&request.id!==null)throw new Error('Invalid provider request');
+    return bridge.request('provider_models',{workspace,id:request.id,provider});
+  });
+  handle('desktop:provider-test',async request=>{
+    providerRequest(request,[...providerContext,'id','model']);
+    const workspace=providerWorkspace(request);
+    if(typeof request.id!=='string'||!request.id||request.id.length>64)throw new Error('Invalid provider request');
+    const model=request.model??null;
+    if(model!==null&&(typeof model!=='object'||Array.isArray(model)||Object.keys(model).length!==2||typeof model.provider!=='string'||typeof model.model!=='string'||!model.model||model.model.length>128))throw new Error('Invalid provider model');
+    return bridge.request('provider_test',{workspace,id:request.id,model});
+  });
+  handle('desktop:default-model-set',async request=>{
+    providerRequest(request,[...providerContext,'model']);
+    const workspace=providerWorkspace(request);
+    const model=request.model;
+    if(!model||typeof model!=='object'||Array.isArray(model)||Object.keys(model).length!==2||typeof model.provider!=='string'||!model.provider||model.provider.length>256||typeof model.model!=='string'||!model.model||model.model.length>256)throw new Error('Invalid provider model');
+    return bridge.request('default_model_set',{workspace,model:{provider:model.provider,model:model.model}});
+  });
+  // Search settings are global, so they carry no workspace context. The
+  // shape is bounded here and validated again by the bridge and the config
+  // parser; a key is forwarded once and never returned.
+  const searchDraft=value=>{
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid search settings');
+    const allowed=['enabled','provider','api_key','clear_api_key','api_key_env','base_url','max_results','timeout_ms'];
+    if(Object.keys(value).some(key=>!allowed.includes(key)))throw new Error('Invalid search settings');
+    if(typeof value.enabled!=='boolean')throw new Error('Invalid search settings');
+    for(const [key,max] of [['provider',64],['api_key',16384],['api_key_env',256],['base_url',2048]])if(value[key]!==undefined&&value[key]!==null&&(typeof value[key]!=='string'||value[key].length>max))throw new Error('Invalid search settings');
+    if(value.clear_api_key!==undefined&&typeof value.clear_api_key!=='boolean')throw new Error('Invalid search settings');
+    for(const [key,min,max] of [['max_results',1,50],['timeout_ms',1,600000]])if(value[key]!==undefined&&value[key]!==null&&(!Number.isInteger(value[key])||value[key]<min||value[key]>max))throw new Error('Invalid search settings');
+    return value;
+  };
+  // Global live options: delegation, Git attribution and the idle assists.
+  // The shape is exactly four booleans; everything else is refused here.
+  const agentOptions=value=>{
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid agent options');
+    const keys=['delegation','co_author','prompt_suggestions','away_summary'];
+    if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key)||typeof value[key]!=='boolean'))throw new Error('Invalid agent options');
+    return value;
+  };
+  handle('desktop:agent-options',()=>bridge.request('agent_options',{}));
+  handle('desktop:agent-options-save',request=>bridge.request('agent_options_save',agentOptions(request)));
+  handle('desktop:search-settings',()=>bridge.request('search_settings',{}));
+  handle('desktop:search-save',request=>bridge.request('search_save',searchDraft(request)));
+  // The global Thinking default is a root config key. The renderer sends only
+  // a closed vocabulary value or null (meaning "no explicit default").
+  handle('desktop:thinking-settings',()=>bridge.request('thinking_settings',{}));
+  handle('desktop:thinking-settings-save',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).length!==1||!Object.hasOwn(request,'level'))throw new Error('Invalid Thinking setting');
+    const levels=['auto','off','minimal','low','medium','high','max'];
+    if(request.level!==null&&!levels.includes(request.level))throw new Error('Invalid Thinking setting');
+    return bridge.request('thinking_settings_save',{level:request.level});
+  });
+  // Goal resource budget. Main bounds the numeric draft; the host validates
+  // ranges and writes the one locked global `[limits]` table. Project
+  // overrides are read back, never written from here.
+  const budgetNumber=(value,max)=>{
+    if(value===null||value===undefined)return null;
+    if(!Number.isSafeInteger(value)||value<0||value>max)throw new Error('Invalid budget value');
+    return value;
+  };
+  handle('desktop:budget-settings',()=>bridge.request('budget_settings',{}));
+  handle('desktop:budget-save',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request))throw new Error('Invalid budget settings');
+    const keys=['max_model_tokens','max_cost_usd_micros','max_duration_seconds','soft_limit_percent'];
+    if(Object.keys(request).some(key=>!keys.includes(key)))throw new Error('Invalid budget settings');
+    const draft={
+      max_model_tokens:budgetNumber(request.max_model_tokens,1e12),
+      max_cost_usd_micros:budgetNumber(request.max_cost_usd_micros,1e12),
+      max_duration_seconds:budgetNumber(request.max_duration_seconds,31536000),
+      soft_limit_percent:budgetNumber(request.soft_limit_percent,100),
+    };
+    if(draft.soft_limit_percent!==null&&draft.soft_limit_percent<1)throw new Error('Invalid budget settings');
+    return bridge.request('budget_save',draft);
+  });
+  // The Agent browser product is an open vocabulary owned by the runtime's
+  // BrowserProduct parser; Main bounds it to the four real ids.
+  handle('desktop:browser-settings',()=>bridge.request('browser_settings',{}));
+  handle('desktop:browser-settings-save',request=>{
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).length!==1||!Object.hasOwn(request,'product'))throw new Error('Invalid browser setting');
+    if(request.product!==null&&!['safari','chrome','edge','chromium'].includes(request.product))throw new Error('Invalid browser setting');
+    return bridge.request('browser_settings_save',{product:request.product});
+  });
+  handle('desktop:storage-usage',()=>bridge.request('storage_usage'));
+  handle('desktop:storage-sessions',params=>bridge.request('storage_sessions',params));
+  handle('desktop:storage-session-export',async task=>{
+    if(!task||typeof task!=='object'||Array.isArray(task)||Object.keys(task).length!==2||!Object.hasOwn(task,'id')||!Object.hasOwn(task,'source_id'))throw new Error('Invalid task');
+    const sessionId=text(task.id,'session');
+    const sourceId=text(task.source_id,'source');
+    const filename=sessionId.replace(/[^a-zA-Z0-9-]/g,'').slice(0,40);
+    const selection=await dialog.showSaveDialog(window,{title:'导出对话文本',defaultPath:filename?`leveler-chat-${filename}.md`:'leveler-chat.md',filters:[{name:'Markdown',extensions:['md']}]});
+    if(selection.canceled||!selection.filePath)return {status:'cancelled'};
+    try{return await bridge.request('storage_export_session',{session_id:sessionId,source_id:sourceId,output_path:selection.filePath});}
+    catch(error){if(['outcome_unknown','transport'].includes(error.kind))return {status:'unknown'};throw error;}
+  });
+  handle('desktop:storage-clean-safe',previewId=>{
+    if(typeof previewId!=='string'||!previewId||previewId.length>128)throw new Error('清理预览无效');
+    return bridge.request('storage_clean_safe',{preview_id:previewId});
+  });
+  handle('desktop:runtime-reload',()=>bridge.request('runtime_reload',{}));
+  handle('desktop:connection-status',()=>bridge.status());
+  handle('desktop:reconnect',()=>bridge.reconnect());
+  handle('desktop:open-in-app-apps',async()=>{const apps=installedCatalog();return Promise.all(apps.map(async app=>({...app,icon:await appIcon(app.path)})));});
+  handle('desktop:open-in-app',async value=>{
+    if(!value||typeof value!=='object'||Array.isArray(value)
+      ||Object.keys(value).some(key=>!['path','appId','action','sessionId'].includes(key)))throw new Error('Invalid open request');
+    const action=value.action;
+    if(!['open','reveal','default'].includes(action))throw new Error('Invalid open action');
+    const root=value.sessionId==null?null:managedRootFor(text(value.sessionId,'session'));
+    const target=resolveTarget(value.path,root?[root]:[...allowedRoots]);
+    if(action==='reveal'&&!statSync(target).isDirectory()){
+      shell.showItemInFolder(target);
+      return {ok:true};
+    }
+    if(action!=='open'||value.appId==='finder'){
+      const error=await shell.openPath(target);
+      if(error)throw new Error(error);
+      return {ok:true};
+    }
+    const appId=text(value.appId,'application');
+    const selected=installedCatalog().find(candidate=>candidate.id===appId);
+    if(!selected)throw new Error('应用不可用');
+    const child=spawn('/usr/bin/open',['-a',selected.path,target],{detached:true,stdio:'ignore'});
+    child.unref();
+    return {ok:true};
+  });
+  handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}};});});
+  // Read-only credential review: the host runs the same detector the runtime
+  // admission uses and returns masks, names and spans — never the value.
+  handle('desktop:secret-scan',content=>{if(typeof content!=='string'||content.length>200000)throw new Error('Invalid secret scan request');return bridge.request('secret_scan',{content});});
+  handle('desktop:browser-state',()=>browser.state());
+  handle('desktop:browser-command',command=>browser.command(command));
+  handle('desktop:browser-surface',surface=>browser.surface(surface));
+  await createWindow();
+  const settings=settingsMenuItem(()=>window);
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform==='darwin'?[{label:'CodeLeveler',submenu:[{role:'about'},{type:'separator'},settings,{type:'separator'},{role:'services'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{role:'quit'}]}]:[]),
+    {label:'File',submenu:[...(process.platform==='darwin'?[]:[settings,{type:'separator'}]),{role:'close'}]},
+    {role:'editMenu'},{role:'viewMenu'},{role:'windowMenu'}
+  ]));
+}).catch(error=>{console.error(error.message);app.quit();});
+app.on('window-all-closed',()=>app.quit());
+let quitting=false;
+app.on('before-quit',event=>{
+  if(!quitApproved){event.preventDefault();requestQuit();return;}
+  if(bridge&&!quitting){event.preventDefault();quitting=true;Promise.allSettled([closeTerminals(),userShellIpc?.shutdown()??Promise.resolve()]).finally(()=>bridge.close()).finally(()=>app.quit());}
+});

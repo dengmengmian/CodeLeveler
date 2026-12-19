@@ -14,7 +14,7 @@ cargo run --locked -p leveler-cli -- --version
 
 ## 本地运行桌面端
 
-见[桌面端构建说明](apps/leveler-desktop/README.md)。
+见[桌面端构建说明](products/codeleveler/desktop/README.md)。
 
 ## 修改与验证
 

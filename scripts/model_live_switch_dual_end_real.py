@@ -36,7 +36,8 @@ closure.EVIDENCE = str(OUT)
 
 class Desktop:
     def __init__(self, env, workspace):
-        driver = ROOT / "apps/leveler-desktop/scripts/dual-end-driver.mjs"
+        desktop = ROOT / "products/codeleveler/desktop"
+        driver = desktop / "scripts/dual-end-driver.mjs"
         driver_env = dict(env)
         driver_env.update({
             "LEVELER_BINARY": base.BIN,
@@ -45,7 +46,7 @@ class Desktop:
         })
         self.proc = subprocess.Popen(
             ["node", str(driver)],
-            cwd=str(ROOT / "apps/leveler-desktop"),
+            cwd=str(desktop),
             env=driver_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

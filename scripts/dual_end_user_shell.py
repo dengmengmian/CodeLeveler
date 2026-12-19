@@ -75,12 +75,13 @@ class Handler(BaseHTTPRequestHandler):
 
 class Desktop:
     def __init__(self, env: dict[str, str], workspace: Path) -> None:
-        driver = HERE.parent / "apps/leveler-desktop/scripts/dual-end-driver.mjs"
+        desktop = HERE.parent / "products/codeleveler/desktop"
+        driver = desktop / "scripts/dual-end-driver.mjs"
         driver_env = dict(env)
         driver_env.update({"LEVELER_BINARY": binary, "DUAL_WORKSPACE": str(workspace), "DUAL_OUTPUT": str(out)})
         self.proc = subprocess.Popen(
             ["node", str(driver)],
-            cwd=str(HERE.parent / "apps/leveler-desktop"),
+            cwd=str(desktop),
             env=driver_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

@@ -1,0 +1,1254 @@
+// Chrome labels project protocol facts without exposing workspace paths.
+/** @param {{model?:string,provider?:string}|null|undefined} model @returns {string} */
+export function modelLabel(model){return typeof model?.model==='string'?model.model:'';}
+/** `0.1s`-style duration, the same shape the terminal paints. @param {number} elapsedMs */
+export function thoughtDuration(elapsedMs){if(elapsedMs<100)return '<0.1s';const seconds=elapsedMs/1000;return seconds<10?`${seconds.toFixed(1)}s`:`${Math.round(seconds)}s`;}
+/** @param {string|null|undefined} path @returns {string} */
+export function workspaceLabel(path){return path?path.split(/[\\/]/).filter(Boolean).at(-1)||path:'No Workspace';}
+import * as shared from '../../packages/conversation-presentation/conversation.mjs';
+
+/** @typedef {{id?:string,name?:string,arguments?:string|Record<string,unknown>,preview?:string,status?:string}} ToolProjection */
+/** @type {Record<string,string>} */
+const toolNames={
+ read_file:'查看文件',read:'查看文件',grep:'搜索文件内容',search:'搜索文件内容',glob:'查找文件',find_files:'查找文件',list_files:'查看目录',list_directory:'查看目录',
+ bash:'运行命令',command:'运行命令',run_command:'运行命令',shell:'运行命令',shell_command:'运行命令',write:'写入文件',edit:'修改文件',write_file:'写入文件',edit_file:'修改文件',delete_file:'删除文件',move_file:'移动文件',apply_patch:'修改文件',
+ web_search:'网页搜索',web_fetch:'网页获取',browser_navigate:'浏览网页',browser_click:'操作网页',browser_act:'操作网页',browser_inspect:'检查网页',browser_tab:'管理浏览器标签',
+ load_skill:'使用技能',update_plan:'更新计划',request_user_input:'询问用户',spawn_agent:'创建子智能体',
+ get_task:'查看任务',kill_task:'停止任务',wait_task:'等待任务',read_project_rules:'读取项目规则',
+ find_references:'查找引用',find_symbol:'查找符号',read_symbol:'查看符号',view_image:'查看图片',
+ git_diff:'查看变更',git_status:'查看状态',diagnostics:'运行诊断',blast_radius:'分析影响面',
+};
+/** @param {ToolProjection} tool @returns {string} */
+export function toolLabel(tool){
+  const name=tool.name??'';
+  const mcp=/^mcp__(.+?)__(.+)$/.exec(name);
+  if(mcp)return `MCP · ${mcp[1]} / ${mcp[2]}`;
+  return toolNames[name]??(name.startsWith('browser_')?'浏览器操作':'工具调用');
+}
+/** @param {ToolProjection} tool @returns {string} */
+export function toolTarget(tool){try{const args=typeof tool.arguments==='string'?JSON.parse(tool.arguments):tool.arguments;if(!args||typeof args!=='object')return '';for(const key of ['path','command','cmd','pattern','query','url'])if(typeof args[key]==='string')return args[key];if(typeof args.program==='string')return [args.program,...(Array.isArray(args.args)?args.args.filter(/** @param {unknown} a */ a=>typeof a==='string'):[])].join(' ');return '';}catch{return '';}}
+/** A failed tool's first reason line, for the collapsed row.
+ *
+ * The row already names the tool and target; a bare 失败 makes the reader
+ * expand every card to learn why. Command exit codes have their own badge and
+ * their first preview line is just `exit: N`, so command rows return nothing.
+ * The full runtime output stays in the expanded card.
+ * @param {ToolProjection} tool @returns {string} */
+export function toolFailureReason(tool){
+  if(contractToolStatus(tool?.status??'')!=='failed') return '';
+  if(['command','run_command','shell_command','bash','shell'].includes(tool?.name??'')) return '';
+  const preview=typeof tool.preview==='string'?tool.preview:'';
+  const line=preview.split(/\r?\n/).map(value=>value.trim()).find(Boolean);
+  if(!line) return '';
+  const chars=Array.from(line.replace(/\s+/g,' '));
+  return chars.length>120?`${chars.slice(0,120).join('')}…`:chars.join('');
+}
+/** @param {ToolProjection} tool */
+export function browserActivity(tool){return tool.name?.startsWith('browser_')?{id:tool.id,label:toolLabel(tool),target:toolTarget(tool),preview:tool.preview??'',status:tool.status??'unknown'}:null;}
+/** @param {{message:string}[]} errors */
+export function sourceErrorSummary(errors){
+ const counts=new Map();for(const error of errors)counts.set(error.message,(counts.get(error.message)??0)+1);
+ return {summary:errors.length?`${errors.length} 个任务来源读取失败（${counts.size} 种错误）`:'',details:[...counts].map(([message,count])=>({message,count}))};
+}
+/** @param {string|undefined} time @param {number} [now] @returns {string} */
+export function relativeActivity(time,now=Date.now()){
+ const value=Date.parse(time??'');if(!Number.isFinite(value))return '';const minutes=Math.max(0,Math.floor((now-value)/60000));if(minutes<1)return '刚刚';if(minutes<60)return `${minutes} 分钟前`;const hours=Math.floor(minutes/60);if(hours<24)return `${hours} 小时前`;return `${Math.floor(hours/24)} 天前`;
+}
+/** Pinned chats leave their group. Order follows the saved ids; unknown and duplicate ids are skipped.
+ *  @param {NavigationTask[]} tasks @param {string[]|undefined} pinnedIds
+ *  @returns {{pinned:NavigationTask[],rest:NavigationTask[]}} */
+export function splitPinnedTasks(tasks,pinnedIds){
+ const byId=new Map();
+ for(const task of tasks) if(task&&typeof task.id==='string'&&!byId.has(task.id)) byId.set(task.id,task);
+ const pinned=[];const seen=new Set();
+ for(const id of Array.isArray(pinnedIds)?pinnedIds:[]){
+  if(typeof id!=='string'||seen.has(id)) continue;
+  const task=byId.get(id);if(!task) continue;
+  seen.add(id);pinned.push(task);
+ }
+ return {pinned,rest:tasks.filter(task=>!task||typeof task.id!=='string'||!seen.has(task.id))};
+}
+/** A new pin goes to the front of 置顶. Unpinning drops every copy of that id.
+ *  @param {string[]|undefined} pinnedIds @param {string} id @returns {string[]} */
+export function togglePinnedIds(pinnedIds,id){
+ const current=[];const seen=new Set();
+ for(const item of Array.isArray(pinnedIds)?pinnedIds:[]){
+  if(typeof item!=='string'||seen.has(item)) continue;
+  seen.add(item);current.push(item);
+ }
+ return seen.has(id)?current.filter(item=>item!==id):[id,...current];
+}
+/** @param {string|undefined} mode @returns {string} */
+export function permissionLabel(mode){const labels=/** @type {Record<string,string>} */ ({full_access:'完全访问',assisted:'替我审批',request_approval:'请求批准'});return labels[mode??'']??'权限由 Runtime 决定';}
+// ── Product collaboration axis ───────────────────────────────────────────
+// `chat | plan | goal` is a durable session fact owned by the Runtime. These
+// helpers only name it and build the one typed command that changes it.
+const COLLABORATION_LABELS=/** @type {Record<string,string>} */ ({chat:'对话',plan:'计划',goal:'目标'});
+/** @param {string|null|undefined} mode @returns {string} */
+export function collaborationLabel(mode){return COLLABORATION_LABELS[mode??'']??'对话';}
+/** @param {string} mode */
+export function validCollaboration(mode){return Object.hasOwn(COLLABORATION_LABELS,mode);}
+/** The one command that asks the Runtime to change the session's axis. The
+ *  deprecated `work_profile` field is required by the wire type and carries no
+ *  product meaning. @param {string} sessionId @param {string} mode */
+export function collaborationCommand(sessionId,mode){if(!sessionId||!validCollaboration(mode))throw new Error('无效的执行模式');return {type:'set_product_axes',session_id:sessionId,work_profile:'single',collaboration:mode};}
+/** The exact declared plan body the runtime compares a confirmation against.
+ * @param {{steps?:{index?:number,description?:string}[]}|null|undefined} plan @returns {string} */
+export function planConfirmationText(plan){
+  if(!plan?.steps?.length)return '';
+  return plan.steps.map((step,index)=>`${step.index ?? index}. ${step.description ?? ''}`).join('\n').trimEnd();
+}
+/** Stable identity for one declared proposal; a new declaration re-opens the decision.
+ * @param {{steps?:{index?:number,description?:string,status?:string}[]}|null|undefined} plan @returns {string} */
+export function planApprovalKey(plan){
+  return (plan?.steps ?? []).map((step,index)=>`${step.index ?? index}:${step.description ?? ''}:${step.status ?? ''}`).join('|');
+}
+/** Whether the Runtime's own snapshot confirmed the requested axis. The
+ *  renderer must never treat the local choice as success.
+ *  @param {{session?:{id?:string,collaboration?:string|undefined}}|null} state
+ *  @param {string} sessionId @param {string} mode */
+export function collaborationConfirmed(state,sessionId,mode){return state?.session?.id===sessionId&&(state.session.collaboration??'chat')===mode;}
+/** The runtime stopped opening empty Goal windows. This is not completion,
+ *  failure or budget exhaustion: the goal still owes its work. The count is
+ *  the runtime's own structured fact. @param {number} windows */
+export function goalContinuationStopLabel(windows){const n=Number.isFinite(windows)&&windows>0?windows:0;return `自动续跑已停止 · 连续 ${n} 个窗口没有执行工作 · 目标仍未完成，可发送消息继续`;}
+
+/** @param {{primary_workspace?:string|null}[]} tasks @param {string} [query] */
+export function recentWorkspaces(tasks,query=''){
+ const paths=[...new Set(tasks.map(task=>task.primary_workspace).filter(/** @returns {path is string} */ path=>typeof path==='string'&&!!path))];return paths.map(path=>({path,name:workspaceLabel(path)})).filter(workspace=>workspace.name.toLowerCase().includes(query.trim().toLowerCase()));
+}
+/** @typedef {{id?:string,title?:string,primary_workspace?:string|null,status?:string,last_activity_at?:string,updated_at?:string}} NavigationTask */
+/** @template {NavigationTask} T @param {T[]} tasks @param {{status:string,time:string}} filters @param {number} [now] @returns {T[]} */
+export function filterTasks(tasks,filters,now=Date.now()){
+ const today=new Date(now);today.setHours(0,0,0,0);const since=filters.time==='today'?today.getTime():filters.time==='7d'?now-7*86400000:now-30*86400000;
+ return tasks.filter(task=>filters.status==='all'||task.status===filters.status).filter(task=>{if(filters.time==='all')return true;const time=Date.parse(task.last_activity_at??task.updated_at??'');return Number.isFinite(time)&&time>=since&&time<=now;});
+}
+/** @template {NavigationTask} T @param {T[]} tasks @param {string} query */
+export function taskSearchResults(tasks,query){
+ const q=query.trim().toLowerCase();const taskMatches=tasks.filter(task=>`${task.title??''} ${task.primary_workspace??''}`.toLowerCase().includes(q)).slice(0,40).map(task=>({type:'task',task}));
+ const spaces=recentWorkspaces(tasks,q).slice(0,20).map(workspace=>({type:'workspace',workspace}));return [...taskMatches,...spaces];
+}
+/** @param {string|null|undefined} sessionId @param {string} name */
+export function renameCommand(sessionId,name){if(!sessionId)throw new Error('请先选择任务');name=name.trim();if(!name)throw new Error('请输入标题');if(name.length>256)throw new Error('标题最多 256 个字符');return {type:'rename_session',session_id:sessionId,name};}
+/** @param {{id:string,text:string}[]} messages @param {string} query */
+export function conversationMatches(messages,query){
+ const needle=query.trim();if(!needle)return [];
+ const pattern=Array.from(needle).map(char=>'\\^$.*+?()[]{}|'.includes(char)?'\\'+char:char).join('');
+ const matcher=new RegExp(pattern,'giu'),matches=[];
+ for(const message of messages)for(const match of message.text.matchAll(matcher))matches.push({id:message.id,start:match.index,end:match.index+match[0].length});
+ return matches;
+}
+/** Stamped by the runtime on the user-role message that replaces compacted history. */
+export const COMPACTION_SUMMARY_PREFIX = '对话摘要（已压缩历史）';
+export const COMPACTION_BREADCRUMB_PREFIX = '[Earlier context was compacted';
+/** @param {string} text */
+export function isCompactionSummaryText(text){if(typeof text!=='string')return false;const value=text.trimStart();return value.startsWith(COMPACTION_SUMMARY_PREFIX)||value.startsWith(COMPACTION_BREADCRUMB_PREFIX);}
+/** @param {string} text */
+export function compactionBody(text){if(!isCompactionSummaryText(text))return text;const value=text.trimStart();if(value.startsWith(COMPACTION_BREADCRUMB_PREFIX)){const at=value.indexOf(COMPACTION_SUMMARY_PREFIX);return at>=0?value.slice(at+COMPACTION_SUMMARY_PREFIX.length).replace(/^：\s*/,'').trimStart():value;}return value.slice(COMPACTION_SUMMARY_PREFIX.length).replace(/^：\s*/,'').trimStart();}
+
+/** @param {{role:string,kind?:string,text?:string}} message */
+export function messageKind(message){if(message.kind==='runtime_notice')return 'notice';if(message.kind==='compaction_summary'||(message.role==='user'&&isCompactionSummaryText(message.text??'')))return 'summary';return ['user','assistant'].includes(message.role)?message.role:'other';}
+/** @param {{role:string,kind?:string}} message */
+export function messageRoleLabel(message){if(message.kind==='runtime_notice')return '运行提示';if(message.kind==='compaction_summary')return '上下文摘要';return message.role==='user'?'你':message.role==='assistant'?'CodeLeveler':message.role;}
+
+/**
+ * Clipboard markdown of the dialogue already projected on screen.
+ * Headings match the terminal `/export` body. Tool evidence stays there:
+ * arguments can carry secrets, and this copy has no stdout or artifact paths.
+ * Runtime notices are chrome, not dialogue. A compaction summary is included
+ * as the body the transcript already shows.
+ * @param {{id?: string, repository?: string}|null|undefined} session
+ * @param {Array<{role?: string, kind?: string, text?: string}>|null|undefined} messages
+ * @returns {string|null}
+ */
+export function conversationMarkdown(session, messages) {
+  const blocks = [];
+  for (const message of messages ?? []) {
+    const kind = messageKind({ ...message, role: message.role ?? '' });
+    if (kind !== 'user' && kind !== 'assistant' && kind !== 'summary') continue;
+    const raw = String(message.text ?? '');
+    const text = (kind === 'summary' ? compactionBody(raw) : raw).trim();
+    if (!text) continue;
+    const heading = kind === 'assistant' ? '## 助手' : kind === 'summary' ? '## 上下文摘要' : '## 你';
+    blocks.push({ kind, heading, text });
+  }
+  if (!blocks.length) return null;
+  const lines = ['# CodeLeveler 对话导出', ''];
+  const id = typeof session?.id === 'string' ? session.id.trim() : '';
+  if (id) lines.push(`- 会话: ${id}`);
+  const repository = typeof session?.repository === 'string' ? session.repository.trim() : '';
+  if (repository) lines.push(`- 项目: ${repository}`);
+  if (lines.length > 2) lines.push('');
+  let body = '';
+  for (const [index, block] of blocks.entries()) {
+    if (index > 0 && (block.kind === 'user' || block.kind === 'summary')) body += '---\n\n';
+    body += `${block.heading}\n\n${block.text}\n\n`;
+  }
+  return `${lines.join('\n')}\n${body}`.replace(/\n+$/, '\n');
+}
+
+/**
+ * Header badge for background jobs. Cleared settled rows are gone: the count
+ * uses the same set the list does, so a clear cannot leave a stale number.
+ * @param {Array<{task_id?: string}>|null|undefined} live
+ * @param {Array<{task_id?: string}>|null|undefined} settled
+ * @param {Set<string>|null|undefined} cleared
+ * @returns {{label: string, state: 'running'|'done'}|null}
+ */
+export function backgroundJobBadge(live, settled, cleared) {
+  const running = (live ?? []).length;
+  const finished = (settled ?? []).filter(job => job.task_id === undefined || !cleared?.has(job.task_id)).length;
+  if (!running && !finished) return null;
+  if (running) return { label: `${running} 个后台任务运行中`, state: 'running' };
+  return { label: `${finished} 个后台任务`, state: 'done' };
+}
+
+/** The runtime stop words a Goal recap's machine reason maps to.
+ * @type {Record<string, string>} */
+const RECAP_STOP_OUTCOMES = {
+  incomplete: '本轮未完成',
+  blocked: '目标受阻',
+  budget_limited: '预算用尽',
+  turn_limit_reached: '预算用尽',
+  interrupted: '已中断',
+  cancelled: '已取消',
+  failed: '失败',
+  yielded: '本轮结束',
+  completed: '已完成',
+  answered: '已回答',
+};
+
+/** The durable stop reason a recap reports, in the user's words.
+ * @param {any} detail @param {any} outcome */
+export function recapStopLabel(detail, outcome) {
+  const text = typeof detail === 'string' ? detail.trim() : '';
+  if (text.startsWith('no-progress streak')) return '无进展 · 连续拒绝后已停止';
+  if (text.includes('budget_exhausted') || text.includes('budget exhausted') || text.includes('预算已耗尽') || text.includes('model token budget') || text.includes('model cost budget') || text.includes('model_step_ceiling') || text.includes('mechanical safety breaker')) return '预算用尽 · 可以说「继续」接着做';
+  if (text.includes('update_goal')) return 'goal 未确认完成';
+  if (text) return text;
+  const key = typeof outcome === 'string' ? outcome.trim() : '';
+  return RECAP_STOP_OUTCOMES[key] ?? key;
+}
+
+/** The new recap fields a client renders, with absent/old data tolerated.
+ * @param {any} recap */
+export function recapDetail(recap) {
+  if (!recap || typeof recap !== 'object') return { steps: [], stop: '' };
+  /** @type {any[]} */
+  const completed = Array.isArray(recap.completed_steps) ? recap.completed_steps : [];
+  const steps = completed.filter(step => typeof step === 'string' && step.trim() !== '');
+  return { steps, stop: recapStopLabel(recap.stop_detail, recap.stop_outcome) };
+}
+/** @template {{role:string,kind?:string}} T @param {T[]} messages @returns {T[]} */
+export function historyQuestions(messages){return messages.filter(message=>messageKind(message)==='user');}
+
+/** The round's status in the contract vocabulary. @param {{tools:Array<{status:string}>}} round */
+export function contractRoundStatus(round){const statuses=round.tools.map(tool=>contractToolStatus(tool.status));if(statuses.includes('running'))return 'running';if(round.tools.length>0&&statuses.every(status=>status==='ok'))return 'ok';if(statuses.includes('failed'))return 'failed';if(statuses.includes('cancelled'))return 'cancelled';return 'unknown';}
+
+/** @param {string} status */
+export function planStepLabel(status){const labels=/** @type {Record<string,string>} */({pending:'待执行',running:'进行中',done:'已完成',failed:'失败',skipped:'已跳过',abandoned:'已弃用'});return labels[status]??`未知状态：${status}`;}
+/** Delivered/open steps, excluding history the model abandoned.
+ *  @template {{status?:string}} T
+ *  @param {T[]} steps */
+export function planActiveSteps(steps){return steps.filter(step=>step.status!=='abandoned');}
+
+/** One session's latest plan. The Runtime's plan lifecycle describes the task
+ * that owned the declaration; only the step statuses prove what was done.
+ * @param {{plan?:{state?:string,steps:{status:string,description:string}[]}|null,status?:string}|null} state */
+export function conversationPlan(state) {
+  const plan = state?.plan;
+  if (!plan?.steps.length) return null;
+  const status = state?.status ?? '';
+  const steps = planActiveSteps(plan.steps);
+  const total = steps.length;
+  const done = steps.filter(step => step.status === 'done').length;
+  let phase = 'active';
+  let current = null;
+  if (total === 0) phase = 'abandoned';
+  else if (done === total) phase = 'completed';
+  else if (plan.state === 'interrupted') phase = steps.some(step => step.status === 'failed') ? 'failed' : 'interrupted';
+  else if (plan.state === 'completed') phase = 'incomplete';
+  else if (status === 'running') {
+    phase = 'running';
+    current = steps.find(step => step.status === 'running')?.description ?? null;
+  } else if (['answered', 'completed', 'incomplete'].includes(status)) phase = 'incomplete';
+  else if (['interrupted', 'cancelled'].includes(status)) phase = 'interrupted';
+  else if (['failed', 'blocked', 'waiting_user'].includes(status)) phase = status;
+  return { phase, done, total, current };
+}
+
+/**
+ * Project the Runtime's current Goal only. A session terminal without an owed
+ * identity is historical; a budget level alone never proves the gate stopped it.
+ * @param {any} state
+ * @param {{connected?:boolean, stop?:string|null, terminal?:{goalId:string,state:string,detail?:string}|null}} [options]
+ */
+export function goalStatus(state, {connected = true, stop = null, terminal = null} = {}) {
+  const session = state?.session;
+  const goal = session?.execution_task;
+  if (session?.collaboration !== 'goal' || !goal?.goal_id) return null;
+  const outcome = session.task_terminal;
+  const matchesBudget = state.budget?.scope === goal.goal_id;
+  const pending = state.approvals?.length || state.clarifications?.length || state.definitionTrust?.length;
+  let phase = 'queued';
+  let detail = stop;
+  if (!connected || state.status === 'unknown') phase = 'unknown';
+  else if (pending && (goal.running || state.status === 'waiting_user')) phase = 'waiting';
+  else if (!goal.running && matchesBudget && outcome?.stop === 'budget_exhausted') { phase = 'budget'; detail = outcome.reason; }
+  else if (terminal && terminal.goalId === goal.goal_id) { phase = terminal.state; detail = terminal.detail ?? null; }
+  else if (goal.running && !goal.user_paused && !stop) phase = 'running';
+  else if (matchesBudget && outcome?.outcome === 'failed') { phase = 'failed'; detail = outcome.reason; }
+  else if (matchesBudget && outcome?.stop === 'blocked') detail ??= outcome.reason;
+
+  return { goalId: goal.goal_id, objective: goal.objective, phase, detail };
+}
+
+/** Terminal events observed while this Goal owns the turn.
+ * @param {{type:string, reason?:string, unregistered_task?:boolean, failure?:{message?:string}, error?:string}} event
+ */
+export function goalTerminalFromEvent(event) {
+  switch (event.type) {
+    case 'turn_completed':
+    case 'turn_completed_partially_unverified': return {state: 'completed'};
+    case 'turn_completed_with_warnings': return event.unregistered_task ? null : {state: 'completed', detail: event.reason};
+    case 'task_cancelled':
+    case 'turn_cancelled': return {state: 'cancelled'};
+    case 'turn_failed': return {state: 'failed', detail: event.failure?.message ?? event.error};
+    case 'turn_paused':
+    case 'turn_blocked': return {state: 'queued', detail: event.reason};
+    case 'turn_interrupted': return {state: 'unknown'};
+    default: return null;
+  }
+}
+/** @param {{plan?:{steps:unknown[]}|null,diff?:unknown,diffError?:string|null,hasWorkspace?:boolean}} state */
+export function availableWorkbenchViews(state){return ['overview',...(state.plan?.steps.length?['plan']:[]),...(state.hasWorkspace!==false&&(state.diff||state.diffError)?['changes']:[])];}
+
+/** @param {number} count @param {number} index @param {string} key */
+export function browserTabIndex(count,index,key){if(!count)return -1;if(key==='Home')return 0;if(key==='End')return count-1;if(['ArrowRight','ArrowDown'].includes(key))return (index+1+count)%count;if(['ArrowLeft','ArrowUp'].includes(key))return (index-1+count)%count;return index;}
+/** @param {{url:string,title:string,loading:boolean,canGoBack:boolean,canGoForward:boolean}|null} tab */
+export function browserChrome(tab){const blank=!tab?.url||tab.url==='about:blank';return {title:blank?'新标签':(tab.title||tab.url),back:!!tab?.canGoBack,forward:!!tab?.canGoForward,reload:!!tab,external:!!tab?.url&&tab.url!=='about:blank',loading:!!tab?.loading};}
+
+/** @param {{x:number,y:number,width:number,height:number}} rect @param {{width:number,height:number}} viewport */
+export function browserSurfaceBounds(rect,viewport){const x=Math.ceil(Math.max(0,rect.x)),y=Math.ceil(Math.max(0,rect.y)),right=Math.floor(Math.min(viewport.width,rect.x+rect.width)),bottom=Math.floor(Math.min(viewport.height,rect.y+rect.height));if(right<=x||bottom<=y)return null;return {x,y,width:right-x,height:bottom-y};}
+
+/** @param {{wasOpen:boolean,focusInside:boolean,overlay:boolean}} state */
+export function focusWorkbenchEntry(state){return state.overlay&&(!state.wasOpen||!state.focusInside);}
+/** @param {{dirty:boolean,rejected:boolean}} state */
+export function retainBrowserAddressOnBlur(state){return state.dirty&&state.rejected;}
+
+/** @template {NavigationTask} T @param {T[]} tasks @param {string[]} [projectPaths] @returns {{loose:T[],spaces:{path:string,name:string,tasks:T[]}[]}} */
+export function workspaceTaskGroups(tasks,projectPaths=[]){
+ /** @type {T[]} */ const loose=[];
+ /** @type {Map<string,{path:string,name:string,tasks:T[]}>} */ const spaces=new Map();
+ for(const task of tasks){const path=typeof task.primary_workspace==='string'&&task.primary_workspace?task.primary_workspace:null;if(!path){loose.push(task);continue;}let space=spaces.get(path);if(!space){space={path,name:workspaceLabel(path),tasks:[]};spaces.set(path,space);}space.tasks.push(task);}
+ for(const path of projectPaths)if(path&&!spaces.has(path))spaces.set(path,{path,name:workspaceLabel(path),tasks:[]});
+ return {loose,spaces:[...spaces.values()]};
+}
+
+/** @param {string} message */
+export function attachmentErrorPresentation(message){const label=message.includes('附件仅支持 PNG')?'这里只能添加图片。普通文件请从工作区文件中引用。':message.includes('附件不能超过 20 MiB')?'附件不能超过 20 MiB，请选择较小的文件。':message.includes('文件在上传读取期间发生变化')?'读取期间文件发生变化，请重新选择。':message.includes('请选择普通文件')?'请选择可读取的普通文件。':'无法读取或上传附件，请检查文件后重试。';return {label,detail:message};}
+
+/** @param {{connected:boolean,visible:boolean,enabled:boolean,inWorkbench:boolean}[]} candidates @param {boolean} overlay */
+export function focusRestoreIndex(candidates,overlay){return candidates.findIndex(candidate=>candidate.connected&&candidate.visible&&candidate.enabled&&(!overlay||candidate.inWorkbench));}
+
+/** @typedef {{id:string,label:string,enabled:boolean,reason?:string,kind?:string,aliases?:string[],takesArgument?:boolean,terminalOnly?:boolean,group?:string}} PaletteCommand */
+/** @param {string} text @param {PaletteCommand[]} commands */
+export function slashIntent(text, commands) {
+  const match = /^\/([A-Za-z0-9._:-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return { kind: 'message' };
+  const [, name, argument] = match;
+  if (name === 'goal') {
+    return argument ? { kind: 'goal', content: argument } : { kind: 'blocked', reason: '用法：/goal <目标>' };
+  }
+  const command = commands.find(item => item.id === name || item.aliases?.includes(name));
+  if (!command) {
+    // Keep unregistered path-like text on the ordinary message path.
+    return /^[a-z-]*$/.test(name)
+      ? { kind: 'blocked', reason: '没有匹配的命令，请选择候选或修改输入。' }
+      : { kind: 'message' };
+  }
+  if (!command.enabled) {
+    return { kind: 'blocked', reason: command.reason ?? (command.kind === 'skill' ? '此技能当前不可用' : '此命令当前不可用') };
+  }
+  if (command.kind === 'skill') return { kind: 'skill', id: command.id };
+  if (!argument) return { kind: 'action', id: command.id };
+  return command.takesArgument
+    ? { kind: 'action', id: command.id, argument }
+    : { kind: 'blocked', reason: '此命令不接受参数。请选择命令后发送，使用打开的控件完成操作。' };
+}
+/** @param {string} text @param {PaletteCommand[]} commands */
+export function commandCandidates(text,commands){const match=/^\/([A-Za-z0-9._:-]*)$/.exec(text.trim());return match?commands.filter(item=>item.id.startsWith(match[1])||(item.aliases??[]).some(alias=>alias.startsWith(match[1]))):[];}
+
+const HOME_SLASH_IDS = ['file', 'model', 'plan', 'skills', 'new', 'settings', 'help'];
+const SESSION_SLASH_IDS = ['model', 'thinking', 'plan', 'review', 'diff', 'find', 'context', 'usage', 'help'];
+
+/** Bare `/` keeps the short list of product commands and appends skills the
+ *  registry says can be invoked. A longer prefix searches the whole catalog,
+ *  including a skill that is present but refused. */
+/** @param {string} query @param {PaletteCommand[]} commands @param {{hasSession?:boolean}} [options] @returns {PaletteCommand[]} */
+export function slashMenuCandidates(query, commands, { hasSession = false } = {}) {
+  if (query === '/') {
+    const shortlist = new Set(hasSession ? SESSION_SLASH_IDS : HOME_SLASH_IDS);
+    const quick = commands.filter(command => command.enabled && command.kind !== 'skill' && shortlist.has(command.id));
+    const skills = commands.filter(command => command.kind === 'skill' && command.enabled);
+    return [...quick, ...skills];
+  }
+  const name = query.startsWith('/') ? query.slice(1) : '';
+  return commandCandidates(query, commands)
+    .filter(command => !command.terminalOnly || command.id === name || (command.aliases ?? []).includes(name));
+}
+
+// The home menu is shorter than this list. Skills used to follow 会话 and
+// 系统, so the whole group sat below the fold and looked unloaded.
+const COMMAND_GROUP_ORDER = ['add', 'agent', 'skills', 'view', 'session', 'system'];
+
+/** The leading slash token when it names a command or skill. The rest of the
+ *  text stays ordinary. A prefix that is not yet a known name is not a token. */
+/** The same product version the TUI prints. `leveler --version` is
+ *  `1.0.29 (rev)`; a bare semver is accepted too. Anything else is not a
+ *  version label. */
+/** @param {string|number|null|undefined} raw @returns {string|null} */
+export function productVersionLabel(raw) {
+  const match = /^v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)/.exec(String(raw ?? '').trim());
+  return match ? `v${match[1]}` : null;
+}
+
+/** @param {string|undefined} text @param {PaletteCommand[]} commands @returns {{before:string,token:string,after:string,enabled:boolean}|null} */
+export function composerCommandSpan(text, commands) {
+  const before = String(text ?? '').match(/^\s*/)?.[0] ?? '';
+  const body = String(text ?? '').slice(before.length);
+  const match = /^\/([A-Za-z0-9._:-]+)/.exec(body);
+  if (!match) return null;
+  const name = match[1];
+  const command = commands.find(item => item.id === name || (item.aliases ?? []).includes(name));
+  if (!command) return null;
+  return { before, token: match[0], after: body.slice(match[0].length), enabled: !!command.enabled };
+}
+
+/** Edit commands for a right-click on the conversation composer.
+ *  Cut and copy need a selection. Select-all needs text. Undo, redo and paste
+ *  stay enabled: the editing host no-ops on an empty stack or clipboard, and
+ *  the clipboard cannot be read just to paint the menu. */
+/** @param {{value?:string,selectionStart?:number|null,selectionEnd?:number|null}|null|undefined} field */
+export function composerEditMenu(field) {
+  const value = String(field?.value ?? '');
+  const start = Number(field?.selectionStart);
+  const end = Number(field?.selectionEnd);
+  const selected = Number.isFinite(start) && Number.isFinite(end) && end > start;
+  /** @param {string} command @param {string} label @param {string} icon @param {boolean} [disabled] @returns {{command:string,label:string,icon:string,disabled:boolean}} */
+  const item = (command, label, icon, disabled = false) => ({ command, label, icon, disabled });
+  return [
+    item('undo', '撤销', 'undo'),
+    item('redo', '重做', 'redo'),
+    { divider: true },
+    item('cut', '剪切', 'scissors', !selected),
+    item('copy', '复制', 'copy', !selected),
+    item('paste', '粘贴', 'clipboard'),
+    { divider: true },
+    item('selectAll', '全选', 'selectAll', value.length === 0),
+  ];
+}
+
+/** @param {PaletteCommand[]} commands @returns {PaletteCommand[]} */
+export function orderCommandGroups(commands) {
+  /** @type {Record<string, PaletteCommand[]>} */
+  const grouped = {};
+  for (const command of commands) {
+    const key = command.group ?? '';
+    (grouped[key] ??= []).push(command);
+  }
+  const known = COMMAND_GROUP_ORDER.filter(key => grouped[key]);
+  const rest = Object.keys(grouped).filter(key => !COMMAND_GROUP_ORDER.includes(key));
+  return [...known, ...rest].flatMap(key => grouped[key]);
+}
+
+/** @param {{composing:boolean,modalOpen:boolean,settingsOpen:boolean}} state @param {()=>void} open */
+export function activateSettingsShortcut(state,open){if(state.composing||state.modalOpen||state.settingsOpen)return false;open();return true;}
+
+// ── Execution Presentation Contract v1 ────────────────────────────────
+// The Desktop projection of the execution presentation contract v1. Pure
+// functions only: the renderer paints what they return, and the conformance
+// test reads the same ones (test/executionPresentation.test.mjs). Nothing here
+// guesses a boundary — the round is the runtime's `model_step`, the batch is an
+// observed overlap, and Final vs Progress is decided by event order.
+
+/** Tool lifecycle -> the contract's frozen vocabulary. @param {string} status */
+export function contractToolStatus(status){
+ switch(status){case 'running':case 'run':return 'running';case 'success':case 'done':return 'ok';case 'failed':case 'fail':return 'failed';case 'cancelled':return 'cancelled';default:return 'unknown';}
+}
+/** @param {boolean} ok @param {string|null|undefined} stop @param {string|null|undefined} taskOutcome */
+export function toolStatusFromOutcome(ok,stop,taskOutcome){
+ if(taskOutcome){
+  if(taskOutcome==='completed'||taskOutcome==='running')return 'success';
+  if(taskOutcome==='failed')return 'failed';
+  if(taskOutcome==='cancelled')return 'cancelled';
+  return 'unknown';
+ }
+ if(stop==='confirmed')return 'cancelled';if(stop==='unconfirmed')return 'unknown';return ok?'success':'failed';
+}
+
+/** Whether the runtime stated this call as substantive work.
+ *
+ * The classification belongs to the runtime, which stamps `answer_effect` on
+ * every tool call it projects (`leveler_tools::acts_on_answer` is its one
+ * owner). Desktop reads the fact; it must never re-derive it from the tool
+ * name, which is what made `FinalAnswer` a second truth source.
+ * @param {ExecutionToolRow} tool */
+export function actsOnAnswer(tool){return (tool?.answerEffect??'work')==='work';}
+
+/**
+ * Failure and output presentation rules live once, in
+ * `products/codeleveler/packages/conversation-presentation/conversation.mjs`, because the Web client
+ * and this renderer must name the same failure line. The reference
+ * implementation (the terminal's `shell_failure_line`) is the authority.
+ */
+export const isRuntimeNote = shared.isRuntimeNote;
+export const commandOutputBody = shared.commandOutputBody;
+export const failureReason = shared.failureLine;
+export const displayPreview = shared.displayPreview;
+export const isCommandTool = shared.isCommandTool;
+
+// ── Full tool output ─────────────────────────────────────────────────────
+// The tool card shows the runtime's bounded preview. The full recorded result
+// lives in the session transcript; only ask for it when the preview itself
+// proves it is not the whole story. A short complete result gets no button.
+/** @param {{preview?:string|null}} tool */
+export function outputMayBeTruncated(tool){
+ const preview=String(displayPreview(/** @type {any} */ (tool))??'');
+ if(!preview)return false;
+ if(preview.endsWith('…'))return true;
+ if(preview.includes('[tool output saved:'))return true;
+ if(/\[(?:stdout|stderr) full output: [^\]\n]+\]/.test(preview))return true;
+ return preview.includes('elided to fit the context');
+}
+/** A terminal-state tool can have a recorded result; a running one cannot yet.
+ *  @param {{status?:string}} tool */
+export function canViewFullOutput(tool){
+ return !['running','run'].includes(String(tool?.status??''))
+  && !['cancelled','unknown'].includes(contractToolStatus(tool?.status??''));
+}
+/** Strip terminal control sequences for display and copy. The bytes stay the
+ *  runtime's; this is a presentation projection, not a rewrite of the record.
+ *  @param {string} text */
+export function sanitizeOutputText(text){
+ return String(text??'')
+  .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g,'')
+  .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g,'')
+  .replace(/\r\n/g,'\n')
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,' ');
+}
+/** The typed reason a recorded result cannot be served.
+ *  @param {string|null|undefined} reason */
+export function toolOutputUnavailableLabel(reason){
+ switch(reason){
+  case 'not_saved':return 'Runtime 没有保存这次调用的完整结果（可能仍在运行、历史已被压缩，或来自不保存工具结果的旧版本）。';
+  case 'artifact_missing':return '这次调用引用的完整输出文件已不存在（可能被存储配额清理）；模型当时看到的预览仍然保留。';
+  case 'unknown_part':return '请求的输出片段不存在。';
+  case 'read_failed':return '读取已保存的输出失败，请重试。';
+  default:return '完整输出当前不可用。';
+ }
+}
+/** The complete-artifact chip label for one reference.
+ *  @param {{label?:string,size_bytes?:number,available?:boolean}} reference */
+export function toolOutputReferenceLabel(reference){
+ const label=reference?.label??'完整输出';
+ const size=Number(reference?.size_bytes??0);
+ const sizeText=size>0?(size>=1024*1024?` · ${(size/1024/1024).toFixed(1)} MB`:` · ${(size/1024).toFixed(1)} KB`):'';
+ return reference?.available===false?`${label} · 已不可用`:`${label}${sizeText}`;
+}
+
+/** Conversation presentation rules, from the same shared module. */
+export const groupExploration = shared.groupExploration;
+export const explorationLabel = shared.explorationLabel;
+export const isExplorationTool = shared.isExplorationTool;
+export const isEditTool = shared.isEditTool;
+export const foldedThoughts = shared.foldedThoughts;
+export const confirmedDiffs = shared.confirmedDiffs;
+export const confirmedDiffOf = shared.confirmedDiff;
+export const turnBlocks = shared.turnBlocks;
+export const diffCounts = shared.diffCounts;
+export const diffLines = shared.diffLines;
+
+/** Activity class for the legacy fallback only. @param {string} name */
+function activityClass(name){const n=name.toLowerCase();if(/apply_patch|edit|write|patch/.test(n))return 'edit';if(/read|cat|open|view/.test(n))return 'read';if(/search|grep|find|glob|list/.test(n))return 'search';if(/bash|shell|exec|command|run|terminal|cargo|npm|git_(?!diff)/.test(n))return 'command';return 'other';}
+
+/** @typedef {{id:string,name:string,status:string,arguments?:string,preview?:string|null,appliedDiff?:string|null,exit_code?:number|null,seq?:number,parallel?:boolean,modelStep?:number|null,batch?:number|null,answerEffect?:string}} ExecutionToolRow */
+/** @typedef {{modelStep:number|null,tools:ExecutionToolRow[],status:string,allOk:boolean,batches:string[][]}} ExecutionRoundView */
+
+/** @param {ExecutionRoundView} round @param {ExecutionToolRow} tool */
+function startsNewRound(round,tool){
+ if(round.modelStep!==null&&tool.modelStep!=null)return round.modelStep!==tool.modelStep;
+ if(round.tools.some(item=>item.status==='running'))return false;
+ const previous=round.tools[round.tools.length-1];
+ if(!previous)return false;
+ return activityClass(previous.name)!==activityClass(tool.name);
+}
+/** @param {ExecutionToolRow[]} tools @returns {ExecutionRoundView[]} */
+export function groupExecutionRounds(tools){
+ /** @type {ExecutionRoundView[]} */ const rounds=[];
+ for(const tool of tools){
+  const last=rounds[rounds.length-1];
+  if(last&&!startsNewRound(last,tool)){last.tools.push(tool);continue;}
+  rounds.push({modelStep:tool.modelStep??null,tools:[tool],status:'running',allOk:false,batches:[]});
+ }
+ for(const round of rounds){
+  round.status=roundStatus(round.tools);
+  round.allOk=round.tools.length>0&&round.tools.every(tool=>contractToolStatus(tool.status)==='ok');
+  round.batches=roundBatches(round.tools);
+ }
+ return rounds;
+}
+/** @param {ExecutionToolRow[]} tools */
+function roundStatus(tools){
+ if(tools.some(tool=>contractToolStatus(tool.status)==='running'))return 'running';
+ if(tools.length>0&&tools.every(tool=>contractToolStatus(tool.status)==='ok'))return 'ok';
+ if(tools.some(tool=>contractToolStatus(tool.status)==='failed'))return 'failed';
+ if(tools.some(tool=>contractToolStatus(tool.status)==='cancelled'))return 'cancelled';
+ return 'unknown';
+}
+/** @param {ExecutionToolRow[]} tools */
+function roundBatches(tools){
+ /** @type {number[]} */ const order=[];
+ /** @type {string[][]} */ const batches=[];
+ for(const tool of tools){
+  if(tool.batch==null)continue;
+  const index=order.indexOf(tool.batch);
+  if(index>=0){batches[index].push(tool.id);continue;}
+  order.push(tool.batch);batches.push([tool.id]);
+ }
+ return batches;
+}
+/** Truthful one-line head; claims all-success only when every call succeeded. @param {ExecutionRoundView} round */
+export function roundHeadline(round){
+ const total=round.tools.length;
+ switch(round.status){
+  case 'running':return `执行中 · ${total} 项`;
+  case 'ok':return round.allOk?`完成 ${total} 项`:`${total} 项已结束`;
+  case 'failed':return `完成 ${total} 项 · ${round.tools.filter(tool=>contractToolStatus(tool.status)==='failed').length} 项失败`;
+  case 'cancelled':return `已停止 · ${total} 项`;
+  default:return `结果未知 · ${total} 项`;
+ }
+}
+/** @param {ExecutionRoundView} round */
+export function roundGlyph(round){switch(round.status){case 'running':return '●';case 'ok':return '✓';case 'failed':return '✗';case 'cancelled':return '■';default:return '◇';}}
+
+/** @typedef {{id?:string,role:string,text:string,kind?:string,noticeKind?:string,btw?:string,seq?:number,anchor?:string}} ProjectionMessage */
+
+/**
+ * Arrival order for one tool row. A live call carries the runtime stream's own
+ * stamp; a replayed one does not, so it takes its position from the message it
+ * was anchored to — the same anchor the renderer inserts the row after.
+ * @param {any} tool @param {ProjectionMessage[]} messages @param {number} index
+ */
+function toolOrder(tool,messages,index){
+ if(typeof tool.seq==='number')return tool.seq;
+ const anchorIndex=messages.findIndex(message=>message.id===tool.anchor);
+ const base=anchorIndex>=0?(messages[anchorIndex].seq??anchorIndex):(messages.length?messages.length-1:-1);
+ return base+0.5+index*0.001;
+}
+
+/**
+ * Project one turn's messages and tool rows onto the contract's items.
+ * @param {ProjectionMessage[]} messages @param {ExecutionToolRow[]} tools @param {boolean} turnEnded
+ */
+/**
+ * @param {ProjectionMessage[]} messages @param {ExecutionToolRow[]} tools
+ * @param {boolean} turnEnded @param {string|null} [deliveredText]
+ */
+export function projectTurn(messages,tools,turnEnded,deliveredText=null){
+ /** @type {Array<{seq:number,message?:ProjectionMessage,tool?:ExecutionToolRow}>} */ const entries=[];
+ let start=0;
+ for(let i=messages.length-1;i>=0;i-=1){if(messageKind(messages[i])==='user'){start=i;break;}}
+ messages.slice(start).forEach((message,index)=>entries.push({seq:message.seq??index,message}));
+ tools.forEach((tool,index)=>entries.push({seq:toolOrder(tool,messages,index),tool}));
+ entries.sort((a,b)=>a.seq-b.seq);
+ /** @type {any[]} */ const nodes=[];
+ for(const entry of entries){
+  if(entry.message){
+   const message=entry.message;
+   if(message.btw!==undefined)continue;
+   // Only the model's public assistant content is AssistantText. A user line,
+   // a runtime notice and a compaction summary are not assistant prose.
+   const kind=messageKind(message);
+   if(kind!=='assistant')continue;
+   if(!message.text.trim())continue;
+   nodes.push({kind:'assistant',text:message.text,message,demoted:false,seq:entry.seq});
+   continue;
+  }
+  const tool=entry.tool;
+  if(!tool)continue;
+  if(actsOnAnswer(tool)){for(const node of nodes){if(node.kind==='assistant')node.demoted=true;}}
+  const last=nodes[nodes.length-1];
+  if(last&&last.kind==='round'&&!startsNewRound(last.round,tool)){last.round.tools.push(tool);}
+  else nodes.push({kind:'round',seq:entry.seq,round:{modelStep:tool.modelStep??null,tools:[tool],status:'running',allOk:false,batches:[]}});
+ }
+ // Exactly one assistant block is the answer. The runtime's published
+ // delivery names it when available (exact trimmed equality); otherwise the
+ // last block after the final tool is the only candidate. Earlier prose is
+ // narration, never a second final answer.
+ const candidates=nodes.filter(node=>node.kind==='assistant'&&!node.demoted);
+ let finalNode=candidates.length?candidates[candidates.length-1]:null;
+ if(deliveredText!=null){
+  const wanted=String(deliveredText).trim();
+  const named=[...candidates].reverse().find(node=>node.text.trim()===wanted);
+  if(named)finalNode=named;
+ }
+ /** @type {any[]} */ const items=[];
+ for(const node of nodes){
+  if(node.kind==='assistant'){items.push({seq:node.seq,kind:turnEnded&&node===finalNode?'final_answer':'assistant_text',text:node.text,message:node.message});continue;}
+  node.round.status=roundStatus(node.round.tools);
+  node.round.allOk=node.round.tools.length>0&&node.round.tools.every(/** @param {ExecutionToolRow} row */ row=>contractToolStatus(row.status)==='ok');
+  node.round.batches=roundBatches(node.round.tools);
+  items.push({seq:node.seq,kind:'execution_round',round:node.round});
+ }
+ return items;
+}
+/**
+ * The turn's committed answer, or null when it ended without one.
+ * @param {ProjectionMessage[]} messages @param {ExecutionToolRow[]} tools
+ */
+export function committedFinalAnswer(messages,tools,deliveredText=null){
+ let answer=null;
+ for(const item of projectTurn(messages,tools,true,deliveredText))if(item.kind==='final_answer')answer=item.text;
+ return answer;
+}
+/**
+ * The turn terminal, keeping Contract §I9: a Completed/Answered turn with no
+ * committed answer reads no_final_answer instead of a green completion.
+ * @param {string} type @param {ProjectionMessage[]} messages @param {ExecutionToolRow[]} tools
+ */
+export function turnTerminalFromEvent(type,messages,tools,deliveredText=null){
+ if(type==='turn_completed'||type==='turn_answered'){
+  return committedFinalAnswer(messages,tools,deliveredText)===null?'no_final_answer':(type==='turn_answered'?'answered':'completed');
+ }
+ if(type==='turn_completed_partially_unverified')return committedFinalAnswer(messages,tools,deliveredText)===null?'no_final_answer':'completed_partially_unverified';
+ if(type==='turn_completed_with_warnings')return 'completed_with_warnings';
+ if(type==='turn_truncated')return 'truncated';
+ if(type==='turn_incomplete')return 'incomplete';
+ if(type==='turn_paused')return 'paused';
+ if(type==='turn_blocked')return 'blocked';
+ if(type==='turn_failed')return 'failed';
+ if(type==='turn_cancelled'||type==='task_cancelled')return 'cancelled';
+ if(type==='turn_interrupted')return 'interrupted';
+ return null;
+}
+
+export { explorationEntries } from '../../packages/conversation-presentation/conversation.mjs';
+
+
+/** @param {{time?:unknown,created_at?:unknown}} message */
+export function messageTime(message) {
+  const value = message.time ?? message.created_at;
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.getTime() > 0 ? date.toISOString() : null;
+}
+
+// ── Conversation presentation ─────────────────────────────────────────────
+// The ONE projection the Desktop renderer paints and the tests read. It keeps
+// the runtime's arrival order: a turn is the user line, everything that
+// arrived after it, and its terminal receipt. Narration stays where it was
+// written; execution groups are siblings of it, never a parent of it.
+
+/** A path that may be presented as a file the runtime actually changed.
+ * @param {string|null|undefined} path @returns {boolean} */
+export function validDiffPath(path) {
+  return typeof path === 'string' && path.length > 0
+    && !path.startsWith('/')
+    && !/^[a-z][a-z0-9+.-]*:/i.test(path)
+    && !/[\\\x00-\x1f]/.test(path)
+    && !path.split('/').includes('..');
+}
+
+/**
+ * The real files inside one confirmed patch. Header markers are not changes,
+ * and a section whose path cannot be opened is left out instead of guessed.
+ * @param {string} patch
+ * @returns {Array<{path:string,added:number,removed:number,patch:string}>}
+ */
+export function diffFiles(patch) {
+  /** @type {Array<{path:string,added:number,removed:number,patch:string}>} */
+  const files = [];
+  if (typeof patch !== 'string' || patch === '') return files;
+  for (const section of patch.split(/(?=^--- )/m)) {
+    const match = /^\+\+\+ (?:b\/)?([^\t\n]+)(?:\t[^\n]*)?$/m.exec(section);
+    const path = match?.[1];
+    if (!path || !validDiffPath(path)) continue;
+    const [added, removed] = diffCounts(section);
+    const previous = files.find(file => file.path === path);
+    if (previous) {
+      previous.added += added;
+      previous.removed += removed;
+      previous.patch += section;
+    } else {
+      files.push({ path, added, removed, patch: section });
+    }
+  }
+  return files;
+}
+
+/**
+ * The confirmed files a set of tool calls produced, merged by path. The
+ * runtime's `applied_diff` is the only source: a successful tool that
+ * confirmed no change contributes nothing.
+ * @param {string[]} toolIds
+ * @param {ExecutionToolRow[]} tools
+ */
+export function confirmedChangeFiles(toolIds, tools) {
+  const wanted = new Set(toolIds ?? []);
+  /** @type {Array<{path:string,added:number,removed:number,patch:string}>} */
+  const files = [];
+  for (const tool of tools ?? []) {
+    if (!wanted.has(tool.id)) continue;
+    const patch = confirmedDiffOf(/** @type {any} */ (tool));
+    if (!patch) continue;
+    for (const file of diffFiles(patch)) {
+      const previous = files.find(item => item.path === file.path);
+      if (previous) {
+        previous.added += file.added;
+        previous.removed += file.removed;
+        previous.patch += file.patch;
+      } else files.push(file);
+    }
+  }
+  return files;
+}
+
+/** @param {number|null|undefined} ms */
+export function elapsedLabel(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${Math.max(1, seconds)} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+}
+
+/** @type {Record<string,string[]>} */
+const RECEIPT_LABELS = {
+  answered: ['✓', '回答结束'],
+  completed: ['✓', '任务已完成'],
+  completed_partially_unverified: ['·', '已完成 · 部分未验证'],
+  completed_with_warnings: ['⚠', '已完成，但有警告'],
+  truncated: ['⚠', '已完成，但有警告'],
+  incomplete: ['⚠', '未完成'],
+  no_final_answer: ['⚠', '执行已结束，但未提交最终回答'],
+  paused: ['◐', '已暂停'],
+  blocked: ['⚠', '目标受阻'],
+  failed: ['✗', '失败'],
+  cancelled: ['⊘', '已取消'],
+  interrupted: ['⊘', '已中断'],
+};
+/** @type {Record<string,string>} */
+const RECEIPT_TONES = {
+  answered: 'success', completed: 'success',
+  completed_with_warnings: 'warning', truncated: 'warning',
+  incomplete: 'warning', no_final_answer: 'warning',
+  paused: 'muted', blocked: 'warning',
+  failed: 'error', cancelled: 'muted', interrupted: 'muted',
+};
+
+/** The terminal status as the conversation's own receipt vocabulary.
+ * @param {string} status */
+export function receiptMarker(status) {
+  const [glyph, label] = RECEIPT_LABELS[status] ?? ['·', `未知状态：${status}`];
+  return { glyph, label, tone: RECEIPT_TONES[status] ?? 'muted' };
+}
+
+/** @param {{endedHm?:string|null,elapsedMs?:number|null,rounds?:number,toolCalls?:number,detail?:string|null}} terminal */
+export function receiptStats(terminal) {
+  return [
+    terminal.endedHm || '',
+    elapsedLabel(terminal.elapsedMs),
+    (terminal.rounds ?? 0) > 0 ? `${terminal.rounds} 轮` : '',
+    (terminal.toolCalls ?? 0) > 0 ? `${terminal.toolCalls} 次工具调用` : '',
+  ].filter(Boolean);
+}
+
+/** The tool rows that belong to the newest turn.
+ *
+ * A turn starts at the newest user line in the conversation. Tool rows carry
+ * the runtime's own arrival order (`seq`); a row without one cannot be placed
+ * and is kept rather than silently dropped from the delivery view.
+ * @param {ProjectionMessage[]} messages @param {ExecutionToolRow[]} tools */
+export function latestTurnToolIds(messages, tools) {
+  let start = null;
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (messageKind(message) !== 'user') continue;
+    start = typeof message.seq === 'number' ? message.seq : index;
+    break;
+  }
+  return (tools ?? [])
+    .filter(tool => start === null || typeof tool.seq !== 'number' || tool.seq >= start)
+    .map(tool => tool.id);
+}
+
+/**
+ * The newest turn's real delivery facts, from Runtime data only:
+ * - the turn terminal (or null when it has not ended),
+ * - files a tool confirmed it changed (`applied_diff`),
+ * - commands that actually ran and their exit codes,
+ * - the requirements the Runtime itself reported as unverified.
+ *
+ * It deliberately carries no success judgement: a status label comes from the
+ * terminal, and an exit code is an exit code, not a verification verdict.
+ * @param {{messages?:ProjectionMessage[],tools?:ExecutionToolRow[],turnTerminals?:Array<{status?:string,detail?:string|null,requirements?:string[]}>}} state
+ */
+export function turnDelivery(state) {
+  const messages = state?.messages ?? [];
+  const tools = state?.tools ?? [];
+  const ids = latestTurnToolIds(messages, tools);
+  const wanted = new Set(ids);
+  const scoped = tools.filter(tool => wanted.has(tool.id));
+  const terminal = (state?.turnTerminals ?? []).at(-1) ?? null;
+  return {
+    terminal,
+    changed: confirmedChangeFiles(ids, tools),
+    confirmedToolIds: scoped.filter(tool => confirmedDiffOf(/** @type {any} */ (tool))).map(tool => tool.id),
+    commands: scoped.filter(tool => isCommandTool(tool.name)).map(tool => ({
+      id: tool.id,
+      label: toolTarget(/** @type {any} */ (tool)) || tool.name || '命令',
+      status: contractToolStatus(tool.status),
+      exit_code: Number.isInteger(tool.exit_code) ? tool.exit_code : null,
+    })),
+    requirements: Array.isArray(terminal?.requirements) ? terminal.requirements : [],
+    toolCalls: scoped.length,
+  };
+}
+
+/** @param {ExecutionToolRow[]} tools @param {string} id */
+function toolOfId(tools, id) { return tools.find(tool => tool.id === id); }
+
+/** @param {ExecutionToolRow[]} tools */
+function statusCounts(tools) {
+  const statuses = tools.map(tool => contractToolStatus(tool.status));
+  return {
+    running: statuses.includes('running'),
+    failed: statuses.filter(status => status === 'failed').length,
+    cancelled: statuses.filter(status => status === 'cancelled').length,
+    unknown: statuses.filter(status => status === 'unknown').length,
+    ok: statuses.length > 0 && statuses.every(status => status === 'ok'),
+  };
+}
+
+/** @param {ExecutionToolRow[]} tools */
+function groupedExploration(tools) {
+  const receipt = groupExploration(/** @type {any[]} */ (tools))[0];
+  return receipt && receipt.members.length === tools.length ? receipt : null;
+}
+
+/** @param {ExecutionToolRow[]} tools */
+function isCommandGroup(tools) {
+  return tools.length > 0 && tools.every(tool => isCommandTool(tool.name));
+}
+
+/**
+ * Reference process vocabulary: the collapsed header names the work that
+ * happened ("已读取文件并搜索代码"), never a bare item count.
+ * @param {string} name
+ */
+function toolActivity(name) {
+  const value = String(name ?? '').toLowerCase();
+  if (/read_image|image/.test(value)) return 'readImage';
+  if (/web_search|search_web/.test(value)) return 'webSearch';
+  if (/web_fetch|web_navigate|browser_|fetch/.test(value)) return 'webFetch';
+  if (/grep|search|glob|find|list/.test(value)) return 'search';
+  if (/read|cat|open|view/.test(value)) return 'read';
+  if (/write/.test(value)) return 'write';
+  if (/edit|patch|apply/.test(value)) return 'edit';
+  if (/bash|shell|command|run/.test(value)) return 'commands';
+  if (/subagent|agent/.test(value)) return 'subagents';
+  if (/plan/.test(value)) return 'plan';
+  if (/todo/.test(value)) return 'tools';
+  return 'tools';
+}
+
+/** @type {Record<string,string>} */
+const ACTIVITY_LABELS = {
+  read: '已读取文件', readImage: '已读取图片', search: '已搜索代码', write: '已写入文件',
+  edit: '修改了文件', commands: '执行了命令', webSearch: '已搜索网页', webFetch: '已访问网页',
+  subagents: '已协调子智能体', plan: '更新了计划', tools: '已调用工具', thinking: '已完成分析',
+};
+
+/**
+ * Compose a closed run's title from its top three activity categories, with
+ * the same join rule as the reference process header.
+ * @param {ExecutionToolRow[]} members
+ */
+export function processActivityLabel(members) {
+  /** @type {Map<string,{count:number,first:number}>} */
+  const ranked = new Map();
+  for (const [index, tool] of members.entries()) {
+    const kind = toolActivity(tool.name);
+    const entry = ranked.get(kind);
+    if (entry) entry.count += 1; else ranked.set(kind, { count: 1, first: index });
+  }
+  const kinds = [...ranked].sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first).map(([kind]) => kind);
+  const labels = kinds.slice(0, 3).map(kind => ACTIVITY_LABELS[kind] ?? ACTIVITY_LABELS.tools);
+  const first = labels[0] ?? ACTIVITY_LABELS.thinking;
+  const continuation = (/** @type {string} */ label) => label.charAt(0).toLowerCase() + label.slice(1);
+  const second = labels[1];
+  if (second === undefined) return first;
+  if (labels.length === 2) {
+    const shared = first.startsWith('已') && second.startsWith('已');
+    return `${first}并${continuation(shared ? second.slice(1) : second)}`;
+  }
+  const title = [first, ...labels.slice(1).map(continuation)].join('，');
+  return kinds.length > 3 ? `${title}等` : title;
+}
+
+/**
+ * One view over a set of tool rows. Kept separate from block extraction so a
+ * run split across model steps can be re-projected as one continuous group.
+ * @param {ExecutionToolRow[]} members
+ * @param {Set<string>} approvalIds
+ */
+function viewForMembers(members, approvalIds) {
+  const counts = statusCounts(members);
+  const waiting = members.some(tool => approvalIds.has(String(tool.id)));
+  const status = counts.running ? 'running'
+    : counts.failed ? 'failed'
+      : counts.cancelled ? 'cancelled'
+        : counts.unknown ? 'unknown' : 'ok';
+  const editTools = members.filter(tool => isEditTool(tool.name) && !!confirmedDiffOf(/** @type {any} */ (tool)));
+  const files = confirmedChangeFiles(editTools.map(tool => tool.id), members);
+  const editGroup = files.length > 0;
+  const allExploration = members.length > 0 && members.every(tool => isExplorationTool(tool.name));
+  const exploration = allExploration && members.length >= 2 && !counts.failed ? groupedExploration(members) : null;
+  const variant = editGroup ? 'edit'
+    : exploration ? 'exploration'
+      : members.length === 1 ? 'tool' : 'tools';
+  /** @type {any} */
+  const view = {
+    id: members[0]?.id ?? 'empty',
+    variant,
+    tools: members.map(tool => tool.id),
+    toolIds: members.map(tool => tool.id),
+    rounds: [...new Set(members.map(tool => tool.modelStep ?? null))],
+    status,
+    running: counts.running,
+    failed: counts.failed,
+    cancelled: counts.cancelled,
+    unknown: counts.unknown,
+    waiting,
+    commandGroup: isCommandGroup(members),
+    collapsed: true,
+    liveAction: '',
+    failure: '',
+    label: '',
+  };
+  if (exploration) {
+    view.exploration = exploration;
+    view.label = exploration.label;
+  }
+  if (editGroup) {
+    const otherOperations = members.length - editTools.length;
+    view.files = files;
+    view.editTools = editTools.map(tool => tool.id);
+    view.added = files.reduce((sum, file) => sum + file.added, 0);
+    view.removed = files.reduce((sum, file) => sum + file.removed, 0);
+    view.label = files.length
+      ? `修改 ${files.length} 个文件 · +${view.added} / -${view.removed}`
+      : `修改文件 · ${members.length} 项`;
+    if (otherOperations > 0) view.label += ` · 另有 ${otherOperations} 项`;
+  }
+  if (!editGroup && !exploration && members.length > 1) {
+    view.label = processActivityLabel(members);
+  }
+  if (variant === 'tool') {
+    const tool = members[0];
+    view.label = toolLabel(/** @type {any} */ (tool));
+  }
+  const runningTool = members.find(tool => contractToolStatus(tool.status) === 'running');
+  if (runningTool) {
+    view.liveAction = `${toolLabel(/** @type {any} */ (runningTool))} ${toolTarget(/** @type {any} */ (runningTool))}`.trim();
+  }
+  const failedTool = members.find(tool => contractToolStatus(tool.status) === 'failed');
+  if (failedTool) view.failure = failureReason(failedTool.preview ?? '') ?? '';
+  return view;
+}
+
+/**
+ * The view one execution block presents. `kind` decides the shape the renderer
+ * uses; `label` is the collapsed summary the reader sees.
+ * @param {{kind:'round'|'receipt',round?:ExecutionRoundView,receipt?:any}} block
+ * @param {ExecutionToolRow[]} tools
+ * @param {Set<string>} approvalIds
+ */
+export function executionView(block, tools, approvalIds) {
+  /** @type {ExecutionToolRow[]} */
+  const members = block.kind === 'receipt'
+    ? /** @type {ExecutionToolRow[]} */ (block.receipt.members
+      .map(/** @param {{id:string}} member */ member => toolOfId(tools, member.id))
+      .filter(Boolean))
+    : (block.round?.tools ?? []);
+  return viewForMembers(members, approvalIds);
+}
+
+/**
+ * Consecutive blocks of one turn are one process, not one header per model
+ * step: the reference paints a single collapsed row for the whole run.
+ * @param {ReturnType<typeof executionView>[]} views
+ * @param {ExecutionToolRow[]} tools
+ * @param {Set<string>} approvalIds
+ */
+export function mergeExecutionViews(views, tools, approvalIds) {
+  if (views.length === 0) return null;
+  if (views.length === 1) return views[0];
+  const ids = [...new Set(views.flatMap(view => view.tools))];
+  const members = /** @type {ExecutionToolRow[]} */ (ids.map(id => toolOfId(tools, id)).filter(Boolean));
+  if (members.length === 0) return views[0];
+  const merged = viewForMembers(members, approvalIds);
+  // The first block owns the stable identity so an open group survives the
+  // next step arriving.
+  merged.id = views[0].id;
+  merged.rounds = [...new Set(views.flatMap(view => view.rounds ?? []))];
+  return merged;
+}
+
+/** The status words appended to a collapsed execution summary.
+ * @param {ReturnType<typeof executionView>} view */
+export function executionStatusLabel(view) {
+  if (view.waiting) return '等待审批';
+  if (view.running) return '执行中';
+  const unit = view.commandGroup ? '条' : '项';
+  const parts = [];
+  if (view.failed > 0) parts.push(`${view.failed} ${unit}失败`);
+  if (view.cancelled > 0) parts.push(`${view.cancelled} ${unit}已停止`);
+  if (view.unknown > 0) parts.push(`${view.unknown} ${unit}结果未知`);
+  return parts.join(' · ');
+}
+
+/**
+ * Project one session onto the conversation's painted items, in arrival order.
+ *
+ * This is the production projection: `renderer.mjs` iterates exactly this
+ * array. Classification (final vs narration, edit vs tools, receipt status)
+ * happens here, never in the renderer.
+ *
+ * @param {{session?:{foreign_origin?:object|null},messages?:ProjectionMessage[],tools?:ExecutionToolRow[],thoughts?:any[],reviews?:any[],reasoning?:string,turnTerminals?:any[],turnErrors?:any[],approvals?:any[],streamingMessageId?:string|null,status?:string,deliveryText?:string|null,deliverySeq?:number|null}} state
+ */
+export function conversationItems(state) {
+  /** @param {{seq?:number}|null|undefined} entry @param {number} index @returns {number} */
+  const seqOf = (entry, index) => typeof entry?.seq === 'number' ? entry.seq : index;
+  const messages = (state.messages ?? [])
+    .map((message, index) => ({ ...message, seq: seqOf(message, index) }))
+    .filter(message => message.btw === undefined)
+    .sort((a, b) => a.seq - b.seq);
+  const tools = (state.tools ?? [])
+    .map((tool, index) => ({ ...tool, seq: seqOf(tool, index) }))
+    .sort((a, b) => a.seq - b.seq);
+  const terminals = (state.turnTerminals ?? [])
+    .map((terminal, index) => ({ ...terminal, seq: seqOf(terminal, index) }))
+    .sort((a, b) => a.seq - b.seq);
+  // Review cards are their own durable entries. They keep the log position the
+  // runtime gave them and are never folded into a turn's execution rows.
+  const reviews = (state.reviews ?? [])
+    .map((review, index) => ({ ...review, seq: seqOf(review, index) }))
+    .sort((a, b) => a.seq - b.seq);
+  const approvalIds = new Set((state.approvals ?? []).map(request => String(request.call_id ?? '')));
+  const userSeqs = messages.filter(message => messageKind(message) === 'user').map(message => message.seq);
+  const segments = [];
+  let start = -Infinity;
+  for (const seq of userSeqs) {
+    segments.push({ start, end: seq });
+    start = seq;
+  }
+  segments.push({ start, end: Infinity });
+  /** @type {any[]} */
+  const items = [];
+  const liveThought = (state.reasoning ?? '').trim();
+  for (const [segmentIndex, segment] of segments.entries()) {
+    /** @param {{seq:number}} entry */
+    const inSegment = entry => entry.seq >= segment.start && entry.seq < segment.end;
+    const turnMessages = messages.filter(inSegment);
+    const turnTools = tools.filter(inSegment);
+    const turnFilePaths = [...new Set(confirmedChangeFiles(turnTools.map(tool => tool.id), turnTools).map(file => file.path))];
+    const terminalRecord = terminals.filter(inSegment).at(-1) ?? null;
+    const terminalStatus = terminalRecord?.status ?? null;
+    const endedWithAnswer = terminalStatus !== null && terminalStatus !== 'no_final_answer';
+    const segmentDelivery = state.deliveryText != null
+      && typeof state.deliverySeq === 'number'
+      && state.deliverySeq >= segment.start && state.deliverySeq < segment.end
+      ? state.deliveryText : null;
+    const projected = projectTurn(turnMessages, turnTools, endedWithAnswer, segmentDelivery);
+    /** @type {ExecutionRoundView[]} */
+    const rounds = [];
+    for (const item of projected) {
+      if (item.kind === 'execution_round') { rounds.push(item.round); continue; }
+      const message = item.message;
+      items.push({
+        kind: item.kind === 'final_answer' ? 'final' : 'narration',
+        seq: item.seq,
+        message,
+        streaming: state.streamingMessageId === message?.id,
+        text: item.text,
+        filePaths: turnFilePaths,
+      });
+    }
+    for (const message of turnMessages) {
+      const kind = messageKind(message);
+      if (kind === 'user') items.push({ kind: 'user', seq: message.seq, message });
+      else if (kind === 'notice') {
+        // The imported-session briefing is the one durable standalone
+        // runtime-authored user-role message in the history protocol.
+        const label = message.noticeKind === 'goal_recap' ? '目标回顾'
+          : message.noticeKind === 'skill_delivery' ? '技能'
+            : !message.noticeKind && state.session?.foreign_origin ? '导入说明' : null;
+        if (label) items.push({ kind: 'notice', seq: message.seq, message, text: message.text, label });
+      }
+      else if (kind === 'summary') items.push({ kind: 'summary', seq: message.seq, message, text: compactionBody(message.text) });
+    }
+    for (const thought of foldedThoughts(state.thoughts ?? [])) {
+      if (!inSegment(thought)) continue;
+      // The runtime's reasoning stays in the model's record and in Trajectory;
+      // a settled Thought paints no conversation row (the TUI's own rule).
+      items.push({ kind: 'thought', seq: thought.seq, thought, visible: false });
+    }
+    // A review is not a turn: its card sits where the runtime recorded it and
+    // carries its own status, regardless of the turn around it.
+    for (const review of reviews) {
+      if (inSegment(review)) items.push({ kind: 'review', seq: review.seq, review });
+    }
+    for (const block of turnBlocks([], /** @type {any[]} */ (rounds))) {
+      if (block.kind !== 'round' && block.kind !== 'receipt') continue;
+      const view = executionView(block, tools, approvalIds);
+      if (view.tools.length === 0) continue;
+      items.push({ kind: 'execution', seq: block.seq, execution: view });
+    }
+    const turnErrors = (state.turnErrors ?? []).filter(error => inSegment({ seq: seqOf(error, 0) }));
+    for (const error of turnErrors) items.push({ kind: 'turn_error', seq: seqOf(error, 0), error });
+    if (terminalRecord) {
+      let status = terminalRecord.status;
+      const hasFinal = items.some(item => item.kind === 'final'
+        && item.seq >= segment.start && item.seq < segment.end);
+      if (['answered', 'completed'].includes(status) && !hasFinal) status = 'no_final_answer';
+      const answer = items.filter(item => item.kind === 'final' && item.seq >= segment.start && item.seq < segment.end).at(-1);
+      if (answer) answer.terminal = terminalRecord;
+      if (status === 'no_final_answer') {
+        for (const item of items) {
+          if (item.kind === 'final' && item.seq >= segment.start && item.seq < segment.end) item.kind = 'narration';
+        }
+      }
+      const receiptSeq = Number.isFinite(segment.end) ? segment.end - 0.5 : Number.MAX_SAFE_INTEGER - 3;
+      items.push({
+        kind: 'turn_receipt',
+        seq: receiptSeq,
+        terminal: {
+          ...receiptMarker(status),
+          status,
+          // The full terminal reason is in Trajectory. A failed turn already
+          // has a dedicated error row; a blocked or paused window has no
+          // separate approval until the runtime actually owns a waiter.
+          detail: (status === 'failed' && turnErrors.length > 0) || status === 'blocked' || status === 'paused'
+            ? null : terminalRecord.detail ?? null,
+        },
+      });
+    }
+    if (segmentIndex === segments.length - 1 && liveThought !== '') {
+      items.push({ kind: 'live_thought', seq: Number.MAX_SAFE_INTEGER - 2, text: liveThought, trailing: true });
+    }
+  }
+  return items.sort((a, b) => a.seq - b.seq);
+}

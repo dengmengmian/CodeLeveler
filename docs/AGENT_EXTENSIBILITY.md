@@ -56,7 +56,7 @@ name: frontend-worker
 description: Implements frontend changes.
 capability: writer
 workspace:
-  write_roots: [apps/leveler-desktop/src]
+  write_roots: [products/codeleveler/desktop/src]
 ```
 
 ## Use and troubleshoot

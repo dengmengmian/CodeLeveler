@@ -2030,6 +2030,7 @@ dependencies = [
  "jsonschema",
  "leveler-agent-core",
  "leveler-coding-context",
+ "leveler-coding-core",
  "leveler-coding-engine",
  "leveler-coding-grants",
  "leveler-coding-workflow",
@@ -2040,7 +2041,6 @@ dependencies = [
  "leveler-lifecycle",
  "leveler-media",
  "leveler-model",
- "leveler-product-core",
  "leveler-project",
  "leveler-provider",
  "leveler-skills",
@@ -2091,6 +2091,7 @@ dependencies = [
  "leveler-browser",
  "leveler-client-protocol",
  "leveler-coding-context",
+ "leveler-coding-core",
  "leveler-coding-engine",
  "leveler-coding-grants",
  "leveler-coding-workflow",
@@ -2106,7 +2107,6 @@ dependencies = [
  "leveler-model",
  "leveler-model-catalog",
  "leveler-native",
- "leveler-product-core",
  "leveler-project",
  "leveler-provider",
  "leveler-schedule",
@@ -2164,6 +2164,7 @@ dependencies = [
  "leveler-agent",
  "leveler-app",
  "leveler-client-protocol",
+ "leveler-coding-core",
  "leveler-coding-engine",
  "leveler-coding-grants",
  "leveler-coding-workflow",
@@ -2176,7 +2177,6 @@ dependencies = [
  "leveler-model",
  "leveler-model-catalog",
  "leveler-native",
- "leveler-product-core",
  "leveler-project",
  "leveler-provider",
  "leveler-runtime-host",
@@ -2208,9 +2208,9 @@ name = "leveler-client-protocol"
 version = "1.0.30"
 dependencies = [
  "async-trait",
+ "leveler-coding-core",
  "leveler-coding-grants",
  "leveler-model",
- "leveler-product-core",
  "schemars",
  "serde",
  "serde_json",
@@ -2234,12 +2234,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-coding-core"
+version = "1.0.30"
+dependencies = [
+ "leveler-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "leveler-coding-engine"
 version = "1.0.30"
 dependencies = [
  "async-trait",
  "futures",
  "leveler-coding-context",
+ "leveler-coding-core",
  "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
@@ -2247,7 +2259,6 @@ dependencies = [
  "leveler-execution",
  "leveler-lifecycle",
  "leveler-model",
- "leveler-product-core",
  "leveler-provider",
  "leveler-skills",
  "leveler-storage",
@@ -2320,8 +2331,8 @@ version = "1.0.30"
 dependencies = [
  "chrono",
  "fs2",
+ "leveler-coding-core",
  "leveler-extensions",
- "leveler-product-core",
  "serde",
  "serde_yaml_ng",
  "tempfile",
@@ -2371,10 +2382,10 @@ dependencies = [
  "fs2",
  "getrandom 0.2.17",
  "leveler-coding-context",
+ "leveler-coding-core",
  "leveler-coding-grants",
  "leveler-definition-trust",
  "leveler-linux-confine",
- "leveler-product-core",
  "leveler-test-support",
  "leveler-win-confine",
  "libc",
@@ -2559,22 +2570,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "leveler-product-core"
-version = "1.0.30"
-dependencies = [
- "leveler-core",
- "schemars",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "leveler-project"
 version = "1.0.30"
 dependencies = [
  "fs2",
- "leveler-product-core",
+ "leveler-coding-core",
  "serde",
  "serde_yaml_ng",
  "sha2 0.10.9",
@@ -2626,9 +2626,9 @@ dependencies = [
  "getrandom 0.2.17",
  "leveler-app",
  "leveler-client-protocol",
+ "leveler-coding-core",
  "leveler-coding-engine",
  "leveler-local-transport",
- "leveler-product-core",
  "leveler-project",
  "nix 0.29.0",
  "serde",
@@ -2666,10 +2666,10 @@ dependencies = [
  "futures",
  "leveler-app",
  "leveler-client-protocol",
+ "leveler-coding-core",
  "leveler-execution",
  "leveler-local-transport",
  "leveler-os-helper",
- "leveler-product-core",
  "leveler-project",
  "leveler-storage",
  "leveler-test-support",
@@ -2688,9 +2688,9 @@ dependencies = [
 name = "leveler-skills"
 version = "1.0.30"
 dependencies = [
+ "leveler-coding-core",
  "leveler-definition-trust",
  "leveler-extensions",
- "leveler-product-core",
  "serde",
  "serde_yaml_ng",
  "tempfile",
@@ -2704,10 +2704,10 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures-util",
+ "leveler-coding-core",
  "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-lifecycle",
- "leveler-product-core",
  "leveler-runtime-storage",
  "serde",
  "serde_json",
@@ -2745,6 +2745,7 @@ dependencies = [
  "jsonschema",
  "leveler-browser",
  "leveler-coding-context",
+ "leveler-coding-core",
  "leveler-coding-grants",
  "leveler-cua",
  "leveler-definition-trust",
@@ -2755,7 +2756,6 @@ dependencies = [
  "leveler-memory",
  "leveler-model",
  "leveler-native",
- "leveler-product-core",
  "leveler-project",
  "leveler-skills",
  "leveler-test-support",
@@ -2804,11 +2804,11 @@ dependencies = [
  "futures",
  "image",
  "leveler-client-protocol",
+ "leveler-coding-core",
  "leveler-coding-grants",
  "leveler-definition-trust",
  "leveler-lifecycle",
  "leveler-model",
- "leveler-product-core",
  "leveler-skills",
  "leveler-tools",
  "leveler-update",
@@ -2836,7 +2836,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "futures-util",
- "leveler-product-core",
+ "leveler-coding-core",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

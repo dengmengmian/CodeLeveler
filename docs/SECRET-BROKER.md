@@ -204,7 +204,7 @@ process isolation between same-user processes.
 
 | Component | Location |
 | --- | --- |
-| Detection and use-scope extraction | `runtime/crates/leveler-core/src/secret.rs` |
+| Detection and use-scope extraction | `runtime/leveler-core/src/secret.rs` |
 | Vault, references, use scope | `domains/coding/leveler-execution/src/secret_vault.rs` |
 | Admission transform | `products/codeleveler/leveler-app/src/secret_input.rs` |
 | Wire types | `products/codeleveler/leveler-client-protocol/src/secret.rs` |

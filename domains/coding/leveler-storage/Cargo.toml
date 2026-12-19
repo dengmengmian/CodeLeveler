@@ -9,7 +9,7 @@ repository.workspace = true
 description = "SQLite persistence: connection, migrations, and repositories."
 
 [dependencies]
-leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../leveler-product-core" }
+leveler-core = { package = "leveler-coding-core", version = "1.0.30", path = "../leveler-coding-core" }
 leveler-runtime-storage.workspace = true
 leveler-lifecycle = { workspace = true }
 async-trait = { workspace = true }

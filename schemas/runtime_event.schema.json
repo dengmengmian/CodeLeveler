@@ -14988,6 +14988,13 @@
             }
           ]
         },
+        "execution_workspace": {
+          "description": "A provisioned chat-owned execution directory, independent of project identity.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "finalization_stage": {
           "description": "Typed in-flight terminalization stage. Present only while the runtime still owns an active turn after the final assistant message.",
           "anyOf": [

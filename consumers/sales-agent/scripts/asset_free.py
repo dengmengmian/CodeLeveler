@@ -22,7 +22,7 @@ CONSUMERS = {
 
 def standalone(source, destination, platform, offline, consumer_name):
     runtime = CONSUMERS[consumer_name]
-    copied = {crate: Path("runtime/crates") / crate for crate in runtime}
+    copied = {crate: Path("runtime") / crate for crate in runtime}
     if consumer_name == "sales-agent":
         # Cargo resolves this inherited reference before filtering dependency tests.
         copied["leveler-test-support"] = Path("tools/leveler-test-support")

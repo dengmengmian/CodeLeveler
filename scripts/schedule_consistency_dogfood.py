@@ -7,7 +7,7 @@ must appear in the page, a TUI grant must be visible to `schedule show`, a CLI
 edit must change the page, a CLI revoke must make the page ask for a new grant,
 a CLI pause must read as paused, a TUI resume must be visible to the CLI, and a
 CLI rename must not duplicate or reset anything. The Desktop direction is
-covered by `apps/leveler-desktop/scripts/schedules.mjs`, which drives the real
+covered by `products/codeleveler/desktop/scripts/schedules.mjs`, which drives the real
 Electron app against the same store.
 
 No model is called. The provider entry only satisfies boot; its port is

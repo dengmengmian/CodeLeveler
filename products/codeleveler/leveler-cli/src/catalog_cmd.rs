@@ -1218,16 +1218,16 @@ fn save_qualification_ledger(repo: &Path, ledger: &QualificationLedger) -> Resul
 /// for every provider: modifying them requires a fresh official-endpoint
 /// verification for each provider before a release may proceed.
 const REQUEST_ENCODING_PATHS: &[&str] = &[
-    "runtime/crates/leveler-protocol/src/",
-    "runtime/crates/leveler-model/src/thinking.rs",
-    "runtime/crates/leveler-model/src/profile.rs",
-    "runtime/crates/leveler-model/src/projection.rs",
-    "runtime/crates/leveler-model/src/protocol.rs",
-    "runtime/crates/leveler-model/src/message.rs",
-    "runtime/crates/leveler-model/src/request.rs",
-    "runtime/crates/leveler-model/src/reasoning_route.rs",
-    "runtime/crates/leveler-provider/src/registry.rs",
-    "runtime/crates/leveler-provider/src/transport.rs",
+    "runtime/leveler-protocol/src/",
+    "runtime/leveler-model/src/thinking.rs",
+    "runtime/leveler-model/src/profile.rs",
+    "runtime/leveler-model/src/projection.rs",
+    "runtime/leveler-model/src/protocol.rs",
+    "runtime/leveler-model/src/message.rs",
+    "runtime/leveler-model/src/request.rs",
+    "runtime/leveler-model/src/reasoning_route.rs",
+    "runtime/leveler-provider/src/registry.rs",
+    "runtime/leveler-provider/src/transport.rs",
     "domains/coding/leveler-agent/src/coding/policy.rs",
 ];
 
@@ -1364,34 +1364,34 @@ fn ledger_recommended_ids(provider: &ProviderFile, validation: &Validation) -> V
 /// The protocol/model contract implementation files whose content decides
 /// whether previous runtime or product evidence is still equivalent.
 const MODEL_CONTRACT_FILES: &[&str] = &[
-    "runtime/crates/leveler-model/src/profile.rs",
-    "runtime/crates/leveler-model/src/thinking.rs",
-    "runtime/crates/leveler-model/src/projection.rs",
-    "runtime/crates/leveler-model/src/protocol.rs",
-    "runtime/crates/leveler-model/src/message.rs",
-    "runtime/crates/leveler-model/src/request.rs",
-    "runtime/crates/leveler-model/src/reasoning_route.rs",
-    "runtime/crates/leveler-model/src/route_capabilities.rs",
-    "runtime/crates/leveler-model/src/context_budget.rs",
-    "runtime/crates/leveler-provider/src/registry.rs",
-    "runtime/crates/leveler-provider/src/transport.rs",
-    "runtime/crates/leveler-provider/src/config.rs",
+    "runtime/leveler-model/src/profile.rs",
+    "runtime/leveler-model/src/thinking.rs",
+    "runtime/leveler-model/src/projection.rs",
+    "runtime/leveler-model/src/protocol.rs",
+    "runtime/leveler-model/src/message.rs",
+    "runtime/leveler-model/src/request.rs",
+    "runtime/leveler-model/src/reasoning_route.rs",
+    "runtime/leveler-model/src/route_capabilities.rs",
+    "runtime/leveler-model/src/context_budget.rs",
+    "runtime/leveler-provider/src/registry.rs",
+    "runtime/leveler-provider/src/transport.rs",
+    "runtime/leveler-provider/src/config.rs",
     "domains/coding/leveler-agent/src/coding/policy.rs",
 ];
 
 fn protocol_adapter_files(protocol: ProtocolKind) -> &'static [&'static str] {
     match protocol {
         ProtocolKind::OpenAiChat => &[
-            "runtime/crates/leveler-protocol/src/openai_chat/mod.rs",
-            "runtime/crates/leveler-protocol/src/openai_chat/stream.rs",
-            "runtime/crates/leveler-protocol/src/openai_chat/wire.rs",
-            "runtime/crates/leveler-protocol/src/sse.rs",
+            "runtime/leveler-protocol/src/openai_chat/mod.rs",
+            "runtime/leveler-protocol/src/openai_chat/stream.rs",
+            "runtime/leveler-protocol/src/openai_chat/wire.rs",
+            "runtime/leveler-protocol/src/sse.rs",
         ],
         ProtocolKind::AnthropicMessages => &[
-            "runtime/crates/leveler-protocol/src/anthropic_messages/mod.rs",
-            "runtime/crates/leveler-protocol/src/anthropic_messages/stream.rs",
-            "runtime/crates/leveler-protocol/src/anthropic_messages/wire.rs",
-            "runtime/crates/leveler-protocol/src/sse.rs",
+            "runtime/leveler-protocol/src/anthropic_messages/mod.rs",
+            "runtime/leveler-protocol/src/anthropic_messages/stream.rs",
+            "runtime/leveler-protocol/src/anthropic_messages/wire.rs",
+            "runtime/leveler-protocol/src/sse.rs",
         ],
         ProtocolKind::OpenAiResponses | ProtocolKind::GeminiGenerateContent => &[],
     }
@@ -4036,9 +4036,7 @@ mod tests {
         assert_eq!(run.release_decision, "BLOCK");
 
         // Changing a contract source file changes the computed fingerprint.
-        let source = repo
-            .path()
-            .join("runtime/crates/leveler-model/src/profile.rs");
+        let source = repo.path().join("runtime/leveler-model/src/profile.rs");
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, "// contract source v1\n").unwrap();
         let before = fixture_fingerprint(repo.path(), "openai", "gpt-6.2-sol");
@@ -4348,7 +4346,7 @@ mod tests {
 
         let adapter_edit = classify_changed_paths(
             &validation,
-            &["runtime/crates/leveler-protocol/src/openai_chat/mod.rs".to_string()],
+            &["runtime/leveler-protocol/src/openai_chat/mod.rs".to_string()],
         );
         assert!(adapter_edit.request_encoding_changed);
         assert!(!adapter_edit.unknown);

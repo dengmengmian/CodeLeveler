@@ -343,7 +343,10 @@ fn changes(context: &Context, transaction: &Transaction) -> Json {
 fn changed_crate(path: &str) -> Option<&str> {
     let mut parts = path.split('/');
     let name = match parts.next()? {
-        "runtime" if parts.next()? == "crates" => parts.next()?,
+        "runtime" => match parts.next()? {
+            "crates" => parts.next()?,
+            name => name,
+        },
         "domains" if parts.next()? == "coding" => parts.next()?,
         "products" if parts.next()? == "codeleveler" => parts.next()?,
         "capabilities" | "tools" | "crates" => parts.next()?,
@@ -352,6 +355,7 @@ fn changed_crate(path: &str) -> Option<&str> {
     };
     match name {
         "leveler-engine" => Some("leveler-coding-engine"),
+        "leveler-product-core" => Some("leveler-coding-core"),
         "xtask" => Some(name),
         _ if name.starts_with("leveler-") => Some(name),
         _ => None,
@@ -1312,7 +1316,12 @@ mod tests {
         commit(&repo, "base");
         git(&repo, &["tag", "v1.0.0"]);
         for file in [
-            "runtime/crates/leveler-runtime-storage/src/lib.rs",
+            "runtime/leveler-runtime-storage/src/lib.rs",
+            "runtime/crates/leveler-context/src/lib.rs",
+            "domains/coding/leveler-coding-core/src/lib.rs",
+            "domains/coding/leveler-product-core/src/lib.rs",
+            "products/codeleveler/desktop/src/main.cjs",
+            "products/codeleveler/packages/conversation-presentation/conversation.mjs",
             "capabilities/leveler-model-catalog/src/lib.rs",
             "domains/coding/leveler-engine/src/lib.rs",
             "products/codeleveler/leveler-client-protocol/src/lib.rs",
@@ -1329,7 +1338,9 @@ mod tests {
             subjects(&doc, "changed_crates"),
             [
                 "leveler-client-protocol",
+                "leveler-coding-core",
                 "leveler-coding-engine",
+                "leveler-context",
                 "leveler-model-catalog",
                 "leveler-runtime-storage",
                 "xtask"

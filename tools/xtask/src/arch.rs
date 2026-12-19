@@ -297,6 +297,7 @@ struct ConsumerRule {
 
 struct Config {
     package_paths: BTreeMap<String, String>,
+    product_files: Vec<String>,
     allowlists: Vec<AllowlistRule>,
     consumers: Vec<ConsumerRule>,
     reaches: Vec<ReachRule>,
@@ -340,6 +341,15 @@ pub fn evaluate(
     let mut observed: BTreeMap<ViolationKey, String> = BTreeMap::new();
     let mut rules_checked = 1usize;
     let mut issues = workspace.package_path_issues(&repo, &config.package_paths);
+    for path in &config.product_files {
+        rules_checked += 1;
+        if !repo.join(path).is_file() {
+            issues.push(GateIssue {
+                code: "ARCH_PRODUCT_FILE".into(),
+                detail: format!("missing product file `{path}`"),
+            });
+        }
+    }
 
     // 1. Exact production-closure allowlists (normal + build, transitive).
     for rule in &config.allowlists {
@@ -641,6 +651,11 @@ fn parse_config(value: &Json) -> Result<Config, String> {
     }
     let mut config = Config {
         package_paths: parse_package_paths(value)?,
+        product_files: value
+            .get("product_files")
+            .map(|files| string_array(files, "product_files"))
+            .transpose()?
+            .unwrap_or_default(),
         allowlists: Vec::new(),
         consumers: Vec::new(),
         reaches: Vec::new(),

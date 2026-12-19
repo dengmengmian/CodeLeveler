@@ -10,7 +10,7 @@ description = "Permanent Generic Lifecycle consumer: depends only on leveler-lif
 [workspace]
 
 [dependencies]
-leveler-lifecycle = { version = "1.0.30", path = "../../runtime/crates/leveler-lifecycle" }
+leveler-lifecycle = { version = "1.0.30", path = "../../runtime/leveler-lifecycle" }
 
 [dev-dependencies]
 serde_json = "1"

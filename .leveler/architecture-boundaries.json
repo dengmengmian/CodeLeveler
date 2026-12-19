@@ -3,40 +3,40 @@
   "description": "Executable architecture contract for the general-purpose Agent Runtime. See docs/ARCHITECTURE.md. Cargo workspace package paths, dependency boundaries and closed exceptions are enforced.",
   "package_paths": {
     "leveler-agent": "domains/coding/leveler-agent",
-    "leveler-agent-core": "runtime/crates/leveler-agent-core",
+    "leveler-agent-core": "runtime/leveler-agent-core",
     "leveler-app": "products/codeleveler/leveler-app",
     "leveler-browser": "capabilities/leveler-browser",
     "leveler-cli": "products/codeleveler/leveler-cli",
     "leveler-client-protocol": "products/codeleveler/leveler-client-protocol",
     "leveler-coding-context": "domains/coding/leveler-coding-context",
+    "leveler-coding-core": "domains/coding/leveler-coding-core",
     "leveler-coding-engine": "domains/coding/leveler-engine",
     "leveler-coding-grants": "domains/coding/leveler-coding-grants",
     "leveler-coding-workflow": "domains/coding/leveler-coding-workflow",
-    "leveler-context": "runtime/crates/leveler-context",
-    "leveler-core": "runtime/crates/leveler-core",
+    "leveler-context": "runtime/leveler-context",
+    "leveler-core": "runtime/leveler-core",
     "leveler-cua": "capabilities/leveler-cua",
     "leveler-definition-trust": "domains/coding/leveler-definition-trust",
-    "leveler-engine-core": "runtime/crates/leveler-engine-core",
+    "leveler-engine-core": "runtime/leveler-engine-core",
     "leveler-eval": "domains/coding/leveler-eval",
     "leveler-execution": "domains/coding/leveler-execution",
     "leveler-extensions": "capabilities/leveler-extensions",
     "leveler-foreign-session": "domains/coding/leveler-foreign-session",
-    "leveler-lifecycle": "runtime/crates/leveler-lifecycle",
+    "leveler-lifecycle": "runtime/leveler-lifecycle",
     "leveler-linux-confine": "capabilities/leveler-linux-confine",
     "leveler-local-transport": "products/codeleveler/leveler-local-transport",
     "leveler-lsp": "domains/coding/leveler-lsp",
     "leveler-media": "capabilities/leveler-media",
     "leveler-memory": "capabilities/leveler-memory",
-    "leveler-model": "runtime/crates/leveler-model",
+    "leveler-model": "runtime/leveler-model",
     "leveler-model-catalog": "capabilities/leveler-model-catalog",
     "leveler-native": "domains/coding/leveler-native",
     "leveler-os-helper": "domains/coding/leveler-os-helper",
-    "leveler-product-core": "domains/coding/leveler-product-core",
     "leveler-project": "domains/coding/leveler-project",
-    "leveler-protocol": "runtime/crates/leveler-protocol",
-    "leveler-provider": "runtime/crates/leveler-provider",
+    "leveler-protocol": "runtime/leveler-protocol",
+    "leveler-provider": "runtime/leveler-provider",
     "leveler-runtime-host": "products/codeleveler/leveler-runtime-host",
-    "leveler-runtime-storage": "runtime/crates/leveler-runtime-storage",
+    "leveler-runtime-storage": "runtime/leveler-runtime-storage",
     "leveler-schedule": "products/codeleveler/leveler-schedule",
     "leveler-skills": "domains/coding/leveler-skills",
     "leveler-storage": "domains/coding/leveler-storage",
@@ -50,6 +50,10 @@
     "leveler-win-local-ipc": "capabilities/leveler-win-local-ipc",
     "xtask": "tools/xtask"
   },
+  "product_files": [
+    "products/codeleveler/desktop/package.json",
+    "products/codeleveler/packages/conversation-presentation/conversation.mjs"
+  ],
   "package_allowlists": [
     {
       "package": "leveler-agent-core",
@@ -144,7 +148,7 @@
         "leveler-skills",
         "leveler-win-confine",
         "leveler-linux-confine",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-runtime-storage",
         "leveler-extensions"
       ]
@@ -154,7 +158,7 @@
       "allowed_internal": [
         "leveler-core",
         "leveler-lifecycle",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-runtime-storage",
         "leveler-coding-grants",
         "leveler-coding-workflow"
@@ -191,7 +195,7 @@
       ]
     },
     {
-      "package": "leveler-product-core",
+      "package": "leveler-coding-core",
       "allowed_internal": [
         "leveler-core"
       ]
@@ -219,7 +223,7 @@
         "leveler-core",
         "leveler-lifecycle",
         "leveler-model",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-win-local-ipc"
       ],
       "allowed_direct_internal": [
@@ -258,7 +262,7 @@
         "leveler-model-catalog",
         "leveler-native",
         "leveler-os-helper",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-project",
         "leveler-protocol",
         "leveler-provider",
@@ -277,7 +281,7 @@
         "leveler-client-protocol",
         "leveler-coding-engine",
         "leveler-local-transport",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-project"
       ]
     },
@@ -292,7 +296,7 @@
         "leveler-local-transport",
         "leveler-model",
         "leveler-os-helper",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-triggers",
         "leveler-win-local-ipc"
       ],
@@ -300,7 +304,7 @@
         "leveler-client-protocol",
         "leveler-local-transport",
         "leveler-os-helper",
-        "leveler-product-core",
+        "leveler-coding-core",
         "leveler-triggers"
       ]
     }

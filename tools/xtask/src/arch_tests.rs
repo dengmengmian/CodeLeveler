@@ -425,16 +425,19 @@ fn physical_layout_rejects_wrong_path_missing_and_extra_packages() {
         .workspace(&["leveler-core", "leveler-extra"]);
     let cfg = r#"{
         "schema": 1,
+        "product_files": ["products/codeleveler/desktop/package.json"],
         "package_paths": {
-            "leveler-core": "runtime/crates/leveler-core",
-            "leveler-missing": "runtime/crates/leveler-missing"
+            "leveler-core": "runtime/leveler-core",
+            "leveler-missing": "runtime/leveler-missing"
         }
     }"#;
     let detail = issue_details(&fixture.evaluate(cfg));
     for expectation in [
+        "ARCH_PRODUCT_FILE",
+        "products/codeleveler/desktop/package.json",
         "ARCH_PACKAGE_PATH",
         "leveler-core",
-        "runtime/crates/leveler-core",
+        "runtime/leveler-core",
         "leveler-missing",
         "leveler-extra",
     ] {

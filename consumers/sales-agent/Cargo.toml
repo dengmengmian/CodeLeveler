@@ -10,13 +10,13 @@ description = "Standalone non-Coding consumer fixture over the generic Agent Run
 [workspace]
 
 [dependencies]
-leveler-agent-core = { version = "1.0.30", path = "../../runtime/crates/leveler-agent-core" }
-leveler-context = { version = "1.0.30", path = "../../runtime/crates/leveler-context" }
-leveler-core = { version = "1.0.30", path = "../../runtime/crates/leveler-core" }
-leveler-engine-core = { version = "1.0.30", path = "../../runtime/crates/leveler-engine-core" }
-leveler-model = { version = "1.0.30", path = "../../runtime/crates/leveler-model" }
-leveler-lifecycle = { version = "1.0.30", path = "../../runtime/crates/leveler-lifecycle" }
-leveler-provider = { version = "1.0.30", path = "../../runtime/crates/leveler-provider" }
+leveler-agent-core = { version = "1.0.30", path = "../../runtime/leveler-agent-core" }
+leveler-context = { version = "1.0.30", path = "../../runtime/leveler-context" }
+leveler-core = { version = "1.0.30", path = "../../runtime/leveler-core" }
+leveler-engine-core = { version = "1.0.30", path = "../../runtime/leveler-engine-core" }
+leveler-model = { version = "1.0.30", path = "../../runtime/leveler-model" }
+leveler-lifecycle = { version = "1.0.30", path = "../../runtime/leveler-lifecycle" }
+leveler-provider = { version = "1.0.30", path = "../../runtime/leveler-provider" }
 async-trait = "0.1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

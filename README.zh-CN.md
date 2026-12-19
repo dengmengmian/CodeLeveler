@@ -67,7 +67,7 @@ Homebrew 安装用 `brew upgrade leveler`。其他安装方式可运行 `leveler
 ## 文档、帮助与贡献
 
 - [文档索引](docs/README.zh-CN.md) · [日常使用与排查](docs/USAGE.zh-CN.md) · [版本历史](CHANGELOG.zh-CN.md)
-- [贡献指南](CONTRIBUTING.zh-CN.md) · [开发代理规则](AGENTS.md)
+- [贡献指南](CONTRIBUTING.zh-CN.md) · [源码目录与职责](docs/ARCHITECTURE.zh-CN.md#目录归属) · [开发代理规则](AGENTS.md)
 - [提交问题或建议](https://github.com/dengmengmian/CodeLeveler/issues/new/choose) · [私下报告安全漏洞](SECURITY.md#reporting-a-vulnerability)
 
 ## 许可证
