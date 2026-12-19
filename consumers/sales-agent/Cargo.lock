@@ -699,6 +699,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-context"
+version = "1.0.30"
+dependencies = [
+ "base64 0.22.1",
+ "leveler-model",
+ "sha2",
+]
+
+[[package]]
 name = "leveler-core"
 version = "1.0.30"
 dependencies = [
@@ -1111,6 +1120,7 @@ dependencies = [
  "async-trait",
  "futures",
  "leveler-agent-core",
+ "leveler-context",
  "leveler-core",
  "leveler-lifecycle",
  "leveler-model",
