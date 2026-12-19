@@ -89,10 +89,10 @@ fn control_context(round: u32) -> ControlContext {
         ),
         (
             "project_rules",
-            PromptSource::ProjectRules {
+            PromptSource::DomainRules {
                 paths: vec!["AGENTS.md".into()],
             },
-            PromptAuthority::ProjectInstruction,
+            PromptAuthority::DomainInstruction,
             SegmentLifecycle::SessionPrefix,
             "Root rule: keep the workspace clean.",
         ),

@@ -213,10 +213,8 @@ async fn first_process(engine: &PersistentEngine, reference: String) -> Checkpoi
     ));
     let turn = engine.start(&session, prompt.clone()).await.unwrap();
     let turn_id = turn.id().clone();
-    assert_eq!(
-        engine.history(&session).await.unwrap(),
-        vec![prompt.clone()]
-    );
+    let history = engine.history(&session).await.unwrap();
+    assert_eq!(history, vec![prompt]);
 
     let (runtime, model) = real_registry("TAOTOKEN_API_KEY", TAOTOKEN).unwrap();
     let (tools, calls) = SalesTools::new(dataset());
@@ -228,7 +226,8 @@ async fn first_process(engine: &PersistentEngine, reference: String) -> Checkpoi
         model_step_ceiling: Some(8),
         ..ModelStepLimits::default()
     });
-    let input = vec![Message::text(Role::System, SYSTEM_CONTEXT), prompt];
+    let mut input = vec![Message::text(Role::System, SYSTEM_CONTEXT)];
+    input.extend(history);
     let prefix_len = input.len();
     let report = agent
         .run(input, &mut harness, turn.cancellation())

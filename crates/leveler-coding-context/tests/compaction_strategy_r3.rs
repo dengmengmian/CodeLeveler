@@ -290,7 +290,7 @@ fn preserved_typed_rows_keep_background_results_pairing_closed() {
 fn typed_full_replace_preserves_typed_state_and_never_orphans_results() {
     let goal = Message {
         origin: Some(TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::GoalCheckpoint,
+            notice: RuntimeNoticeKind::ObjectiveSnapshot,
         }),
         role: Role::User,
         content: vec![ContentPart::Text {

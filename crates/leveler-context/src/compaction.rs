@@ -530,7 +530,7 @@ pub fn objective_pin_message(objective: &str) -> Message {
     let obj = objective.trim();
     Message {
         origin: Some(TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ObjectivePin,
+            notice: RuntimeNoticeKind::ContextAnchor,
         }),
         role: Role::User,
         content: vec![ContentPart::Text {
@@ -548,7 +548,7 @@ fn is_objective_pin(message: &Message) -> bool {
     message.role == Role::User
         && match message.origin {
             Some(TranscriptOrigin::RuntimeNotice {
-                notice: RuntimeNoticeKind::ObjectivePin,
+                notice: RuntimeNoticeKind::ContextAnchor,
             }) => true,
             None => message.text_content().starts_with(ACTIVE_OBJECTIVE_MARKER),
             _ => false,
@@ -3361,25 +3361,27 @@ fn is_standing_typed_origin(origin: Option<&TranscriptOrigin>) -> bool {
     match origin {
         Some(TranscriptOrigin::RuntimeNotice { notice }) => matches!(
             notice,
-            RuntimeNoticeKind::GoalCheckpoint
-                | RuntimeNoticeKind::ObjectivePin
+            RuntimeNoticeKind::ObjectiveSnapshot
+                | RuntimeNoticeKind::ContextAnchor
                 | RuntimeNoticeKind::CrashRecovery
                 | RuntimeNoticeKind::PreviousTurnStop
-                | RuntimeNoticeKind::GoalRecovery
+                | RuntimeNoticeKind::ObjectiveResumed
                 | RuntimeNoticeKind::ChildSettlement
                 | RuntimeNoticeKind::ChildRedelivery
                 | RuntimeNoticeKind::ChildResumed
                 | RuntimeNoticeKind::ChildLost
                 | RuntimeNoticeKind::ChildRecovery
-                | RuntimeNoticeKind::ReviewStarted
-                | RuntimeNoticeKind::ReviewSettled
+                | RuntimeNoticeKind::AssessmentStarted
+                | RuntimeNoticeKind::AssessmentReport
                 | RuntimeNoticeKind::BackgroundTaskResult
                 | RuntimeNoticeKind::SideQuestion
-                | RuntimeNoticeKind::ForeignSessionImport
+                | RuntimeNoticeKind::ImportedContext
                 | RuntimeNoticeKind::LoadedImage
                 | RuntimeNoticeKind::ChildTask
         ),
-        Some(TranscriptOrigin::BackgroundTaskResults { .. }) => true,
+        Some(
+            TranscriptOrigin::DomainNotice { .. } | TranscriptOrigin::BackgroundTaskResults { .. },
+        ) => true,
         _ => false,
     }
 }
@@ -3787,5 +3789,23 @@ pub fn typed_full_replace_with_facts(
         (candidate, true)
     } else {
         (head, false)
+    }
+}
+
+#[cfg(test)]
+mod domain_provenance {
+    use super::*;
+
+    #[test]
+    fn domain_notices_keep_their_identity_through_a_fold() {
+        let message = Message::user(
+            "report",
+            TranscriptOrigin::DomainNotice {
+                tag: leveler_model::DomainTag::try_from("sales.v1.totals".to_owned()).unwrap(),
+            },
+        );
+        let messages = [message];
+        assert_eq!(preserved_typed_rows(&messages, &[]), messages);
+        assert!(preserved_typed_rows(&messages, &messages).is_empty());
     }
 }

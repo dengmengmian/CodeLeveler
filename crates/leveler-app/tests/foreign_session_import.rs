@@ -650,7 +650,7 @@ async fn claude_import_body() {
     assert!(matches!(
         message.origin,
         Some(TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ForeignSessionImport
+            notice: RuntimeNoticeKind::ImportedContext
         })
     ));
     let text = message.text_content();

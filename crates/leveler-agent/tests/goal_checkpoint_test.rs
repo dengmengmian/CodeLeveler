@@ -1362,7 +1362,7 @@ async fn submitted_user_messages_cross_the_boundary_in_order() {
     let notice = serde_json::to_string(&Message::user(
         "runtime notice text",
         leveler_model::TranscriptOrigin::RuntimeNotice {
-            notice: leveler_model::RuntimeNoticeKind::GoalCheckpoint,
+            notice: leveler_model::RuntimeNoticeKind::ObjectiveSnapshot,
         },
     ))
     .unwrap();

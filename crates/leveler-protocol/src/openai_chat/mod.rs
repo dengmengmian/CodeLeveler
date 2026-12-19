@@ -2698,10 +2698,10 @@ mod tests {
         ));
         control.push(PromptSegment::control(
             "project_rules",
-            PromptSource::ProjectRules {
+            PromptSource::DomainRules {
                 paths: vec!["AGENTS.md".into()],
             },
-            PromptAuthority::ProjectInstruction,
+            PromptAuthority::DomainInstruction,
             SegmentLifecycle::SessionPrefix,
             true,
             "Root rule.",

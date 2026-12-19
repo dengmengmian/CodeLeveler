@@ -179,7 +179,7 @@ async fn chat_control_has_no_goal_workflow() {
     assert!(base.text.contains("language named under Turn context"));
     let delivery = block(&request, "final_delivery");
     assert_eq!(delivery.authority, PromptAuthority::CoreContract);
-    assert_eq!(delivery.source, PromptSource::FinalDelivery);
+    assert_eq!(delivery.source, PromptSource::DeliveryContract);
     assert!(
         delivery
             .text
@@ -212,7 +212,7 @@ async fn goal_mode_states_the_resolution_contract_only() {
     let request = script.requests.lock().unwrap().remove(0);
     let goal = block(&request, "goal_contract");
     assert_eq!(goal.authority, PromptAuthority::CoreContract);
-    assert_eq!(goal.source, PromptSource::GoalProtocol);
+    assert_eq!(goal.source, PromptSource::ObjectiveContract);
     assert_eq!(goal.lifecycle, SegmentLifecycle::SessionPrefix);
     assert!(!goal.authority_mismatch);
     assert!(goal.text.contains("update_goal(status=\"complete\")"));

@@ -255,20 +255,20 @@ fn split_tools(tools: &[ToolDefinition]) -> (u64, u64) {
 
 fn column(source: &PromptSource) -> &'static str {
     match source {
-        PromptSource::ProjectRules { .. } | PromptSource::ScopedRule { .. } => "project",
-        PromptSource::WorkspaceListing => "repo",
-        PromptSource::SkillCatalog | PromptSource::AgentCatalog | PromptSource::Skill { .. } => {
+        PromptSource::DomainRules { .. } | PromptSource::ScopedRule { .. } => "project",
+        PromptSource::ResourceInventory => "repo",
+        PromptSource::SkillCatalog | PromptSource::RoleCatalog | PromptSource::Skill { .. } => {
             "catalog"
         }
         PromptSource::TurnFacts | PromptSource::ExecutionState | PromptSource::Resume => "runtime",
         PromptSource::BasePrompt
         | PromptSource::OperatingRules
-        | PromptSource::FinalDelivery
-        | PromptSource::GoalProtocol
-        | PromptSource::AgentRole { .. }
-        | PromptSource::AgentBrief
-        | PromptSource::CommitTrailer
-        | PromptSource::DelegationHint => "contract",
+        | PromptSource::DeliveryContract
+        | PromptSource::ObjectiveContract
+        | PromptSource::RoleDefinition { .. }
+        | PromptSource::Assignment
+        | PromptSource::Attribution
+        | PromptSource::DelegationGuidance => "contract",
         _ => "other",
     }
 }

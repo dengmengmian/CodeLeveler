@@ -225,8 +225,8 @@ async fn chat_segments_keep_contract_rules_and_facts_apart() {
     let facts = block(&request, "execution_state");
     assert_eq!(base.authority, PromptAuthority::CoreContract);
     assert_eq!(base.source, PromptSource::BasePrompt);
-    assert_eq!(rules.authority, PromptAuthority::ProjectInstruction);
-    assert!(matches!(rules.source, PromptSource::ProjectRules { .. }));
+    assert_eq!(rules.authority, PromptAuthority::DomainInstruction);
+    assert!(matches!(rules.source, PromptSource::DomainRules { .. }));
     assert_eq!(facts.authority, PromptAuthority::RuntimeFact);
     assert_eq!(facts.source, PromptSource::ExecutionState);
     assert_eq!(facts.lifecycle, SegmentLifecycle::RequestEphemeral);
@@ -757,7 +757,7 @@ async fn unknown_legacy_system_text_is_not_promoted() {
     for segment in &request.control_context.blocks {
         if matches!(
             segment.authority,
-            PromptAuthority::CoreContract | PromptAuthority::ProjectInstruction
+            PromptAuthority::CoreContract | PromptAuthority::DomainInstruction
         ) {
             assert_ne!(segment.source, PromptSource::LegacySystem);
             assert_ne!(segment.source, PromptSource::Unspecified);
@@ -769,7 +769,7 @@ async fn unknown_legacy_system_text_is_not_promoted() {
         .iter()
         .find(|segment| segment.name == "scoped_rules:src/AGENTS.md")
         .expect("reloaded scoped rule");
-    assert_eq!(scoped.authority, PromptAuthority::ProjectInstruction);
+    assert_eq!(scoped.authority, PromptAuthority::DomainInstruction);
     assert_eq!(
         scoped.source,
         PromptSource::ScopedRule {
@@ -803,7 +803,7 @@ async fn scoped_rules_are_project_instructions_outside_the_transcript() {
         .iter()
         .find(|segment| segment.name == "scoped_rules:src/AGENTS.md")
         .expect("scoped rule on the request that entered src");
-    assert_eq!(scoped.authority, PromptAuthority::ProjectInstruction);
+    assert_eq!(scoped.authority, PromptAuthority::DomainInstruction);
     assert_eq!(scoped.lifecycle, SegmentLifecycle::Scoped);
     assert_eq!(
         scoped.source,
@@ -1159,7 +1159,7 @@ async fn a_goal_nudge_keeps_its_text_and_is_not_user_intent() {
             message.role == Role::User
                 && message.origin
                     == Some(leveler_model::TranscriptOrigin::ProtocolRepair {
-                        repair: leveler_model::ProtocolRepairKind::GoalUnresolved,
+                        repair: leveler_model::ProtocolRepairKind::PendingObjective,
                     })
         })
         .cloned()
@@ -1171,7 +1171,7 @@ async fn a_goal_nudge_keeps_its_text_and_is_not_user_intent() {
     assert_eq!(
         class.source,
         PromptSource::ProtocolRepair {
-            repair: leveler_model::ProtocolRepairKind::GoalUnresolved
+            repair: leveler_model::ProtocolRepairKind::PendingObjective
         }
     );
 }

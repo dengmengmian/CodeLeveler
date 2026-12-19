@@ -738,10 +738,10 @@ async fn a_reviewer_reads_the_reviewed_session_through_the_bound_tool() {
         vec![
             Some(leveler_model::TranscriptOrigin::UserInput),
             Some(leveler_model::TranscriptOrigin::RuntimeNotice {
-                notice: leveler_model::RuntimeNoticeKind::ReviewStarted,
+                notice: leveler_model::RuntimeNoticeKind::AssessmentStarted,
             }),
             Some(leveler_model::TranscriptOrigin::RuntimeNotice {
-                notice: leveler_model::RuntimeNoticeKind::ReviewSettled,
+                notice: leveler_model::RuntimeNoticeKind::AssessmentReport,
             }),
         ]
     );

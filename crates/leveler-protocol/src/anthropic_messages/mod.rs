@@ -693,10 +693,10 @@ mod tests {
             ),
             (
                 "project_rules",
-                PromptSource::ProjectRules {
+                PromptSource::DomainRules {
                     paths: vec!["AGENTS.md".into()],
                 },
-                PromptAuthority::ProjectInstruction,
+                PromptAuthority::DomainInstruction,
                 "Project rules:\nuse the project style",
             ),
             (
@@ -759,7 +759,7 @@ mod tests {
             before.iter().map(|item| item.authority).collect::<Vec<_>>(),
             vec![
                 PromptAuthority::CoreContract,
-                PromptAuthority::ProjectInstruction,
+                PromptAuthority::DomainInstruction,
                 PromptAuthority::UserSelectedProcedure,
                 PromptAuthority::RuntimeFact,
             ]
@@ -790,7 +790,7 @@ mod tests {
             Message::user(
                 "resolve the goal",
                 TranscriptOrigin::ProtocolRepair {
-                    repair: ProtocolRepairKind::GoalUnresolved,
+                    repair: ProtocolRepairKind::PendingObjective,
                 },
             ),
             Message::user(

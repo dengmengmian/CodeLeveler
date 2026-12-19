@@ -616,7 +616,7 @@ pub async fn resume_prior_from_checkpoint(
     prior.push(leveler_model::Message::user(
         checkpoint.payload.context_block(),
         leveler_model::TranscriptOrigin::RuntimeNotice {
-            notice: leveler_model::RuntimeNoticeKind::GoalCheckpoint,
+            notice: leveler_model::RuntimeNoticeKind::ObjectiveSnapshot,
         },
     ));
     prior.extend_from_slice(delta);

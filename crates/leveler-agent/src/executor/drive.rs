@@ -1300,7 +1300,7 @@ impl Executor {
         }) {
             control_context.blocks.push(PromptSegment::control(
                 "multi_agent_hint",
-                PromptSource::DelegationHint,
+                PromptSource::DelegationGuidance,
                 PromptAuthority::CoreContract,
                 SegmentLifecycle::SessionPrefix,
                 true,
@@ -2687,7 +2687,7 @@ impl<'a> Drive<'a> {
         let message = Message::user(
             text,
             TranscriptOrigin::ProtocolRepair {
-                repair: ProtocolRepairKind::GoalSettledDelivery,
+                repair: ProtocolRepairKind::PendingDelivery,
             },
         );
         self.sink.append(std::slice::from_ref(&message)).await?;
@@ -4095,7 +4095,7 @@ impl Drive<'_> {
         {
             self.control_context.blocks.push(PromptSegment::control(
                 "multi_agent_hint",
-                PromptSource::DelegationHint,
+                PromptSource::DelegationGuidance,
                 PromptAuthority::CoreContract,
                 SegmentLifecycle::SessionPrefix,
                 true,
@@ -4324,7 +4324,7 @@ impl Drive<'_> {
             .blocks
             .push(leveler_model::PromptSegment::control(
                 "scoped_rule_errors",
-                crate::executor::PromptSource::ProjectRules { paths },
+                crate::executor::PromptSource::DomainRules { paths },
                 crate::executor::PromptAuthority::RuntimeFact,
                 crate::executor::SegmentLifecycle::Turn,
                 false,
@@ -4362,7 +4362,7 @@ impl Drive<'_> {
                 PromptSource::ScopedRule {
                     path: rule.source.clone(),
                 },
-                PromptAuthority::ProjectInstruction,
+                PromptAuthority::DomainInstruction,
                 SegmentLifecycle::Scoped,
                 false,
                 scoped_rule_body(rule),
@@ -7062,7 +7062,7 @@ impl AgentHarness for Drive<'_> {
                     let nudge = Message::user(
                         goal_settled_delivery_nudge(),
                         TranscriptOrigin::ProtocolRepair {
-                            repair: ProtocolRepairKind::GoalSettledDelivery,
+                            repair: ProtocolRepairKind::PendingDelivery,
                         },
                     );
                     self.sink.append(&[assistant, nudge.clone()]).await?;
@@ -7160,7 +7160,7 @@ impl AgentHarness for Drive<'_> {
                 let nudge = Message::user(
                     goal_continuation_nudge(),
                     TranscriptOrigin::ProtocolRepair {
-                        repair: ProtocolRepairKind::GoalUnresolved,
+                        repair: ProtocolRepairKind::PendingObjective,
                     },
                 );
                 // Persist BOTH the quiet-round assistant text and the nudge:
@@ -7190,7 +7190,7 @@ impl AgentHarness for Drive<'_> {
                 let nudge = Message::user(
                     plan_unresolved_nudge(&open_plan_steps),
                     TranscriptOrigin::ProtocolRepair {
-                        repair: ProtocolRepairKind::PlanUnresolved,
+                        repair: ProtocolRepairKind::PendingSteps,
                     },
                 );
                 // Persist BOTH the quiet-round assistant text and the nudge: a
@@ -7224,7 +7224,7 @@ impl AgentHarness for Drive<'_> {
                 let nudge = Message::user(
                     task_unregistered_nudge(),
                     TranscriptOrigin::ProtocolRepair {
-                        repair: ProtocolRepairKind::TaskRegistrationRefused,
+                        repair: ProtocolRepairKind::RejectedProposal,
                     },
                 );
                 self.sink.append(&[assistant, nudge.clone()]).await?;
@@ -7248,13 +7248,13 @@ impl AgentHarness for Drive<'_> {
                     CloseoutReason::GoalUnresolved => Message::user(
                         goal_continuation_nudge(),
                         TranscriptOrigin::ProtocolRepair {
-                            repair: ProtocolRepairKind::GoalUnresolved,
+                            repair: ProtocolRepairKind::PendingObjective,
                         },
                     ),
                     CloseoutReason::PlanUnresolved => Message::user(
                         plan_unresolved_nudge(&open_plan_steps),
                         TranscriptOrigin::ProtocolRepair {
-                            repair: ProtocolRepairKind::PlanUnresolved,
+                            repair: ProtocolRepairKind::PendingSteps,
                         },
                     ),
                     // TaskUnregistered is a continuation, not a one-shot
@@ -7263,7 +7263,7 @@ impl AgentHarness for Drive<'_> {
                     CloseoutReason::TaskUnregistered => Message::user(
                         task_unregistered_nudge(),
                         TranscriptOrigin::ProtocolRepair {
-                            repair: ProtocolRepairKind::TaskRegistrationRefused,
+                            repair: ProtocolRepairKind::RejectedProposal,
                         },
                     ),
                     CloseoutReason::EmptyAnswer => Message::user(
@@ -7276,7 +7276,7 @@ impl AgentHarness for Drive<'_> {
                     CloseoutReason::GoalSettledDelivery => Message::user(
                         goal_settled_delivery_nudge(),
                         TranscriptOrigin::ProtocolRepair {
-                            repair: ProtocolRepairKind::GoalSettledDelivery,
+                            repair: ProtocolRepairKind::PendingDelivery,
                         },
                     ),
                 };

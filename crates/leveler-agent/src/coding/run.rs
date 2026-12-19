@@ -81,7 +81,7 @@ impl GoalRecoveryContext {
             Role::User,
             vec![ContentPart::Text { text }],
             Some(TranscriptOrigin::RuntimeNotice {
-                notice: RuntimeNoticeKind::GoalRecovery,
+                notice: RuntimeNoticeKind::ObjectiveResumed,
             }),
         )
     }
@@ -2013,7 +2013,7 @@ impl CodingRuntime {
                 prior.push(leveler_model::Message::user(
                     record.payload.context_block(),
                     TranscriptOrigin::RuntimeNotice {
-                        notice: RuntimeNoticeKind::GoalCheckpoint,
+                        notice: RuntimeNoticeKind::ObjectiveSnapshot,
                     },
                 ));
                 prior.extend_from_slice(&raw.messages[tail_start..]);
@@ -6565,7 +6565,7 @@ mod goal_recovery_notice_tests {
         assert_eq!(
             message.origin,
             Some(TranscriptOrigin::RuntimeNotice {
-                notice: RuntimeNoticeKind::GoalRecovery,
+                notice: RuntimeNoticeKind::ObjectiveResumed,
             })
         );
         assert_eq!(message.role, Role::User);

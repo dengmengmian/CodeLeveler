@@ -1049,7 +1049,7 @@ mod tests {
             .expect("legacy system");
         assert_eq!(legacy.authority, PromptAuthority::Unclassified);
         assert_ne!(legacy.authority, PromptAuthority::CoreContract);
-        assert_ne!(legacy.authority, PromptAuthority::ProjectInstruction);
+        assert_ne!(legacy.authority, PromptAuthority::DomainInstruction);
         let user = classes
             .iter()
             .find(|item| item.source == PromptSource::UserMessage)

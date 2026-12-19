@@ -37,9 +37,10 @@ pub mod tool_exchange;
 pub mod tool_output;
 
 pub use authority::{
-    InstructionPrecedence, OriginClass, PromptAuthority, PromptSource, ProtocolRepairKind,
-    RuntimeNoticeKind, SegmentLifecycle, SegmentProvenance, TranscriptAuthority, TranscriptOrigin,
-    classify_transcript_origin, legacy_system_authority, scoped_rule_paths_in_legacy_system,
+    DomainTag, InstructionPrecedence, OriginClass, PromptAuthority, PromptSource,
+    ProtocolRepairKind, RuntimeNoticeKind, SegmentLifecycle, SegmentProvenance,
+    TranscriptAuthority, TranscriptOrigin, classify_transcript_origin, legacy_system_authority,
+    scoped_rule_paths_in_legacy_system,
 };
 pub use compaction_ledger::{
     CompactionEstimateScope, CompactionLedger, CompactionOutcome, CompactionStrategy,

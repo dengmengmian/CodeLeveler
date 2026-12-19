@@ -430,7 +430,7 @@ pub(super) async fn start(
         &session_id,
         &review_started_notice(&summary),
         TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ReviewStarted,
+            notice: RuntimeNoticeKind::AssessmentStarted,
         },
     )
     .await;
@@ -1254,7 +1254,7 @@ async fn settle_if_stale(
         &record.session_id,
         &review_settled_notice(&summary, None),
         TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ReviewSettled,
+            notice: RuntimeNoticeKind::AssessmentReport,
         },
     )
     .await;
@@ -2146,7 +2146,7 @@ async fn settle(
         session_id,
         &review_settled_notice(summary, report.as_deref()),
         TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ReviewSettled,
+            notice: RuntimeNoticeKind::AssessmentReport,
         },
     )
     .await;

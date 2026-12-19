@@ -221,7 +221,7 @@ impl PromptBuilder {
             if self.commit_co_author {
                 segments.push(PromptSegment::control(
                     "commit_trailer",
-                    PromptSource::CommitTrailer,
+                    PromptSource::Attribution,
                     PromptAuthority::CoreContract,
                     SegmentLifecycle::Turn,
                     true,
@@ -242,7 +242,7 @@ impl PromptBuilder {
         // was one more place for the two to disagree.
         segments.push(PromptSegment::control(
             "final_delivery",
-            PromptSource::FinalDelivery,
+            PromptSource::DeliveryContract,
             PromptAuthority::CoreContract,
             SegmentLifecycle::SessionPrefix,
             true,
@@ -316,8 +316,8 @@ impl TurnContext {
                 .collect();
             segments.push(PromptSegment::control(
                 "project_rules",
-                PromptSource::ProjectRules { paths },
-                PromptAuthority::ProjectInstruction,
+                PromptSource::DomainRules { paths },
+                PromptAuthority::DomainInstruction,
                 SegmentLifecycle::Turn,
                 false,
                 format!(
@@ -329,7 +329,7 @@ impl TurnContext {
         if !self.rule_diagnostics.is_empty() {
             segments.push(PromptSegment::control(
                 "project_rule_delivery",
-                PromptSource::ProjectRules { paths: Vec::new() },
+                PromptSource::DomainRules { paths: Vec::new() },
                 PromptAuthority::RuntimeFact,
                 SegmentLifecycle::Turn,
                 false,
@@ -342,7 +342,7 @@ impl TurnContext {
         if let Some(map) = self.repo_map.as_deref().filter(|m| !m.trim().is_empty()) {
             segments.push(PromptSegment::control(
                 "repo_map",
-                PromptSource::WorkspaceListing,
+                PromptSource::ResourceInventory,
                 PromptAuthority::ExternalData,
                 SegmentLifecycle::Turn,
                 false,
@@ -1374,7 +1374,7 @@ mod tests {
         );
         assert_eq!(
             segments[rules].authority,
-            leveler_model::PromptAuthority::ProjectInstruction,
+            leveler_model::PromptAuthority::DomainInstruction,
             "position is not authority: the block keeps its declared class"
         );
         assert_eq!(
@@ -1384,7 +1384,7 @@ mod tests {
         // The user still outranks project rules; only the position changed.
         assert_eq!(
             leveler_model::PromptAuthority::UserIntent
-                .instruction_outranks(leveler_model::PromptAuthority::ProjectInstruction),
+                .instruction_outranks(leveler_model::PromptAuthority::DomainInstruction),
             Some(true),
             "position is not authority: the user still outranks project rules"
         );

@@ -67,7 +67,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | 当前位置 | 逻辑归属 | 目标位置 | 当前可否独立使用 | 允许生产依赖 | 迁移前置条件 / 风险 | 计划阶段 / 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `crates/leveler-agent-core` | Generic Runtime | `runtime/crates/leveler-agent-core` | 是（kernel 边界已验证） | `leveler-model`（传递 `leveler-core`） | 仅在共享 runtime/ workspace 拆分决策后移动目录 | 目标路径延期；边界门禁已生效 |
-| `crates/leveler-model` | Generic Runtime contracts（内部混合） | `runtime/crates/leveler-model` | 部分：依赖闭包通用；`authority.rs` 仍含 Coding provenance 词汇 | `leveler-core` | R1 C-07：Coding provenance 需要兼容扩展/别名迁移 | 目标路径延期；符号 ratchet 已登记；P4/R3 关闭 |
+| `crates/leveler-model` | 通用运行时契约 | `runtime/crates/leveler-model` | 是 | `leveler-core` | C-07 | 领域通知和修复使用命名空间，历史消息保留原有序列化标签。通知仅供参考，协议修复只能由可信 Harness 发出。 |
 | `crates/leveler-protocol` | Pluggable Infrastructure | `capabilities/protocol` 或 `runtime/crates` | 是 | `leveler-core`、`leveler-model` | 仅目录移动；只声明已实现协议 | 目标路径延期；边界门禁已生效 |
 | `crates/leveler-provider` | Generic Runtime（可插拔 Provider Runtime） | `runtime/crates/leveler-provider` | P1 资产/目录移出后：是 | `leveler-core`、`leveler-model`、`leveler-protocol` | R1 C-15：catalog/presets/official_facts 与仓库相对资产必须移出 | **P1 已移出**（资产进入 `leveler-model-catalog`）；R2 保持目录位置 |
 | `crates/leveler-model-catalog` | Optional Capability | `capabilities/model-catalog` | 是（自包含 crate 与资产） | `leveler-provider`（配置类型）、`leveler-model`、`leveler-core`、`leveler-protocol` | R2 创建为共享模型/Provider 目录数据与资产的单一来源；同步 CLI/xtask/CI 路径 | **R2 已在 `crates/` 完成**；目标目录移动延期 |

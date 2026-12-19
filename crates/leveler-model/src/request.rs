@@ -365,7 +365,7 @@ mod tests {
         ));
         control.push(PromptSegment::control(
             "project_rules",
-            PromptSource::ProjectRules { paths: vec![] },
+            PromptSource::DomainRules { paths: vec![] },
             PromptAuthority::AdvisoryContext,
             SegmentLifecycle::Turn,
             false,
@@ -409,10 +409,7 @@ mod tests {
         assert_eq!(segment.source, crate::PromptSource::Unspecified);
         assert_eq!(segment.lifecycle, crate::SegmentLifecycle::Unknown);
         assert_ne!(segment.authority, crate::PromptAuthority::CoreContract);
-        assert_ne!(
-            segment.authority,
-            crate::PromptAuthority::ProjectInstruction
-        );
+        assert_ne!(segment.authority, crate::PromptAuthority::DomainInstruction);
     }
 
     #[test]

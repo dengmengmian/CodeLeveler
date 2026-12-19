@@ -381,61 +381,6 @@
       "close_phase": "P6"
     },
     {
-      "id": "R2-C07-model-authority",
-      "kind": "forbidden_symbol",
-      "package": "leveler-model",
-      "file": "src/authority.rs",
-      "symbols": [
-        "AgentBrief",
-        "AgentCatalog",
-        "AgentRole",
-        "CommitTrailer",
-        "DelegationHint",
-        "FinalDelivery",
-        "ForeignSessionImport",
-        "GoalCheckpoint",
-        "GoalProtocol",
-        "GoalRecovery",
-        "GoalSettledDelivery",
-        "GoalUnresolved",
-        "ObjectivePin",
-        "PlanUnresolved",
-        "PostEditThroughput",
-        "ProjectInstruction",
-        "ReviewSettled",
-        "ReviewStarted",
-        "TaskRegistrationRefused",
-        "WorkspaceListing"
-      ],
-      "r1_id": "C-07",
-      "reason": "Coding provenance/notice/source vocabulary persisted in Message payload; extension/alias migration in P4/R3",
-      "close_phase": "P4"
-    },
-    {
-      "id": "R2-C07-model-projection",
-      "kind": "forbidden_symbol",
-      "package": "leveler-model",
-      "file": "src/projection.rs",
-      "symbols": [
-        "ProjectInstruction"
-      ],
-      "r1_id": "C-07",
-      "reason": "Projection reads Coding PromptAuthority variant; extension/alias migration in P4/R3",
-      "close_phase": "P4"
-    },
-    {
-      "id": "R2-C07-model-request",
-      "kind": "forbidden_symbol",
-      "package": "leveler-model",
-      "file": "src/request.rs",
-      "symbols": [
-        "ProjectInstruction"
-      ],
-      "r1_id": "C-07",
-      "reason": "Request projection embeds Coding PromptAuthority variant; extension/alias migration in P4/R3",
-      "close_phase": "P4"
-    },
-    {
       "id": "R2-C03-storage-coding-workflow",
       "kind": "dependency",
       "package": "leveler-storage",
@@ -652,6 +597,64 @@
       ],
       "r1_id": "C-01/C-04",
       "reason": "Engine terminal/event contract still carries Coding workflow state (moved to domain crate in R2 P2); P4 generic runtime contract",
+      "close_phase": "P4",
+      "closed_in": "R4"
+    },
+    {
+      "id": "R2-C07-model-authority",
+      "kind": "forbidden_symbol",
+      "package": "leveler-model",
+      "file": "src/authority.rs",
+      "symbols": [
+        "AgentBrief",
+        "AgentCatalog",
+        "AgentRole",
+        "CommitTrailer",
+        "DelegationHint",
+        "FinalDelivery",
+        "ForeignSessionImport",
+        "GoalCheckpoint",
+        "GoalProtocol",
+        "GoalRecovery",
+        "GoalSettledDelivery",
+        "GoalUnresolved",
+        "ObjectivePin",
+        "PlanUnresolved",
+        "PostEditThroughput",
+        "ProjectInstruction",
+        "ReviewSettled",
+        "ReviewStarted",
+        "TaskRegistrationRefused",
+        "WorkspaceListing"
+      ],
+      "r1_id": "C-07",
+      "reason": "Coding provenance/notice/source vocabulary persisted in Message payload; extension/alias migration in P4/R3",
+      "close_phase": "P4",
+      "closed_in": "R4"
+    },
+    {
+      "id": "R2-C07-model-projection",
+      "kind": "forbidden_symbol",
+      "package": "leveler-model",
+      "file": "src/projection.rs",
+      "symbols": [
+        "ProjectInstruction"
+      ],
+      "r1_id": "C-07",
+      "reason": "Projection reads Coding PromptAuthority variant; extension/alias migration in P4/R3",
+      "close_phase": "P4",
+      "closed_in": "R4"
+    },
+    {
+      "id": "R2-C07-model-request",
+      "kind": "forbidden_symbol",
+      "package": "leveler-model",
+      "file": "src/request.rs",
+      "symbols": [
+        "ProjectInstruction"
+      ],
+      "r1_id": "C-07",
+      "reason": "Request projection embeds Coding PromptAuthority variant; extension/alias migration in P4/R3",
       "close_phase": "P4",
       "closed_in": "R4"
     }

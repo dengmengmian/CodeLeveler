@@ -283,13 +283,13 @@ pub async fn load_session_history(
                 // The started notice is the execution record's place: the
                 // review card stays where the person asked for it, and shows
                 // the terminal it reached.
-                Fact::ReviewNotice(id, RuntimeNoticeKind::ReviewStarted) => {
+                Fact::ReviewNotice(id, RuntimeNoticeKind::AssessmentStarted) => {
                     Fact::Review(Box::new(review_rows.get(&id)?.clone()))
                 }
                 // The settled notice is the result's place: a new conversation
                 // entry where the review finished, carrying the durable formal
                 // report. Without its durable row there is nothing to draw.
-                Fact::ReviewNotice(id, RuntimeNoticeKind::ReviewSettled) => {
+                Fact::ReviewNotice(id, RuntimeNoticeKind::AssessmentReport) => {
                     let summary = review_rows.get(&id)?.clone();
                     Fact::ReviewResult(
                         Box::new(summary),
@@ -622,7 +622,7 @@ pub(crate) async fn settled_review_ids(
     Ok(payloads
         .iter()
         .filter_map(|payload| match review_notice(payload) {
-            Some((id, RuntimeNoticeKind::ReviewSettled)) => Some(id),
+            Some((id, RuntimeNoticeKind::AssessmentReport)) => Some(id),
             _ => None,
         })
         .collect())
@@ -641,7 +641,7 @@ fn review_notice(payload: &str) -> Option<(String, RuntimeNoticeKind)> {
     };
     if !matches!(
         notice,
-        RuntimeNoticeKind::ReviewStarted | RuntimeNoticeKind::ReviewSettled
+        RuntimeNoticeKind::AssessmentStarted | RuntimeNoticeKind::AssessmentReport
     ) {
         return None;
     }
@@ -708,7 +708,7 @@ fn import_briefing_text(payload: &str) -> Option<String> {
         && matches!(
             message.origin.as_ref(),
             Some(leveler_model::TranscriptOrigin::RuntimeNotice {
-                notice: leveler_model::RuntimeNoticeKind::ForeignSessionImport,
+                notice: leveler_model::RuntimeNoticeKind::ImportedContext,
             })
         );
     if !imported {
@@ -1539,8 +1539,8 @@ mod tests {
         kind: RuntimeNoticeKind,
     ) {
         let header = match kind {
-            RuntimeNoticeKind::ReviewStarted => "## Review started",
-            RuntimeNoticeKind::ReviewSettled => "## Review settled",
+            RuntimeNoticeKind::AssessmentStarted => "## Review started",
+            RuntimeNoticeKind::AssessmentReport => "## Review settled",
             other => panic!("not a review notice: {other:?}"),
         };
         let payload = serde_json::to_string(&Message::user(
@@ -1593,7 +1593,7 @@ mod tests {
             &sid,
             at_review + ms(1),
             "review-placed",
-            RuntimeNoticeKind::ReviewStarted,
+            RuntimeNoticeKind::AssessmentStarted,
         )
         .await;
         review_row(&db, &sid, "review-placed", at_review, "running").await;
@@ -1633,7 +1633,7 @@ mod tests {
             &sid,
             at_review,
             "review-once",
-            RuntimeNoticeKind::ReviewStarted,
+            RuntimeNoticeKind::AssessmentStarted,
         )
         .await;
         for at in [at_review + ms(4_000), at_review + ms(4_500)] {
@@ -1642,7 +1642,7 @@ mod tests {
                 &sid,
                 at,
                 "review-once",
-                RuntimeNoticeKind::ReviewSettled,
+                RuntimeNoticeKind::AssessmentReport,
             )
             .await;
         }
@@ -1680,7 +1680,7 @@ mod tests {
                 &sid,
                 at + ms(3_000),
                 &id,
-                RuntimeNoticeKind::ReviewStarted,
+                RuntimeNoticeKind::AssessmentStarted,
             )
             .await;
             review_row(&db, &sid, &id, at + ms(3_000), "completed").await;
@@ -1712,7 +1712,7 @@ mod tests {
             &sid,
             at_review,
             "review-late",
-            RuntimeNoticeKind::ReviewStarted,
+            RuntimeNoticeKind::AssessmentStarted,
         )
         .await;
         turn(&db, &sid, t0 + ms(10_000), "第二个问题", "第二个回答").await;
@@ -1721,7 +1721,7 @@ mod tests {
             &sid,
             t0 + ms(13_000),
             "review-late",
-            RuntimeNoticeKind::ReviewSettled,
+            RuntimeNoticeKind::AssessmentReport,
         )
         .await;
         review_row(&db, &sid, "review-late", at_review, "completed").await;
@@ -1790,7 +1790,7 @@ mod tests {
             &sid,
             t0 + ms(10),
             "review-only",
-            RuntimeNoticeKind::ReviewStarted,
+            RuntimeNoticeKind::AssessmentStarted,
         )
         .await;
         review_notice(
@@ -1798,7 +1798,7 @@ mod tests {
             &sid,
             t0 + ms(9_000),
             "review-only",
-            RuntimeNoticeKind::ReviewSettled,
+            RuntimeNoticeKind::AssessmentReport,
         )
         .await;
         review_row(&db, &sid, "review-only", t0, "running").await;
@@ -1870,7 +1870,7 @@ mod tests {
             &sid,
             t0 + ms(5_000),
             "review-gone",
-            RuntimeNoticeKind::ReviewStarted,
+            RuntimeNoticeKind::AssessmentStarted,
         )
         .await;
 
@@ -2672,7 +2672,7 @@ mod tests {
             &Message::user(
                 GOAL_CLOSEOUT,
                 TranscriptOrigin::ProtocolRepair {
-                    repair: ProtocolRepairKind::GoalUnresolved,
+                    repair: ProtocolRepairKind::PendingObjective,
                 },
             ),
         )
@@ -2724,7 +2724,7 @@ mod tests {
         assert!(matches!(
             nudge.origin,
             Some(TranscriptOrigin::ProtocolRepair {
-                repair: ProtocolRepairKind::GoalUnresolved
+                repair: ProtocolRepairKind::PendingObjective
             })
         ));
         assert_eq!(nudge.role, Role::User);

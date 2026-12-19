@@ -3862,7 +3862,7 @@ impl InProcessRuntimeClient {
             let message = Message::user(
                 text,
                 TranscriptOrigin::RuntimeNotice {
-                    notice: leveler_model::RuntimeNoticeKind::ForeignSessionImport,
+                    notice: leveler_model::RuntimeNoticeKind::ImportedContext,
                 },
             );
             let payload = serde_json::to_string(&message).map_err(|error| error.to_string())?;
@@ -3925,7 +3925,7 @@ impl InProcessRuntimeClient {
             session_id.clone(),
             parts,
             TranscriptOrigin::RuntimeNotice {
-                notice: leveler_model::RuntimeNoticeKind::ForeignSessionImport,
+                notice: leveler_model::RuntimeNoticeKind::ImportedContext,
             },
             admission,
             config,
@@ -14250,8 +14250,8 @@ fn ui_message_at(payload: &str, ordinal: Option<u64>, input_id: Option<&str>) ->
     if matches!(
         message.origin.as_ref(),
         Some(TranscriptOrigin::RuntimeNotice {
-            notice: leveler_model::RuntimeNoticeKind::ReviewStarted
-                | leveler_model::RuntimeNoticeKind::ReviewSettled,
+            notice: leveler_model::RuntimeNoticeKind::AssessmentStarted
+                | leveler_model::RuntimeNoticeKind::AssessmentReport,
         })
     ) {
         return None;
@@ -14396,7 +14396,7 @@ mod runtime_notice_tests {
             "Goal remains active. Continue working toward the original goal, and resolve it \
              with update_goal(complete|blocked) when the work is finished or cannot proceed.",
             TranscriptOrigin::ProtocolRepair {
-                repair: leveler_model::ProtocolRepairKind::GoalUnresolved,
+                repair: leveler_model::ProtocolRepairKind::PendingObjective,
             },
         ))
         .unwrap();
@@ -14437,8 +14437,8 @@ mod runtime_notice_tests {
     #[test]
     fn review_notices_are_not_snapshot_user_rows() {
         for notice in [
-            leveler_model::RuntimeNoticeKind::ReviewStarted,
-            leveler_model::RuntimeNoticeKind::ReviewSettled,
+            leveler_model::RuntimeNoticeKind::AssessmentStarted,
+            leveler_model::RuntimeNoticeKind::AssessmentReport,
         ] {
             let raw = serde_json::to_string(&leveler_model::Message::user(
                 "## Review settled\n\n- review_id: review-1",

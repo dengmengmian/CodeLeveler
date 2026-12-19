@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// How the model should interpret a block.
 ///
 /// Instruction classes ([`Self::CoreContract`], [`Self::UserIntent`],
-/// [`Self::ProjectInstruction`], [`Self::UserSelectedProcedure`]) have a
+/// [`Self::DomainInstruction`], [`Self::UserSelectedProcedure`]) have a
 /// precedence among themselves. [`Self::RuntimeFact`], [`Self::AdvisoryContext`]
 /// and [`Self::ExternalData`] are information classes. They are not ordered
 /// against instructions.
@@ -20,16 +20,17 @@ pub enum PromptAuthority {
     /// Harness-owned deterministic contract: permissions, tool protocol,
     /// evidence, completion, and product delivery bounds.
     ///
-    /// Project files, skills, repository text and tool output cannot
+    /// Domain rules, optional procedures and tool output cannot
     /// raise themselves into this class.
     CoreContract,
     /// The current user objective. It normally lives in the transcript.
     /// A control block uses this only when that objective is not already a
     /// user message.
     UserIntent,
-    /// Repository working rules. They guide the work and cannot override the
+    /// Domain instructions. They guide the work and cannot override the
     /// harness contract or the current user request.
-    ProjectInstruction,
+    #[serde(rename = "project_instruction")]
+    DomainInstruction,
     /// A procedure the user explicitly selected for this turn.
     UserSelectedProcedure,
     /// Observed runtime state. Not an instruction.
@@ -51,7 +52,7 @@ pub enum PromptAuthority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InstructionPrecedence {
     UserSelectedProcedure = 0,
-    ProjectInstruction = 1,
+    DomainInstruction = 1,
     UserIntent = 2,
     CoreContract = 3,
 }
@@ -62,7 +63,7 @@ impl PromptAuthority {
         match self {
             Self::CoreContract => Some(InstructionPrecedence::CoreContract),
             Self::UserIntent => Some(InstructionPrecedence::UserIntent),
-            Self::ProjectInstruction => Some(InstructionPrecedence::ProjectInstruction),
+            Self::DomainInstruction => Some(InstructionPrecedence::DomainInstruction),
             Self::UserSelectedProcedure => Some(InstructionPrecedence::UserSelectedProcedure),
             Self::RuntimeFact | Self::AdvisoryContext | Self::ExternalData | Self::Unclassified => {
                 None
@@ -99,19 +100,14 @@ pub enum ProtocolRepairKind {
     LengthContinuation,
     /// The assistant message was empty.
     EmptyAnswer,
-    /// A goal turn went quiet without `update_goal`.
-    GoalUnresolved,
-    /// A chat turn went quiet while the model's own plan still listed open
-    /// steps.
-    PlanUnresolved,
-    /// A chat turn declared the request as a task to finish and `commit_task`
-    /// refused the declaration for missing acceptance coverage. The user's
-    /// request is still outstanding; the refusal settled the contract only.
-    TaskRegistrationRefused,
-    /// A goal turn settled its goal and has not yet written anything for the
-    /// person. The goal is resolved — this is the delivery round, not a
-    /// continuation, and nothing about it reopens the goal.
-    GoalSettledDelivery,
+    #[serde(rename = "goal_unresolved")]
+    PendingObjective,
+    #[serde(rename = "plan_unresolved")]
+    PendingSteps,
+    #[serde(rename = "task_registration_refused")]
+    RejectedProposal,
+    #[serde(rename = "goal_settled_delivery")]
+    PendingDelivery,
 }
 
 /// A harness notice written into the transcript under the user transport role.
@@ -139,13 +135,16 @@ pub enum RuntimeNoticeKind {
     /// The runtime is continuing an owed goal after a transient provider
     /// failure ended the previous window. The row is a runtime fact about
     /// where execution resumes, not a message the person wrote.
-    GoalRecovery,
+    #[serde(rename = "goal_recovery")]
+    ObjectiveResumed,
     /// The task string a parent agent handed a child.
     ChildTask,
     /// Host re-pin of the active objective after a fold.
-    ObjectivePin,
+    #[serde(rename = "objective_pin")]
+    ContextAnchor,
     /// Durable goal checkpoint substituted for folded history.
-    GoalCheckpoint,
+    #[serde(rename = "goal_checkpoint")]
+    ObjectiveSnapshot,
     /// Image bytes a tool returned, re-hosted so a provider can see them.
     LoadedImage,
     /// Terminal process state and retained output.
@@ -155,17 +154,50 @@ pub enum RuntimeNoticeKind {
     /// `/btw` mode contract and is classified as [`PromptAuthority::CoreContract`].
     SideQuestion,
     /// The bounded briefing and continuation frame of a session imported from
-    /// another coding agent. The source agent's text is quoted evidence, not
+    /// another session. The source agent's text is quoted evidence, not
     /// this session's user intent, and its completion claims are not verified
     /// facts.
-    ForeignSessionImport,
+    #[serde(rename = "foreign_session_import")]
+    ImportedContext,
     /// A manual review admitted in this conversation. The row states the
     /// durable review id and object; it is a runtime fact, not a user message.
-    ReviewStarted,
+    #[serde(rename = "review_started")]
+    AssessmentStarted,
     /// A manual review reached its terminal. The body carries the structured
     /// result the parent agent may cite; the reviewer's own report remains the
     /// durable review row, not this notice.
-    ReviewSettled,
+    #[serde(rename = "review_settled")]
+    AssessmentReport,
+}
+
+/// Namespaced provenance supplied by a harness, independent of transport roles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct DomainTag(String);
+
+impl TryFrom<String> for DomainTag {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() > 128
+            || !value.contains('.')
+            || !value.split('.').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+        {
+            return Err("expected a qualified domain tag");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl AsRef<str> for DomainTag {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Why a transcript row exists.
@@ -176,6 +208,10 @@ pub enum RuntimeNoticeKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptOrigin {
+    /// A domain report is advisory, even when delivered under the user role.
+    DomainNotice { tag: DomainTag },
+    /// A correction issued by the trusted harness.
+    DomainRepair { tag: DomainTag },
     /// A person submitted this content.
     UserInput,
     /// The harness is repairing the model protocol.
@@ -209,37 +245,55 @@ impl TranscriptOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PromptSource {
+    /// A domain report is advisory, even when delivered under the user role.
+    DomainNotice {
+        tag: DomainTag,
+    },
+    /// A correction issued by the trusted harness.
+    DomainRepair {
+        tag: DomainTag,
+    },
     BasePrompt,
     TurnFacts,
     OperatingRules,
-    WorkspaceListing,
-    ProjectRules {
+    #[serde(rename = "workspace_listing")]
+    ResourceInventory,
+    #[serde(rename = "project_rules")]
+    DomainRules {
         paths: Vec<String>,
     },
     ScopedRule {
         path: String,
     },
-    CommitTrailer,
-    FinalDelivery,
-    GoalProtocol,
-    AgentRole {
+    #[serde(rename = "commit_trailer")]
+    Attribution,
+    #[serde(rename = "final_delivery")]
+    DeliveryContract,
+    #[serde(rename = "goal_protocol")]
+    ObjectiveContract,
+    #[serde(rename = "agent_role")]
+    RoleDefinition {
         role: String,
     },
-    AgentBrief,
+    #[serde(rename = "agent_brief")]
+    Assignment,
     Skill {
         names: Vec<String>,
     },
     SkillCatalog,
-    AgentCatalog,
+    #[serde(rename = "agent_catalog")]
+    RoleCatalog,
     /// The bounded index of cross-session memory topics for this turn.
     MemoryIndex,
     ExecutionState,
     Resume,
     Finalization,
     ModelStepCeiling,
-    DelegationHint,
+    #[serde(rename = "delegation_hint")]
+    DelegationGuidance,
     InvestigationBatching,
-    PostEditThroughput,
+    #[serde(rename = "post_edit_throughput")]
+    ProgressGuidance,
     CompactionSummary,
     ToolResult {
         tool: String,
@@ -342,6 +396,16 @@ pub struct OriginClass {
 /// `None` is a historical payload. It is not promoted to [`PromptAuthority::UserIntent`].
 pub fn classify_transcript_origin(origin: Option<&TranscriptOrigin>) -> OriginClass {
     match origin {
+        Some(TranscriptOrigin::DomainNotice { tag }) => OriginClass {
+            source: PromptSource::DomainNotice { tag: tag.clone() },
+            authority: PromptAuthority::AdvisoryContext,
+            authority_mismatch: false,
+        },
+        Some(TranscriptOrigin::DomainRepair { tag }) => OriginClass {
+            source: PromptSource::DomainRepair { tag: tag.clone() },
+            authority: PromptAuthority::CoreContract,
+            authority_mismatch: false,
+        },
         Some(TranscriptOrigin::UserInput) => OriginClass {
             source: PromptSource::UserMessage,
             authority: PromptAuthority::UserIntent,
@@ -390,20 +454,20 @@ fn classify_runtime_notice(notice: RuntimeNoticeKind) -> OriginClass {
         // Imported source evidence is advisory context. It describes work the
         // user asked another agent to do; it is not this session's user intent
         // and its claims are unverified.
-        RuntimeNoticeKind::ForeignSessionImport => (PromptAuthority::AdvisoryContext, false),
+        RuntimeNoticeKind::ImportedContext => (PromptAuthority::AdvisoryContext, false),
         // An admitted review is a runtime fact. Its terminal notice carries
         // reviewer output, so it is advisory evidence: the parent may cite it,
         // but it never becomes user intent or a completion claim.
-        RuntimeNoticeKind::ReviewStarted => (PromptAuthority::RuntimeFact, false),
-        RuntimeNoticeKind::ReviewSettled => (PromptAuthority::AdvisoryContext, false),
+        RuntimeNoticeKind::AssessmentStarted => (PromptAuthority::RuntimeFact, false),
+        RuntimeNoticeKind::AssessmentReport => (PromptAuthority::AdvisoryContext, false),
         RuntimeNoticeKind::ChildResumed
         | RuntimeNoticeKind::ChildLost
         | RuntimeNoticeKind::ChildRecovery
         | RuntimeNoticeKind::CrashRecovery
-        | RuntimeNoticeKind::GoalRecovery
+        | RuntimeNoticeKind::ObjectiveResumed
         | RuntimeNoticeKind::PreviousTurnStop
-        | RuntimeNoticeKind::ObjectivePin
-        | RuntimeNoticeKind::GoalCheckpoint => (PromptAuthority::RuntimeFact, false),
+        | RuntimeNoticeKind::ContextAnchor
+        | RuntimeNoticeKind::ObjectiveSnapshot => (PromptAuthority::RuntimeFact, false),
     };
     OriginClass {
         source: PromptSource::RuntimeNotice { notice },
@@ -434,17 +498,17 @@ mod tests {
         );
         assert!(
             PromptAuthority::UserIntent
-                .instruction_outranks(PromptAuthority::ProjectInstruction)
+                .instruction_outranks(PromptAuthority::DomainInstruction)
                 .unwrap()
         );
         assert!(
-            PromptAuthority::ProjectInstruction
+            PromptAuthority::DomainInstruction
                 .instruction_outranks(PromptAuthority::UserSelectedProcedure)
                 .unwrap()
         );
         assert_eq!(PromptAuthority::RuntimeFact.instruction_precedence(), None);
         assert_eq!(
-            PromptAuthority::RuntimeFact.instruction_outranks(PromptAuthority::ProjectInstruction),
+            PromptAuthority::RuntimeFact.instruction_outranks(PromptAuthority::DomainInstruction),
             None
         );
         assert_eq!(
@@ -513,14 +577,14 @@ mod tests {
     #[test]
     fn review_notices_are_context_not_user_intent() {
         let started = classify_transcript_origin(Some(&TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ReviewStarted,
+            notice: RuntimeNoticeKind::AssessmentStarted,
         }));
         assert_eq!(started.authority, PromptAuthority::RuntimeFact);
         assert!(!started.authority.is_instruction());
         assert!(!started.authority_mismatch);
 
         let settled = classify_transcript_origin(Some(&TranscriptOrigin::RuntimeNotice {
-            notice: RuntimeNoticeKind::ReviewSettled,
+            notice: RuntimeNoticeKind::AssessmentReport,
         }));
         assert_eq!(settled.authority, PromptAuthority::AdvisoryContext);
         assert!(!settled.authority.is_instruction());
@@ -540,10 +604,10 @@ mod tests {
             ProtocolRepairKind::MissingToolCall,
             ProtocolRepairKind::LengthContinuation,
             ProtocolRepairKind::EmptyAnswer,
-            ProtocolRepairKind::GoalUnresolved,
-            ProtocolRepairKind::PlanUnresolved,
-            ProtocolRepairKind::TaskRegistrationRefused,
-            ProtocolRepairKind::GoalSettledDelivery,
+            ProtocolRepairKind::PendingObjective,
+            ProtocolRepairKind::PendingSteps,
+            ProtocolRepairKind::RejectedProposal,
+            ProtocolRepairKind::PendingDelivery,
         ] {
             let class =
                 classify_transcript_origin(Some(&TranscriptOrigin::ProtocolRepair { repair }));
@@ -566,5 +630,67 @@ mod tests {
         assert_eq!(unknown.source, PromptSource::LegacyUser);
         assert_ne!(unknown.authority, PromptAuthority::UserIntent);
         assert!(!unknown.authority.is_instruction());
+    }
+}
+
+#[cfg(test)]
+mod provenance_wire {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn historical_origins_and_instruction_priority_keep_their_wire_values() {
+        for (wire, authority) in [
+            (
+                json!({"kind":"runtime_notice","notice":"objective_pin"}),
+                PromptAuthority::RuntimeFact,
+            ),
+            (
+                json!({"kind":"runtime_notice","notice":"review_settled"}),
+                PromptAuthority::AdvisoryContext,
+            ),
+            (
+                json!({"kind":"protocol_repair","repair":"goal_unresolved"}),
+                PromptAuthority::CoreContract,
+            ),
+        ] {
+            let origin: TranscriptOrigin = from_value(wire.clone()).unwrap();
+            assert_eq!(to_value(&origin).unwrap(), wire);
+            assert_eq!(
+                classify_transcript_origin(Some(&origin)).authority,
+                authority
+            );
+        }
+        assert_eq!(
+            to_value(PromptAuthority::DomainInstruction).unwrap(),
+            "project_instruction"
+        );
+        let source = json!({"kind":"project_rules", "paths":["AGENTS.md"]});
+        assert_eq!(
+            to_value(from_value::<PromptSource>(source.clone()).unwrap()).unwrap(),
+            source
+        );
+    }
+
+    #[test]
+    fn domain_origins_preserve_names_without_promoting_notices() {
+        for (kind, authority) in [
+            ("domain_notice", PromptAuthority::AdvisoryContext),
+            ("domain_repair", PromptAuthority::CoreContract),
+        ] {
+            let wire = json!({"kind":kind,"tag":"sales.v1.totals"});
+            let origin: TranscriptOrigin = from_value(wire.clone()).unwrap();
+            assert_eq!(to_value(&origin).unwrap(), wire);
+            let projection = classify_transcript_origin(Some(&origin));
+            assert_eq!(projection.authority, authority);
+            assert_eq!(to_value(&projection.source).unwrap(), wire);
+            for tag in ["", "user_input", "x..y", "a/b.c", "x.\n"] {
+                assert!(from_value::<TranscriptOrigin>(json!({"kind":kind,"tag":tag})).is_err());
+            }
+        }
+        assert!(
+            from_value::<TranscriptOrigin>(json!({"kind":"runtime_notice","notice":"unknown"}))
+                .is_err()
+        );
     }
 }
