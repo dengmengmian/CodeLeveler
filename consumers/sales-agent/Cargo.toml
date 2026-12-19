@@ -23,4 +23,7 @@ tokio = { version = "1.44", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
+leveler-engine-core = { path = "../../crates/leveler-engine-core" }
 leveler-context = { path = "../../crates/leveler-context" }
+tempfile = "3"
+thiserror = "2"
