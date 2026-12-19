@@ -1150,6 +1150,44 @@ mod span_tests {
         }
     }
 
+    #[test]
+    fn rebuilt_domain_facts_and_tail_must_fit_together() {
+        let messages = [
+            user_input("task"),
+            assistant_call("id", "lookup"),
+            tool_result("id"),
+        ];
+        let facts = |retained: &[Message]| {
+            let has_tail = retained.iter().any(|m| m.role == Role::Tool);
+            msg(Role::System, if has_tail { "expanded" } else { "brief" })
+        };
+        let measure = |rows: &[Message]| {
+            rows.iter()
+                .map(|m| {
+                    if m.role == Role::Tool || m.text_content() == "expanded" {
+                        60
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        };
+        let (folded, kept) = typed_full_replace_with_facts(
+            &messages,
+            Some("summary"),
+            None,
+            "",
+            facts,
+            200,
+            10,
+            Some(100),
+            &measure,
+        );
+        assert!(!kept, "combined cost was {}", measure(&folded));
+        assert!(folded.iter().any(|m| m.text_content() == "brief"));
+        assert!(!folded.iter().any(|m| m.role == Role::Tool));
+    }
+
     // ── Round boundaries: a tool result never travels without its call ──────
 
     #[test]
@@ -2609,24 +2647,19 @@ pub fn shrink_recoverable_results(
         }
         let mut changed = false;
         'scan: for message in messages[start_index..].iter_mut() {
-            for part_index in 0..message.content.len() {
-                let (call_id, content) = match &message.content[part_index] {
-                    ContentPart::ToolResult { result } => {
-                        (result.call_id.as_str().to_string(), result.content.clone())
-                    }
-                    _ => continue,
-                };
-                let replacement = leveler_model::tool_output::reference_only(&content)
-                    .or_else(|| recover(&call_id, &content));
-                let Some(replacement) = replacement else {
+            for part in &mut message.content {
+                let ContentPart::ToolResult { result } = part else {
                     continue;
                 };
-                if replacement.len() >= content.len() {
+                let Some(replacement) = leveler_model::tool_output::reference_only(&result.content)
+                    .or_else(|| recover(result.call_id.as_str(), &result.content))
+                else {
+                    continue;
+                };
+                if replacement.len() >= result.content.len() {
                     continue;
                 }
-                if let ContentPart::ToolResult { result } = &mut message.content[part_index] {
-                    result.content = replacement;
-                }
+                result.content = replacement;
                 shrunk += 1;
                 changed = true;
                 break 'scan;
@@ -3477,7 +3510,7 @@ pub fn typed_full_replace(
     typed_replace_with_references(messages, summary, objective, aux_row, "")
 }
 
-pub fn typed_replace_with_references(
+fn typed_replace_with_references(
     messages: &[Message],
     summary: Option<&str>,
     objective: Option<&str>,
@@ -3724,62 +3757,32 @@ pub fn typed_full_replace_with_facts(
     hard_capacity_tokens: Option<u64>,
     measure: &dyn Fn(&[Message]) -> u64,
 ) -> (Vec<Message>, bool) {
-    let head = typed_replace_head_rows(messages);
-    let headrows: Vec<Message> = head
-        .iter()
-        .filter(|m| !is_fold_control_row(m))
-        .cloned()
-        .collect();
-    let mut output = typed_replace_with_references(
-        messages,
-        summary,
-        objective,
-        Some(facts(&headrows)),
-        references,
-    );
-    let tail = latest_complete_exchange(messages);
-    let mut tail_included = false;
-    if let Some((start, end)) = tail {
-        let mut with_tail = output.clone();
-        with_tail.extend(messages[start..end].iter().cloned());
-        let post = measure(&with_tail);
-        let within_threshold = post <= threshold_tokens.saturating_sub(required_headroom_tokens);
-        let within_hard = hard_capacity_tokens.is_none_or(|cap| post <= cap);
-        if within_threshold && within_hard {
-            // Rebuild the working set against head + tail so files visible in
-            // the retained tail are not listed as folded.
-            let mut retained = headrows;
-            retained.extend(messages[start..end].iter().cloned());
-            output = typed_replace_with_references(
-                messages,
-                summary,
-                objective,
-                Some(facts(&retained)),
-                references,
-            );
-            let post = measure(&output);
-            if post <= threshold_tokens.saturating_sub(required_headroom_tokens)
-                && hard_capacity_tokens.is_none_or(|cap| post <= cap)
-            {
-                // Keep the tail only after the rebuilt measurement also fits.
-                let mut with_tail = output.clone();
-                with_tail.extend(messages[start..end].iter().cloned());
-                if with_tail != output {
-                    output = with_tail;
-                    tail_included = true;
-                }
-            } else {
-                // Auxiliary rebuild changed the cost; fall back to the head-only
-                // output built above.
-                output = typed_replace_with_references(
-                    messages,
-                    summary,
-                    objective,
-                    Some(facts(&typed_replace_head_rows(messages))),
-                    references,
-                );
-            }
-        }
+    let mut retained = typed_replace_head_rows(messages);
+    retained.retain(|m| !is_fold_control_row(m));
+    let rebuild = |rows: &[Message]| {
+        typed_replace_with_references(messages, summary, objective, Some(facts(rows)), references)
+    };
+    let head = rebuild(&retained);
+    let Some((start, end)) = latest_complete_exchange(messages) else {
+        return (head, false);
+    };
+    let tail = &messages[start..end];
+    let limit = threshold_tokens
+        .saturating_sub(required_headroom_tokens)
+        .min(hard_capacity_tokens.unwrap_or(u64::MAX));
+    let mut trial = head.clone();
+    trial.extend_from_slice(tail);
+    if measure(&trial) > limit {
+        return (head, false);
     }
-    (output, tail_included)
+
+    // Domain facts can change size when an exchange becomes visible.
+    retained.extend_from_slice(tail);
+    let mut candidate = rebuild(&retained);
+    candidate.extend_from_slice(tail);
+    if measure(&candidate) <= limit {
+        (candidate, true)
+    } else {
+        (head, false)
+    }
 }
