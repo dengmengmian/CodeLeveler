@@ -60,6 +60,12 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 `leveler-coding-engine` 保留 `leveler_engine` 库名、既有客户端事件和 `sessions.db`。它与独立运行时共用输入 WAL、所有权、请求计量、终态事务和恢复判定。通用事件沿用持久行的 ID 与序号，机械事件严格解码，领域数据按命名空间和版本保留。独立构建关闭 Storage 的 `coding` 功能。整个工作区编译时 Cargo 会合并该功能，因此还须单独检查消费者依赖闭包。
 
+### 工具准入与执行证据
+
+独立消费者为每个 ActiveTurn 绑定 `SecureToolHost`、可信 `ToolAuthority` 和审批端口。实现示例见 [Sales](../consumers/sales-agent/tests/real_secure_sales.rs)。宿主只注册可信实现，模型描述和第三方元数据没有授权能力。资源协议 v1 由 authority 解析规范身份、操作、读写范围与版本，只有可自动放行的读取可标为 Read。审批后重新解析资源和工具定义，实际访问时由 authority 核对版本。Full 跳过审批，Assisted 询问写操作，RequestApproval 逐次询问。Coding 保留原有 Permission V2、MCP、只读角色和 sandbox，在准入后锁定工具注册实例。
+
+两个入口共用 `OperationScope`。会话内稳定的 command ID 绑定调用、主体、授权来源、所有者代次、参数和资源指纹。常规模型调用按轮次区分重复 ID。需要跨重启去重的业务应传入稳定的 command ID。准备记录先于通用审批，派发时间记录授权被消费的时刻。执行成功不证明业务生效。只有权威证据能确认生效，未知结果需外部核验，不能自动重发。用户命令回执与 Goal 证据仍各自负责原有事实。
+
 ## 目录归属与迁移表
 
 参考目标布局为 `runtime/crates/`、`capabilities/`、`domains/coding/`、`products/codeleveler/`、`apps/`、`tools/`、`configs/`、`docs/`。当前仓库在边界建设期仍将所有 Rust workspace 成员放在 `crates/`。在没有完成依赖/语义隔离前仅移动目录只会增加路径风险，因此迁移分期进行：
@@ -73,7 +79,8 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | `crates/leveler-model-catalog` | Optional Capability | `capabilities/model-catalog` | 是（自包含 crate 与资产） | `leveler-provider`（配置类型）、`leveler-model`、`leveler-core`、`leveler-protocol` | R2 创建为共享模型/Provider 目录数据与资产的单一来源；同步 CLI/xtask/CI 路径 | **R2 已在 `crates/` 完成**；目标目录移动延期 |
 | `crates/leveler-lifecycle` | Generic Runtime contracts | `runtime/crates/leveler-lifecycle` | P2 拆分后：是（无内部依赖） | 无内部依赖；`serde`、`thiserror` | R1 C-04：Coding workflow 类型迁入 `leveler-coding-workflow`；wire 字符串不变 | **P2 拆分完成**；目标目录移动延期 |
 | `crates/leveler-coding-workflow` | Coding Domain | `domains/coding/leveler-coding-workflow` | 仅 Domain | `leveler-lifecycle` | R2 创建以物理分离 AgentState/Plan/Requirement/Verification/Review/Checkpoint/ChildSpawnSpec；Engine/Storage 仍耦合 | **R2 已在 `crates/` 完成**；目标目录移动延期 |
-| `crates/leveler-core` | Foundation（混合） | `runtime/crates/leveler-core` | 部分：基础原语可复用；home/resource ID 混合 | 无内部依赖 | R1 C-05/C-06：Coding 资源宇宙与 `.leveler` home 布局需扩展契约+兼容 | 延期；符号/资产门禁生效；P6/P7 关闭 |
+| `crates/leveler-core` | Foundation | `runtime/crates/leveler-core` | ID / epoch | — | C-06 | Home |
+| `crates/leveler-coding-grants` | Coding | `domains/coding/grants` | Coding only | serde | C-05 | Permission V2 |
 | `crates/leveler-engine-core` | 通用运行时 | `runtime/crates/leveler-engine-core` | 无工作区持久会话 | Core、Lifecycle、Model、Storage | C-01/C-02/C-26 | 独立消费检查 |
 | `crates/leveler-engine` | Coding 适配器 | `domains/coding/leveler-coding-engine` | CodeLeveler 专用 | 通用引擎、Coding 策略及执行端口 | 旧 wire、Goal 和投影 | 保留产品兼容性 |
 | `crates/leveler-storage` | Generic Runtime（混合） | `runtime/crates/leveler-storage` | 部分：SQLite store 可复用，schema 混合 | `leveler-core`、`leveler-lifecycle`、`leveler-coding-workflow` 已 ratchet | R1 C-03/C-27：共享 sessions.db 与 69 个迁移；需 P7 增量拆分 | 延期；精确 ratchet；P7 关闭 |
