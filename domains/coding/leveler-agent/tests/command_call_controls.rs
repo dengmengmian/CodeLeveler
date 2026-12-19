@@ -19,7 +19,10 @@ use leveler_model::{
 };
 use leveler_tools::ToolContext;
 
-struct Scripted(Mutex<VecDeque<ModelResponse>>);
+struct Scripted {
+    responses: Mutex<VecDeque<ModelResponse>>,
+    before_answer: Option<Arc<tokio::sync::Notify>>,
+}
 
 #[async_trait]
 impl ModelRuntime for Scripted {
@@ -36,9 +39,16 @@ impl ModelRuntime for Scripted {
         _request: ModelRequest,
         _cancellation: CancellationToken,
     ) -> Result<ModelEventStream, ModelError> {
-        let response = self.0.lock().unwrap().pop_front().ok_or_else(|| {
+        let response = self.responses.lock().unwrap().pop_front().ok_or_else(|| {
             ModelError::new(leveler_model::ModelErrorKind::Other, "no more responses")
         })?;
+        if response.finish_reason == FinishReason::Stop
+            && let Some(signal) = &self.before_answer
+        {
+            tokio::time::timeout(Duration::from_secs(25), signal.notified())
+                .await
+                .expect("recording never settled");
+        }
         let mut events = vec![Ok(ModelEvent::MessageStarted {
             request_id: response.request_id.clone(),
         })];
@@ -147,7 +157,10 @@ async fn run(
 ) {
     let mut events = Vec::new();
     let outcome = Executor::new(
-        Arc::new(Scripted(Mutex::new(responses.into()))),
+        Arc::new(Scripted {
+            responses: Mutex::new(responses.into()),
+            before_answer: None,
+        }),
         registry(),
         ctx,
         ModelRef::new("mock", "m"),
@@ -327,4 +340,128 @@ async fn a_running_command_streams_output_and_reports_its_exit_code() {
     );
     assert!(facts.4.contains("exit: 3"), "{}", facts.4);
     assert!(facts.4.contains("oops"), "{}", facts.4);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires macOS 15+, Swift and recording permission; captures only a disposable nonactivating window"]
+async fn recording_finished_without_polling_reaches_the_durable_delivery() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    struct Host {
+        answer: Arc<tokio::sync::Notify>,
+        cancel: bool,
+    }
+    impl SteeringSource for Host {
+        fn take_pending(&self) -> Vec<String> {
+            vec![]
+        }
+        fn recording_started(&self, activity: leveler_tools::tools::RecordingActivity) {
+            assert_eq!(activity.owner, "recording-owner");
+            let answer = self.answer.clone();
+            let cancel = self.cancel;
+            tokio::spawn(async move {
+                use leveler_tools::tools::RecordingState;
+                if cancel {
+                    activity.cancel.cancel();
+                }
+                let status = activity.finished().await.unwrap();
+                assert_eq!(
+                    status.state,
+                    if cancel {
+                        RecordingState::Cancelled
+                    } else {
+                        RecordingState::Completed
+                    }
+                );
+                answer.notify_one();
+            });
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../capabilities/leveler-cua/tests/recording_window.swift");
+    let fixture = dir.path().join("window");
+    assert!(
+        Command::new("swiftc")
+            .arg(source)
+            .arg("-o")
+            .arg(&fixture)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut app = Command::new(fixture)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(app.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let window: u64 = line.trim().parse().unwrap();
+    for cancel in [false, true] {
+        let path = if cancel { "discard.mp4" } else { "bounded.mp4" };
+        let mut start = shell("start", "");
+        let ContentPart::ToolCall { call } = &mut start.message.content[0] else {
+            unreachable!()
+        };
+        call.name = "computer_record".into();
+        call.arguments = serde_json::json!({"action":"start","window":window,"pid":app.id(),"path":path,"max_seconds":if cancel {30} else {1}});
+        let host = Arc::new(Host {
+            answer: Arc::new(Default::default()),
+            cancel,
+        });
+        let mut tools = leveler_tools::default_registry();
+        tools.register(Arc::new(leveler_tools::tools::ComputerRecordTool::default()));
+        leveler_agent::register_harness_controls(&mut tools);
+        let ctx = ToolContext::new(
+            Workspace::new(dir.path()).unwrap(),
+            PermissionProfile::FullAccess,
+        )
+        .with_session_scope("recording-owner")
+        .trust_all_definitions_for_tests();
+        let mut events = vec![];
+        let outcome = Executor::new(
+            Arc::new(Scripted {
+                responses: Mutex::new([start, text("finished")].into()),
+                before_answer: Some(host.answer.clone()),
+            }),
+            Arc::new(tools),
+            ctx,
+            ModelRef::new("mock", "m"),
+            10,
+        )
+        .with_steering(host)
+        .run(
+            "record test window",
+            &mut |event| events.push(event),
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let expected = if cancel {
+            vec![]
+        } else {
+            vec![path.to_string()]
+        };
+        assert_eq!(outcome.modified_files, expected);
+        assert!(events.iter().any(|event| matches!(event,AgentEvent::DeliveryCommitted {modified_files,..} if *modified_files == expected)));
+        let recorded = events.iter().any(|event| matches!(event, AgentEvent::EvidenceLedgerUpdated {ledger}
+            if ledger.mutations.iter().any(|m| m.tool_call_id=="start" && m.tool=="computer_record" && m.paths==[path])));
+        assert_eq!(
+            recorded, !cancel,
+            "publication missing from the host ledger"
+        );
+        assert_eq!(dir.path().join(path).exists(), !cancel);
+        eprintln!(
+            "recording cancel={cancel}, committed={:?}",
+            outcome.modified_files
+        );
+    }
+    drop(app.stdin.take());
+    assert!(app.wait().unwrap().success());
 }

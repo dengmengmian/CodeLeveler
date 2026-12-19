@@ -326,6 +326,31 @@ impl OwnershipRegistry {
         owner_key: &str,
         targets: &[String],
     ) -> Result<ParentMutationGuard<'_>, Vec<ClaimConflict>> {
+        Ok(ParentMutationGuard {
+            registry: GuardRegistry::Borrowed(self),
+            paths: self.reserve_paths(owner_key, targets)?,
+        })
+    }
+
+    /// A writer that finishes asynchronously must keep the same reservation
+    /// across dispatch, even when the initiating call has already returned.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn try_output_guard(
+        self: &std::sync::Arc<Self>,
+        owner_key: &str,
+        targets: &[String],
+    ) -> Result<ParentMutationGuard<'static>, Vec<ClaimConflict>> {
+        Ok(ParentMutationGuard {
+            registry: GuardRegistry::Owned(self.clone()),
+            paths: self.reserve_paths(owner_key, targets)?,
+        })
+    }
+
+    fn reserve_paths(
+        &self,
+        owner_key: &str,
+        targets: &[String],
+    ) -> Result<Vec<String>, Vec<ClaimConflict>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let conflicts = Self::conflicts_locked(&state, targets, owner_key, self.case_insensitive);
         if !conflicts.is_empty() {
@@ -333,11 +358,7 @@ impl OwnershipRegistry {
         }
         let normalized: Vec<String> = targets.iter().map(|p| normalize(p)).collect();
         state.parent_active.extend(normalized.iter().cloned());
-        drop(state);
-        Ok(ParentMutationGuard {
-            registry: self,
-            paths: normalized,
-        })
+        Ok(normalized)
     }
 }
 
@@ -349,19 +370,26 @@ impl std::fmt::Debug for ParentMutationGuard<'_> {
     }
 }
 
+enum GuardRegistry<'a> {
+    Borrowed(&'a OwnershipRegistry),
+    #[cfg(target_os = "macos")]
+    Owned(std::sync::Arc<OwnershipRegistry>),
+}
+
 /// RAII guard for the parent's in-flight mutation targets.
 pub struct ParentMutationGuard<'a> {
-    registry: &'a OwnershipRegistry,
+    registry: GuardRegistry<'a>,
     paths: Vec<String>,
 }
 
 impl Drop for ParentMutationGuard<'_> {
     fn drop(&mut self) {
-        let mut state = self
-            .registry
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let registry = match &self.registry {
+            GuardRegistry::Borrowed(registry) => *registry,
+            #[cfg(target_os = "macos")]
+            GuardRegistry::Owned(registry) => registry.as_ref(),
+        };
+        let mut state = registry.state.lock().unwrap_or_else(|e| e.into_inner());
         for p in &self.paths {
             if let Some(pos) = state.parent_active.iter().position(|x| x == p) {
                 state.parent_active.remove(pos);

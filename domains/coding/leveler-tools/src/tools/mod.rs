@@ -7,6 +7,8 @@ pub(crate) mod command_execution;
 pub(crate) use command_execution::CommandExecution;
 mod command;
 mod computer;
+#[cfg(target_os = "macos")]
+mod computer_record;
 mod diagnostics;
 mod edit;
 mod find_references;
@@ -30,12 +32,16 @@ mod write;
 pub use blast_radius::BlastRadiusTool;
 pub use browser::{BrowserActTool, BrowserInspectTool, BrowserTabTool};
 pub use command::CommandTool;
-pub use computer::{ComputerActTool, ComputerObserveTool};
+pub use computer::{ComputerActTool, ComputerActionStatus, ComputerObserveTool};
+#[cfg(target_os = "macos")]
+pub use computer_record::{ComputerRecordTool, RecordingActivity, RecordingEffect};
 pub use diagnostics::DiagnosticsTool;
 pub use edit::EditTool;
 pub use find_references::FindReferencesTool;
 pub use find_symbol::FindSymbolTool;
 pub use foreign_session::{FOREIGN_SESSION_HISTORY_TOOL, ForeignSessionHistoryTool};
+#[cfg(target_os = "macos")]
+pub use leveler_cua::recording::RecordingState;
 pub use native::{NativeActionTool, NativeCapabilitiesTool, NativeVerifyTool};
 pub use read::ReadTool;
 pub use read_symbol::ReadSymbolTool;

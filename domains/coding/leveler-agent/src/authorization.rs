@@ -61,7 +61,7 @@ pub(crate) fn mutation_targets(call: &ToolCall) -> Vec<String> {
 /// The paths a direct write tool would touch, unnormalized.
 fn write_targets(call: &ToolCall) -> Vec<String> {
     match call.name.as_str() {
-        "write" | "edit" => call
+        "write" | "edit" | "computer_record" => call
             .arguments
             .get("path")
             .and_then(|v| v.as_str())

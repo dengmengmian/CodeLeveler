@@ -67,7 +67,15 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     pub(crate) fn AXIsProcessTrusted() -> Boolean;
+    pub(crate) fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    pub(crate) fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
     pub(crate) fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    pub(crate) fn AXUIElementCopyElementAtPosition(
+        application: AXUIElementRef,
+        x: f32,
+        y: f32,
+        element: *mut AXUIElementRef,
+    ) -> i32;
     pub(crate) fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
@@ -84,6 +92,7 @@ unsafe extern "C" {
         value: CFTypeRef,
     ) -> i32;
     pub(crate) fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout: f32) -> i32;
+    pub(crate) fn AXValueCreate(value_type: u32, value: *const c_void) -> CFTypeRef;
     pub(crate) fn AXValueGetType(value: CFTypeRef) -> u32;
     pub(crate) fn AXValueGetValue(value: CFTypeRef, value_type: u32, out: *mut c_void) -> Boolean;
 }
@@ -116,26 +125,22 @@ pub(crate) const AX_VALUE_CG_SIZE: u32 = 2;
 unsafe extern "C" {
     pub(crate) fn CGPreflightScreenCaptureAccess() -> Boolean;
     pub(crate) fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    pub(crate) fn CGGetDisplaysWithRect(
+        rect: CGRectRaw,
+        max: u32,
+        displays: *mut u32,
+        count: *mut u32,
+    ) -> i32;
     pub(crate) fn CGMainDisplayID() -> u32;
     pub(crate) fn CGDisplayBounds(display: u32) -> CGRectRaw;
-    pub(crate) fn CGDisplayPixelsWide(display: u32) -> usize;
     pub(crate) fn CGWindowListCopyWindowInfo(option: u32, relative: u32) -> CFArrayRef;
-    pub(crate) fn CGEventCreateKeyboardEvent(
-        source: CFTypeRef,
-        virtual_key: u16,
-        key_down: Boolean,
-    ) -> CFTypeRef;
-    pub(crate) fn CGEventKeyboardSetUnicodeString(
-        event: CFTypeRef,
-        length: usize,
-        string: *const u16,
-    );
-    pub(crate) fn CGEventSetFlags(event: CFTypeRef, flags: u64);
+    pub(crate) fn CGEventCreate(source: CFTypeRef) -> CFTypeRef;
+    pub(crate) fn CGEventGetLocation(event: CFTypeRef) -> CGPointRaw;
+    pub(crate) fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     pub(crate) fn CGEventCreateMouseEvent(
         source: CFTypeRef,
         mouse_type: u32,
-        x: f64,
-        y: f64,
+        position: CGPointRaw,
         button: u32,
     ) -> CFTypeRef;
     pub(crate) fn CGEventSetIntegerValueField(event: CFTypeRef, field: u32, value: i64);

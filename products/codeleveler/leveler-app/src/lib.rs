@@ -1541,7 +1541,7 @@ impl Application {
             layout.browser_profile_dir(),
             snapshot.loaded.browser_default,
         ));
-        let computer = Arc::new(leveler_cua::ComputerUse::new());
+        let computer = Arc::new(leveler_cua::ComputerUse::for_current_user());
         let native = Arc::new(leveler_native::NativeActions::new());
         let has_workspace = layout.primary_workspace().is_some();
         let memory = memory::MemoryRuntime::new(&layout, config.clone());

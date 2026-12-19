@@ -237,6 +237,34 @@ fn warn_definition_trust_store(layout: &leveler_project::Layout) {
 }
 
 async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
+    // Resolve only the packaged sibling. Never search the workspace or PATH.
+    if let Some(Command::ComputerUse { args }) = &args.command {
+        let binary = std::env::current_exe()?.with_file_name(format!(
+            "leveler-computer-use{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        anyhow::ensure!(
+            binary.symlink_metadata().is_ok_and(|m| m.is_file()),
+            "Leveler Computer Use is missing from this installation"
+        );
+        let mut component = std::process::Command::new(binary);
+        component.args(args);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(component.exec().into());
+        }
+        #[cfg(not(unix))]
+        {
+            let status = component.status()?;
+            return Ok(std::process::ExitCode::from(
+                status
+                    .code()
+                    .and_then(|code| u8::try_from(code).ok())
+                    .unwrap_or(1),
+            ));
+        }
+    }
     if matches!(&args.command, Some(Command::DesktopBridge)) {
         return desktop_bridge::run(args.config_dir).await;
     }
@@ -307,6 +335,7 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
     };
 
     match command {
+        Command::ComputerUse { .. } => unreachable!("component dispatched before project layout"),
         Command::DesktopBridge => unreachable!("desktop bridge dispatched before project layout"),
         Command::ExecutionHost { state_dir } => {
             let mut config = leveler_app::execution_host_config(&layout)?;

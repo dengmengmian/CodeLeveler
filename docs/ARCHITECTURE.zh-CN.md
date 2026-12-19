@@ -83,6 +83,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
 | `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding 适配、权限、产品数据兼容及专用宿主能力 |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | 产品组合、客户端协议、调度和本地传输 |
+| `products/leveler-computer-use/` | leveler-computer-use | 本地 CLI 和 stdio MCP 入口。复用可选原生能力和固定版本的 Driver SDK，独立构建，也随 CLI 与 Desktop 分发。无 Runtime 依赖 |
 | `products/codeleveler/` | desktop | 桌面客户端 |
 | `products/codeleveler/packages/` | conversation-presentation | 桌面端使用的会话展示规则，与 TUI 共用测试样例 |
 | `tools/` | test-support, xtask | 开发与测试 |

@@ -94,7 +94,7 @@ impl CapabilityId {
 pub fn tool_capability(name: &str) -> Option<CapabilityId> {
     match name {
         name if name.starts_with("browser_") => Some(CapabilityId::Browser),
-        "computer_observe" | "computer_act" => Some(CapabilityId::ComputerUse),
+        "computer_observe" | "computer_act" | "computer_record" => Some(CapabilityId::ComputerUse),
         "native_capabilities" | "native_action" | "native_verify" => {
             Some(CapabilityId::NativeActions)
         }

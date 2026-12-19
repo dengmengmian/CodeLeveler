@@ -163,6 +163,14 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// claims. Best-effort on exotic hosts (a failure here refuses the install,
 /// which is the safe direction).
 pub fn validate_binary(path: &Path, expected: &Version) -> Result<(), UpdateError> {
+    validate_program(path, expected, false)
+}
+
+fn validate_program(
+    path: &Path,
+    expected: &Version,
+    computer_use: bool,
+) -> Result<(), UpdateError> {
     let metadata = std::fs::metadata(path)?;
     if metadata.len() == 0 {
         return Err(UpdateError::Validation(
@@ -220,6 +228,15 @@ pub fn validate_binary(path: &Path, expected: &Version) -> Result<(), UpdateErro
     } else {
         text
     };
+    if computer_use {
+        return if text.trim() == format!("{COMPUTER} {expected}") {
+            Ok(())
+        } else {
+            Err(UpdateError::Validation(format!(
+                "expected {COMPUTER} {expected}"
+            )))
+        };
+    }
     let mut tokens = text.split_whitespace();
     let reported = match tokens.next() {
         Some("leveler") => tokens.next().and_then(crate::version::parse_version),
@@ -236,6 +253,121 @@ pub fn validate_binary(path: &Path, expected: &Version) -> Result<(), UpdateErro
             text.trim()
         ))),
     }
+}
+
+const COMPUTER: &str = "leveler-computer-use";
+const WINDOWS_COMPUTER: &str = "leveler-computer-use.exe";
+const WINDOWS_MAIN: &str = "leveler.exe";
+
+fn installation_lock(dir: &Path) -> Result<std::fs::File, UpdateError> {
+    use std::fs;
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".leveler-update.lock"))?;
+    lock.try_lock()
+        .map_err(|error| UpdateError::Io(format!("lock installation: {error}")))?;
+    Ok(lock)
+}
+
+fn regular_entry(path: &Path) -> Result<bool, UpdateError> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(UpdateError::Io(format!(
+            "{} is not a regular file",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(UpdateError::Io(error.to_string())),
+    }
+}
+
+/// Extraction collapses repeated entries with the same pathname. Check the
+/// archive index too before executing a newly bundled companion.
+fn verify_companion_entry(archive: &Path, name: &str) -> Result<(), UpdateError> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = Command::new("tar")
+        .arg("-tf")
+        .arg(archive)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    const INDEX_LIMIT: u64 = 1024 * 1024;
+    let mut listing = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .expect("piped tar output")
+        .take(INDEX_LIMIT + 1)
+        .read_to_end(&mut listing);
+    let status = child.wait()?;
+    if read? > INDEX_LIMIT as usize
+        || !status.success()
+        || listing
+            .split(|byte| *byte == b'\n')
+            .filter(|line| {
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                line.rsplit(|byte| matches!(byte, b'/' | b'\\')).next() == Some(name.as_bytes())
+            })
+            .count()
+            != 1
+    {
+        return Err(UpdateError::Validation(format!(
+            "expected one archive entry for {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn copy_synced(source: &Path, destination: &Path) -> Result<(), UpdateError> {
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::File::create(destination)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(destination)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(destination, perms)?;
+    }
+    Ok(())
+}
+
+fn publish_unix_bundle(
+    dir: &Path,
+    main_source: &Path,
+    main_destination: &Path,
+    companion_source: &Path,
+    companion_destination: &Path,
+) -> Result<(), UpdateError> {
+    use std::fs;
+    let stage = tempfile::tempdir_in(dir)?;
+    let next = stage.path().join("companion-next");
+    let previous = stage.path().join("previous");
+    copy_synced(companion_source, &next)?;
+    let has_previous = regular_entry(companion_destination)?;
+    if has_previous {
+        fs::hard_link(companion_destination, &previous)?;
+    }
+    fs::rename(&next, companion_destination)?;
+    if let Err(error) = replace_file(main_source, main_destination, dir) {
+        let rollback = if has_previous {
+            fs::rename(&previous, companion_destination)
+        } else {
+            fs::remove_file(companion_destination)
+        };
+        if let Err(rollback) = rollback {
+            let recovery = stage.keep();
+            return Err(UpdateError::Io(format!(
+                "main install failed ({error}), companion rollback pending in {}: {rollback}",
+                recovery.file_name().unwrap_or_default().to_string_lossy()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Replace the installed executables with the verified archive contents.
@@ -256,6 +388,7 @@ pub fn install_from_archive(
     let tmp = tempfile::tempdir().map_err(|e| UpdateError::Io(e.to_string()))?;
     let extracted = extract_all(archive, tmp.path(), assets)?;
 
+    let _lock = installation_lock(install_dir)?;
     let main_name = binary_name(triple);
     let main = extracted
         .iter()
@@ -267,20 +400,52 @@ pub fn install_from_archive(
         })?;
     validate_binary(&main, expected)?;
 
-    let installed = install_dir.join(main_name);
-    replace_file(&main, &installed, install_dir)?;
-
-    // Windows ships a second executable beside `leveler.exe`; if the archive
-    // carries it, keep it in step so confinement cannot run a stale launcher.
-    #[cfg(windows)]
-    {
-        let confine = format!("leveler-confine{}", std::env::consts::EXE_SUFFIX);
-        if let Some(source) = extracted
-            .iter()
-            .find(|p| p.file_name().is_some_and(|n| n == confine.as_str()))
-        {
-            replace_file(source, &install_dir.join(&confine), install_dir)?;
+    let companion_name = if main_name == WINDOWS_MAIN {
+        WINDOWS_COMPUTER
+    } else {
+        COMPUTER
+    };
+    let companion = extracted
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == companion_name))
+        .cloned();
+    let companion = match companion {
+        Some(source) => {
+            verify_companion_entry(archive, companion_name)?;
+            validate_program(&source, expected, true)?;
+            Some(source)
         }
+        None => None,
+    };
+
+    let installed = install_dir.join(main_name);
+    if main_name == WINDOWS_MAIN {
+        let confine_source = extracted
+            .iter()
+            .find(|p| p.file_name().is_some_and(|n| n == "leveler-confine.exe"));
+        let confine_destination = install_dir.join("leveler-confine.exe");
+        regular_entry(&installed)?;
+        if confine_source.is_some() {
+            regular_entry(&confine_destination)?;
+        }
+        if companion.is_some() {
+            regular_entry(&install_dir.join(WINDOWS_COMPUTER))?;
+        }
+        if let Some(source) = confine_source {
+            replace_file(source, &confine_destination, install_dir)?;
+        }
+        replace_file(&main, &installed, install_dir)?;
+        if let Some(source) = &companion {
+            replace_file(source, &install_dir.join(WINDOWS_COMPUTER), install_dir)?;
+        }
+    } else if let Some(source) = companion {
+        let destination = install_dir.join(COMPUTER);
+        regular_entry(&installed)?;
+        regular_entry(&destination)?;
+        publish_unix_bundle(install_dir, &main, &installed, &source, &destination)?;
+    } else {
+        regular_entry(&installed)?;
+        replace_file(&main, &installed, install_dir)?;
     }
 
     Ok(installed)

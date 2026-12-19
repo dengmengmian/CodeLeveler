@@ -1,18 +1,26 @@
 //! Observation state: one generation of element references.
 //!
+//! Adapted in part from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI,
+//! Inc.): cua-driver-core/src/element_token.rs and background_input.rs.
+//!
 //! A reference is a promise about the tree the model just read, not a durable
 //! element id. Every tree observation starts a new generation and drops the
 //! previous references, so a model cannot keep clicking a button that a later
 //! observation replaced. The backend still re-reads the element before acting;
 //! a generation match alone never proves the UI is unchanged.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::RandomState};
+use std::hash::BuildHasher;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{CuaError, CuaResult};
 use crate::types::{Bounds, ElementInfo, Node, WindowInfo};
 
 #[derive(Debug, Clone)]
 pub(crate) struct RefRecord {
+    pub subrole: Option<String>,
+    pub bounds: Option<Bounds>,
     pub window: u64,
     pub role: String,
     pub identifier: Option<String>,
@@ -22,6 +30,7 @@ pub(crate) struct RefRecord {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ObservedWindow {
+    pub pid: u32,
     pub app: String,
     pub title: String,
     pub bounds: Bounds,
@@ -29,6 +38,7 @@ pub(crate) struct ObservedWindow {
 
 #[derive(Debug, Default)]
 pub(crate) struct ObservationState {
+    pub(crate) capture: Option<crate::capture_registry::BoundCapture>,
     generation: u64,
     refs: HashMap<String, RefRecord>,
     observed_windows: HashMap<u64, ObservedWindow>,
@@ -36,16 +46,35 @@ pub(crate) struct ObservationState {
 
 impl ObservationState {
     pub(crate) fn begin_tree(&mut self) -> u64 {
-        self.generation += 1;
+        // Use process-wide snapshot ids as in Cua Driver's element_token.rs.
+        // A random starting point also separates ids across worker hosts.
+        static NEXT: LazyLock<AtomicU64> =
+            LazyLock::new(|| AtomicU64::new(RandomState::new().hash_one(std::process::id())));
+        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
         self.refs.clear();
         self.generation
     }
 
     pub(crate) fn record_windows(&mut self, windows: &[WindowInfo]) {
         for window in windows {
+            if self
+                .capture
+                .as_ref()
+                .is_some_and(|capture| capture.changed(window))
+            {
+                self.capture = None;
+            }
+            if self
+                .observed_windows
+                .get(&window.id)
+                .is_some_and(|old| old.pid != window.pid || old.app != window.app)
+            {
+                self.refs.retain(|_, record| record.window != window.id);
+            }
             self.observed_windows.insert(
                 window.id,
                 ObservedWindow {
+                    pid: window.pid,
                     app: window.app.clone(),
                     title: window.title.clone(),
                     bounds: window.bounds,
@@ -81,6 +110,8 @@ impl ObservationState {
         self.refs.insert(
             reference.clone(),
             RefRecord {
+                subrole: node.subrole.clone(),
+                bounds: node.bounds,
                 window: window.id,
                 role: node.role.clone(),
                 identifier: node.identifier.clone(),
@@ -224,5 +255,21 @@ mod tests {
         let observed = state.observed_window(7).expect("recorded");
         assert_eq!(observed.app, "Fixture");
         assert_eq!(observed.bounds.center(), Point { x: 160.0, y: 120.0 });
+    }
+
+    #[test]
+    fn references_do_not_alias_another_session_or_new_window_owner() {
+        let tree = node("AXWindow", vec![], vec![]);
+        let mut a = ObservationState::default();
+        let mut b = ObservationState::default();
+        let gen_a = a.begin_tree();
+        let gen_b = b.begin_tree();
+        let reference = a.register_tree(gen_a, &window(), &tree).reference;
+        b.register_tree(gen_b, &window(), &tree);
+        assert!(b.resolve(&reference).is_err());
+        let mut reused = window();
+        reused.pid += 1;
+        a.record_windows(&[reused]);
+        assert!(a.resolve(&reference).is_err());
     }
 }

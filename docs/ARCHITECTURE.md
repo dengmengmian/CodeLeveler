@@ -84,6 +84,7 @@ Entries omit the common `leveler-` prefix. The directory `domains/coding/leveler
 | `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | Optional capabilities and platform infrastructure |
 | `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, coding-core, native, os-helper, eval | Coding adapters, authorities, product data compatibility and specialized host services |
 | `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | Product composition, client protocol, scheduling and local transport |
+| `products/leveler-computer-use/` | leveler-computer-use | Local CLI and stdio MCP host for the native capability and pinned Driver SDK. Ships independently and in CLI and Desktop packages. It has no Runtime dependency |
 | `products/codeleveler/` | desktop | Desktop client |
 | `products/codeleveler/packages/` | conversation-presentation | Conversation display rules for Desktop, tested against the same fixtures as the TUI |
 | `tools/` | test-support, xtask | Development and test support |

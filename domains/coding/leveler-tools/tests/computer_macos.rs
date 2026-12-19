@@ -11,7 +11,7 @@
 //! and exposes real AX buttons. It proves, in order: availability reporting,
 //! window discovery, an AX tree with usable references, an AXPress action
 //! verified by a fresh observation, raw keyboard input after focus, and a
-//! screenshot whose reported scale matches the captured image.
+//! screenshot whose projected pixels drive a single-use click on this window.
 
 #![cfg(target_os = "macos")]
 
@@ -78,6 +78,10 @@ impl Harness {
             "computer_act reported: {}",
             output.content
         );
+        let facts = &output.metadata["computer_action"];
+        let status = facts["status"].as_str().expect("a typed action outcome");
+        assert!(output.content.contains(&format!("status: {status}")));
+        assert_eq!(facts["verified"], status == "applied");
         output.content
     }
 
@@ -110,6 +114,18 @@ fn window_id(line: &str) -> u64 {
         .find_map(|token| token.strip_prefix("id="))
         .and_then(|value| value.parse().ok())
         .unwrap_or_else(|| panic!("no window id in {line:?}"))
+}
+
+fn bounds(line: &str) -> (f64, f64, f64, f64) {
+    let mut fields = line.rsplit_once("bounds=").unwrap().1.split_whitespace();
+    let (x, y) = fields.next().unwrap().split_once(',').unwrap();
+    let (w, h) = fields.next().unwrap().split_once('x').unwrap();
+    (
+        x.parse().unwrap(),
+        y.parse().unwrap(),
+        w.parse().unwrap(),
+        h.parse().unwrap(),
+    )
 }
 
 fn refs<'a>(tree: &'a str, needle: &str) -> Vec<&'a str> {
@@ -150,7 +166,9 @@ fn find_button_by_id(tree: &str, id: &str) -> Option<String> {
 fn input_display(tree: &str) -> Option<String> {
     let lines: Vec<&str> = tree.lines().collect();
     let start = lines.iter().position(|line| {
-        line.contains("AXScrollArea") && line.contains("id=\"StandardInputView\"")
+        line.contains("AXScrollArea")
+            && (line.contains("id=\"StandardInputView\"")
+                || line.contains("id=\"StandardInputView;value:"))
     })?;
     // The accessibility action names in the parent line contain newlines, so
     // the child is the next real element line, not the next physical line.
@@ -162,38 +180,64 @@ fn input_display(tree: &str) -> Option<String> {
     Some(raw.replace("\\u{200e}", ""))
 }
 
-fn calculator_pid() -> Option<u32> {
-    let output = Command::new("pgrep").args(["-x", APP]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.trim().parse().ok())
-        .next_back()
+// LaunchServices owns the app. Check our unique launch argument before
+// using or stopping a PID, including while unwinding a failed test.
+struct Calculator {
+    pid: u32,
+    marker: String,
 }
 
-fn start_calculator() -> (u32, bool) {
-    if let Some(pid) = calculator_pid() {
-        return (pid, false);
-    }
-    let status = Command::new("open")
-        .args(["-a", APP])
-        .status()
-        .expect("open Calculator");
-    assert!(status.success(), "open -a {APP} failed");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(pid) = calculator_pid() {
-            return (pid, true);
+impl Calculator {
+    fn launch() -> Self {
+        let status = Command::new("pgrep")
+            .args(["-x", APP])
+            .status()
+            .expect("check Calculator");
+        assert_eq!(status.code(), Some(1), "test requires no open Calculator");
+        let marker = format!("-CodeLevelerTest{}", std::process::id());
+        let status = Command::new("open")
+            .args(["-n", "-a", APP, "--args", &marker, "YES"])
+            .status()
+            .expect("open Calculator");
+        assert!(status.success(), "open -n -a {APP} failed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = Command::new("pgrep")
+                .args(["-x", APP])
+                .output()
+                .expect("find Calculator");
+            for pid in String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.parse().ok())
+            {
+                if Self::owns(pid, &marker) {
+                    return Self { pid, marker };
+                }
+            }
+            assert!(Instant::now() < deadline, "test Calculator did not start");
+            std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(Instant::now() < deadline, "{APP} never started");
-        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    fn owns(pid: u32, marker: &str) -> bool {
+        Command::new("ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .any(|arg| arg == marker)
+            })
     }
 }
 
-fn stop_calculator() {
-    let _ = Command::new("pkill").args(["-x", APP]).status();
+impl Drop for Calculator {
+    fn drop(&mut self) {
+        if Self::owns(self.pid, &self.marker) {
+            let _ = Command::new("kill").arg(self.pid.to_string()).status();
+        }
+    }
 }
 
 fn frontmost_pid(apps: &str) -> Option<u32> {
@@ -238,7 +282,6 @@ async fn wait_for_window(harness: &Harness, pid: u32) -> String {
 #[ignore = "requires an interactive macOS session with Accessibility and Screen Recording"]
 async fn the_tools_drive_a_real_window_and_verify_every_effect() {
     let harness = Harness::new();
-    let (app_pid, started_here) = start_calculator();
 
     let availability = harness
         .observe(serde_json::json!({"action": "availability"}))
@@ -257,17 +300,33 @@ async fn the_tools_drive_a_real_window_and_verify_every_effect() {
         );
     }
 
+    let calculator = Calculator::launch();
+    let app_pid = calculator.pid;
     let window = wait_for_window(&harness, app_pid).await;
     let id = window_id(&window);
     println!("target window: {window}");
-
-    let before = harness.observe(serde_json::json!({"action": "apps"})).await;
-    let previous_frontmost = frontmost_pid(&before);
+    // Exercise negative screen coordinates on a multi-display test host.
+    // Placement only affects this freshly launched instance.
+    let placement = std::env::var("LEVELER_CUA_TEST_ORIGIN").ok();
+    let (old_x, old_y, width, height) = bounds(&window);
+    let frame = |x: i32, y: i32| {
+        serde_json::json!({
+            "action":"set_window_frame", "window":id, "x":x, "y":y,
+            "width":width as u32, "height":height as u32,
+        })
+    };
+    if let Some(origin) = &placement {
+        let (x, y) = origin.split_once(',').expect("test origin must be x,y");
+        let moved = harness
+            .act(frame(x.parse().unwrap(), y.parse().unwrap()))
+            .await;
+        assert!(moved.contains("status: applied"), "{moved}");
+    }
 
     let tree = harness.tree(id).await;
     println!("initial tree:\n{tree}");
     assert!(
-        tree.contains("references are valid until this window is observed again"),
+        tree.contains("references expire at the next tree observation in this session"),
         "the tree must state the reference lifetime"
     );
 
@@ -380,13 +439,7 @@ async fn the_tools_drive_a_real_window_and_verify_every_effect() {
         .lines()
         .find_map(|line| line.strip_prefix("window: "))
         .expect("the screenshot reports the captured window");
-    let logical_width = captured_window
-        .split("bounds=")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').nth(1))
-        .and_then(|size| size.split_once('x'))
-        .and_then(|(width, _)| width.parse::<f64>().ok())
-        .expect("the window line reports its logical width");
+    let (left, top, logical_width, logical_height) = bounds(captured_window);
     let projected = logical_width * scale;
     assert!(
         (projected - f64::from(decoded.width())).abs() <= 2.0,
@@ -395,15 +448,70 @@ async fn the_tools_drive_a_real_window_and_verify_every_effect() {
         decoded.width()
     );
 
-    // 4. Put the user's frontmost application back.
-    if let Some(pid) = previous_frontmost.filter(|pid| *pid != app_pid) {
-        let restored = harness
-            .act(serde_json::json!({"action": "activate_app", "pid": pid}))
-            .await;
-        println!("restored frontmost pid {pid}:\n{restored}");
-    }
+    let map = &output.metadata["screenshot"];
+    assert_eq!(map["window"], id);
+    assert_eq!(map["width"], decoded.width());
+    assert_eq!(map["height"], decoded.height());
+    let sx = map["scale_x"].as_f64().unwrap();
+    let sy = map["scale_y"].as_f64().unwrap();
+    assert!((logical_width * sx - f64::from(decoded.width())).abs() <= 2.0);
+    assert!((logical_height * sy - f64::from(decoded.height())).abs() <= 2.0);
+    let ox = map["origin"]["x"].as_f64().unwrap();
+    let oy = map["origin"]["y"].as_f64().unwrap();
+    assert!((left - ox).abs() <= 0.5 && (top - oy).abs() <= 0.5);
 
-    if started_here {
-        stop_calculator();
+    // Point only inside the owned fixture. Use the live AX center as
+    // ground truth, convert it to pixels and verify the delivered click.
+    let tree = harness.tree(id).await;
+    let (x, y, w, h) = bounds(
+        tree.lines()
+            .find(|line| line.contains("AXButton \"7\""))
+            .unwrap(),
+    );
+    let click = serde_json::json!({
+        "action": "click", "window": id, "capture_id": map["capture_id"].as_str().unwrap(),
+        "x": (x + w / 2.0 - ox) * sx, "y": (y + h / 2.0 - oy) * sy,
+    });
+    let clicked = harness.act(click.clone()).await;
+    assert_eq!(wait_for_display(&harness, id, "7").await, "7", "{clicked}");
+    let replay = harness
+        .act
+        .execute(click, harness.context.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        replay.is_error && replay.content.contains("capture_id"),
+        "{replay:?}"
+    );
+    assert_eq!(replay.metadata["computer_action"]["status"], "rejected");
+    println!("capture pixel click verified, replay rejected");
+
+    // Exercise activation only against this fixture. Never activate whatever
+    // unrelated process happened to own the user's previous frontmost window.
+    let activation = harness
+        .act(serde_json::json!({"action": "activate_app", "pid": app_pid}))
+        .await;
+    let after = harness.observe(serde_json::json!({"action": "apps"})).await;
+    assert_eq!(frontmost_pid(&after), Some(app_pid), "{activation}");
+    if placement.is_some() {
+        let restored = harness.act(frame(old_x as i32, old_y as i32)).await;
+        assert!(restored.contains("status: applied"), "{restored}");
+    }
+    let marker = calculator.marker.clone();
+    drop(calculator);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Calculator::owns(app_pid, &marker) {
+        assert!(Instant::now() < deadline, "test Calculator remained alive");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[test]
+fn display_matches_both_calculator_identifier_formats() {
+    for id in ["StandardInputView", "StandardInputView;value:7"] {
+        let tree = format!(
+            "AXScrollArea id=\"{id}\"\nSelector:(null)\n  AXStaticText \"编辑字段\" value=\"7\""
+        );
+        assert_eq!(input_display(&tree).as_deref(), Some("7"), "{id}");
     }
 }

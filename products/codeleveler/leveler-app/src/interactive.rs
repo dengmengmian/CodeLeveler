@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod idle_eviction;
+#[cfg(target_os = "macos")]
+mod recordings;
 pub(crate) mod review;
 mod review_memory;
 mod review_prefetch;
@@ -900,6 +902,8 @@ pub struct InProcessRuntimeClient {
     /// The cancellation handle of every tool call executing in a session's
     /// turn, by call id, so a user can stop one command without the turn.
     tool_call_cancels: ChildCancels,
+    #[cfg(target_os = "macos")]
+    recordings: recordings::LiveRecordings,
     /// The attention handle of every tool call executing in a session's turn.
     /// Cancelling one is not a stop: it asks an observation-only call
     /// (`wait_task`) to return what it has so the user's message is answered
@@ -1099,6 +1103,8 @@ struct SessionSteering {
     goal: Arc<Mutex<GoalSteer>>,
     children: ChildCancels,
     tool_calls: ChildCancels,
+    #[cfg(target_os = "macos")]
+    recordings: recordings::LiveRecordings,
     /// Paired with `tool_calls`: the same call ids, holding the "hand the round
     /// back" handle instead of the "stop this call" handle.
     tool_yields: ChildCancels,
@@ -1210,6 +1216,12 @@ fn steer_lineage(
 }
 
 impl leveler_agent::SteeringSource for SessionSteering {
+    #[cfg(target_os = "macos")]
+    fn recording_started(&self, activity: leveler_tools::tools::RecordingActivity) {
+        self.recordings
+            .track(self.session_id.clone(), activity, self.events.clone());
+    }
+
     fn take_pending(&self) -> Vec<String> {
         Vec::new()
     }
@@ -2411,6 +2423,8 @@ impl InProcessRuntimeClient {
             child_cancels: Arc::new(Mutex::new(HashMap::new())),
             review_cancels: Arc::new(Mutex::new(HashMap::new())),
             tool_call_cancels: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_os = "macos")]
+            recordings: Default::default(),
             tool_call_yields: Arc::new(Mutex::new(HashMap::new())),
             auxiliary_assists: Arc::new(AuxiliaryAssists::default()),
             config_announced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -2865,6 +2879,8 @@ impl InProcessRuntimeClient {
         );
         drop(streams);
         self.evict_idle_session_streams(std::time::Instant::now());
+        #[cfg(target_os = "macos")]
+        let recordings = self.recordings.clone();
         let background_registry = self.app.background_tasks().clone();
         let mut background_events = background_registry.subscribe();
         let background_session_id = session_id.clone();
@@ -3100,6 +3116,8 @@ impl InProcessRuntimeClient {
                                 lifetime: Some(task.lifetime.as_str().to_string()),
                             })
                             .collect();
+                        #[cfg(target_os = "macos")]
+                        let tasks = recordings.extend(&background_session_id, tasks);
                         let _ = background_sender
                             .send(RuntimeEvent::BackgroundTasksReconciled { tasks });
                     }
@@ -5915,6 +5933,8 @@ impl InProcessRuntimeClient {
             goal: self.goal_state_for(session_id),
             children: self.child_cancels.clone(),
             tool_calls: self.tool_call_cancels.clone(),
+            #[cfg(target_os = "macos")]
+            recordings: self.recordings.clone(),
             tool_yields: self.tool_call_yields.clone(),
         })
     }
@@ -10894,6 +10914,10 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 session_id,
                 task_id,
             } => {
+                #[cfg(target_os = "macos")]
+                if task_id.starts_with("recording-") {
+                    return self.recordings.cancel(session_id, task_id);
+                }
                 // Ownership is enforced before signalling: only a task the
                 // runtime still attributes to THIS session may be stopped. A
                 // task id alone is not authorisation.
@@ -12175,6 +12199,8 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
                 lifetime: Some(task.lifetime.as_str().to_string()),
             })
             .collect();
+        #[cfg(target_os = "macos")]
+        let active_background_tasks = self.recordings.extend(session_id, active_background_tasks);
         // The full reconciled view: a reconnect must be able to tell a
         // finished task from one that died with its runtime, not just list
         // what is still alive. A snapshot is also a catch-up boundary: the
@@ -14534,6 +14560,8 @@ mod child_cancel_tests {
             goal: Arc::new(Mutex::new(GoalSteer::default())),
             children: children.clone(),
             tool_calls: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_os = "macos")]
+            recordings: Default::default(),
             tool_yields: Arc::new(Mutex::new(HashMap::new())),
         };
         let running = CancellationToken::new();
@@ -15678,6 +15706,44 @@ mod session_stream_tests {
             PermissionProfile::Assisted,
             false,
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn recording_cancel_command_is_session_and_generation_bound() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = runtime(tmp.path());
+        let session = SessionId::new("owner");
+        let other = SessionId::new("other");
+        let token = CancellationToken::new();
+        runtime.recordings.insert(
+            session.clone(),
+            "recording-1".into(),
+            "window 1".into(),
+            token.clone(),
+        );
+        let cancel = |session_id, id: &str| ClientCommand::CancelBackgroundTask {
+            session_id,
+            task_id: id.into(),
+        };
+        assert!(runtime.recordings.extend(&other, vec![]).is_empty());
+        let rows = runtime.recordings.extend(&session, vec![]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pid, None);
+        assert!(runtime.send(cancel(other, "recording-1")).await.is_err());
+        assert!(
+            runtime
+                .send(cancel(session.clone(), "recording-2"))
+                .await
+                .is_err()
+        );
+        assert!(!token.is_cancelled());
+        runtime
+            .send(cancel(session.clone(), "recording-1"))
+            .await
+            .unwrap();
+        assert!(token.is_cancelled());
+        assert!(runtime.send(cancel(session, "recording-1")).await.is_err());
     }
 
     #[tokio::test]

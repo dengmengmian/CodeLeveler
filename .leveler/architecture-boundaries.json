@@ -13,6 +13,7 @@
     "leveler-coding-engine": "domains/coding/leveler-engine",
     "leveler-coding-grants": "domains/coding/leveler-coding-grants",
     "leveler-coding-workflow": "domains/coding/leveler-coding-workflow",
+    "leveler-computer-use": "products/leveler-computer-use",
     "leveler-context": "runtime/leveler-context",
     "leveler-core": "runtime/leveler-core",
     "leveler-cua": "capabilities/leveler-cua",
@@ -104,6 +105,12 @@
         "leveler-model",
         "leveler-protocol",
         "leveler-provider"
+      ]
+    },
+    {
+      "package": "leveler-computer-use",
+      "allowed_internal": [
+        "leveler-cua"
       ]
     },
     {

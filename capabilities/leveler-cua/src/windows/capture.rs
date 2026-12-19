@@ -1,10 +1,8 @@
-//! Window and desktop pixels through GDI.
-//!
-//! `PrintWindow` with `PW_RENDERFULLCONTENT` asks a window to render itself,
-//! including DirectComposition content. When it refuses, an on-screen window
-//! falls back to a screen blit of its DWM frame bounds. The desktop path
-//! blits the virtual screen. Both return physical pixels; the worker thread is
-//! per-monitor DPI aware, so the reported scale is always 1.0.
+//! Use Cua Driver's HWND-bound Windows.Graphics.Capture backend even
+//! when another app covers the window. Only a primary-display request
+//! may read pixels from the display device context.
+//! Adapted from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI, Inc.):
+//! platform-windows/src/wgc.rs.
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -14,19 +12,12 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
     SRCCOPY, SelectObject,
 };
-use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 use crate::error::{CuaError, CuaResult};
 use crate::types::{Screenshot, WindowInfo};
 
 use super::NAME;
-
-/// `PW_RENDERFULLCONTENT` is declared as a plain `u32` in
-/// `Win32_UI_WindowsAndMessaging` but `PrintWindow` takes the typed flag.
-const RENDER_FULL_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 
 /// One memory bitmap with the device contexts it needs. Dropping the canvas
 /// restores the previous selection and releases every handle, so a failed
@@ -123,63 +114,57 @@ impl Drop for Canvas {
     }
 }
 
-pub(super) fn capture(window: Option<&WindowInfo>) -> CuaResult<Screenshot> {
+pub(super) fn capture(
+    window: Option<&WindowInfo>,
+    admission: &crate::backend::Admission,
+) -> CuaResult<Screenshot> {
     match window {
-        Some(window) => capture_window(window),
-        None => capture_desktop(),
+        Some(window) => capture_window(window, admission),
+        None => capture_desktop(admission),
     }
 }
 
-fn capture_window(window: &WindowInfo) -> CuaResult<Screenshot> {
-    let hwnd = super::hwnd(window.id);
-    let width = window.bounds.width.round() as i32;
-    let height = window.bounds.height.round() as i32;
-    let canvas = Canvas::new(width, height)?;
-    let rendered = unsafe { PrintWindow(hwnd, canvas.memory, RENDER_FULL_CONTENT) }.as_bool();
-    if !rendered {
-        if !window.on_screen {
-            return Err(backend(format!(
-                "the window did not render itself and is not on screen (id={})",
-                window.id
-            )));
-        }
-        unsafe {
-            BitBlt(
-                canvas.memory,
-                0,
-                0,
-                width,
-                height,
-                Some(canvas.screen),
-                window.bounds.x.round() as i32,
-                window.bounds.y.round() as i32,
-                SRCCOPY,
-            )
-        }
-        .map_err(|error| {
-            backend(format!(
-                "blit the window from the screen: {}",
-                error.message()
-            ))
-        })?;
+fn capture_window(
+    window: &WindowInfo,
+    admission: &crate::backend::Admission,
+) -> CuaResult<Screenshot> {
+    admission.check()?;
+    let capture = platform_windows::wgc::screenshot_window_via_wgc(window.id);
+    admission.check()?;
+    let (mut pixels, width, height) =
+        capture.map_err(|_| backend("Windows Graphics Capture could not capture this window"))?;
+    let len = u64::from(width) * u64::from(height);
+    if len == 0
+        || len.checked_mul(4) != Some(pixels.len() as u64)
+        || window.bounds.width <= 0.
+        || window.bounds.height <= 0.
+    {
+        return Err(backend(
+            "invalid window frame from Windows Graphics Capture",
+        ));
     }
-    let png = canvas.png()?;
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let png = encode_png(&pixels, width, height)?;
+    admission.check()?;
     Ok(Screenshot {
+        capture_id: None,
+        bounds: window.bounds,
         png,
-        width: width as u32,
-        height: height as u32,
-        scale: 1.0,
+        width,
+        height,
+        scale: f64::from(width) / window.bounds.width,
         target: format!("window {} {:?}", window.id, window.title),
         window: Some(window.clone()),
     })
 }
 
-fn capture_desktop() -> CuaResult<Screenshot> {
-    let x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-    let y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
-    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+fn capture_desktop(admission: &crate::backend::Admission) -> CuaResult<Screenshot> {
+    let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     let canvas = Canvas::new(width, height)?;
+    admission.check()?;
     unsafe {
         BitBlt(
             canvas.memory,
@@ -188,19 +173,26 @@ fn capture_desktop() -> CuaResult<Screenshot> {
             width,
             height,
             Some(canvas.screen),
-            x,
-            y,
+            0,
+            0,
             SRCCOPY,
         )
     }
-    .map_err(|error| backend(format!("blit the virtual desktop: {}", error.message())))?;
+    .map_err(|error| backend(format!("blit the primary display: {}", error.message())))?;
     let png = canvas.png()?;
     Ok(Screenshot {
+        capture_id: None,
         png,
         width: width as u32,
         height: height as u32,
         scale: 1.0,
-        target: format!("virtual desktop {x},{y} {width}x{height}"),
+        target: "main display".into(),
+        bounds: crate::Bounds {
+            x: 0.,
+            y: 0.,
+            width: f64::from(width),
+            height: f64::from(height),
+        },
         window: None,
     })
 }

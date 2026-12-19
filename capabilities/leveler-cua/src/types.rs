@@ -1,9 +1,12 @@
 //! Values exchanged with a desktop backend.
 //!
+//! Adapted in part from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI,
+//! Inc.): cua-driver-core/src/{element_token,background_input}.rs.
+//!
 //! Coordinates are logical screen points with the origin at the top-left of
 //! the primary display, matching what Accessibility and CoreGraphics report.
-//! Screenshot pixels are often a multiple of those points (`scale`), so a
-//! model that reasons about the image must divide by the scale before pointing.
+//! Window screenshots carry their logical origin. Use the session's
+//! capture binding to translate delivered image pixels to screen points.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +25,25 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    // Half-open bounds work across displays, including negative origins.
+    pub(crate) fn contains(&self, point: Point) -> bool {
+        point.x.is_finite()
+            && point.y.is_finite()
+            && point.x >= self.x
+            && point.x < self.x + self.width
+            && point.y >= self.y
+            && point.y < self.y + self.height
+    }
+
+    pub(crate) fn require_point(&self, point: Point) -> crate::CuaResult<()> {
+        if !self.contains(point) {
+            return Err(crate::CuaError::InvalidAction(
+                "point outside the target window; observe it again".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn center(&self) -> Point {
         Point {
             x: self.x + self.width / 2.0,
@@ -94,6 +116,10 @@ pub struct Observation {
 
 #[derive(Debug, Clone)]
 pub struct Screenshot {
+    /// Short-lived, single-use id for a scoped window capture. Never a grant.
+    pub capture_id: Option<String>,
+    /// Captured rectangle in logical desktop points.
+    pub bounds: Bounds,
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -170,6 +196,17 @@ pub struct ActOutcome {
 /// the facade refuses to aim at a window the model has not seen.
 #[derive(Debug, Clone)]
 pub enum ActRequest {
+    OpenApp {
+        app_id: String,
+    },
+    SetWindowFrame {
+        window: u64,
+        bounds: Bounds,
+    },
+    InvokeMenu {
+        window: u64,
+        path: Vec<String>,
+    },
     ActivateApp {
         pid: u32,
     },
@@ -193,6 +230,11 @@ pub enum ActRequest {
         window: u64,
         key: String,
         modifiers: Vec<Modifier>,
+    },
+    Drag {
+        window: u64,
+        start: Point,
+        end: Point,
     },
     Scroll {
         window: u64,
@@ -222,16 +264,51 @@ pub enum ActRequest {
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedAction {
+    pub pid: u32,
     pub action: ActionKind,
     pub expectation: Option<Expectation>,
     pub activate: bool,
 }
 
+#[cfg(any(target_os = "macos", windows))]
+impl ResolvedAction {
+    pub fn window(&self) -> Option<u64> {
+        match self.action {
+            ActionKind::ActivateApp | ActionKind::OpenApp { .. } => None,
+            ActionKind::SetWindowFrame { window, .. }
+            | ActionKind::InvokeMenu { window, .. }
+            | ActionKind::FocusWindow { window }
+            | ActionKind::Click { window, .. }
+            | ActionKind::Drag { window, .. }
+            | ActionKind::Type { window, .. }
+            | ActionKind::Key { window, .. }
+            | ActionKind::Scroll { window, .. }
+            | ActionKind::SetValue { window, .. }
+            | ActionKind::PerformAction { window, .. } => Some(window),
+        }
+    }
+}
+
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) enum ActionKind {
-    ActivateApp {
-        pid: u32,
+    OpenApp {
+        app_id: String,
+    },
+    SetWindowFrame {
+        window: u64,
+        bounds: Bounds,
+    },
+    InvokeMenu {
+        window: u64,
+        path: Vec<String>,
+    },
+    ActivateApp,
+    Drag {
+        window: u64,
+        start: Point,
+        end: Point,
+        bounds: Bounds,
     },
     FocusWindow {
         window: u64,
@@ -276,8 +353,10 @@ pub(crate) enum ActionKind {
 
 /// The element identity captured at observation time. A backend re-reads these
 /// attributes before acting; a mismatch means the UI changed under the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Expectation {
+    pub subrole: Option<String>,
+    pub bounds: Option<Bounds>,
     pub role: String,
     pub identifier: Option<String>,
     pub title: Option<String>,
@@ -303,5 +382,167 @@ pub(crate) struct Node {
 impl Node {
     pub(crate) fn node_count(&self) -> usize {
         1 + self.children.iter().map(Node::node_count).sum::<usize>()
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+impl Expectation {
+    pub(crate) fn check_identity(
+        &self,
+        subrole: Option<String>,
+        bounds: Option<Bounds>,
+    ) -> crate::CuaResult<()> {
+        if self.subrole != subrole
+            || (self.identifier.as_deref().is_none_or(str::is_empty)
+                && self.title.as_deref().is_none_or(str::is_empty)
+                && !self.bounds.zip(bounds).is_some_and(|(before, after)| {
+                    before.width > 0. && before.height > 0. && before == after
+                }))
+        {
+            return Err(crate::CuaError::ElementChanged(
+                "anonymous element geometry or subrole changed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn anonymous_element_needs_matching_subrole_and_bounds() {
+    let observed = Expectation {
+        role: "AXButton".into(),
+        identifier: None,
+        title: Some(String::new()),
+        path: vec![1],
+        subrole: Some("AXCloseButton".into()),
+        bounds: Some(Bounds {
+            x: 1.,
+            y: 2.,
+            width: 30.,
+            height: 42.,
+        }),
+    };
+    assert!(
+        observed
+            .check_identity(observed.subrole.clone(), observed.bounds)
+            .is_ok()
+    );
+    assert!(observed.check_identity(None, observed.bounds).is_err());
+    assert!(
+        observed
+            .check_identity(observed.subrole.clone(), None)
+            .is_err()
+    );
+    assert!(
+        observed
+            .check_identity(
+                observed.subrole.clone(),
+                Some(Bounds {
+                    x: 201.,
+                    ..observed.bounds.unwrap()
+                })
+            )
+            .is_err()
+    );
+}
+
+/// Accept only the installed-app identifier for this platform. Paths,
+/// launch arguments, URLs and shell syntax never reach a platform API.
+pub fn validate_app_id(app_id: &str) -> crate::CuaResult<()> {
+    let name = |s: &str| {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    };
+    let valid = if cfg!(target_os = "macos") {
+        app_id.contains('.') && app_id.split('.').all(name)
+    } else if cfg!(windows) {
+        app_id.split_once('!').is_some_and(|(family, id)| {
+            name(id)
+                && family.split_once('_').is_some_and(|(pkg, publisher)| {
+                    name(pkg)
+                        && !publisher.is_empty()
+                        && publisher.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+        })
+    } else {
+        return Err(crate::CuaError::Unsupported(
+            "installed application launch".into(),
+        ));
+    };
+    if valid && app_id.len() <= 255 {
+        Ok(())
+    } else {
+        Err(crate::CuaError::InvalidAction(
+            "expected a macOS bundle identifier or Windows packaged AUMID".into(),
+        ))
+    }
+}
+
+pub fn validate_frame(bounds: Bounds) -> crate::CuaResult<()> {
+    if [bounds.x, bounds.y]
+        .iter()
+        .all(|v| v.abs() <= 100_000. && v.fract() == 0.)
+        && [bounds.width, bounds.height]
+            .iter()
+            .all(|v| (1.0..=65535.).contains(v) && v.fract() == 0.)
+    {
+        Ok(())
+    } else {
+        Err(crate::CuaError::InvalidAction(
+            "frame requires integer x/y within ±100000, width/height 1..65535".into(),
+        ))
+    }
+}
+
+pub fn validate_menu_path(path: &[String]) -> crate::CuaResult<()> {
+    if (1..=16).contains(&path.len())
+        && path.iter().all(|name| {
+            !name.is_empty()
+                && name.trim() == name
+                && name.chars().count() <= 256
+                && !name.chars().any(char::is_control)
+        })
+    {
+        Ok(())
+    } else {
+        Err(crate::CuaError::InvalidAction(
+            "menu path needs 1..16 nonempty, trimmed labels of at most 256 characters".into(),
+        ))
+    }
+}
+#[test]
+fn launch_frame_menu_validate_before_dispatch() {
+    for name in [
+        "",
+        "app/path",
+        "file:///app",
+        "com.test;rm",
+        "com.app --flag",
+        "-b",
+        "bad!!!",
+        "com.test\0.bad",
+    ] {
+        assert!(validate_app_id(name).is_err(), "{name}");
+    }
+    for w in [f64::NAN, -3., 0., 1.2, 65536.] {
+        assert!(
+            validate_frame(Bounds {
+                x: 0.,
+                y: 0.,
+                width: w,
+                height: 10.
+            })
+            .is_err()
+        );
+    }
+    for path in [
+        vec![],
+        vec![" ".to_owned()],
+        vec!["x".into(); 17],
+        vec!["X\nY".into()],
+    ] {
+        assert!(validate_menu_path(&path).is_err());
     }
 }

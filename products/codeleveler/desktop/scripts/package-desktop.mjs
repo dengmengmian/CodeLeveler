@@ -43,6 +43,11 @@ if (!version) throw new Error('cannot resolve the product version');
 if (!existsSync(binary)) throw new Error(`release runtime missing: ${binary}`);
 const runtimeVersion = run(binary, ['--version']);
 const runtimeHash = sha(binary);
+const computerName = 'leveler-computer-use';
+const computerSource = path.join(path.dirname(binary), computerName);
+const computerVersion = run(computerSource, ['--version']);
+if (computerVersion !== `leveler-computer-use ${cargoVersion}`) throw new Error(`component version mismatch: ${computerVersion}`);
+const computerHash = sha(computerSource);
 const runtimeDirty = runtimeVersion.includes('UNTRUSTED');
 const adhocSign = args.includes('--adhoc');
 
@@ -73,6 +78,9 @@ const runtimeStage = path.join(out, 'runtime');
 mkdirSync(runtimeStage);
 const stagedRuntime = path.join(runtimeStage, 'leveler');
 copyFileSync(binary, stagedRuntime);
+copyFileSync(computerSource, path.join(runtimeStage, computerName));
+copyFileSync(path.join(ROOT, 'vendor/cua-driver/LICENSE.md'), path.join(runtimeStage, 'CUA-LICENSE.md'));
+copyFileSync(path.join(ROOT, 'vendor/cua-driver/THIRD_PARTY_NOTICES.md'), path.join(runtimeStage, 'CUA-NOTICES.md'));
 chmodSync(stagedRuntime, 0o755);
 if (existsSync(path.join(path.dirname(binary), 'leveler-confine.exe'))) {
   copyFileSync(path.join(path.dirname(binary), 'leveler-confine.exe'), path.join(runtimeStage, 'leveler-confine.exe'));
@@ -134,7 +142,12 @@ const resources = path.join(appPath, 'Contents/Resources');
 copyFileSync(icon, path.join(resources, 'CodeLeveler.icns'));
 run('plutil', ['-replace', 'CFBundleIconFile', '-string', 'CodeLeveler.icns', path.join(appPath, 'Contents/Info.plist')]);
 const bundledRuntime = path.join(resources, 'runtime/leveler');
+const bundledComputer = path.join(resources, 'runtime', computerName);
+if (sha(bundledComputer) !== computerHash || run(bundledComputer, ['--version']) !== computerVersion) {
+  throw new Error('packaged Leveler Computer Use differs from build');
+}
 const checks = {
+  computer_use: { version: computerVersion, sha256: computerHash },
   runtime_present: existsSync(bundledRuntime),
   runtime_version: existsSync(bundledRuntime) ? run(bundledRuntime, ['--version']) : null,
   runtime_matches_input: existsSync(bundledRuntime) ? sha(bundledRuntime) === runtimeHash : false,

@@ -232,6 +232,21 @@ impl AdmissionRefusal {
 }
 
 impl Executor {
+    /// Stopping, cancelling or querying a recorder cannot choose a file.
+    /// The original start admission binds the immutable destination. Do
+    /// not serialize handle controls behind unrelated workspace writers.
+    pub(super) fn requires_write_admission(&self, call: &ToolCall) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(tool) = self.registry.get(&call.name)
+            && (tool.as_ref() as &dyn std::any::Any)
+                .is::<leveler_tools::tools::ComputerRecordTool>()
+            && leveler_tools::tools::ComputerRecordTool::is_control(&call.arguments)
+        {
+            return false;
+        }
+        self.registry.mutates_files(&call.name)
+    }
+
     fn registry_for(&self, name: &str) -> Arc<ToolRegistry> {
         if self.registry.get(name).is_some() {
             return self.registry.clone();
@@ -331,7 +346,7 @@ impl Executor {
                 kind: RefusalKind::Permission,
             });
         }
-        if self.registry.runs_command(&call.name) || self.registry.mutates_files(&call.name) {
+        if self.registry.runs_command(&call.name) || self.requires_write_admission(&call) {
             let lease = tokio::select! {
                 lease = ctx.execution.command_gate.clone().lock_owned() => lease,
                 _ = cancellation.cancelled() => return Err(AdmitError::Fatal(AgentError::Cancelled)),
@@ -505,7 +520,42 @@ impl Executor {
             }
             resolved.write = WriteScope::Unrestricted;
         }
-        let ctx = ctx.with_resolved_policy(resolved.clone());
+        ctx = ctx.with_resolved_policy(resolved.clone());
+        // The ordinary mutation guard expires when dispatch returns.
+        // Keep the resolved path reserved through automatic publication.
+        #[cfg(target_os = "macos")]
+        if registry.get(&call.name).is_some_and(|tool| {
+            (tool.as_ref() as &dyn std::any::Any).is::<leveler_tools::tools::ComputerRecordTool>()
+        }) && let Some(path) = call
+            .arguments
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+        {
+            let bound = ctx.execution_workspace().ok().and_then(|workspace| {
+                let destination = workspace.resolve_for_write(path, &ctx.write_scope()).ok()?;
+                let key = destination
+                    .strip_prefix(workspace.root())
+                    .unwrap_or(&destination)
+                    .to_str()?;
+                let mut targets = crate::authorization::mutation_targets(&call);
+                if !targets.iter().any(|p| p == key) {
+                    targets.push(key.to_owned());
+                }
+                let guard = self
+                    .ownership
+                    .try_output_guard(ctx.writer_scope(), &targets)
+                    .ok()?;
+                Some((destination, Arc::new(guard) as Arc<dyn Send + Sync>))
+            });
+            let Some(lease) = bound else {
+                return Err(AdmitError::Refused {
+                    call,
+                    reason: "recording destination unavailable or claimed by another writer".into(),
+                    kind: RefusalKind::Permission,
+                });
+            };
+            ctx.execution.output_lease = Some(lease);
+        }
         Ok(AdmittedCall {
             registry,
             model_step: 0,
@@ -638,7 +688,7 @@ impl Executor {
             .and_then(|tool| tool.mcp_annotations())
             .is_some_and(|annotations| annotations.read_only_hint != Some(true));
         let runs_command = self.registry.runs_command(&call.name);
-        let mutates_files = self.registry.mutates_files(&call.name);
+        let mutates_files = self.requires_write_admission(call);
         if !(runs_command || mutates_files || mcp_write_capable) {
             return None;
         }
@@ -799,6 +849,17 @@ impl Executor {
             .tool(&call.name)
             .map(|t| t.risk())
             .unwrap_or(RiskLevel::Safe);
+        #[cfg(target_os = "macos")]
+        let risk = if !ctx.policy.plan_mode
+            && self.registry.get(&call.name).is_some_and(|tool| {
+                (tool.as_ref() as &dyn std::any::Any)
+                    .downcast_ref::<leveler_tools::tools::ComputerRecordTool>()
+                    .is_some_and(|recorder| recorder.owns_control(&call.arguments, ctx))
+            }) {
+            RiskLevel::Safe
+        } else {
+            risk
+        };
         let workspace_root = ctx
             .execution
             .workspace
@@ -1409,7 +1470,7 @@ impl Executor {
                 // resolved. The prompt says so explicitly.
                 let widens_write = write.root().is_some()
                     && (self.registry.runs_command(&call.name)
-                        || self.registry.mutates_files(&call.name)
+                        || self.requires_write_admission(call)
                         || call.name.starts_with("mcp__"));
                 // Typed, tool-declared destructiveness. The decision binds to
                 // this exact argument vector: a different target is a
@@ -2134,6 +2195,17 @@ impl Executor {
             },
         );
         if let Some(host) = &self.steering {
+            #[cfg(target_os = "macos")]
+            if call.arguments["action"] == "start"
+                && let Ok(output) = &executed
+                && let Some(id) = output.metadata["recording"]["recording_id"].as_str()
+                && let Some(tool) = admitted.registry.get(&call.name)
+                && let Some(recorder) = (tool.as_ref() as &dyn std::any::Any)
+                    .downcast_ref::<leveler_tools::tools::ComputerRecordTool>()
+                && let Some(activity) = recorder.activity(admitted.execution_context(), id).await
+            {
+                host.recording_started(activity);
+            }
             host.tool_call_ended(call.id.as_str());
         }
         if let Some((permit, witness)) = invocation {
@@ -2254,6 +2326,41 @@ async fn settle_dispatch(
     use std::any::TypeId;
     // Extensions can return the same JSON as a built-in. Only the concrete
     // authority can attest to its process or workspace effects.
+    if tool == TypeId::of::<leveler_tools::tools::ComputerActTool>() {
+        use leveler_tools::tools::ComputerActionStatus as Status;
+        // Only the native adapter can attest to whether input was sent.
+        // The rendered message and the protocol error bit are insufficient.
+        let status = result.as_ref().ok().and_then(|output| {
+            let fact = output.metadata.get("computer_action")?;
+            let status: Status = serde_json::from_value(fact.get("status")?.clone()).ok()?;
+            let verified = fact.get("verified")?.as_bool()?;
+            (verified == matches!(status, Status::Applied)).then_some(status)
+        });
+        return match status {
+            Some(Status::Applied) => permit.applied("computer.verified").await,
+            Some(Status::CalledOnly) => permit.executed("computer.accepted").await,
+            Some(Status::Unchanged) => permit.executed("computer.unchanged").await,
+            Some(Status::Rejected) => permit.no_effect("computer.rejected").await,
+            Some(Status::Cancelled) => permit.no_effect("computer.cancelled_before_input").await,
+            Some(Status::Error) => permit.no_effect("computer.failed_before_input").await,
+            Some(Status::Partial | Status::Unknown) | None => permit.unknown().await,
+        }
+        .map_err(operation_error("computer action settlement"));
+    }
+    #[cfg(target_os = "macos")]
+    if tool == TypeId::of::<leveler_tools::tools::ComputerRecordTool>() {
+        use leveler_tools::tools::RecordingEffect;
+        let effect = result.as_ref().ok().and_then(|output| {
+            serde_json::from_value(output.metadata.get("recording_effect")?.clone()).ok()
+        });
+        return match effect {
+            Some(RecordingEffect::Rejected) => permit.no_effect("recording.rejected").await,
+            Some(RecordingEffect::Executed) => permit.executed("recording.executed").await,
+            Some(RecordingEffect::Published) => permit.applied("recording.published").await,
+            Some(RecordingEffect::Unknown) | None => permit.unknown().await,
+        }
+        .map_err(operation_error("recording settlement"));
+    }
     let command = tool == TypeId::of::<CommandTool>();
     let edit = tool == TypeId::of::<EditTool>() || tool == TypeId::of::<WriteTool>();
     let status = match result {
@@ -5255,6 +5362,276 @@ mod authorize_tests {
     async fn resolve(exec: &Executor, call: &ToolCall) -> leveler_execution::PolicyResolution {
         exec.resolve_policy(call, &exec.tool_context, &CancellationToken::new())
             .await
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn desktop_recording_controls_cannot_claim_new_paths_or_block_on_unrelated_writers() {
+        use leveler_tools::{Capabilities, CapabilityPacks, model_surface};
+        let dir = tempfile::tempdir().unwrap();
+        let mut exec = executor_effect_auto(
+            dir.path(),
+            Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce)),
+        );
+        let capabilities = Capabilities::in_process(Arc::new(leveler_core::environment().clone()))
+            .with_computer_use(Arc::new(Default::default()));
+        exec.registry = Arc::new(model_surface(CapabilityPacks::ALL, &capabilities));
+        exec.ownership
+            .try_claim("child", &["owned".into()])
+            .unwrap();
+        for action in ["status", "stop", "cancel"] {
+            let control = call(
+                "computer_record",
+                serde_json::json!({"action": action, "recording_id":"foreign"}),
+            );
+            assert!(
+                exec.runtime_write_safety(&control, &exec.tool_context)
+                    .await
+                    .is_none(),
+                "{action} did not reach the recording owner check"
+            );
+            let output = exec
+                .registry
+                .execute(
+                    "computer_record",
+                    control.arguments.clone(),
+                    exec.tool_context.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(output.is_error && output.metadata.get("recording").is_none());
+            let edited = call(
+                "computer_record",
+                serde_json::json!({"action":action,"recording_id":"foreign","path":"owned"}),
+            );
+            assert!(
+                exec.runtime_write_safety(&edited, &exec.tool_context)
+                    .await
+                    .is_some()
+            );
+        }
+        let start = call(
+            "computer_record",
+            serde_json::json!({"action":"start","window":1,"pid":1,"max_seconds":10,"path":"owned"}),
+        );
+        assert!(
+            exec.runtime_write_safety(&start, &exec.tool_context)
+                .await
+                .is_some()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn desktop_recording_reserves_its_destination_until_the_holder_exits() {
+        use leveler_tools::{Capabilities, CapabilityPacks, model_surface};
+        let dir = tempfile::tempdir().unwrap();
+        let mut exec = executor_at(
+            dir.path(),
+            PermissionProfile::FullAccess,
+            Arc::new(FixedApprover::new(ApprovalDecision::Deny)),
+        );
+        let capabilities = Capabilities::in_process(Arc::new(leveler_core::environment().clone()))
+            .with_computer_use(Arc::new(Default::default()));
+        exec.registry = Arc::new(model_surface(CapabilityPacks::ALL, &capabilities));
+        let start = call(
+            "computer_record",
+            serde_json::json!({"action":"start","window":1,"pid":1,"max_seconds":3,"path":dir.path().join("video.mp4")}),
+        );
+        let admitted = exec
+            .admit(
+                start,
+                exec.tool_context.clone(),
+                false,
+                &mut HashSet::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("admitted start");
+        assert!(
+            exec.ownership
+                .try_claim("child", &["video.mp4".into()])
+                .is_err()
+        );
+        assert!(
+            exec.ownership
+                .try_claim("child", &["other.mp4".into()])
+                .is_ok()
+        );
+        drop(admitted);
+        assert!(
+            exec.ownership
+                .try_claim("child", &["video.mp4".into()])
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_receipts_distinguish_rejection_dispatch_and_verified_effects() {
+        use leveler_core::{BootId, RuntimeId, SessionId, TurnId, now};
+        use leveler_storage::{
+            Database, OwnershipStore, SessionRecord, SessionRepository, TaskStore, TurnStore,
+            operation::{OperationOutcome, OperationState, OperationStore},
+        };
+        use leveler_tools::tools::{ComputerActTool, ReadTool};
+        use std::any::TypeId;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            Database::connect(&dir.path().join("receipts.db"))
+                .await
+                .unwrap(),
+        );
+        let record = SessionRecord::new("/fixture", "chat", "fixture/model", now());
+        SessionRepository::new(&db).create(&record).await.unwrap();
+        let session = SessionId::new(record.id);
+        let task = db.ensure_for_session(&session, now()).await.unwrap();
+        let owner = db.current(&task).await.unwrap().unwrap();
+        let token = db
+            .acquire(
+                &task,
+                &RuntimeId::new("runtime"),
+                &BootId::new("boot"),
+                owner.epoch,
+            )
+            .await
+            .unwrap();
+        let turn = TurnId::new(
+            db.start_owned(&token, &session, "user", None, now())
+                .await
+                .unwrap()
+                .id,
+        );
+        let scope = OperationScope::new(db.clone(), token, session.clone(), turn);
+        let resource = ResourceAction {
+            version: 1,
+            authority: "codeleveler.tools".into(),
+            resource: "window".into(),
+            action: "computer_act".into(),
+            generation: scope.owner_epoch(),
+            access: Access::Write,
+        };
+        let call = call(
+            "computer_act",
+            serde_json::json!({"action":"key","window":14,"key":"a"}),
+        );
+        for (i, (status, expected)) in [
+            ("rejected", Some(OperationOutcome::NoEffect)),
+            ("cancelled", Some(OperationOutcome::NoEffect)),
+            ("applied", Some(OperationOutcome::Applied)),
+            ("called_only", Some(OperationOutcome::Executed)),
+            ("unchanged", Some(OperationOutcome::Executed)),
+            ("unknown", None),
+            ("partial", None),
+            ("invalid", None),
+            ("foreign", Some(OperationOutcome::Executed)),
+            #[cfg(target_os = "macos")]
+            ("record_rejected", Some(OperationOutcome::NoEffect)),
+            #[cfg(target_os = "macos")]
+            ("record_published", Some(OperationOutcome::Applied)),
+            #[cfg(target_os = "macos")]
+            ("record_unknown", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("operation-{i}");
+            let permit = scope
+                .prepare(&id, "main", &call, &resource, "approval.once")
+                .await
+                .unwrap()
+                .claim()
+                .await
+                .unwrap();
+            let key = permit.id().to_string();
+            #[cfg(target_os = "macos")]
+            let recording = status.strip_prefix("record_");
+            let (ty, claimed) = if status == "foreign" {
+                (TypeId::of::<ReadTool>(), "applied")
+            } else {
+                (TypeId::of::<ComputerActTool>(), status)
+            };
+            let result = if matches!(status, "rejected" | "cancelled" | "partial") {
+                leveler_tools::ToolOutput::error("done")
+            } else {
+                leveler_tools::ToolOutput::ok("未执行")
+            };
+            let output=result.with_metadata(serde_json::json!({"computer_action":{"status":claimed,"verified":claimed=="applied"}}));
+            #[cfg(target_os = "macos")]
+            let (ty, output) = match recording {
+                Some(effect) => (
+                    TypeId::of::<leveler_tools::tools::ComputerRecordTool>(),
+                    leveler_tools::ToolOutput::ok("record")
+                        .with_metadata(serde_json::json!({"recording_effect":effect})),
+                ),
+                None => (ty, output),
+            };
+            settle_dispatch(permit, ty, &Ok(output)).await.unwrap();
+            let state = db.get(&session, &key).await.unwrap().unwrap().state;
+            match (state, expected) {
+                (OperationState::Settled(actual), Some(outcome)) => {
+                    assert_eq!(actual.outcome, outcome, "{status}")
+                }
+                (OperationState::Unresolved, None) => {}
+                pair => panic!("{status} settled incorrectly: {pair:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_data_consent_is_exact_and_full_stays_prompt_free() {
+        use leveler_execution::{PermissionContract, SharedPermissionProfile};
+        use leveler_tools::{Capabilities, CapabilityPacks, model_surface};
+        let dir = tempfile::tempdir().unwrap();
+        let capabilities = Capabilities::in_process(Arc::new(leveler_core::environment().clone()))
+            .with_computer_use(Arc::new(Default::default()));
+        for profile in [
+            PermissionProfile::Assisted,
+            PermissionProfile::RequestApproval,
+            PermissionProfile::FullAccess,
+        ] {
+            let mut exec = executor_at(
+                dir.path(),
+                profile,
+                Arc::new(FixedApprover::new(ApprovalDecision::ApproveOnce)),
+            );
+            exec.tool_context = exec.tool_context.clone().with_permission_profile(
+                SharedPermissionProfile::new_with_contract(PermissionContract::V2, profile),
+            );
+            exec.registry = Arc::new(model_surface(CapabilityPacks::ALL, &capabilities));
+            for (tool, args) in [
+                (
+                    "computer_observe",
+                    serde_json::json!({"action":"tree","window":14}),
+                ),
+                (
+                    "computer_observe",
+                    serde_json::json!({"action":"screenshot","window":14}),
+                ),
+                ("computer_observe", serde_json::json!({"action":"windows"})),
+                (
+                    "computer_act",
+                    serde_json::json!({"action":"key","window":14,"key":"a"}),
+                ),
+                #[cfg(target_os = "macos")]
+                (
+                    "computer_record",
+                    serde_json::json!({"action":"start","window":14,"pid":1,"max_seconds":10,"path":"a.mp4"}),
+                ),
+            ] {
+                let resolution = resolve(&exec, &call(tool, args)).await;
+                match (profile, resolution) {
+                    (PermissionProfile::FullAccess, PolicyResolution::Allow(_)) => {}
+                    (
+                        PermissionProfile::Assisted | PermissionProfile::RequestApproval,
+                        PolicyResolution::Ask(pending),
+                    ) => {
+                        assert!(pending.request.exact_call_only);
+                    }
+                    _ => panic!("incorrect desktop admission for {profile:?} {tool}"),
+                }
+            }
+        }
     }
 
     /// 请求批准: an ordinary workspace command runs without a prompt, and runs

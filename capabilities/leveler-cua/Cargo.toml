@@ -9,27 +9,39 @@ repository.workspace = true
 description = "Native desktop observation and control: macOS Accessibility/CoreGraphics, Windows UI Automation/Win32, explicit Unsupported elsewhere."
 
 [dependencies]
+uuid.workspace = true
+serde_json.workspace = true
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+platform-macos = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-macos" }
+cua-driver-core = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-core" }
 core-foundation-sys = "0.8"
+rustix = { workspace = true }
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+platform-windows = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-windows" }
 image = { workspace = true }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
-    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"

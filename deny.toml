@@ -18,6 +18,22 @@ ignore = [
     # so the entry only produced `advisory-not-detected`. It stays in the
     # lockfile as an optional sqlx-mysql edge, which is why `cargo audit` — which
     # reads the lockfile, not the graph — still ignores it in CI.
+    # Informational maintenance notices only. Recheck on dependency changes
+    # and by 2027-01-01. No vulnerability or yanked-version exception.
+    # cargo tree --target all -i ttf-parser
+    # fontdue 0.9 → cursor-overlay. The badge parses only the embedded
+    # Inter.ttf, never client fonts. Revisit with the next Driver update.
+    "RUSTSEC-2026-0192",
+    # cargo tree --target all -i zbus_names
+    # cargo tree --target all -i zvariant
+    # cargo tree --target all -i zvariant_derive
+    # Linux AT-SPI and desktop portal adapters (atspi 0.30 / ashpd 0.13)
+    # require zbus 5. The three standalone crates moved inside zbus 6.
+    # Runtime D-Bus parsing and its derive macros must migrate together
+    # once both consumers support that API. Expires 2027-01-01.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
     # bincode 1.x — `informational = "unmaintained"`, not a vulnerability.
     # Expires 2027-01-01. Reached at runtime, but only through syntect's
     # syntax-definition loading in the TUI; no safe direct upgrade exists

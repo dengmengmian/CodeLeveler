@@ -159,6 +159,10 @@ leveler native action --action mail.draft.create --to you@example.com --subject 
 
 The actions are `mail.draft.create`, `mail.send.open_ui`, `mail.send.submit` and `mail.sent.check`. A timeout or an unrecognized result is reported as `unknown` and is not retried. macOS requires Automation permission for the target application; an unresolved consent prompt is reported as `unknown` rather than assumed.
 
+[Leveler Computer Use](../products/leveler-computer-use/README.md) also runs independently. An external client can launch `leveler computer-use mcp` from a bundled install or invoke the adjacent `leveler-computer-use mcp`. Connect only trusted clients. Both use the caller's OS permissions. The standalone Linux component supports X11 and opt-in Wayland. The following tools belong to the CodeLeveler agent.
+
+On macOS 15 and later, `computer_record` starts, inspects, stops or cancels silent local MP4 capture. Specify the target, time limit and new output path at start. Use the same session and recording ID for subsequent controls. Cancellation discards unpublished output. This requires Screen Recording permission. Video stays local by default.
+
 The model-facing tools are `native_capabilities`, `native_action`, `native_verify`, `computer_observe` and `computer_act`. The computer-use tools need Accessibility and Screen Recording permission on macOS (UI Automation on Windows), report availability at call time, and revalidate every observation reference against the live UI before acting. They appear only when the platform backend is compiled in; Linux has neither.
 
 ## Continuing a Claude Code or Codex session

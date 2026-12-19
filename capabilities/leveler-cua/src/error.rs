@@ -67,6 +67,10 @@ pub enum CuaError {
     ElevationRequired(String),
     #[error("operation timed out: {0}")]
     Timeout(String),
+    #[error("partial execution: {0}; verify before any further action")]
+    Partial(String),
+    #[error("effect unknown: {0}; do not automatically repeat the action")]
+    EffectUnknown(String),
     #[error("cancelled")]
     Cancelled,
     #[error("{backend} backend: {detail}")]

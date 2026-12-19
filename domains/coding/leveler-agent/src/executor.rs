@@ -1556,6 +1556,11 @@ pub trait SteeringSource: Send + Sync {
     ) {
     }
 
+    /// A capture outlives its start call, but never inherits authority over a
+    /// subsequent capture. A connected host can expose per-recording cancellation.
+    #[cfg(target_os = "macos")]
+    fn recording_started(&self, _activity: leveler_tools::tools::RecordingActivity) {}
+
     /// The call finished executing; its cancellation handle is spent.
     fn tool_call_ended(&self, _id: &str) {}
 }
@@ -2399,7 +2404,7 @@ impl Executor {
         &self,
         call: &leveler_model::ToolCall,
     ) -> Option<String> {
-        if !self.registry.mutates_files(&call.name) {
+        if !self.requires_write_admission(call) {
             return None;
         }
         // A structurally read-only seat has no claim protocol to offer; its

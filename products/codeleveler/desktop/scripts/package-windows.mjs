@@ -68,6 +68,11 @@ if (!existsSync(confineSource)) {
 
 const runtimeVersion = run(binary, ['--version']);
 const runtimeHash = sha(binary);
+const computerName = 'leveler-computer-use.exe';
+const computerSource = path.join(path.dirname(binary), computerName);
+const computerVersion = run(computerSource, ['--version']);
+if (computerVersion !== `leveler-computer-use ${cargoVersion}`) throw new Error(`component version mismatch: ${computerVersion}`);
+const computerHash = sha(computerSource);
 const confineHash = sha(confineSource);
 const runtimeDirty = runtimeVersion.includes('UNTRUSTED');
 // The MSVC-built Runtime imports VCRUNTIME140.dll; Windows ships the UCRT but
@@ -153,6 +158,9 @@ const stagedRuntime = path.join(runtimeStage, 'leveler.exe');
 const stagedConfine = path.join(runtimeStage, 'leveler-confine.exe');
 const stagedVcruntime = path.join(runtimeStage, 'vcruntime140.dll');
 copyFileSync(binary, stagedRuntime);
+copyFileSync(computerSource, path.join(runtimeStage, computerName));
+copyFileSync(path.join(ROOT, 'vendor/cua-driver/LICENSE.md'), path.join(runtimeStage, 'CUA-LICENSE.md'));
+copyFileSync(path.join(ROOT, 'vendor/cua-driver/THIRD_PARTY_NOTICES.md'), path.join(runtimeStage, 'CUA-NOTICES.md'));
 copyFileSync(confineSource, stagedConfine);
 copyFileSync(vcruntime, stagedVcruntime);
 
@@ -218,7 +226,12 @@ cpSync(
 const bundledRuntime = path.join(resources, 'runtime/leveler.exe');
 const bundledConfine = path.join(resources, 'runtime/leveler-confine.exe');
 const bundledVcruntime = path.join(resources, 'runtime/vcruntime140.dll');
+const bundledComputer = path.join(resources, 'runtime', computerName);
+if (sha(bundledComputer) !== computerHash || run(bundledComputer, ['--version']) !== computerVersion) {
+  throw new Error('packaged Leveler Computer Use differs from build');
+}
 const checks = {
+  computer_use: { version: computerVersion, sha256: computerHash },
   runtime_present: existsSync(bundledRuntime),
   runtime_version: existsSync(bundledRuntime) ? run(bundledRuntime, ['--version']) : null,
   runtime_matches_input: existsSync(bundledRuntime) ? sha(bundledRuntime) === runtimeHash : false,

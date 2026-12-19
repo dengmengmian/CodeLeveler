@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/cua-driver/rust"]
 members = [
     "runtime/leveler-core",
     "runtime/leveler-lifecycle",
@@ -38,6 +39,7 @@ members = [
     "domains/coding/leveler-native",
     "domains/coding/leveler-os-helper",
     "domains/coding/leveler-eval",
+    "products/leveler-computer-use",
     "products/codeleveler/leveler-app",
     "products/codeleveler/leveler-cli",
     "products/codeleveler/leveler-client-protocol",
@@ -213,6 +215,11 @@ cap-tempfile = "4.0.2"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Xcode 27 can produce unloadable proc-macro dylibs when stripping host tools.
+# Keep stripping the shipped binaries. See the pinned Driver build profile.
+[profile.release.build-override]
+strip = "none"
 
 [profile.dev]
 # Line tables, not full debuginfo. The workspace links 68 separate integration

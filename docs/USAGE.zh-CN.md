@@ -164,6 +164,10 @@ leveler native action --action mail.draft.create --to you@example.com --subject 
 
 动作包括 `mail.draft.create`、`mail.send.open_ui`、`mail.send.submit` 和 `mail.sent.check`。超时或无法识别的结果会报告为 `unknown`，不会重试。macOS 需要目标应用的自动化权限；未解决的授权弹窗会报告为 `unknown`，而不是替用户假设答案。
 
+[Leveler Computer Use](../products/leveler-computer-use/README.md) 可独立运行。随包安装时，外部客户端可启动 `leveler computer-use mcp`，也可直接启动同目录的 `leveler-computer-use mcp`。两者使用调用者的系统权限，只连接可信客户端。Linux 上的独立组件提供 X11 和按需启用的 Wayland 支持。下文描述 CodeLeveler 的模型工具。
+
+在 macOS 15 及以上，`computer_record` 可以启动、查询、停止或取消本地无声 MP4 录制。启动时明确指定目标、时限和新文件路径，后续控制使用原会话的录制标识。取消会丢弃未发布的输出。需要屏幕录制权限，视频不会自动发送给模型。
+
 面向模型的工具是 `native_capabilities`、`native_action`、`native_verify`、`computer_observe` 和 `computer_act`。桌面操作在 macOS 需要辅助功能与屏幕录制权限（Windows 使用 UI Automation），权限状态在调用时报告，每个观察引用在动作前都会对实时界面重新校验。只有编译进对应平台后端时这些工具才会出现；Linux 两者都没有。
 
 ## 接续 Claude Code 或 Codex 会话

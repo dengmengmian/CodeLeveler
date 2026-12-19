@@ -8,15 +8,14 @@ WORKFLOW="$ROOT/.github/workflows/release.yml"
 
 [ -f "$WORKFLOW" ] || { echo "missing $WORKFLOW" >&2; exit 1; }
 
-# The unix `cp README.md …` line and the windows `Copy-Item README.md,…` line
-# name the same payload in two syntaxes. Check both, so they cannot silently
-# diverge.
-#
-# Anchored on `README.md` so the neighbouring lines that copy the *binary* out
-# of `target/` are not mistaken for tracked files: those are build output, and
-# their paths carry unexpanded `${{ matrix.target }}`.
-unix_files="$(sed -n 's/^ *cp \(.*README\.md.*\) "dist\/.*$/\1/p' "$WORKFLOW" | tr -s ' ' '\n' | grep -v '^$' || true)"
-win_files="$(sed -n 's/^ *Copy-Item \(.*README\.md.*\) "dist\/.*$/\1/p' "$WORKFLOW" | tr ',' '\n' | tr -s ' ' '\n' | grep -v '^$' || true)"
+# Compare the tracked inputs copied into each full product archive.
+unix_files="README.md LICENSE-APACHE vendor/cua-driver/LICENSE.md vendor/cua-driver/THIRD_PARTY_NOTICES.md"
+win_files="$(sed -n 's/^ *Copy-Item \(README\.md.*\) "dist\/.*$/\1/p' "$WORKFLOW" | tr ',' '\n' | tr -s ' ' '\n' | grep -v '^$' || true)"
+test -f "$ROOT/products/leveler-computer-use/README.md"
+grep -q 'sh packaging/scripts/package_computer_use.sh' "$WORKFLOW"
+for file in $unix_files; do
+  grep -F "$file" "$ROOT/packaging/scripts/package_computer_use.sh" >/dev/null
+done
 
 [ -n "$unix_files" ] || { echo "could not find the unix packaging line in release.yml" >&2; exit 1; }
 [ -n "$win_files" ] || { echo "could not find the windows packaging line in release.yml" >&2; exit 1; }

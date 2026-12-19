@@ -15,6 +15,8 @@ CodeLeveler pursues four long-term qualities together: **reliability** (executio
 
 ## Install
 
+[Leveler Computer Use](products/leveler-computer-use/README.md) ships with supported CLI and Desktop packages. Check the bundled version with `leveler computer-use --version`. For desktop tools alone, install the standalone package and run `leveler-computer-use mcp`. System permissions require user consent.
+
 The installer supports macOS (Apple Silicon and Intel) and Linux x86_64. It verifies the archive’s SHA-256 checksum.
 
 ```sh
@@ -29,7 +31,7 @@ Or use Homebrew (macOS and Linux x86_64):
 brew install dengmengmian/tap/leveler
 ```
 
-On Windows x86_64, download the matching archive from [Releases](https://github.com/dengmengmian/CodeLeveler/releases), verify its supplied SHA-256 checksum, extract it, and add the directory to `PATH`. Keep `leveler.exe` and `leveler-confine.exe` together.
+On Windows x86_64, download the matching archive from [Releases](https://github.com/dengmengmian/CodeLeveler/releases), verify its supplied SHA-256 checksum, extract it, and add the directory to `PATH`. Keep `leveler.exe`, `leveler-confine.exe`, and `leveler-computer-use.exe` together.
 
 On Linux, install `bubblewrap` before using restricted commands, for example with `sudo apt install bubblewrap`.
 

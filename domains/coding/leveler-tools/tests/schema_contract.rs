@@ -231,3 +231,89 @@ async fn an_undeclared_field_is_refused_before_the_tool_body_runs() {
     );
     assert!(!dir.path().join("b.txt").exists());
 }
+
+#[tokio::test]
+async fn desktop_schema_and_direct_dispatch_reject_the_same_unsafe_requests() {
+    use leveler_tools::{PermissionProfile, ToolContext};
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+    let dir = tempfile::tempdir().unwrap();
+    let context = ToolContext::new(
+        leveler_execution::Workspace::new(dir.path()).unwrap(),
+        PermissionProfile::Assisted,
+    );
+    let caps = configured_capabilities();
+    for media in [false, true] {
+        let registry = model_surface(
+            CapabilityPacks {
+                computer_use: true,
+                media,
+                ..CapabilityPacks::NONE
+            },
+            &caps,
+        );
+        for subset in [
+            registry.read_only_subset(),
+            registry.read_only_role_subset(),
+        ] {
+            assert!(subset.get("computer_act").is_none());
+            assert!(subset.get("computer_record").is_none());
+        }
+        let mut cases = vec![
+            (
+                "computer_act",
+                json!({"action":"set_value","reference":"never-issued"}),
+                "value",
+            ),
+            (
+                "computer_act",
+                json!({"action":"key","window":1,"key":"a","text":"private-marker"}),
+                "key",
+            ),
+            (
+                "computer_observe",
+                json!({"action":"tree","window":1,"depth":0}),
+                "depth",
+            ),
+        ];
+        if !media {
+            let tool = registry.get("computer_observe").unwrap();
+            assert!(!tool.input_schema().to_string().contains("screenshot"));
+            assert!(!tool.description().contains("screenshot"));
+            cases.push((
+                "computer_observe",
+                json!({"action":"screenshot","window":1}),
+                "vision",
+            ));
+        }
+        for (name, input, field) in cases {
+            let tool = registry.get(name).unwrap();
+            let schema = tool.input_schema();
+            assert!(!jsonschema::validator_for(&schema).unwrap().is_valid(&input));
+            let through_registry = registry
+                .execute(
+                    name,
+                    input.clone(),
+                    context.clone(),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let direct = tool
+                .execute(input, context.clone(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(through_registry.metadata.is_null());
+            if name == "computer_act" {
+                assert_eq!(direct.metadata["computer_action"]["status"], "rejected");
+            } else {
+                assert!(direct.metadata.is_null());
+            }
+            for rejected in [through_registry, direct] {
+                assert!(rejected.is_error);
+                assert!(rejected.content.contains(field), "{}", rejected.content);
+                assert!(!rejected.content.contains("private-marker"));
+            }
+        }
+    }
+}

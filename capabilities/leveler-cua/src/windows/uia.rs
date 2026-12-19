@@ -1,5 +1,8 @@
 //! UI Automation client helpers.
 //!
+//! Adapted in part from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI,
+//! Inc.): platform-windows/src/uia/mod.rs and tools/gesture_focus.rs.
+//!
 //! The backend reads the control view: it answers what a person can see and
 //! operate, not every layout element a provider happens to expose. Pattern
 //! probes are the source of both the advertised `actions` and the value text,
@@ -347,7 +350,7 @@ impl<'a> Walk<'a> {
         let patterns = Patterns::read(element);
         let password = unsafe { element.CurrentIsPassword() }
             .map(|flag| flag.as_bool())
-            .unwrap_or(false);
+            .unwrap_or(true);
         let role = unsafe { element.CurrentControlType() }
             .map(|id| control_type_name(id.0))
             .unwrap_or_else(|_| "UIA_Unknown".to_string());
@@ -425,6 +428,7 @@ pub(super) fn resolve(
 }
 
 fn check_expectation(element: &IUIAutomationElement, expectation: &Expectation) -> CuaResult<()> {
+    expectation.check_identity(None, element_bounds(element))?;
     let role = unsafe { element.CurrentControlType() }
         .map(|id| control_type_name(id.0))
         .unwrap_or_else(|_| "UIA_Unknown".to_string());

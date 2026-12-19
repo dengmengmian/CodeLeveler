@@ -41,3 +41,8 @@ rustflags = ["-C", "link-arg=/STACK:8388608"]
 
 [target.x86_64-pc-windows-gnu]
 rustflags = ["-C", "link-arg=-Wl,--stack,8388608"]
+
+# ScreenCaptureKit's Swift bridge loads libswift_Concurrency via @rpath.
+# Link arguments from dependency build scripts do not reach final hosts/tests.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]

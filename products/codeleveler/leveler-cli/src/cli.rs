@@ -45,6 +45,12 @@ pub struct Cli {
 /// enum or moves it in bulk).
 #[allow(clippy::large_enum_variant)]
 pub enum Command {
+    /// Run the bundled Leveler Computer Use component (availability, list-tools, call or mcp).
+    #[command(disable_help_flag = true)]
+    ComputerUse {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Internal JSONL adapter for the desktop shell.
     #[command(hide = true)]
     DesktopBridge,
@@ -1402,6 +1408,21 @@ pub enum ScheduleCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn computer_use_preserves_component_arguments() {
+        let cmd = parse(&[
+            "leveler",
+            "computer-use",
+            "call",
+            "list_windows",
+            r#"{"app":"a b"}"#,
+        ]);
+        let Command::ComputerUse { args } = cmd.command.unwrap() else {
+            panic!()
+        };
+        assert_eq!(args, ["call", "list_windows", r#"{"app":"a b"}"#]);
+    }
+
     #[test]
     fn background_journal_subcommands_parse() {
         let list =

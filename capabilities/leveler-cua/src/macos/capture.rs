@@ -1,117 +1,97 @@
-//! Window / display screenshots.
-//!
-//! `CGDisplayCreateImage` and `CGWindowListCreateImage` are obsoleted on
-//! macOS 15 and fail to build against current SDKs. The system capture tool
-//! remains the supported process-level path, so the backend spawns it with a
-//! private temporary directory and reads the PNG back. No image is logged.
-
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-
+//! Cua Driver captures a single CGWindowID or the primary display. Keep
+//! TCC, cancellation, and screenshot identity checks in the native host.
+//! Adapted from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI, Inc.):
+//! platform-macos/src/{capture.rs,capture_consent.rs}.
 use crate::error::{CuaError, CuaResult, PermissionKind};
-use crate::types::{Screenshot, WindowInfo};
+use crate::types::{Bounds, Screenshot, WindowInfo};
+use platform_macos::{capture as driver, capture_consent};
 
-use super::cf::{
-    CGDisplayBounds, CGDisplayPixelsWide, CGMainDisplayID, CGPreflightScreenCaptureAccess,
-};
+use super::cf::{CGDisplayBounds, CGMainDisplayID, CGPreflightScreenCaptureAccess};
 
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
+fn primary_display() -> (u32, Bounds) {
+    // SAFETY: these CoreGraphics functions only return display metadata.
+    let id = unsafe { CGMainDisplayID() };
+    let rect = unsafe { CGDisplayBounds(id) };
+    (
+        id,
+        Bounds {
+            x: rect.origin.x,
+            y: rect.origin.y,
+            width: rect.size.width,
+            height: rect.size.height,
+        },
+    )
+}
 
-pub(crate) fn capture(window: Option<&WindowInfo>) -> CuaResult<Screenshot> {
-    if unsafe { CGPreflightScreenCaptureAccess() } == 0 {
+fn check_overrides(shell: Option<&str>, allow_alert: Option<&str>) -> CuaResult<()> {
+    if shell == Some("0") || allow_alert == Some("1") {
         return Err(CuaError::PermissionDenied {
             kind: PermissionKind::ScreenRecording,
-            detail: "Screen Recording is not granted to the process that launched CodeLeveler; \
-                     System Settings → Privacy & Security → Screen & System Audio Recording"
-                .into(),
+            detail: "screen capture overrides are incompatible with host-owned capture".into(),
         });
     }
+    Ok(())
+}
 
-    let directory = tempfile::Builder::new()
-        .prefix("leveler-cua-")
-        .tempdir()
-        .map_err(|error| {
-            backend(format!(
-                "could not create a private capture directory: {error}"
-            ))
-        })?;
-    let path = directory.path().join("screen.png");
-    let mut command = Command::new("/usr/sbin/screencapture");
-    command.arg("-x").arg("-o");
-    if let Some(window) = window {
-        command.arg(format!("-l{}", window.id));
+pub(crate) fn capture(
+    window: Option<&WindowInfo>,
+    admission: &crate::backend::Admission,
+) -> CuaResult<Screenshot> {
+    admission.check()?;
+    // The upstream shell route can capture additional displays. Never let
+    // inherited process variables enable it or relax the consent gate.
+    driver::treat_as_host_owned();
+    check_overrides(
+        std::env::var(driver::DISABLE_SCREENCAPTURE_ENV)
+            .ok()
+            .as_deref(),
+        std::env::var(capture_consent::ALLOW_ALERT_ENV)
+            .ok()
+            .as_deref(),
+    )?;
+    // SAFETY: preflight does not open a prompt or mutate consent.
+    if unsafe { CGPreflightScreenCaptureAccess() } == 0
+        || capture_consent::capture_blocked_reason().is_some()
+    {
+        return Err(CuaError::PermissionDenied {
+            kind: PermissionKind::ScreenRecording,
+            detail: "screen recording approval is required for the responsible application".into(),
+        });
     }
-    command.arg(&path);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| backend(format!("could not start screencapture: {error}")))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    let mut stderr = String::new();
-                    if let Some(mut pipe) = child.stderr.take() {
-                        use std::io::Read;
-                        let _ = pipe.read_to_string(&mut stderr);
-                    }
-                    return Err(backend(format!(
-                        "screencapture exited with {}: {}",
-                        status,
-                        stderr.trim()
-                    )));
-                }
-                break;
-            }
-            Ok(None) if started.elapsed() < CAPTURE_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(CuaError::Timeout(
-                    "screencapture did not finish within 15s".into(),
+    let display = window.is_none().then(primary_display);
+    admission.check()?;
+    let result = match window {
+        Some(w) => driver::screenshot_window_bytes(
+            u32::try_from(w.id).map_err(|_| CuaError::WindowNotFound(w.id))?,
+        ),
+        None => driver::screenshot_display_bytes(),
+    };
+    admission.check()?;
+    let png = result.map_err(|_| backend("native screenshot unavailable for this target"))?;
+    let (width, height) =
+        png_dimensions(&png).ok_or_else(|| backend("native capture returned an invalid PNG"))?;
+    let (bounds, target) = match window {
+        Some(w) => (w.bounds, format!("window {} {:?}", w.id, w.title)),
+        None => {
+            let current = primary_display();
+            if display != Some(current) {
+                return Err(CuaError::ElementChanged(
+                    "primary display changed during capture".into(),
                 ));
             }
-            Err(error) => {
-                return Err(backend(format!(
-                    "could not wait for screencapture: {error}"
-                )));
-            }
+            (current.1, "main display".into())
         }
+    };
+    if bounds.width <= 0. || bounds.height <= 0. {
+        return Err(backend("invalid capture geometry"));
     }
-
-    let png = std::fs::read(&path)
-        .map_err(|error| backend(format!("could not read the captured image: {error}")))?;
-    let (width, height) =
-        png_dimensions(&png).ok_or_else(|| backend("screencapture did not produce a valid PNG"))?;
-    let scale = match window {
-        Some(window) if window.bounds.width > 0.0 => width as f64 / window.bounds.width,
-        Some(_) => 1.0,
-        None => {
-            let display = unsafe { CGMainDisplayID() };
-            let bounds = unsafe { CGDisplayBounds(display) };
-            let pixels = unsafe { CGDisplayPixelsWide(display) };
-            if bounds.size.width > 0.0 && pixels > 0 {
-                pixels as f64 / bounds.size.width
-            } else {
-                1.0
-            }
-        }
-    };
-    let target = match window {
-        Some(window) => format!("window {} {:?}", window.id, window.title),
-        None => "main display".to_string(),
-    };
     Ok(Screenshot {
+        capture_id: None,
+        bounds,
         png,
         width,
         height,
-        scale,
+        scale: f64::from(width) / bounds.width,
         target,
         window: window.cloned(),
     })
@@ -132,4 +112,12 @@ fn backend(detail: impl Into<String>) -> CuaError {
         backend: "macos",
         detail: detail.into(),
     }
+}
+
+#[test]
+fn host_capture_never_allows_shell_or_consent_overrides() {
+    assert!(check_overrides(None, None).is_ok());
+    assert!(check_overrides(Some("1"), Some("0")).is_ok());
+    assert!(check_overrides(Some("0"), None).is_err());
+    assert!(check_overrides(None, Some("1")).is_err());
 }

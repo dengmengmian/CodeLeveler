@@ -35,6 +35,7 @@ class Leveler < Formula
 
   def install
     bin.install "leveler"
+    bin.install "leveler-computer-use" if File.exist?("leveler-computer-use")
   end
 
   test do

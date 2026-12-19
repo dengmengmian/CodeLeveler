@@ -202,3 +202,194 @@ fn restarting_a_missing_binary_fails_rather_than_succeeding() {
     let err = leveler_update::restart_with(missing, &[]).unwrap_err();
     assert!(matches!(err, leveler_update::UpdateError::Io(_)), "{err}");
 }
+
+const COMPUTER: &str = "leveler-computer-use";
+const COMPUTER_EXE: &str = "leveler-computer-use.exe";
+const GOOD_COMPUTER: &str =
+    "#!/bin/sh\ntest \"$1\" = --version || exit 2\necho 'leveler-computer-use 1.0.1'\n";
+
+fn bundle(dir: &Path, windows: bool, programs: &[(&str, &str)]) -> std::path::PathBuf {
+    let stage = dir.join("release");
+    std::fs::create_dir(&stage).unwrap();
+    let mut files = programs.to_vec();
+    if windows {
+        files.push(("leveler-confine.exe", "confine"));
+    }
+    files.push((
+        if windows { "leveler.exe" } else { "leveler" },
+        "#!/bin/sh\necho 'leveler 1.0.1'\n",
+    ));
+    for (name, data) in &files {
+        let file = stage.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, data).unwrap();
+    }
+    let archive = dir.join("release.tar");
+    assert!(
+        Command::new("tar")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&stage)
+            .args(files.iter().map(|(name, _)| name))
+            .status()
+            .unwrap()
+            .success()
+    );
+    archive
+}
+
+#[test]
+fn computer_use_installs_only_from_a_matching_release_and_old_bundles_still_work() {
+    for (triple, name, main) in [
+        (host_triple(), COMPUTER, "leveler"),
+        ("x86_64-pc-windows-msvc", COMPUTER_EXE, "leveler.exe"),
+    ] {
+        for companion in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            std::fs::write(dir.join(name), b"previous").unwrap();
+            std::fs::write(dir.join(main), b"old").unwrap();
+            let entries = [(name, GOOD_COMPUTER)];
+            let archive = bundle(
+                dir,
+                name == COMPUTER_EXE,
+                if companion { &entries } else { &[] },
+            );
+            install_from_archive(&archive, dir, triple, &parse_version("1.0.1").unwrap()).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).unwrap(),
+                if companion { GOOD_COMPUTER } else { "previous" }
+            );
+            assert!(
+                std::fs::read_to_string(dir.join(main))
+                    .unwrap()
+                    .contains("1.0.1")
+            );
+            if name == COMPUTER_EXE {
+                assert_eq!(
+                    std::fs::read(dir.join("leveler-confine.exe")).unwrap(),
+                    b"confine"
+                );
+            }
+            if companion {
+                let output = Command::new(dir.join(name))
+                    .arg("--version")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                assert_eq!(output.stdout, b"leveler-computer-use 1.0.1\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn computer_use_empty_duplicate_wrong_or_noisy_versions_leave_both_originals() {
+    for entries in [
+        vec![(COMPUTER, "")],
+        vec![(COMPUTER, "#!/bin/sh\necho 'leveler 1.0.1'\n")],
+        vec![(COMPUTER, "#!/bin/sh\necho 'leveler-computer-use 1.0.2'\n")],
+        vec![(
+            COMPUTER,
+            "#!/bin/sh\necho 'leveler-computer-use 1.0.1 extra'\n",
+        )],
+        vec![(
+            COMPUTER,
+            "#!/bin/sh\necho 'leveler-computer-use 1.0.1'\nexit 1\n",
+        )],
+        vec![
+            (COMPUTER, GOOD_COMPUTER),
+            ("another/leveler-computer-use", GOOD_COMPUTER),
+        ],
+        vec![(COMPUTER, GOOD_COMPUTER), (COMPUTER, GOOD_COMPUTER)],
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("leveler"), b"old").unwrap();
+        std::fs::write(dir.join(COMPUTER), b"previous").unwrap();
+        let archive = bundle(dir, false, &entries);
+        let result = install_from_archive(
+            &archive,
+            dir,
+            host_triple(),
+            &parse_version("1.0.1").unwrap(),
+        );
+        assert!(
+            matches!(result, Err(leveler_update::UpdateError::Validation(_))),
+            "{entries:?}: {result:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("leveler")).unwrap(), b"old");
+        assert_eq!(std::fs::read(dir.join(COMPUTER)).unwrap(), b"previous");
+    }
+}
+
+#[test]
+fn computer_use_is_rolled_back_when_the_unix_main_cannot_be_published() {
+    for previous in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir(dir.join("leveler")).unwrap();
+        if previous {
+            std::fs::write(dir.join(COMPUTER), b"previous").unwrap();
+        }
+        let archive = bundle(dir, false, &[(COMPUTER, GOOD_COMPUTER)]);
+        assert!(
+            install_from_archive(
+                &archive,
+                dir,
+                host_triple(),
+                &parse_version("1.0.1").unwrap()
+            )
+            .is_err()
+        );
+        assert!(dir.join("leveler").is_dir());
+        assert_eq!(dir.join(COMPUTER).exists(), previous);
+        if previous {
+            assert_eq!(std::fs::read(dir.join(COMPUTER)).unwrap(), b"previous");
+        }
+    }
+}
+
+#[test]
+fn legacy_unix_install_cannot_interleave_with_a_computer_use_update() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let lock = std::fs::File::create(dir.join(".leveler-update.lock")).unwrap();
+    lock.try_lock().unwrap();
+    std::fs::write(dir.join("leveler"), b"old").unwrap();
+    let archive = bundle(dir, false, &[]);
+    let result = install_from_archive(
+        &archive,
+        dir,
+        host_triple(),
+        &parse_version("1.0.1").unwrap(),
+    );
+    assert!(matches!(result, Err(leveler_update::UpdateError::Io(_))));
+    assert_eq!(std::fs::read(dir.join("leveler")).unwrap(), b"old");
+}
+
+#[test]
+fn computer_use_refuses_non_regular_live_entries_without_replacing_other_programs() {
+    for (triple, name, main) in [
+        (host_triple(), COMPUTER, "leveler"),
+        ("x86_64-pc-windows-msvc", COMPUTER_EXE, "leveler.exe"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join(main), b"old").unwrap();
+        std::fs::write(dir.join("leveler-confine.exe"), b"helper").unwrap();
+        std::fs::create_dir(dir.join(name)).unwrap();
+        let archive = bundle(dir, name == COMPUTER_EXE, &[(name, GOOD_COMPUTER)]);
+        assert!(
+            install_from_archive(&archive, dir, triple, &parse_version("1.0.1").unwrap()).is_err()
+        );
+        assert_eq!(std::fs::read(dir.join(main)).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(dir.join("leveler-confine.exe")).unwrap(),
+            b"helper"
+        );
+        assert!(dir.join(name).is_dir());
+        assert!(!dir.join(".leveler-update.pending").exists());
+    }
+}

@@ -1,0 +1,40 @@
+[package]
+name = "leveler-computer-use"
+description = "Leveler Computer Use — local native desktop control over standard I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+leveler-cua.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+cua-driver-sdk = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-sdk" }
+cua-driver-core = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-core" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util"] }
+cursor-overlay = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cursor-overlay" }
+anyhow.workspace = true
+async-trait.workspace = true
+uuid.workspace = true
+cua-driver-host = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-host" }
+
+sha2.workspace = true
+cua-driver-contract = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/cua-driver-contract" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+platform-macos = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-macos" }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+platform-windows = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-windows" }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+platform-linux = { version = "=0.78.0", path = "../../vendor/cua-driver/rust/crates/platform-linux" }
+
+[dev-dependencies]
+jsonschema = { version = "0.46", default-features = false }
+tempfile = "3"

@@ -52,6 +52,8 @@ pub const MODEL_SURFACE_TOOLS: &[&str] = &[
     "command",
     "computer_act",
     "computer_observe",
+    #[cfg(target_os = "macos")]
+    "computer_record",
     "diagnostics",
     "edit",
     "find_references",
@@ -746,8 +748,12 @@ pub fn model_surface(packs: CapabilityPacks, capabilities: &Capabilities) -> Too
     if packs.computer_use
         && let Some(computer) = &capabilities.computer_use
     {
-        registry.register(Arc::new(tools::ComputerObserveTool::new(computer.clone())));
+        registry.register(Arc::new(
+            tools::ComputerObserveTool::new(computer.clone()).with_vision(packs.media),
+        ));
         registry.register(Arc::new(tools::ComputerActTool::new(computer.clone())));
+        #[cfg(target_os = "macos")]
+        registry.register(Arc::new(tools::ComputerRecordTool::default()));
     }
     // Native actions need the compiled backend and the live application
     // probe. The probe is a call-time fact reported by `native_capabilities`,
@@ -1004,7 +1010,7 @@ mod tests {
                     computer_use: true,
                     ..CapabilityPacks::NONE
                 },
-                2,
+                2 + usize::from(cfg!(target_os = "macos")),
             ),
             (
                 CapabilityPacks {
@@ -1084,7 +1090,7 @@ mod tests {
         // The broker trio (`secret_apply` / `secret_generate` /
         // `secret_inspect`) is core because custody must exist without any
         // optional pack.
-        assert_eq!(names.len(), 28);
+        assert_eq!(names.len(), 28 + usize::from(cfg!(target_os = "macos")));
     }
 
     /// `MODEL_SURFACE_TOOLS` is what an agent definition's `tools:` field is
@@ -1151,6 +1157,72 @@ mod tests {
             .with_native_actions(std::sync::Arc::new(leveler_native::NativeActions::new()))
     }
 
+    #[test]
+    fn computer_observation_only_offers_screenshots_on_a_vision_route() {
+        for media in [false, true] {
+            let registry = model_surface(
+                CapabilityPacks {
+                    computer_use: true,
+                    media,
+                    ..CapabilityPacks::NONE
+                },
+                &configured_test_capabilities(),
+            );
+            let schema = registry.get("computer_observe").unwrap().input_schema();
+            for (action, accepted) in [("tree", true), ("screenshot", media)] {
+                let input = serde_json::json!({"action":action, "window":42});
+                assert_eq!(
+                    validate_schema("computer_observe", &schema, &input).is_ok(),
+                    accepted,
+                    "{action} on a route with vision={media}"
+                );
+            }
+            assert!(registry.get("computer_act").is_some());
+        }
+    }
+
+    #[test]
+    fn recording_has_one_target_a_limit_and_session_bound_controls() {
+        let registry = model_surface(CapabilityPacks::ALL, &configured_test_capabilities());
+        assert!(
+            registry
+                .read_only_role_subset()
+                .get("computer_record")
+                .is_none()
+        );
+        let tool = registry.get("computer_record");
+        if !cfg!(target_os = "macos") {
+            assert!(tool.is_none());
+            return;
+        }
+        let tool = tool.expect("a macOS host can record");
+        assert!(tool.exact_call_consent() && tool.mutates_files());
+        assert!(!tool.replay_is_side_effect_free());
+        let schema = tool.input_schema();
+        let valid = |args| validate_schema("computer_record", &schema, &args).is_ok();
+        use serde_json::json;
+        let mut window =
+            json!({"action":"start","window":7,"pid":81,"max_seconds":5,"path":"a.mp4"});
+        assert!(valid(window.clone()));
+        assert!(valid(
+            json!({"action":"start","display":1,"max_seconds":60,"path":"b.mp4"})
+        ));
+        assert!(valid(json!({"action":"stop","recording_id":"a"})));
+        assert!(!valid(json!({"action":"stop"})));
+        for field in ["pid", "window", "path", "max_seconds"] {
+            let mut missing = window.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(!valid(missing));
+        }
+        window["display"] = json!(1);
+        assert!(!valid(window));
+        for seconds in [0, 3601] {
+            assert!(!valid(
+                json!({"action":"start","display":1,"max_seconds":seconds,"path":"a.mp4"})
+            ));
+        }
+    }
+
     /// The mirror of the test above: a pack without the handle it is built
     /// from composes nothing. Four packs work this way — search needs a key,
     /// the browser needs a browser, computer use needs the platform backend,
@@ -1166,8 +1238,8 @@ mod tests {
             .len();
         assert_eq!(
             bare,
-            configured - 9,
-            "web_search, the three browser tools, the two computer tools and \
+            configured - 9 - usize::from(cfg!(target_os = "macos")),
+            "web_search, the three browser tools, the computer tools and \
              the three native tools moved"
         );
         let names: Vec<String> = default_registry()

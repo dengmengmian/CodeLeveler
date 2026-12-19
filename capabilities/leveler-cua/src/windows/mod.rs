@@ -1,5 +1,8 @@
 //! Windows backend: UI Automation for semantics and trees, Win32 for window
-//! enumeration and input, GDI for pixels.
+//! enumeration and input, Cua Driver's WGC backend for window pixels.
+//!
+//! Adapted in part from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI,
+//! Inc.): platform-windows/src/input/inject.rs and tools/gesture_focus.rs.
 //!
 //! The backend never claims that an action "completed". It reports what the
 //! platform accepted and what a fresh observation saw. It also never types an
@@ -7,6 +10,7 @@
 //! [`CuaError::ElevationRequired`] (UIPI), not worked around.
 
 mod capture;
+mod commands;
 mod input;
 mod uia;
 
@@ -15,7 +19,7 @@ use std::mem::size_of;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -35,13 +39,14 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WS_EX_TOOLWINDOW,
+    EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
+    ShowWindowAsync, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
-use crate::backend::Backend;
+use crate::backend::{Admission, Backend};
 use crate::error::{CuaError, CuaResult};
 use crate::types::{
     ActOutcome, ActStatus, ActionKind, AppInfo, Availability, Bounds, Expectation, Modifier,
@@ -167,71 +172,115 @@ impl Backend for WinBackend {
         Ok((target.info(), node, walk.truncated))
     }
 
-    fn screenshot(&mut self, window: Option<u64>) -> CuaResult<Screenshot> {
+    fn screenshot(
+        &mut self,
+        window: Option<u64>,
+        expected: Option<&crate::state::ObservedWindow>,
+        admission: &Admission,
+    ) -> CuaResult<Screenshot> {
         interactive_session()?;
-        let info = match window {
-            Some(window) => Some(target_window(window)?.info()),
-            None => None,
-        };
-        capture::capture(info.as_ref())
+        crate::backend::capture_checked(
+            window,
+            expected,
+            |id| target_window(id).map(|window| window.info()),
+            |info| {
+                admission.check()?;
+                capture::capture(info, admission)
+            },
+        )
     }
 
-    fn act(&mut self, action: &ResolvedAction) -> CuaResult<ActOutcome> {
+    fn act(&mut self, action: &ResolvedAction, admission: &Admission) -> CuaResult<ActOutcome> {
         interactive_session()?;
+        if let ActionKind::OpenApp { app_id } = &action.action {
+            return commands::open_app(app_id, admission);
+        }
+        let Some(window) = action.window() else {
+            return activate_app(action.pid, admission);
+        };
+        let target = target_window(window)?;
+        if target.pid != action.pid {
+            return Err(CuaError::ElementChanged(
+                "window owner changed; observe again".into(),
+            ));
+        }
+        admission.check()?;
         match &action.action {
-            ActionKind::ActivateApp { pid } => activate_app(*pid),
-            ActionKind::FocusWindow { window } => focus_window(*window),
+            ActionKind::InvokeMenu { path, .. } => {
+                commands::invoke_menu(&target, path, action.activate, admission)
+            }
+            ActionKind::SetWindowFrame { bounds, .. } => {
+                commands::set_window_frame(&target, *bounds, admission)
+            }
+            ActionKind::OpenApp { .. } | ActionKind::ActivateApp => {
+                unreachable!("application actions have no window")
+            }
+            ActionKind::FocusWindow { .. } => focus_window(&target, admission),
+            ActionKind::Drag {
+                start, end, bounds, ..
+            } => {
+                guard_window_bounds(&target, Some(*bounds))?;
+                ensure_focus(&target, action.activate, admission)?;
+                input::drag(&target, *start, *end, admission)?;
+                Ok(outcome(
+                    "drag",
+                    &target,
+                    ActStatus::CalledOnly,
+                    "drag events sent; verify the target state".into(),
+                    target_window(window).ok(),
+                ))
+            }
             ActionKind::Click {
-                window,
                 path,
                 point,
                 guard_bounds,
                 button,
                 count,
+                ..
             } => click(
-                *window,
+                &target,
                 path.as_deref(),
                 *point,
                 *guard_bounds,
-                *button,
-                *count,
+                (*button, *count),
                 action,
+                admission,
             ),
             ActionKind::Type {
-                window,
-                path,
-                text,
-                submit,
+                path, text, submit, ..
             } => type_text(
-                *window,
+                &target,
                 path.as_deref(),
                 text,
                 *submit,
                 action.expectation.as_ref(),
                 action.activate,
+                admission,
             ),
-            ActionKind::Key {
-                window,
-                key,
-                modifiers,
-            } => post_key(*window, key, modifiers, action.activate),
+            ActionKind::Key { key, modifiers, .. } => {
+                post_key(&target, key, modifiers, action.activate, admission)
+            }
             ActionKind::Scroll {
-                window,
                 point,
                 guard_bounds,
                 dx,
                 dy,
-            } => scroll(*window, *point, *guard_bounds, *dx, *dy, action.activate),
-            ActionKind::SetValue {
-                window,
-                path,
-                value,
-            } => set_value(*window, path, value, action.expectation.as_ref()),
+                ..
+            } => scroll(
+                &target,
+                *point,
+                *guard_bounds,
+                *dx,
+                *dy,
+                action.activate,
+                admission,
+            ),
+            ActionKind::SetValue { path, value, .. } => {
+                set_value(&target, path, value, action.expectation.as_ref(), admission)
+            }
             ActionKind::PerformAction {
-                window,
-                path,
-                action: name,
-            } => perform_action(*window, path, name, action.expectation.as_ref()),
+                path, action: name, ..
+            } => perform_action(&target, path, name, action.expectation.as_ref(), admission),
         }
     }
 }
@@ -517,6 +566,11 @@ impl Ui {
 // ── focus ───────────────────────────────────────────────────────────────────
 
 fn focus_hwnd(target: &WinWindow) -> CuaResult<()> {
+    if pid_of(target.hwnd) != Some(target.pid) {
+        return Err(CuaError::ElementChanged(
+            "window owner changed; observe again".into(),
+        ));
+    }
     if foreground_hwnd() == Some(target.hwnd) {
         return Ok(());
     }
@@ -555,7 +609,12 @@ fn wait_for_foreground_pid(pid: u32, timeout: Duration) -> bool {
     }
 }
 
-fn ensure_focus(target: &WinWindow, activate: bool) -> CuaResult<()> {
+fn ensure_focus(target: &WinWindow, activate: bool, admission: &Admission) -> CuaResult<()> {
+    if pid_of(target.hwnd) != Some(target.pid) {
+        return Err(CuaError::ElementChanged(
+            "window owner changed; observe again".into(),
+        ));
+    }
     if foreground_hwnd() == Some(target.hwnd) {
         return Ok(());
     }
@@ -568,7 +627,7 @@ fn ensure_focus(target: &WinWindow, activate: bool) -> CuaResult<()> {
             frontmost,
         });
     }
-    focus_hwnd(target)?;
+    admission.send(|| focus_hwnd(target))?;
     if wait_for_foreground(target.hwnd, FOCUS_WAIT) {
         Ok(())
     } else {
@@ -585,14 +644,14 @@ fn describe_foreground(hwnd: HWND) -> String {
     format!("{app} {title:?}")
 }
 
-fn activate_app(pid: u32) -> CuaResult<ActOutcome> {
+fn activate_app(pid: u32, admission: &Admission) -> CuaResult<ActOutcome> {
     let target = collect_windows()
         .into_iter()
         .find(|window| window.pid == pid)
         .ok_or_else(|| {
             CuaError::AppNotFound(format!("pid {pid} has no visible top-level window"))
         })?;
-    focus_hwnd(&target)?;
+    admission.send(|| focus_hwnd(&target))?;
     let applied = wait_for_foreground_pid(pid, FOCUS_WAIT);
     Ok(ActOutcome {
         action: "activate_app".into(),
@@ -614,13 +673,13 @@ fn activate_app(pid: u32) -> CuaResult<ActOutcome> {
     })
 }
 
-fn focus_window(window: u64) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
-    focus_hwnd(&target)?;
+fn focus_window(target: &WinWindow, admission: &Admission) -> CuaResult<ActOutcome> {
+    let window = target.id();
+    admission.send(|| focus_hwnd(target))?;
     let applied = wait_for_foreground(target.hwnd, FOCUS_WAIT);
     Ok(ActOutcome {
         action: "focus_window".into(),
-        target: label(&target),
+        target: label(target),
         status: if applied {
             ActStatus::Applied
         } else {
@@ -632,51 +691,53 @@ fn focus_window(window: u64) -> CuaResult<ActOutcome> {
             "the window was raised but did not become the foreground window within 1.5s".into()
         },
         window: target_window(window).ok().map(|window| window.info()),
-        frontmost_app: app_info(target.pid),
+        frontmost_app: foreground_pid().and_then(app_info),
     })
 }
 
 // ── actions ─────────────────────────────────────────────────────────────────
 
 fn click(
-    window: u64,
+    target: &WinWindow,
     path: Option<&[usize]>,
     point: Option<Point>,
     guard_bounds: Option<Bounds>,
-    button: MouseButton,
-    count: u8,
+    gesture: (MouseButton, u8),
     action: &ResolvedAction,
+    admission: &Admission,
 ) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
+    let window = target.id();
     let before_title = target.title.clone();
+    let (button, count) = gesture;
     let mut detail = if let Some(path) = path {
         let ui = Ui::new()?;
         let element = ui.element(window, path, action.expectation.as_ref())?;
         let patterns = uia::Patterns::read(&element);
         let semantic = count == 1 && matches!(button, MouseButton::Left);
         if semantic && patterns.invoke.is_some() {
-            patterns.perform("invoke")?;
+            admission.send(|| patterns.perform("invoke"))?;
             "the Invoke pattern was accepted".to_string()
         } else if semantic && patterns.toggle.is_some() {
-            patterns.perform("toggle")?;
+            admission.send(|| patterns.perform("toggle"))?;
             "the Toggle pattern was accepted".to_string()
         } else if semantic && patterns.selection.is_some() {
-            patterns.perform("select")?;
+            admission.send(|| patterns.perform("select"))?;
             "the Select pattern was accepted".to_string()
         } else {
             coordinate_click(
-                &target,
+                target,
                 uia::element_bounds(&element),
                 button,
                 count,
                 action.activate,
+                admission,
             )?
         }
     } else {
         let point = point.ok_or_else(|| CuaError::InvalidAction("click needs a point".into()))?;
-        guard_window_bounds(&target, guard_bounds)?;
-        ensure_focus(&target, action.activate)?;
-        input::click(point, button, count)?;
+        guard_window_bounds(target, guard_bounds)?;
+        ensure_focus(target, action.activate, admission)?;
+        input::click(target, point, button, count, admission)?;
         format!(
             "posted {count} click(s) at ({:.1}, {:.1})",
             point.x, point.y
@@ -688,7 +749,7 @@ fn click(
     }
     Ok(outcome(
         "click",
-        &target,
+        target,
         ActStatus::CalledOnly,
         detail,
         after,
@@ -701,12 +762,13 @@ fn coordinate_click(
     button: MouseButton,
     count: u8,
     activate: bool,
+    admission: &Admission,
 ) -> CuaResult<String> {
     let bounds = bounds
         .ok_or_else(|| CuaError::ElementChanged("the element has no bounds to click".into()))?;
-    ensure_focus(target, activate)?;
+    ensure_focus(target, activate, admission)?;
     let point = bounds.center();
-    input::click(point, button, count)?;
+    input::click(target, point, button, count, admission)?;
     Ok(format!(
         "posted {count} click(s) at the element center ({:.1}, {:.1})",
         point.x, point.y
@@ -714,64 +776,56 @@ fn coordinate_click(
 }
 
 fn type_text(
-    window: u64,
+    target: &WinWindow,
     path: Option<&[usize]>,
     text: &str,
     submit: bool,
     expectation: Option<&Expectation>,
     activate: bool,
+    admission: &Admission,
 ) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
+    let window = target.id();
     let mut applied = false;
     let mut detail;
     if let Some(path) = path {
         let ui = Ui::new()?;
         let element = ui.element(window, path, expectation)?;
         let patterns = uia::Patterns::read(&element);
-        if patterns.writable_value().is_some() {
-            match patterns.set_value(text) {
-                Ok(()) => {
-                    applied = patterns.raw_value_text().as_deref() == Some(text);
-                    detail = if applied {
-                        "the value pattern accepted the text and read it back exactly".into()
-                    } else {
-                        "the value pattern accepted the text but the read-back value differs"
-                            .to_string()
-                    };
-                }
-                Err(_) => {
-                    ensure_focus(&target, activate)?;
-                    uia::focus(&element)?;
-                    input::text(text)?;
-                    detail = "the value pattern refused the text; it was posted as keyboard input"
-                        .into();
-                }
-            }
-        } else {
-            ensure_focus(&target, activate)?;
-            uia::focus(&element)?;
-            input::text(text)?;
-            detail =
-                "the element exposes no writable value; text was posted as keyboard input".into();
-        }
         if submit {
-            ensure_focus(&target, activate)?;
-            uia::focus(&element)?;
-            input::press("return", &[])?;
-            detail.push_str("; Return was posted");
+            ensure_focus(target, activate, admission)?;
+            admission.send(|| uia::focus(&element))?;
+        }
+        // Never replay a failed pattern write as input in another window.
+        admission.send(|| patterns.set_value(text))?;
+        applied = patterns.raw_value_text().as_deref() == Some(text);
+        detail = if applied {
+            "the value pattern accepted the text and read it back exactly".to_string()
+        } else {
+            "the value pattern accepted the text but the read-back value differs".into()
+        };
+        if submit
+            && (!applied
+                || !unsafe { element.CurrentHasKeyboardFocus() }
+                    .is_ok_and(|focused| focused.as_bool()))
+        {
+            return Err(CuaError::Partial(
+                "unable to verify the field value and focus; Return withheld".into(),
+            ));
         }
     } else {
-        ensure_focus(&target, activate)?;
-        input::text(text)?;
+        ensure_focus(target, activate, admission)?;
+        input::text(target, text, admission)?;
         detail = "text was posted as keyboard input".into();
-        if submit {
-            input::press("return", &[])?;
-            detail.push_str("; Return was posted");
-        }
+    }
+    if submit {
+        ensure_focus(target, false, admission)?;
+        admission.send(|| input::press("return", &[]))?;
+        applied = false;
+        detail.push_str("; Return was posted");
     }
     Ok(outcome(
         "type",
-        &target,
+        target,
         if applied {
             ActStatus::Applied
         } else {
@@ -783,17 +837,18 @@ fn type_text(
 }
 
 fn post_key(
-    window: u64,
+    target: &WinWindow,
     key: &str,
     modifiers: &[Modifier],
     activate: bool,
+    admission: &Admission,
 ) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
-    ensure_focus(&target, activate)?;
-    input::press(key, modifiers)?;
+    let window = target.id();
+    ensure_focus(target, activate, admission)?;
+    admission.send(|| input::press(key, modifiers))?;
     Ok(outcome(
         "key",
-        &target,
+        target,
         ActStatus::CalledOnly,
         format!("posted key {key:?} with {} modifier(s)", modifiers.len()),
         target_window(window).ok(),
@@ -801,23 +856,24 @@ fn post_key(
 }
 
 fn scroll(
-    window: u64,
+    target: &WinWindow,
     point: Option<Point>,
     guard_bounds: Option<Bounds>,
     dx: f64,
     dy: f64,
     activate: bool,
+    admission: &Admission,
 ) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
+    let window = target.id();
     if let Some(guard) = guard_bounds {
-        guard_window_bounds(&target, Some(guard))?;
+        guard_window_bounds(target, Some(guard))?;
     }
-    ensure_focus(&target, activate)?;
+    ensure_focus(target, activate, admission)?;
     let point = point.unwrap_or_else(|| target.bounds.center());
-    input::scroll(point, dx, dy)?;
+    input::scroll(target, point, dx, dy, admission)?;
     Ok(outcome(
         "scroll",
-        &target,
+        target,
         ActStatus::CalledOnly,
         format!(
             "posted scroll dx={dx} dy={dy} at ({:.1}, {:.1})",
@@ -828,16 +884,17 @@ fn scroll(
 }
 
 fn set_value(
-    window: u64,
+    target: &WinWindow,
     path: &[usize],
     value: &str,
     expectation: Option<&Expectation>,
+    admission: &Admission,
 ) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
+    let window = target.id();
     let ui = Ui::new()?;
     let element = ui.element(window, path, expectation)?;
     let patterns = uia::Patterns::read(&element);
-    patterns.set_value(value)?;
+    admission.send(|| patterns.set_value(value))?;
     let live = patterns.raw_value_text();
     let (status, detail) = match live {
         Some(live) if live == value => (
@@ -845,7 +902,7 @@ fn set_value(
             "the value was read back exactly".to_string(),
         ),
         Some(_) => (
-            ActStatus::Unchanged,
+            ActStatus::CalledOnly,
             "the value pattern accepted the new value but the read-back differs".to_string(),
         ),
         None => (
@@ -855,7 +912,7 @@ fn set_value(
     };
     Ok(outcome(
         "set_value",
-        &target,
+        target,
         status,
         detail,
         target_window(window).ok(),
@@ -863,12 +920,13 @@ fn set_value(
 }
 
 fn perform_action(
-    window: u64,
+    target: &WinWindow,
     path: &[usize],
     action_name: &str,
     expectation: Option<&Expectation>,
+    admission: &Admission,
 ) -> CuaResult<ActOutcome> {
-    let target = target_window(window)?;
+    let window = target.id();
     let ui = Ui::new()?;
     let element = ui.element(window, path, expectation)?;
     let patterns = uia::Patterns::read(&element);
@@ -878,14 +936,51 @@ fn perform_action(
             "the element supports {actions:?}, not {action_name:?}"
         )));
     }
-    patterns.perform(action_name)?;
+    admission.send(|| patterns.perform(action_name))?;
     Ok(outcome(
         "perform_action",
-        &target,
+        target,
         ActStatus::CalledOnly,
         format!("the {action_name} pattern was accepted"),
         target_window(window).ok(),
     ))
+}
+
+// Adapted from Cua Driver's target_visible_at_point. Hit-test the
+// rounded coordinate immediately before injection, including after moving.
+fn guard_point(
+    target: &WinWindow,
+    point: Point,
+    admission: &Admission,
+    moved: bool,
+) -> CuaResult<()> {
+    let x = point.x.round();
+    let y = point.y.round();
+    target.bounds.require_point(Point { x, y })?;
+    ensure_focus(target, false, admission)?;
+    guard_window_bounds(&target_window(target.id())?, Some(target.bounds))?;
+    let expected = POINT {
+        x: x as i32,
+        y: y as i32,
+    };
+    if moved {
+        let mut live = POINT::default();
+        unsafe { GetCursorPos(&mut live) }
+            .map_err(|_| backend("could not verify pointer position"))?;
+        if live.x != expected.x || live.y != expected.y {
+            return Err(CuaError::ElementChanged(
+                "pointer moved; input stopped".into(),
+            ));
+        }
+    }
+    // WindowFromPoint can resolve a child control, so compare top-level windows.
+    let hit = unsafe { WindowFromPoint(expected) };
+    if hit.0.is_null() || unsafe { GetAncestor(hit, GA_ROOT) } != target.hwnd {
+        return Err(CuaError::ElementChanged(
+            "target is not visible under the pointer".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn guard_window_bounds(target: &WinWindow, observed: Option<Bounds>) -> CuaResult<()> {
@@ -914,7 +1009,7 @@ fn outcome(
         status,
         detail,
         window: after.map(|window| window.info()),
-        frontmost_app: app_info(target.pid),
+        frontmost_app: foreground_pid().and_then(app_info),
     }
 }
 

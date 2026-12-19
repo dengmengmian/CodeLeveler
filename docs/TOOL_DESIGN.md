@@ -49,6 +49,8 @@ Every tool must satisfy:
 
 ## Safety and state
 
+Desktop references bind to a session, window and observation generation. Image coordinates also depend on the delivered capture and scale. Record dispatch and verified outcomes separately. Re-observe after uncertain delivery before attempting further actions. Bind a recording to its writer and output path at start and check ownership on every control. The standalone stdio MCP inventory grants no agent permissions.
+
 - Validate external input at trust boundaries: type, length, range, encoding, path and schema.
 - Resource identity (file, task, session, goal, requirement, effect) is generated/validated by the runtime; a model-supplied id cannot create authority.
 - A security denial keeps its meaning. Never relax permissions, guess ambiguous arguments, or reinterpret an illegal operation as another operation to reduce the error rate.

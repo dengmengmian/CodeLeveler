@@ -94,6 +94,9 @@ pub struct ExecutionResources {
     /// result looks authoritative while being meaningless. `ToolContext` is
     /// cloned into every child, so the `Arc` makes one gate for the whole run.
     pub command_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Host-owned reservation for this call's asynchronous output only.
+    /// The worker can hold it until terminal cleanup but cannot widen it.
+    pub output_lease: Option<(std::path::PathBuf, Arc<dyn Send + Sync>)>,
     /// This execution's frozen view of the definition trust store. The host
     /// builds it from its own environment; every rule read, agent registry,
     /// skill registry and tool in this execution reads the same snapshot. A
@@ -565,6 +568,7 @@ impl ToolContext {
                 checkpoint: Arc::new(Checkpoint::new()),
                 file_state: Arc::new(FileStateTracker::default()),
                 command_gate: Arc::new(tokio::sync::Mutex::new(())),
+                output_lease: None,
                 memory: None,
                 memory_index: None,
                 secret_vault: None,

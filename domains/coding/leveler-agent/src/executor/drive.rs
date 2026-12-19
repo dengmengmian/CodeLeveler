@@ -1597,6 +1597,8 @@ impl Executor {
             .with_compaction_record(compaction_record.clone());
         let mut result = agent.run(messages, &mut harness, cancellation).await;
         if result.is_err() {
+            #[cfg(target_os = "macos")]
+            harness.settle_recording().await;
             // Every normal exit drains its children; an error exit must too.
             // Aborting instead cannot stop a write already inside a blocking
             // section, and releasing a scope on abort lets that write land
@@ -1635,6 +1637,11 @@ impl Executor {
         // An abort still leaves the loop's proven facts behind: the rounds it
         // started and the files it confirmed it changed. Report them so a
         // failed/interrupted turn never claims it did nothing.
+        if let Ok(outcome) = &mut result {
+            outcome
+                .completion_warnings
+                .append(&mut harness.completion_warnings);
+        }
         aborted.model_steps = harness.model_steps;
         aborted.modified_files = harness.modified_files.clone();
         result.map_err(|error| DriveAborted {
@@ -2569,6 +2576,64 @@ impl<'a> Drive<'a> {
         (self.observer)(AgentEvent::FinalizationStarted);
     }
 
+    /// A bounded recording can publish between model calls. Account for it
+    /// before the durable delivery and on every failure path, even when no
+    /// model call requested a final status.
+    #[cfg(target_os = "macos")]
+    async fn settle_recording(&mut self) {
+        let Some(recorder) = self
+            .executor
+            .registry
+            .get("computer_record")
+            .and_then(|tool| {
+                (tool.as_ref() as &dyn std::any::Any)
+                    .downcast_ref::<leveler_tools::tools::ComputerRecordTool>()
+            })
+        else {
+            return;
+        };
+        let receipt = match recorder.settle_turn(&self.tool_context).await {
+            Ok(Some(receipt)) => receipt,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "recording termination unconfirmed");
+                self.completion_warnings
+                    .push("Recording termination unconfirmed.".into());
+                return;
+            }
+        };
+        let mut files = Vec::new();
+        collect_modified(&receipt.metadata, &mut files);
+        if !files.is_empty() {
+            for path in &files {
+                push_unique_path(&mut self.modified_files, path);
+                push_unique_path(&mut self.scoped_paths, path);
+            }
+            let touched =
+                workspace_mutations(self.tool_context.execution.workspace.as_deref(), files);
+            if !touched.is_empty()
+                && let Some(start) = receipt.metadata["start_call"].as_str()
+            {
+                note_tool_side_effects(
+                    &mut self.ledger,
+                    start,
+                    "computer_record",
+                    touched,
+                    &self.plan_state,
+                    &mut *self.observer,
+                );
+            }
+            self.progress
+                .merge_modified_paths(self.modified_files.iter().cloned());
+            self.emit_progress();
+        }
+        if receipt.is_error {
+            tracing::warn!("recording ended without a verified complete file");
+            self.completion_warnings
+                .push("Recording ended without a verified complete file.".into());
+        }
+    }
+
     /// Drain completion-dependent children with explicit timing. The phase key
     /// is intentionally generic and opaque to the engine; the app maps it onto
     /// its client vocabulary.
@@ -2579,6 +2644,8 @@ impl<'a> Drive<'a> {
     ) -> Result<(), AgentError> {
         self.enter_finalization();
         let started = std::time::Instant::now();
+        #[cfg(target_os = "macos")]
+        self.settle_recording().await;
         let phase = "settling_dependencies".to_string();
         (self.observer)(AgentEvent::FinalizationPhaseStarted {
             phase: phase.clone(),
@@ -2806,6 +2873,8 @@ impl<'a> Drive<'a> {
         // marker and before the turn/task terminals. A crash in the terminal
         // commit window must recover THIS text, not ask the model again.
         if delivered {
+            #[cfg(target_os = "macos")]
+            self.settle_recording().await;
             leveler_core::test_crash::point("before_delivery_committed");
             let transcript_ordinal = self.sink.watermark().await?;
             (self.observer)(AgentEvent::DeliveryCommitted {
@@ -7372,6 +7441,8 @@ impl AgentHarness for Drive<'_> {
             // terminal window recovers this answer instead of asking the
             // model for a second one.
             if !self.executor.goal_mode() && matches!(&stop_reason, StopReason::Answered) {
+                #[cfg(target_os = "macos")]
+                self.settle_recording().await;
                 leveler_core::test_crash::point("before_delivery_committed");
                 let transcript_ordinal = self.sink.watermark().await?;
                 (self.observer)(AgentEvent::DeliveryCommitted {
@@ -9614,7 +9685,7 @@ impl AgentHarness for Drive<'_> {
             // directly. Load it NOW (so this round's control context carries
             // it) and refuse only the calls whose own target paths need it;
             // an unrelated path in the same batch is not the punished one.
-            if self.executor.registry.mutates_files(&call.name) {
+            if self.executor.requires_write_admission(&call) {
                 let mut call_paths = Vec::new();
                 collect_scoped_paths_from_call(&call, &mut call_paths);
                 let applicable = self.applicable_scoped_rules(&call_paths);
@@ -9735,7 +9806,7 @@ impl AgentHarness for Drive<'_> {
                         cap,
                     ),
                 ))
-            } else if self.executor.registry.mutates_files(&call.name) {
+            } else if self.executor.requires_write_admission(&call) {
                 file_budget_refusal(
                     self.executor.step_limits.max_modified_files,
                     epoch_file_count,
@@ -9770,7 +9841,7 @@ impl AgentHarness for Drive<'_> {
             // approval cannot make two writers own one path.
             let owner_key = self.executor.agent_id.as_deref().unwrap_or("parent");
             let _mutation_guard = if self.executor.depth == 0
-                && self.executor.registry.mutates_files(&call.name)
+                && self.executor.requires_write_admission(&call)
             {
                 self.executor
                     .ownership

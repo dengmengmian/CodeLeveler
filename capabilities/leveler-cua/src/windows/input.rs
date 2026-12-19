@@ -1,5 +1,8 @@
 //! Win32 input injection.
 //!
+//! Adapted in part from Cua Driver d7c182f4 (MIT, Copyright (c) 2026 Cua AI,
+//! Inc.): platform-windows/src/input/inject.rs.
+//!
 //! Pointer and keyboard events are the fallback path. Semantic UI Automation
 //! patterns run first; these events are used when a control exposes no
 //! pattern, or when the model asks for raw input.
@@ -17,20 +20,27 @@ use windows::Win32::UI::WindowsAndMessaging::{SetCursorPos, WHEEL_DELTA};
 use crate::error::{CuaError, CuaResult};
 use crate::types::{Modifier, MouseButton, Point};
 
-use super::NAME;
+use super::{NAME, WinWindow, ensure_focus, guard_point};
+use crate::backend::Admission;
 
-pub(super) fn click(point: Point, button: MouseButton, count: u8) -> CuaResult<()> {
-    move_pointer(point)?;
+pub(super) fn click(
+    target: &WinWindow,
+    point: Point,
+    button: MouseButton,
+    count: u8,
+    admission: &Admission,
+) -> CuaResult<()> {
+    guard_point(target, point, admission, false)?;
+    admission.send(|| move_pointer(point))?;
     let (down, up) = match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
     };
-    let mut inputs = Vec::with_capacity(usize::from(count) * 2);
     for _ in 0..count.clamp(1, 3) {
-        inputs.push(mouse_input(down, 0));
-        inputs.push(mouse_input(up, 0));
+        guard_point(target, point, admission, true)?;
+        admission.send(|| send(&[mouse_input(down, 0), mouse_input(up, 0)], true))?;
     }
-    send(&inputs)
+    Ok(())
 }
 
 pub(super) fn move_pointer(point: Point) -> CuaResult<()> {
@@ -46,21 +56,22 @@ pub(super) fn move_pointer(point: Point) -> CuaResult<()> {
         .map_err(|error| backend(format!("move the pointer: {}", error.message())))
 }
 
-pub(super) fn text(text: &str) -> CuaResult<()> {
-    let mut lines = text.split('\n').peekable();
-    while let Some(line) = lines.next() {
-        let line = line.replace('\r', "");
-        let units: Vec<u16> = line.encode_utf16().collect();
-        if !units.is_empty() {
-            let mut inputs = Vec::with_capacity(units.len() * 2);
-            for unit in units {
-                inputs.push(unicode_input(unit, false));
-                inputs.push(unicode_input(unit, true));
-            }
-            send(&inputs)?;
+pub(super) fn text(target: &WinWindow, text: &str, admission: &Admission) -> CuaResult<()> {
+    for character in text.chars().filter(|c| *c != '\r') {
+        admission.check()?;
+        ensure_focus(target, false, admission)?;
+        if character == '\n' {
+            admission.send(|| press_vk(VK_RETURN, &[]))?;
+            continue;
         }
-        if lines.peek().is_some() {
-            press_vk(VK_RETURN, &[])?;
+        let mut buf = [0; 2];
+        for &unit in character.encode_utf16(&mut buf).iter() {
+            admission.send(|| {
+                send(
+                    &[unicode_input(unit, false), unicode_input(unit, true)],
+                    true,
+                )
+            })?;
         }
     }
     Ok(())
@@ -100,11 +111,18 @@ fn press_vk(key: VIRTUAL_KEY, modifiers: &[Modifier]) -> CuaResult<()> {
     for modifier in held.iter().rev() {
         inputs.push(key_input(*modifier, true));
     }
-    send(&inputs)
+    send(&inputs, true)
 }
 
-pub(super) fn scroll(point: Point, dx: f64, dy: f64) -> CuaResult<()> {
-    move_pointer(point)?;
+pub(super) fn scroll(
+    target: &WinWindow,
+    point: Point,
+    dx: f64,
+    dy: f64,
+    admission: &Admission,
+) -> CuaResult<()> {
+    guard_point(target, point, admission, false)?;
+    admission.send(|| move_pointer(point))?;
     let vertical = (-dy.round()).clamp(-1000.0, 1000.0) as i32;
     let horizontal = dx.round().clamp(-1000.0, 1000.0) as i32;
     let mut inputs = Vec::new();
@@ -123,7 +141,8 @@ pub(super) fn scroll(point: Point, dx: f64, dy: f64) -> CuaResult<()> {
     if inputs.is_empty() {
         return Ok(());
     }
-    send(&inputs)
+    guard_point(target, point, admission, true)?;
+    admission.send(|| send(&inputs, false))
 }
 
 /// Translates a key name into a virtual key and whether the key produces the
@@ -250,10 +269,33 @@ fn mouse_input(flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
     }
 }
 
-fn send(inputs: &[INPUT]) -> CuaResult<()> {
+fn send(inputs: &[INPUT], paired: bool) -> CuaResult<()> {
     let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize == inputs.len() {
         Ok(())
+    } else if sent > 0 {
+        // Each chord consists of downs followed by the matching ups in
+        // reverse order. Release only our outstanding downs, never replay.
+        let sent = sent as usize;
+        let held = if paired {
+            sent.min(inputs.len() - sent)
+        } else {
+            0
+        };
+        let released = if held == 0 {
+            0
+        } else {
+            (unsafe {
+                SendInput(
+                    &inputs[inputs.len() - held..],
+                    std::mem::size_of::<INPUT>() as i32,
+                )
+            }) as usize
+        };
+        Err(CuaError::Partial(format!(
+            "SendInput accepted {sent}/{} events and released {released}/{held} held inputs",
+            inputs.len()
+        )))
     } else {
         Err(backend(
             "SendInput did not accept the input; the desktop may be locked, or UIPI blocks \
@@ -267,4 +309,33 @@ fn backend(detail: impl Into<String>) -> CuaError {
         backend: NAME,
         detail: detail.into(),
     }
+}
+
+pub(super) fn drag(
+    target: &WinWindow,
+    start: Point,
+    end: Point,
+    admission: &Admission,
+) -> CuaResult<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    guard_point(target, start, admission, false)?;
+    guard_point(target, end, admission, false)?;
+    if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
+        return Err(CuaError::InvalidAction(
+            "left button is already held".into(),
+        ));
+    }
+    admission.send(|| move_pointer(start))?;
+    crate::backend::drag(
+        admission,
+        start,
+        end,
+        || send(&[mouse_input(MOUSEEVENTF_LEFTDOWN, 0)], false),
+        |current, next| {
+            guard_point(target, current, admission, true)?;
+            guard_point(target, next, admission, false)
+        },
+        move_pointer,
+        |_| send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0)], false),
+    )
 }

@@ -15,6 +15,8 @@ CodeLeveler 同时追求四项长期能力：**可靠性**（执行、状态、�
 
 ## 安装
 
+[Leveler Computer Use](products/leveler-computer-use/README.md) 随支持它的 CLI 和 Desktop 安装包交付。可用 `leveler computer-use --version` 核对组件。只需要本地桌面工具时，可独立安装并运行 `leveler-computer-use mcp`。系统权限需由用户授予。
+
 macOS（Apple Silicon 或 Intel）与 Linux x86_64 可以用安装脚本。脚本会校验下载包的 SHA-256。
 
 ```sh
@@ -29,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/dengmengmian/CodeLeveler/main/insta
 brew install dengmengmian/tap/leveler
 ```
 
-Windows x86_64 请从[发布页](https://github.com/dengmengmian/CodeLeveler/releases)下载对应压缩包，校验附带的 SHA-256，解压后将目录加入 `PATH`。保持 `leveler.exe` 与 `leveler-confine.exe` 在同一目录。
+Windows x86_64 请从[发布页](https://github.com/dengmengmian/CodeLeveler/releases)下载对应压缩包，校验附带的 SHA-256，解压后将目录加入 `PATH`。保持 `leveler.exe`、`leveler-confine.exe` 与 `leveler-computer-use.exe` 在同一目录。
 
 Linux 使用受限命令前需安装 `bubblewrap`，例如 `sudo apt install bubblewrap`。
 
