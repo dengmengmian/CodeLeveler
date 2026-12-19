@@ -1911,10 +1911,15 @@ async fn a_one_time_effect_before_the_last_edit_does_not_withdraw_the_completion
             ]
         }),
     );
+    let unbound = tool_call_with_id(
+        "call-unbound",
+        "command",
+        serde_json::json!({"command": "printf 'proof\\n' >> evidence.log"}),
+    );
     let effect = tool_call_with_id(
         "call-effect",
         "command",
-        serde_json::json!({"command": "printf 'proof\\n' >> evidence.log"}),
+        serde_json::json!({"command": "printf 'proof\\n' >> evidence.log", "effect_id": "R1"}),
     );
     let later_write = tool_call_with_id(
         "call-write",
@@ -1939,7 +1944,15 @@ async fn a_one_time_effect_before_the_last_edit_does_not_withdraw_the_completion
         }),
     );
     let f = fixture(
-        vec![scope, effect, later_write, check, complete, text("done")],
+        vec![
+            scope,
+            unbound,
+            effect,
+            later_write,
+            check,
+            complete,
+            text("done"),
+        ],
         leveler_agent::CollaborationMode::Goal,
     )
     .await;
@@ -1950,11 +1963,41 @@ async fn a_one_time_effect_before_the_last_edit_does_not_withdraw_the_completion
     let goals = goals(&f).await;
     assert_eq!(goals.len(), 1);
     assert_eq!(goals[0].state, GoalState::Settled);
+    assert_eq!(
+        std::fs::read_to_string(f._tmp.path().join("evidence.log")).unwrap(),
+        "proof\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f._tmp.path().join("src/lib.rs")).unwrap(),
+        "pub fn new() {}\n"
+    );
     let db = f.app.open_database().await.unwrap();
-    let report = leveler_storage::EventRepository::new(&db)
+    let events = leveler_storage::EventRepository::new(&db)
         .load(&f.session)
         .await
-        .unwrap()
+        .unwrap();
+    let mut refused = false;
+    let mut executions = Vec::new();
+    for row in &events {
+        match leveler_engine::EngineEvent::from_payload(&row.payload).unwrap() {
+            leveler_engine::EngineEvent::ToolCallFinished {
+                call_id,
+                is_error: true,
+                exit_code: None,
+                ..
+            } if call_id == "call-unbound" => refused = true,
+            leveler_engine::EngineEvent::CommandExecutionVersions { call_id, .. } => {
+                executions.push(call_id)
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        refused,
+        "the unbound append must be refused before dispatch"
+    );
+    assert_eq!(executions, ["call-effect", "call-check"]);
+    let report = events
         .iter()
         .rev()
         .find_map(|row| {
