@@ -87,31 +87,19 @@ async fn committed_cancellation_propagates_after_the_request_is_dropped() {
         .unwrap();
     let signal = turn.cancellation();
     let mut request = Box::pin(turn.cancel());
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let poll = future::poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx))).await;
-            assert!(
-                poll.is_pending(),
-                "caller must leave the commit reply unread"
-            );
-            // Allow the SQLite worker to commit without polling the caller.
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            if engine.events(&session).await.unwrap().iter().any(|event| {
-                matches!(
-                    event.payload,
-                    EventPayload::Mechanical(MechanicalEvent::TaskCancelRequested { .. })
-                )
-            }) {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("durable cancellation event");
+    let poll = future::poll_fn(|cx| Poll::Ready(request.as_mut().poll(cx))).await;
+    assert!(poll.is_pending());
     drop(request);
-    tokio::time::timeout(Duration::from_secs(1), signal.cancelled())
+
+    tokio::time::timeout(Duration::from_secs(5), signal.cancelled())
         .await
         .expect("a durable cancel must wake in-flight work even without its caller");
+    assert!(engine.events(&session).await.unwrap().iter().any(|event| {
+        matches!(
+            event.payload,
+            EventPayload::Mechanical(MechanicalEvent::TaskCancelRequested { .. })
+        )
+    }));
     turn.finish(TaskOutcome::Cancelled).await.unwrap();
 }
 
