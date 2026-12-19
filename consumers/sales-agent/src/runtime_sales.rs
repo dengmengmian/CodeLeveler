@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::audit_context::SalesContext;
-use crate::audit_store::{Audit, AuditReceipt, AuditStore, Destination, Edition, WriteError};
+use crate::audit_store::{
+    Audit, AuditReceipt, AuditStore, Destination, Edition, WriteError, valid_review_code,
+};
 use crate::{SalesTools, dataset, real_registry};
 
 const CLARIFY: &str = "sales_clarify_destination";
@@ -125,7 +127,12 @@ impl RuntimeDomain for SalesDomain {
         turn: &ActiveTurn<'_>,
         history: Vec<Message>,
     ) -> Result<Vec<Message>, EngineError> {
-        self.context.project(turn, history).await
+        let destination = self
+            .store
+            .destination(turn.session_id())
+            .await
+            .map_err(sales_storage_error)?;
+        self.context.project(turn, history, destination).await
     }
 
     async fn complete(
@@ -175,21 +182,26 @@ impl ToolAuthority for SalesDomain {
     }
 
     async fn resolve(&self, call: &ToolCall) -> Result<ResourceAction, String> {
-        let (resource, access) = match call.name.as_str() {
-            CLARIFY => ("audit.destination", Access::Read),
+        let (resource, action, access) = match call.name.as_str() {
+            CLARIFY => ("audit.destination", call.name.clone(), Access::Read),
             PUBLISH => {
                 let audit: Audit =
                     serde_json::from_value(call.arguments.clone()).map_err(|_| "invalid audit")?;
+                if !valid_review_code(&audit.review_code) {
+                    return Err("invalid audit review code".into());
+                }
+                let resource = match audit.edition {
+                    Edition::Preview => "audit.preview",
+                    Edition::Final => "audit.final",
+                };
                 (
-                    match audit.edition {
-                        Edition::Preview => "audit.preview",
-                        Edition::Final => "audit.final",
-                    },
+                    resource,
+                    format!("sales_publish/{}", audit.review_code),
                     Access::Write,
                 )
             }
             "sales_list" | "sales_summary" | "sales_validate" => {
-                ("dataset.audit_sample", Access::Read)
+                ("dataset.audit_sample", call.name.clone(), Access::Read)
             }
             _ => return Err("unknown Sales resource".into()),
         };
@@ -197,7 +209,7 @@ impl ToolAuthority for SalesDomain {
             version: 1,
             authority: "sales.audit".into(),
             resource: resource.into(),
-            action: call.name.clone(),
+            action,
             generation: 1,
             access,
         })

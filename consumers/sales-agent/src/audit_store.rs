@@ -60,25 +60,37 @@ pub struct Audit {
 
 impl Audit {
     pub fn validate(&self, destination: Destination) -> bool {
-        let (summary, validation) = oracle(&dataset());
-        let mut excluded = [
-            validation.duplicate_id,
-            validation.missing_region,
-            validation.negative_revenue,
-        ]
-        .concat();
-        excluded.sort();
         self.destination == destination
-            && self.total_cents == summary.total_revenue_cents
-            && self.east_cents == summary.regions["east"].closed_revenue_cents
-            && self.west_cents == summary.regions["west"].closed_revenue_cents
-            && self.excluded_ids == excluded
-            && (3..=40).contains(&self.review_code.len())
-            && self
-                .review_code
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'-')
+            && verified_figures(
+                self.total_cents,
+                self.east_cents,
+                self.west_cents,
+                &self.excluded_ids,
+            )
+            && valid_review_code(&self.review_code)
     }
+}
+
+pub(crate) fn verified_figures(total: i64, east: i64, west: i64, excluded: &[String]) -> bool {
+    let (summary, validation) = oracle(&dataset());
+    let mut expected = [
+        validation.duplicate_id,
+        validation.missing_region,
+        validation.negative_revenue,
+    ]
+    .concat();
+    expected.sort();
+    total == summary.total_revenue_cents
+        && east == summary.regions["east"].closed_revenue_cents
+        && west == summary.regions["west"].closed_revenue_cents
+        && excluded == expected
+}
+
+pub(crate) fn valid_review_code(code: &str) -> bool {
+    (3..=40).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
