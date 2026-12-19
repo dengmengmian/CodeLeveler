@@ -336,11 +336,12 @@ export function focusWorkbenchEntry(state){return state.overlay&&(!state.wasOpen
 /** @param {{dirty:boolean,rejected:boolean}} state */
 export function retainBrowserAddressOnBlur(state){return state.dirty&&state.rejected;}
 
-/** @template {NavigationTask} T @param {T[]} tasks @returns {{loose:T[],spaces:{path:string,name:string,tasks:T[]}[]}} */
-export function workspaceTaskGroups(tasks){
+/** @template {NavigationTask} T @param {T[]} tasks @param {string[]} [projectPaths] @returns {{loose:T[],spaces:{path:string,name:string,tasks:T[]}[]}} */
+export function workspaceTaskGroups(tasks,projectPaths=[]){
  /** @type {T[]} */ const loose=[];
  /** @type {Map<string,{path:string,name:string,tasks:T[]}>} */ const spaces=new Map();
  for(const task of tasks){const path=typeof task.primary_workspace==='string'&&task.primary_workspace?task.primary_workspace:null;if(!path){loose.push(task);continue;}let space=spaces.get(path);if(!space){space={path,name:workspaceLabel(path),tasks:[]};spaces.set(path,space);}space.tasks.push(task);}
+ for(const path of projectPaths)if(path&&!spaces.has(path))spaces.set(path,{path,name:workspaceLabel(path),tasks:[]});
  return {loose,spaces:[...spaces.values()]};
 }
 

@@ -269,7 +269,7 @@ try {
   // the first.
   await page.locator('.session-row').first().click();
   await page.waitForFunction(() => document.querySelector('#conversation-status')?.textContent !== '连接 Runtime…');
-  for (const [option, key, value] of [['按工作区树', 'groupMode', 'tree'], ['平铺', 'groupMode', 'flat'], ['名称', 'sortMode', 'name'], ['创建时间', 'sortMode', 'created']]) {
+  for (const [option, key, value] of [['按目录树', 'groupMode', 'tree'], ['平铺', 'groupMode', 'flat'], ['名称', 'sortMode', 'name'], ['创建时间', 'sortMode', 'created']]) {
     await page.locator('#view-options').click();
     await page.waitForSelector('.menu');
     await page.locator('.menu .menu-item').filter({ hasText: option }).first().click();
@@ -278,7 +278,7 @@ try {
   evidence.repeated_view_menu = 'tree/flat/name/created';
   await page.locator('#view-options').click();
   await page.waitForSelector('.menu');
-  await page.locator('.menu .menu-item').filter({ hasText: '按工作区' }).first().click();
+  await page.locator('.menu .menu-item').filter({ hasText: '按分区' }).first().click();
   await page.locator('#view-options').click();
   await page.waitForSelector('.menu');
   await page.locator('.menu .menu-item').filter({ hasText: '最近更新' }).first().click();

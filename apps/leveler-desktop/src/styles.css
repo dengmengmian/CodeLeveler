@@ -383,8 +383,6 @@ kbd {
 .workspace-group-head:hover { background: var(--hover); }
 .workspace-group-head svg { color: var(--text-tertiary); }
 .workspace-group-head .group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.workspace-group-head .group-new { opacity: 0; color: var(--text-tertiary); }
-.workspace-group-head:hover .group-new, .workspace-group-head:focus-within .group-new { opacity: 1; }
 .workspace-sessions { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 2px 0; }
 
 .session-row {
@@ -2612,8 +2610,10 @@ body.blank-session .view-tabs, body.home .view-tabs { display: none; }
 .session-row .session-pin[aria-pressed="true"]:focus-visible { background: var(--hover); color: var(--text-primary); }
 .workspace-rename-field { display: grid; gap: 6px; margin-block: 12px; }
 .workspace-rename-field .settings-input { width: 100%; }
-.session-row.dragging, .workspace-group.dragging { opacity: .45; }
-.session-row.drag-over, .workspace-group-head.drag-over { box-shadow: inset 0 2px 0 var(--accent); }
+.session-row.dragging, .workspace-group.dragging, .sidebar-workspace.dragging { opacity: .45; }
+.session-row.drag-over, .workspace-list [data-drop="before"] { box-shadow: inset 0 2px 0 var(--accent); }
+.workspace-list [data-drop="after"] { box-shadow: inset 0 -2px 0 var(--accent); }
+.sidebar-workspace[data-drop="inside"] > .workspace-group-head { background: var(--sidebar-nav-active); color: var(--accent); }
 .group-overflow { display: block; width: 100%; margin: 2px 0 4px; padding: 5px 10px; padding-inline-start: var(--session-title-inset); border-radius: 10px; color: var(--text-tertiary); font-size: 12px; line-height: 18px; text-align: left; }
 .group-overflow:hover { color: var(--text-primary); background: var(--hover); }
 .sidebar-rename-input { flex: 1; min-width: 0; height: 24px; padding: 0 6px; border: .5px solid var(--accent); border-radius: 6px; background: var(--bg-base); color: var(--text-primary); font-size: 14px; outline: none; }
@@ -4040,11 +4040,6 @@ body.sidebar-collapsed .conversation-header { padding-left: 152px; }
 .sidebar-workspaces { margin-top: 20px; }
 .workspace-section-head { height: 24px; padding-left: 10px; margin-bottom: 2px; }
 .section-label { font-size: 11px; font-weight: 500; letter-spacing: .02em; color: var(--text-caption); }
-@media (hover: hover) {
-  .workspace-section-head .section-actions { opacity: 0; transition: opacity 120ms var(--ease); }
-  .sidebar:hover .workspace-section-head .section-actions,
-  .workspace-section-head:focus-within .section-actions { opacity: 1; }
-}
 .section-actions .icon-button { width: 24px; height: 24px; border-radius: 6px; }
 .section-actions .icon-button svg { width: 14px; height: 14px; }
 .workspace-group-head { height: 30px; border-radius: 8px; color: var(--text-secondary); font-weight: 500; }
@@ -4313,16 +4308,44 @@ body.sidebar-collapsed .view-tabs { left: calc(50% - 70px); }
 .session-row[aria-selected="true"]:hover { background: color-mix(in srgb, var(--sidebar-nav-active, rgba(20,20,24,.065)) 100%, rgba(20,20,24,.02)); }
 .session-row:not([aria-selected="true"]):hover { background: color-mix(in srgb, var(--sidebar-nav-active, rgba(20,20,24,.065)) 60%, transparent); }
 
-/* sidebar grid: one icon column (x20, 16px) and one text column (x46) shared by
-   nav rows, workspace heads and their sessions. The fold chevron leaves the icon
-   column and appears at the end of the head on hover. */
-#workspace-list { --session-title-inset: 36px; }
-.session-status-dot { inset-inline-start: 18px; }
-.workspace-group-head { padding-left: 10px; }
-.workspace-group-head .group-name { gap: 10px !important; }
-.workspace-group-head .group-fold { order: 5; margin-left: 2px; opacity: 0; transition: opacity 120ms var(--ease); }
-.workspace-group-head:hover .group-fold, .workspace-group-head .group-fold[aria-expanded="false"] { opacity: 1; }
-.workspace-group-head .group-name svg { color: var(--text-tertiary); }
+/* Workspaces and project icons share the left edge. Only sessions indent. */
+#workspace-list { --session-title-inset: 33px; }
+.session-status-dot { inset-inline-start: 17px; }
+.sidebar-workspace { margin: 8px 0 4px; }
+.sidebar-workspace > .workspace-group { margin-bottom: 0; }
+.workspace-list > section:not([data-workspace-path]) > .workspace-group-head {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.workspace-group-head .group-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  color: inherit;
+}
+.workspace-group-head .group-name-text { overflow: hidden; text-overflow: ellipsis; }
+.workspace-group-head .group-name svg { flex: none; color: inherit; }
+[data-workspace-path] > .workspace-group-head .group-name {
+  gap: 8px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.sidebar-workspace > .workspace-empty, .workspace-sessions > .workspace-empty { padding-inline-start: var(--session-title-inset); }
+.workspace-group-head .group-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+}
+.workspace-group-head .group-new:hover { color: var(--text-primary); background: var(--hover); }
+@media (hover: hover) {
+  .workspace-group-head:not(:hover):not(:focus-within) .group-new { opacity: 0; }
+}
 
 /* "in progress" is not success: the live mark is graphite ink, green stays for
    things that passed (diff additions, success receipts). */

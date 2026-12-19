@@ -438,12 +438,12 @@ const renderedSources = new WeakMap();
 const openExecution = new Set();
 const openTools = new Set();
 const executionState = new WeakMap();
-const foldedGroups = new Set();
 
 /* ------------------------------------------------------------ preferences */
 
 const SETTINGS_KEY = 'codeleveler.settings.v1';
 const settings = loadSettings();
+const foldedGroups = new Set(Array.isArray(settings.foldedGroups) ? settings.foldedGroups : []);
 
 function loadSettings() {
   const defaults = {
@@ -453,6 +453,7 @@ function loadSettings() {
     defaultPermission: 'assisted', archivedFilter: 'default', groupMode: 'workspace',
     sortMode: 'updated', manualOrder: { sessions: [], groups: [] },
     pinnedSessions: [], workspacePreferences: {},
+    sidebarWorkspaces: [{ id: 'default', name: '默认分区' }],
   };
   try {
     const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -464,6 +465,16 @@ function loadSettings() {
     if (!merged.workspacePreferences || typeof merged.workspacePreferences !== 'object' || Array.isArray(merged.workspacePreferences)) {
       merged.workspacePreferences = {};
     }
+    if (!Array.isArray(merged.sidebarWorkspaces) || !merged.sidebarWorkspaces.some(item => item?.id === 'default')
+      || !merged.sidebarWorkspaces.every(item => typeof item?.id === 'string' && item.id && typeof item.name === 'string' && item.name)
+      || new Set(merged.sidebarWorkspaces.map(item => item.id)).size !== merged.sidebarWorkspaces.length) {
+      merged.sidebarWorkspaces = defaults.sidebarWorkspaces;
+    }
+    const home = merged.sidebarWorkspaces.find(item => item.id === 'default');
+    const defaultName = defaults.sidebarWorkspaces[0].name;
+    if (home.name === '默认工作区' && !merged.sidebarWorkspaces.some(item => item.name === defaultName)) {
+      home.name = defaultName;
+    }
     merged.fontSize = Math.max(10, Math.min(22, Number(merged.fontSize) || 14));
     merged.codeFontSize = Math.max(10, Math.min(16, Number(merged.codeFontSize) || 11));
     merged.terminalFontSize = Math.max(10, Math.min(20, Number(merged.terminalFontSize) || 13));
@@ -471,7 +482,8 @@ function loadSettings() {
   } catch { return defaults; }
 }
 function saveSettings() {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* optional */ }
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, foldedGroups: [...foldedGroups] })); }
+  catch { toast('无法保存桌面偏好，修改仅在本次运行中生效', { tone: 'warning' }); }
 }
 const OPEN_APP_KEY = 'codeleveler.open-in-app.v1';
 function savedOpenApp() {
@@ -736,12 +748,17 @@ function updateWorkspacePreference(path, changes) {
   saveSettings();
 }
 
-function renameWorkspace(group, anchor) {
+function focusSidebarGroup(key) {
+  const section = $('workspace-list').querySelector(`[data-group-key="${CSS.escape(key)}"]`);
+  section?.querySelector('.group-name')?.focus();
+}
+
+function editSidebarName(anchor, { title, field, initial = '', submit = '保存名称', save, focusKey }) {
   const dialog = el('dialog', 'modal confirm-modal');
   const form = el('form', 'modal-card');
   form.method = 'dialog';
   const head = el('div', 'modal-head');
-  const heading = el('h2', undefined, '重命名工作区');
+  const heading = el('h2', undefined, title);
   heading.id = 'rename-workspace-title';
   head.append(heading);
   dialog.setAttribute('aria-labelledby', heading.id);
@@ -749,15 +766,15 @@ function renameWorkspace(group, anchor) {
   const input = el('input', 'settings-input');
   input.required = true;
   input.maxLength = 120;
-  input.value = group.name;
-  label.append(el('span', undefined, '工作区名称'), input);
+  input.value = initial;
+  label.append(el('span', undefined, field), input);
   const actions = el('div', 'modal-actions');
   const cancel = el('button', 'button secondary', '取消');
   cancel.type = 'button';
   cancel.addEventListener('click', () => dialog.close());
-  const save = el('button', 'button primary', '保存名称');
-  save.type = 'submit';
-  actions.append(cancel, save);
+  const confirm = el('button', 'button primary', submit);
+  confirm.type = 'submit';
+  actions.append(cancel, confirm);
   form.append(head, label, actions);
   dialog.append(form);
   document.body.append(dialog);
@@ -765,16 +782,16 @@ function renameWorkspace(group, anchor) {
   form.addEventListener('submit', event => {
     event.preventDefault();
     const name = input.value.trim();
-    if (!name) {
-      input.setCustomValidity('请输入工作区名称');
+    const error = name ? save(name) : '请输入' + field;
+    if (error) {
+      input.setCustomValidity(error);
       input.reportValidity();
       return;
     }
-    if (name !== group.name) updateWorkspacePreference(group.path, { name });
     dialog.close();
     renderSidebar();
     renderComposerMeta();
-    document.querySelector(`.workspace-group[data-workspace-path="${CSS.escape(group.path)}"] .group-more`)?.focus();
+    focusSidebarGroup(focusKey);
   });
   dialog.addEventListener('close', () => {
     dialog.remove();
@@ -786,16 +803,59 @@ function renameWorkspace(group, anchor) {
   input.select();
 }
 
-async function removeWorkspace(group, anchor) {
+function editWorkspace(anchor, space) {
+  const id = space?.id ?? crypto.randomUUID();
+  editSidebarName(anchor, {
+    title: space ? '重命名分区' : '新建分区', field: '分区名称', initial: space?.name,
+    submit: space ? '保存名称' : '创建分区', focusKey: 'workspace:' + id,
+    save(name) {
+      if (['临时会话', '置顶'].includes(name) || settings.sidebarWorkspaces.some(item => item.id !== id && item.name === name)) {
+        return '该名称已被使用';
+      }
+      if (space) space.name = name;
+      else {
+        settings.sidebarWorkspaces.unshift({ id, name });
+        settings.groupMode = 'workspace';
+      }
+      saveSettings();
+    },
+  });
+}
+
+async function removeWorkspace(space, anchor) {
+  const home = settings.sidebarWorkspaces.find(item => item.id === 'default');
   const ok = await confirmDialog({
-    title: '删除工作区？',
-    body: `将「${group.name}」从工作区列表和最近工作区移除。文件与会话记录会保留，仍可在平铺视图或搜索中打开会话。重新打开该文件夹可恢复工作区。`,
-    confirm: '删除工作区',
+    title: '删除分区？',
+    body: `「${space.name}」中的项目将移到「${home.name}」。文件与会话不会被删除。`,
+    confirm: '删除分区', danger: true,
+  });
+  if (!ok) { anchor.focus(); return; }
+  settings.sidebarWorkspaces = settings.sidebarWorkspaces.filter(item => item.id !== space.id);
+  for (const preference of Object.values(settings.workspacePreferences)) {
+    if (preference?.workspaceId === space.id) preference.workspaceId = home.id;
+  }
+  foldedGroups.delete('workspace:' + space.id);
+  foldedGroups.delete('workspace:' + home.id);
+  saveSettings();
+  renderSidebar();
+  focusSidebarGroup('workspace:' + home.id);
+}
+
+function assignProject(path, space) {
+  foldedGroups.delete('workspace:' + space.id);
+  updateWorkspacePreference(path, { workspaceId: space.id, removed: false });
+}
+
+async function removeProject(group, anchor) {
+  const ok = await confirmDialog({
+    title: '移除项目？',
+    body: `将「${group.name}」从侧栏和最近工作区移除。文件与会话记录会保留，仍可在平铺视图或搜索中打开会话。重新打开该文件夹可恢复项目。`,
+    confirm: '移除项目',
     danger: true,
   });
   if (!ok) { anchor.focus(); return; }
-  updateWorkspacePreference(group.path, { removed: true });
   foldedGroups.delete(group.path);
+  updateWorkspacePreference(group.path, { removed: true });
   renderSidebar();
   $('view-options').focus();
 }
@@ -895,13 +955,6 @@ function treeGroups(tasks) {
   return out;
 }
 
-function groupIsHidden(path) {
-  for (const folded of foldedGroups) {
-    if (path === folded || path.startsWith(`${folded}/`)) return true;
-  }
-  return false;
-}
-
 function applyManualSessionOrder(ids) {
   settings.manualOrder = { ...(settings.manualOrder ?? {}), sessions: ids };
   settings.sortMode = 'manual';
@@ -921,14 +974,24 @@ function reorderManualSession(draggedId, targetId, groupTasks) {
   applyManualSessionOrder([...others, ...ids]);
 }
 
-function reorderManualGroup(draggedPath, targetPath) {
-  const paths = manualGroupPaths().filter(path => path !== draggedPath);
-  const target = paths.indexOf(targetPath);
-  if (target < 0) return;
-  paths.splice(target, 0, draggedPath);
-  settings.manualOrder = { ...(settings.manualOrder ?? {}), groups: paths };
-  settings.sortMode = 'manual';
-  saveSettings();
+function moveSidebarItem(items, source, target, after) {
+  const ordered = items.filter(item => item !== source);
+  const index = target == null ? ordered.length : ordered.indexOf(target) + Number(after);
+  ordered.splice(index, 0, source);
+  return ordered;
+}
+
+function groupToggle(key, name, path, collapsed) {
+  const toggle = el('button', 'group-name group-fold');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  toggle.setAttribute('aria-label', path ? `${name} 项目` : name);
+  toggle.dataset.tooltip = path || name;
+  if (path) toggle.append(iconNode(collapsed ? 'projectFolder' : 'projectFolderOpen', { size: 15, stroke: 1.35 }));
+  toggle.append(el('span', 'group-name-text', name));
+  if (!path) toggle.append(iconNode(collapsed ? 'chevronRight' : 'chevronDown', { size: 13 }));
+  toggle.addEventListener('click', () => toggleGroup(key));
+  return toggle;
 }
 
 function appendPinnedGroup(list, tasks) {
@@ -936,32 +999,12 @@ function appendPinnedGroup(list, tasks) {
   const key = '(pinned)';
   const collapsed = foldedGroups.has(key);
   const section = el('section', 'workspace-group pinned-group');
+  section.setAttribute('role', 'treeitem');
+  section.setAttribute('aria-label', '置顶');
+  section.setAttribute('aria-expanded', String(!collapsed));
   section.dataset.groupKey = key;
   const head = el('div', 'workspace-group-head');
-  const fold = el('button', 'group-fold');
-  fold.type = 'button';
-  fold.setAttribute('aria-label', `${collapsed ? '展开' : '折叠'} 置顶`);
-  fold.setAttribute('aria-expanded', String(!collapsed));
-  fold.append(iconNode('chevronRight', { size: 12, className: 'group-chevron' }));
-  fold.style.display = 'inline-flex';
-  fold.style.alignItems = 'center';
-  fold.style.width = '16px';
-  fold.style.color = 'var(--text-tertiary)';
-  fold.style.transform = collapsed ? 'none' : 'rotate(90deg)';
-  fold.addEventListener('click', event => { event.stopPropagation(); toggleGroup(key); });
-  const label = el('button', 'group-name');
-  label.type = 'button';
-  label.setAttribute('aria-expanded', String(!collapsed));
-  label.setAttribute('aria-label', '置顶');
-  label.style.display = 'flex';
-  label.style.alignItems = 'center';
-  label.style.flex = '1';
-  label.style.minWidth = '0';
-  label.style.overflow = 'hidden';
-  label.style.color = 'inherit';
-  label.append(el('span', 'group-name-text', '置顶'));
-  label.addEventListener('click', () => toggleGroup(key));
-  head.append(fold, label);
+  head.append(groupToggle(key, '置顶', null, collapsed));
   section.append(head);
   if (!collapsed) {
     const sessions = el('div', 'workspace-sessions');
@@ -975,8 +1018,9 @@ function renderSidebar() {
   const list = $('workspace-list');
   list.replaceChildren();
   hideHoverCard();
+  $('create-workspace').hidden = !!sidebarQuery;
   if (tasksLoading && !tasks.length) {
-    const status = el('p', 'workspace-empty', '正在加载工作区和会话…');
+    const status = el('p', 'workspace-empty', '正在加载分区和会话…');
     status.setAttribute('role', 'status');
     list.append(status);
     return;
@@ -1007,133 +1051,181 @@ function renderSidebar() {
     }
     return;
   }
-  const groupedTasks = mode === 'flat' ? visible : visible.filter(task => !workspacePreference(task.primary_workspace)?.removed);
-  let groups = [];
-  if (mode === 'flat') {
-    groups.push({ path: null, name: '全部会话', tasks: visible, flat: true });
-  } else if (mode === 'tree') {
-    const loose = groupedTasks.filter(task => !task.primary_workspace);
-    if (loose.length) groups.push({ path: null, name: '无工作区', tasks: loose });
-    groups.push(...treeGroups(groupedTasks));
-    const manual = manualGroupPaths();
-    if (manual.length) {
-      const rank = new Map(manual.map((path, index) => [path, index]));
-      groups.sort((a, b) => {
-        if (!a.path) return -1;
-        if (!b.path) return 1;
-        return (rank.get(a.path) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.path) ?? Number.MAX_SAFE_INTEGER);
-      });
-    }
-  } else {
-    const grouped = workspaceTaskGroups(groupedTasks);
-    if (grouped.loose.length) groups.push({ path: null, name: '无工作区', tasks: grouped.loose });
-    for (const space of grouped.spaces) groups.push({ ...space, name: workspaceDisplayName(space.path) });
-    const manual = manualGroupPaths();
-    if (manual.length) {
-      const rank = new Map(manual.map((path, index) => [path, index]));
-      groups.sort((a, b) => {
-        if (!a.path) return -1;
-        if (!b.path) return 1;
-        return (rank.get(a.path) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.path) ?? Number.MAX_SAFE_INTEGER);
-      });
-    }
-  }
   const { pinned: pinnedTasks } = splitPinnedTasks(visible, settings.pinnedSessions);
   const pinnedIds = new Set(pinnedTasks.map(task => task.id));
-  if (!groupedTasks.length && !pinnedTasks.length) list.append(el('p', 'workspace-empty', visible.length ? '当前视图没有会话' : '暂无会话'));
+  if (mode === 'flat') {
+    appendPinnedGroup(list, pinnedTasks);
+    appendGroup(list, { flat: true, name: '全部会话', tasks: visible });
+    return;
+  }
+
+  const groupedTasks = visible.filter(task => !workspacePreference(task.primary_workspace)?.removed);
+  // Only folder choices are persisted. A saved path never grants access to a directory.
+  const extraPaths = [];
+  if (mode === 'workspace' && settings.archivedFilter !== 'only') {
+    const indexed = new Set(groupedTasks.map(task => workspaceKey(task.primary_workspace)));
+    for (const [path, preference] of Object.entries(settings.workspacePreferences)) {
+      if (preference?.workspaceId && !preference.removed && !indexed.has(path)) extraPaths.push(path);
+    }
+  }
+  // Only accept drags from this render of the sidebar, never an externally supplied path.
+  let dragged = null;
+  const { loose, spaces } = workspaceTaskGroups(groupedTasks, extraPaths);
+  appendGroup(list, { temporary: true, name: '临时会话', tasks: loose });
   appendPinnedGroup(list, pinnedTasks);
+  const groups = mode === 'tree' ? treeGroups(groupedTasks) : spaces;
+  const manual = manualGroupPaths();
+  if (manual.length) {
+    const rank = new Map(manual.map((path, index) => [path, index]));
+    groups.sort((a, b) => (rank.get(a.path) ?? Infinity) - (rank.get(b.path) ?? Infinity));
+  }
+  if (mode === 'tree') {
+    for (const group of groups) {
+      if (![...foldedGroups].some(key => group.path.startsWith(key + '/'))) appendGroup(list, group);
+    }
+    return;
+  }
+  const projectsByWorkspace = new Map(settings.sidebarWorkspaces.map(space => [space.id, []]));
   for (const group of groups) {
-    if (mode === 'tree' && group.path && [...foldedGroups].some(key => key !== group.path && group.path.startsWith(`${key}/`))) continue;
-    const section = el('section', 'workspace-group');
+    const id = workspacePreference(group.path)?.workspaceId;
+    const parent = projectsByWorkspace.get(id) ?? projectsByWorkspace.get('default');
+    group.name = workspaceDisplayName(group.path);
+    parent.push(group);
+  }
+  for (const space of settings.sidebarWorkspaces) {
+    appendGroup(list, { space, name: space.name, projects: projectsByWorkspace.get(space.id) });
+  }
+
+  function appendGroup(parent, group, owner) {
+    const { space } = group;
+    const section = el('section', space ? 'sidebar-workspace' : 'workspace-group');
+    section.setAttribute('role', 'treeitem');
+    section.setAttribute('aria-label', group.name);
     if (group.path) section.dataset.workspacePath = group.path;
     if (group.depth) section.style.paddingLeft = `${Math.min(group.depth, 6) * 14}px`;
-    const key = group.path ?? '(loose)';
+    const key = space ? 'workspace:' + space.id : group.path ?? (group.flat ? '(flat)' : '(loose)');
     section.dataset.groupKey = key;
-    const collapsed = foldedGroups.has(key) || (mode === 'tree' && group.path ? groupIsHidden(group.path) : false);
+    const collapsed = foldedGroups.has(key);
+    section.setAttribute('aria-expanded', String(!collapsed));
     const head = el('div', 'workspace-group-head');
-    head.draggable = !!group.path && mode !== 'flat';
-    const fold = el('button', 'group-fold');
-    fold.type = 'button';
-    fold.setAttribute('aria-label', `${collapsed ? '展开' : '折叠'} ${group.name}`);
-    fold.setAttribute('aria-expanded', String(!collapsed));
-    fold.append(iconNode('chevronRight', { size: 12, className: 'group-chevron' }));
-    fold.style.display = 'inline-flex';
-    fold.style.alignItems = 'center';
-    fold.style.width = '16px';
-    fold.style.color = 'var(--text-tertiary)';
-    fold.style.transform = collapsed ? 'none' : 'rotate(90deg)';
-    fold.addEventListener('click', event => { event.stopPropagation(); toggleGroup(key); });
-    const label = el('button', 'group-name');
-    label.type = 'button';
-    label.setAttribute('aria-expanded', String(!collapsed));
-    label.style.display = 'flex';
-    label.style.alignItems = 'center';
-    label.style.gap = '6px';
-    label.style.flex = '1';
-    label.style.minWidth = '0';
-    label.style.overflow = 'hidden';
-    label.style.color = 'inherit';
-    label.append(iconNode(group.flat ? 'chat' : group.path ? 'folder' : 'chat', { size: 16 }));
-    const name = el('span', 'group-name-text', group.name);
-    name.style.overflow = 'hidden';
-    name.style.textOverflow = 'ellipsis';
-    name.style.whiteSpace = 'nowrap';
-    label.append(name);
-    if (group.path) label.dataset.tooltip = group.path;
-    label.setAttribute('aria-label', group.path ? `${group.name} 工作区` : group.name);
-    label.addEventListener('click', () => toggleGroup(key));
-    head.append(fold, label);
-    if (group.path) {
+    head.draggable = !!(space || group.path);
+    head.append(groupToggle(key, group.name, group.path, collapsed));
+    if (!group.flat) {
       const create = el('button', 'group-new');
       create.type = 'button';
-      create.setAttribute('aria-label', `在 ${group.name} 新建会话`);
-      create.dataset.tooltip = '在此工作区新建会话';
+      const title = space ? `在 ${group.name} 添加项目` : group.path ? `在 ${group.name} 新建会话` : '新建临时会话';
+      create.setAttribute('aria-label', title);
+      create.dataset.tooltip = title;
       create.append(iconNode('plus', { size: 16 }));
-      create.addEventListener('click', event => { event.stopPropagation(); action(() => createTaskInWorkspace(group.path)); });
+      create.addEventListener('click', () => {
+        if (space) {
+          openDirectoryPicker(folder => {
+            assignProject(folder.path, space);
+            selectWorkspace(folder);
+          });
+          return;
+        }
+        if (group.temporary) void newSession();
+        else action(() => createTaskInWorkspace(group.path));
+      });
+      head.append(create);
+    }
+    if (space || group.path) {
       const more = el('button', 'group-more');
       more.type = 'button';
-      more.setAttribute('aria-label', `工作区操作：${group.name}`);
-      more.dataset.tooltip = '工作区操作';
+      more.dataset.tooltip = space ? '分区操作' : '项目操作';
+      more.setAttribute('aria-label', more.dataset.tooltip + '：' + group.name);
       more.append(iconNode('more', { size: 16 }));
-      more.addEventListener('click', event => {
-        event.stopPropagation();
-        openMenu({
-          anchor: more, width: 240, align: 'end',
-          items: [
-            { label: '复制工作区路径', icon: 'copy', onSelect: () => copyText(api, group.path) },
-            { label: '重命名工作区', icon: 'edit', onSelect: () => renameWorkspace(group, more) },
-            { label: '删除工作区', icon: 'trash', danger: true, onSelect: () => removeWorkspace(group, more) },
-          ],
-        });
+      more.addEventListener('click', () => {
+        const items = [];
+        if (space) {
+          items.push({ label: '重命名分区', icon: 'edit', onSelect: () => editWorkspace(more, space) });
+          if (space.id !== 'default') items.push({ label: '删除分区', icon: 'trash', danger: true, onSelect: () => removeWorkspace(space, more) });
+        } else {
+          items.push(
+            { label: '复制项目路径', icon: 'copy', onSelect: () => copyText(api, group.path) },
+            { label: '重命名项目', icon: 'edit', onSelect: () => editSidebarName(more, {
+              title: '重命名项目', field: '项目名称', initial: group.name,
+              focusKey: key, save: name => updateWorkspacePreference(group.path, { name }),
+            }) },
+          );
+          if (mode === 'workspace' && settings.sidebarWorkspaces.length > 1) {
+            items.push({ label: '移至分区…', icon: 'layers', onSelect: () => openMenu({
+              anchor: more, align: 'end',
+              items: settings.sidebarWorkspaces.filter(item => item !== owner).map(item => ({
+                label: item.name, onSelect: () => {
+                  assignProject(group.path, item);
+                  renderSidebar();
+                  focusSidebarGroup(key);
+                },
+              })),
+            }) });
+          }
+          items.push({ label: '移除项目', icon: 'trash', danger: true, onSelect: () => removeProject(group, more) });
+        }
+        openMenu({ anchor: more, width: 240, align: 'end', items });
       });
-      head.append(more, create);
+      head.insertBefore(more, head.lastChild);
+    }
+    if (group.path) {
       head.addEventListener('mouseenter', () => showHoverCard(head, () => ({
         title: group.name,
         lines: [homeAbbreviated(group.path)],
         copy: group.path,
       })));
       head.addEventListener('mouseleave', hideHoverCard);
+    }
+    if (head.draggable) {
       head.addEventListener('dragstart', event => {
-        if (!head.draggable) return;
-        event.dataTransfer?.setData('text/leveler-group', group.path);
+        hideHoverCard();
+        dragged = group;
+        event.dataTransfer.setData('text/leveler-group', key);
         event.dataTransfer.effectAllowed = 'move';
         section.classList.add('dragging');
       });
-      head.addEventListener('dragend', () => section.classList.remove('dragging'));
-      head.addEventListener('dragover', event => {
-        if (!head.draggable) return;
-        event.preventDefault();
-        head.classList.add('drag-over');
+      head.addEventListener('dragend', () => {
+        dragged = null;
+        section.classList.remove('dragging');
+        list.querySelectorAll('[data-drop]').forEach(node => delete node.dataset.drop);
       });
-      head.addEventListener('dragleave', () => head.classList.remove('drag-over'));
-      head.addEventListener('drop', event => {
-        head.classList.remove('drag-over');
-        const dragged = event.dataTransfer?.getData('text/leveler-group');
-        if (dragged && dragged !== group.path) { event.preventDefault(); reorderManualGroup(dragged, group.path); renderSidebar(); }
+      const dropPosition = event => {
+        if (!dragged || (dragged.space && !space)) return null;
+        event.stopPropagation();
+        if (dragged === group) return null;
+        event.preventDefault();
+        if (dragged.path && space) return 'inside';
+        const rect = head.getBoundingClientRect();
+        return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      };
+      section.addEventListener('dragover', event => {
+        const position = dropPosition(event);
+        if (position) section.dataset.drop = position;
+      });
+      section.addEventListener('dragleave', event => {
+        if (section.dataset.drop === 'inside' || !section.contains(event.relatedTarget)) delete section.dataset.drop;
+      });
+      section.addEventListener('drop', event => {
+        const position = dropPosition(event);
+        if (!position) return;
+        const after = position === 'after';
+        if (dragged.space) {
+          settings.sidebarWorkspaces = moveSidebarItem(settings.sidebarWorkspaces, dragged.space, space, after);
+          saveSettings();
+        } else {
+          const paths = [...new Set([...manual, ...groups.map(item => item.path)])];
+          const ordered = moveSidebarItem(paths, dragged.path, group.path, after);
+          settings.manualOrder = { ...settings.manualOrder, groups: ordered };
+          if (mode === 'workspace') assignProject(dragged.path, space ?? owner);
+          else saveSettings();
+        }
+        renderSidebar();
       });
     }
     section.append(head);
-    if (!collapsed) {
+    if (!collapsed && space) {
+      for (const project of group.projects) appendGroup(section, project, space);
+      if (!group.projects.length) section.append(el('p', 'workspace-empty', '暂无项目'));
+    } else if (!collapsed) {
       const sessions = el('div', 'workspace-sessions');
       const unpinned = group.tasks.filter(task => !pinnedIds.has(task.id));
       const limit = groupLimits.get(key) ?? SIDEBAR_SESSION_LIMIT;
@@ -1155,7 +1247,7 @@ function renderSidebar() {
       }
       section.append(sessions);
     }
-    list.append(section);
+    parent.append(section);
   }
 }
 
@@ -1196,7 +1288,9 @@ function runContentSearch(query) {
 
 function toggleGroup(key) {
   if (foldedGroups.has(key)) foldedGroups.delete(key); else foldedGroups.add(key);
+  saveSettings();
   renderSidebar();
+  focusSidebarGroup(key);
 }
 
 let hoverCardTimer = null;
@@ -1331,7 +1425,7 @@ function sessionRow(task, group = null) {
   });
   row.addEventListener('dragend', () => row.classList.remove('dragging'));
   row.addEventListener('dragover', event => {
-    if (!row.draggable) return;
+    if (!row.draggable || !event.dataTransfer.types.includes('text/leveler-session')) return;
     event.preventDefault();
     row.classList.add('drag-over');
   });
@@ -1564,8 +1658,8 @@ function openViewOptions(anchor) {
     anchor, width: 236, align: 'end',
     items: [
       { heading: '分组' },
-      { label: '按工作区', checked: group === 'workspace', onSelect: () => { settings.groupMode = 'workspace'; saveSettings(); renderSidebar(); } },
-      { label: '按工作区树', checked: group === 'tree', onSelect: () => { settings.groupMode = 'tree'; saveSettings(); renderSidebar(); } },
+      { label: '按分区', checked: group === 'workspace', onSelect: () => { settings.groupMode = 'workspace'; saveSettings(); renderSidebar(); } },
+      { label: '按目录树', checked: group === 'tree', onSelect: () => { settings.groupMode = 'tree'; saveSettings(); renderSidebar(); } },
       { label: '平铺', checked: group === 'flat', onSelect: () => { settings.groupMode = 'flat'; saveSettings(); renderSidebar(); } },
       { heading: '排序' },
       { label: '最近更新', checked: sort === 'updated', onSelect: () => { settings.sortMode = 'updated'; saveSettings(); renderSidebar(); } },
@@ -7374,6 +7468,7 @@ async function createTask() {
   trajectoryRange = null;
   trajectoryViewport = null;
   $('conversation').replaceChildren();
+  revealSidebarProject(current.session.repository);
   loadRightbar(current.session.id);
   render();
   void refreshProviders({ quiet: true });
@@ -7397,9 +7492,22 @@ async function createTask() {
   setTimeout(refreshRunTelemetry, 100);
 }
 
+function revealSidebarProject(path) {
+  const opened = foldedGroups.delete(path || '(loose)');
+  const parentId = workspacePreference(path)?.workspaceId ?? 'default';
+  if ((path && foldedGroups.delete('workspace:' + parentId)) || opened) saveSettings();
+}
+
 async function createTaskInWorkspace(path) {
   const draftText = drafts.get('new-session') ?? '';
-  const folder = chosenWorkspaces.get(workspaceKey(path)) ?? await api.chooseRecentWorkspace(path);
+  let folder = chosenWorkspaces.get(workspaceKey(path));
+  if (!folder && tasks.some(task => task.primary_workspace === path)) folder = await api.chooseRecentWorkspace(path);
+  if (!folder) {
+    // Empty projects have no Runtime history to authorize a recent-folder selection after restart.
+    folder = await api.chooseFolder();
+    if (folder && workspaceKey(folder.path) !== workspaceKey(path)) throw new Error(`请选择原项目文件夹：${path}`);
+    if (folder) chosenWorkspaces.set(workspaceKey(path), folder);
+  }
   if (!folder) return;
   selection = folder;
   current = null;
@@ -7430,7 +7538,7 @@ async function openTask(task) {
     uncertain = null;
     resetSyncState();
     pendingSubmit = false;
-    if (task.primary_workspace) foldedGroups.delete(task.primary_workspace);
+    revealSidebarProject(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
     current = attachExtras(projectSnapshot(result.session, history), result.session);
     resetScheduleProjection();
@@ -15928,6 +16036,8 @@ function boot() {
   $('nav-automation').append(iconNode('automation', { size: 16 }), el('span', undefined, '自动化任务'));
   $('session-search').append(iconNode('search', { size: 14 }));
   $('view-options').append(iconNode('sliders', { size: 14 }));
+  $('create-workspace').append(iconNode('plus', { size: 16 }));
+  $('create-workspace').addEventListener('click', event => editWorkspace(event.currentTarget));
   $('add-workspace').append(iconNode('folderPlus', { size: 14 }));
   $('account-menu').querySelector('.account-icon').append(iconNode('settings', { size: 16 }));
   $('sidebar-update').addEventListener('click', () => openSettings('general'));
@@ -16003,7 +16113,10 @@ function boot() {
   $('nav-automation').addEventListener('click', () => openPage('automation'));
   $('session-search').addEventListener('click', openSidebarSearch);
   $('view-options').addEventListener('click', event => openViewOptions(event.currentTarget));
-  $('add-workspace').addEventListener('click', () => openDirectoryPicker());
+  $('add-workspace').addEventListener('click', () => openDirectoryPicker(folder => {
+    if (!workspacePreference(folder.path)?.workspaceId) assignProject(folder.path, settings.sidebarWorkspaces.find(item => item.id === 'default'));
+    selectWorkspace(folder);
+  }));
   $('account-menu').addEventListener('click', event => openAccountMenu(event.currentTarget));
   $('workspace-picker').addEventListener('click', event => openWorkspaceMenu(event.currentTarget));
   $('model-picker').addEventListener('click', event => openModelMenu(event.currentTarget));
