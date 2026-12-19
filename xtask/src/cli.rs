@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::arch;
 use crate::catalog;
 use crate::clean;
 use crate::error::{Fail, Report};
@@ -40,6 +41,7 @@ pub fn dispatch_with(repo: &Path, args: &[String], env: &Env, host: &dyn Host) -
     let command = args[0].as_str();
     let rest = &args[1..];
     let result = match command {
+        "arch" => arch::dispatch(host, &repo, rest),
         "fmt" => cmd_fmt(host, &repo, env, rest),
         "check" => cmd_cargo(host, &repo, env, rest, false),
         "test" => cmd_cargo(host, &repo, env, rest, true),
@@ -216,6 +218,7 @@ pub fn help_text() -> String {
 Usage: ./dev <command>
 
 Development
+  arch [--json]     architecture boundary gate (deps, features, symbols, assets, ratchet)
   fmt [path...]     rustfmt this task's Rust files
   check [path...]   cargo check the affected packages
   test [path...]    cargo test the affected packages

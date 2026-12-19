@@ -23,6 +23,7 @@
 
 ## Reference and project resources
 
+- [General-purpose Agent Runtime architecture](ARCHITECTURE.md)
 - [Product quality goals](PRODUCT_QUALITY.md)
 - [Tool design standard](TOOL_DESIGN.md)
 - [Credential custody contract](SECRET-BROKER.md)

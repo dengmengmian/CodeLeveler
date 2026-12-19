@@ -100,8 +100,6 @@ leveler-chat-*.md
 /docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*/
 /docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.png
 /docs/dev/desktop-r6-b-windows-2026-11-28/evidence/*.log
-/docs/ARCHITECTURE.md
-/docs/ARCHITECTURE.zh-CN.md
 /docs/CUA_IMPLEMENTATION.md
 /docs/WELCOME_IMPLEMENTATION_PROMPT.zh-CN.md
 /assets/brand/README.md

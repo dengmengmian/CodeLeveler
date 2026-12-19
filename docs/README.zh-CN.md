@@ -23,6 +23,7 @@
 
 ## 契约与项目资料
 
+- [通用 Agent Runtime 架构](ARCHITECTURE.zh-CN.md)
 - [产品质量目标](PRODUCT_QUALITY.zh-CN.md)
 - [工具设计规范](TOOL_DESIGN.zh-CN.md)
 - [凭据接管契约](SECRET-BROKER.md)

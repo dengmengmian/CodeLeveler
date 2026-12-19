@@ -1,3 +1,4 @@
+mod arch;
 mod catalog;
 mod clean;
 mod cli;
@@ -18,6 +19,8 @@ mod scope;
 mod state;
 mod version;
 
+#[cfg(test)]
+mod arch_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
