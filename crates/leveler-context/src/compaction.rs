@@ -299,6 +299,13 @@ fn normalize_carried_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn is_carry_row(message: &Message) -> bool {
+    message.role == Role::System
+        && message
+            .text_content()
+            .starts_with(CARRIED_USER_MESSAGES_MARKER)
+}
+
 /// Build the row of user messages present in the input but absent from the
 /// folded output. Inserted after the briefing so a resumed request sees the
 /// person's own constraints next to the model-written summary.
@@ -313,10 +320,7 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
             if !text.is_empty() {
                 sources.push(text);
             }
-        } else if message
-            .text_content()
-            .starts_with(CARRIED_USER_MESSAGES_MARKER)
-        {
+        } else if is_carry_row(message) {
             for line in message.text_content().lines() {
                 if let Some(text) = line.strip_prefix("- ") {
                     let text = normalize(text);
@@ -340,11 +344,10 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
     // messages with the same text collide and silently disappear.
     let mut image_ordinal = 0usize;
     for message in messages {
-        let text = message.text_content();
-        if !text.starts_with(CARRIED_USER_MESSAGES_MARKER) {
+        if !is_carry_row(message) {
             continue;
         }
-        for row in text.lines() {
+        for row in message.text_content().lines() {
             if let Some(number) = picture_ordinals_in_row(row).into_iter().max() {
                 image_ordinal = image_ordinal.max(number);
             }
@@ -409,10 +412,7 @@ fn carried_user_messages(messages: &[Message], out: &[Message]) -> Option<Messag
         }
         // A previous fold's row is the only remaining copy of pictures it
         // already elided; carry their identity forward.
-        if message
-            .text_content()
-            .starts_with(CARRIED_USER_MESSAGES_MARKER)
-        {
+        if is_carry_row(message) {
             let mut in_images = false;
             for row in message.text_content().lines() {
                 if row == CARRIED_IMAGES_MARKER {
@@ -544,17 +544,26 @@ pub fn objective_pin_message(objective: &str) -> Message {
     }
 }
 
+fn is_objective_pin(message: &Message) -> bool {
+    message.role == Role::User
+        && match message.origin {
+            Some(TranscriptOrigin::RuntimeNotice {
+                notice: RuntimeNoticeKind::ObjectivePin,
+            }) => true,
+            None => message.text_content().starts_with(ACTIVE_OBJECTIVE_MARKER),
+            _ => false,
+        }
+}
+
 /// Whether the transcript already carries a host pin for this objective text.
 pub fn transcript_has_objective_pin(messages: &[Message], objective: &str) -> bool {
     let obj = objective.trim();
     if obj.is_empty() {
         return true;
     }
-    messages.iter().any(|m| {
-        m.role == Role::User
-            && m.text_content().contains(ACTIVE_OBJECTIVE_MARKER)
-            && m.text_content().contains(obj)
-    })
+    messages
+        .iter()
+        .any(|m| is_objective_pin(m) && m.text_content().contains(obj))
 }
 
 /// Anchored compaction (spec §53): fold a long in-memory transcript back under
@@ -716,13 +725,10 @@ pub fn compact_messages_at_span(
     // the same host statement this fold is about to make: replace it instead
     // of emitting two. Without an active objective nothing is rewritten.
     let replaces_pin = active_objective.is_some_and(|text| !text.trim().is_empty());
-    let is_pin = |message: &Message| {
-        message.role == Role::User && message.text_content().contains(ACTIVE_OBJECTIVE_MARKER)
-    };
     out.extend(
         messages[..head_end]
             .iter()
-            .filter(|message| !(replaces_pin && is_pin(message)))
+            .filter(|message| !(replaces_pin && is_objective_pin(message)))
             .cloned(),
     );
     // Host objective always re-pinned after fold (even if first User differs).
@@ -734,17 +740,13 @@ pub fn compact_messages_at_span(
     out.extend(
         messages[tail_start..]
             .iter()
-            .filter(|message| !(replaces_pin && is_pin(message)))
+            .filter(|message| !(replaces_pin && is_objective_pin(message)))
             .cloned(),
     );
     // The fold regenerates one carry row from the input: a prior row is
     // replaced, never stacked, and messages already visible in the retained
     // head/tail are not repeated.
-    out.retain(|message| {
-        !message
-            .text_content()
-            .starts_with(CARRIED_USER_MESSAGES_MARKER)
-    });
+    out.retain(|message| !is_carry_row(message));
     if let Some(row) = carried_user_messages(messages, &out) {
         let at = out
             .iter()
@@ -2740,11 +2742,17 @@ pub fn latest_complete_exchange(messages: &[Message]) -> Option<(usize, usize)> 
 /// A fold control row the summarizer/typed builder must not treat as ordinary
 /// conversation (deterministic facts/working-set/carried rows, prior summary).
 fn is_fold_control_row(message: &Message) -> bool {
-    let text = message.text_content();
-    matches!(
+    if matches!(
         message.origin,
         Some(TranscriptOrigin::CompactionSummary { .. })
-    ) || text.contains("## Retained execution facts")
+    ) {
+        return true;
+    }
+    if message.role != Role::System {
+        return false;
+    }
+    let text = message.text_content();
+    text.starts_with("## Retained execution facts")
         || text.starts_with(WORKING_SET_REFERENCES_MARKER)
         || text.starts_with(CARRIED_USER_MESSAGES_MARKER)
         || text.starts_with(CARRIED_IMAGES_MARKER)
@@ -3551,9 +3559,7 @@ fn typed_replace_with_references(
         let retained = out.iter().any(|message| {
             (is_user_authored(message)
                 && normalize_carried_text(message.text_content().trim()) == normalized)
-                || (message.role == Role::User
-                    && message.text_content().contains(ACTIVE_OBJECTIVE_MARKER)
-                    && message.text_content().contains(objective))
+                || (is_objective_pin(message) && message.text_content().contains(objective))
         });
         if !retained {
             out.push(objective_pin_message(objective));
@@ -3623,11 +3629,7 @@ fn typed_replace_with_references(
     }
 
     // 6. Carried user messages + image identities not visible in the head.
-    out.retain(|message| {
-        !message
-            .text_content()
-            .starts_with(CARRIED_USER_MESSAGES_MARKER)
-    });
+    out.retain(|message| !is_carry_row(message));
     if let Some(row) = carried_user_messages(messages, &out) {
         out.push(row);
     }
@@ -3697,9 +3699,10 @@ mod r3_headroom_replay_checks {
 /// replacement so a later fold can carry its revalidated entries forward.
 pub fn insert_folded_aux_row(folded: &mut Vec<Message>, row: Message) {
     folded.retain(|message| {
-        !message
-            .text_content()
-            .contains("## Retained execution facts")
+        message.role != Role::System
+            || !message
+                .text_content()
+                .starts_with("## Retained execution facts")
     });
     let at = folded
         .iter()

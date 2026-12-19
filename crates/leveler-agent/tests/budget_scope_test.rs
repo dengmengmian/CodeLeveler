@@ -775,7 +775,6 @@ async fn summary_briefing_uses_the_measured_provider_density_for_its_output_budg
 #[tokio::test]
 async fn coding_summary_wire_golden() {
     use leveler_coding_context::{
-        compact_messages,
         compaction::{COMPACT_FULL_REPLACE_PROMPT, COMPACT_TURN_PREFIX_PROMPT},
         summary_request,
     };
@@ -796,7 +795,8 @@ async fn coding_summary_wire_golden() {
     let fresh = summary_request(&runtime, &model, None, &history, 2, 0, 6000, None)
         .await
         .unwrap();
-    let mut folded = compact_messages(&history, 2, 0, Some("brief"), Some("objective"));
+    let mut folded =
+        leveler_agent::compact_messages(&history, 2, 0, Some("brief"), Some("objective"));
     folded.extend((10..20).map(step));
     let update = summary_request(&runtime, &model, None, &folded, 2, 0, 6000, None)
         .await
