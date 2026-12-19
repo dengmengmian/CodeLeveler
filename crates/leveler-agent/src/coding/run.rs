@@ -4616,18 +4616,14 @@ impl CodingRuntime {
         for (call_id, _, _) in &actual {
             *actual_counts.entry(call_id.as_str()).or_default() += 1;
         }
-        let mut finished_counts = HashMap::new();
-        for (_, call) in &paired {
-            *finished_counts.entry(call.call_id.as_str()).or_insert(0) += 1;
-        }
-        let mut expected_counts: HashMap<&str, usize> = HashMap::new();
         let mut missing = Vec::new();
         for (index, call) in &paired {
-            let actual_count = actual_counts
-                .get(call.call_id.as_str())
-                .copied()
-                .unwrap_or(0);
-            if actual_count >= finished_counts[call.call_id.as_str()] {
+            // Even a cancelled-before-dispatch occurrence can have a durable
+            // result. Consume the result prefix before deciding whether to
+            // reconstruct the missing suffix for a reused call id.
+            let remaining = actual_counts.entry(call.call_id.as_str()).or_default();
+            if *remaining > 0 {
+                *remaining -= 1;
                 continue;
             }
             let start = &started[*index];
@@ -4651,11 +4647,7 @@ impl CodingRuntime {
             if recovered == Some(RecoveredEffect::CancelledBeforeDispatch) {
                 continue;
             }
-            let seen = expected_counts.entry(call.call_id.as_str()).or_default();
-            *seen += 1;
-            if actual_count < *seen {
-                missing.push((*index, *call, recovered));
-            }
+            missing.push((*index, *call, recovered));
         }
         // Reconstruct each missing call in its own round, in call order. Only
         // the missing calls are written, so an already-persisted round is

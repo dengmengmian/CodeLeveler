@@ -1644,3 +1644,181 @@ async fn an_extension_error_after_invocation_is_not_a_registry_refusal() {
         }
     }
 }
+
+#[tokio::test]
+async fn fifo_recovery_consumes_a_committed_cancelled_occurrence_before_a_missing_edit() {
+    use leveler_agent::SteeringSource;
+    use leveler_engine_core::tool_host::{OperationOutcome, OperationScope, OperationState};
+    use leveler_storage::operation::OperationStore;
+
+    struct CancelFirst(AtomicBool);
+    impl SteeringSource for CancelFirst {
+        fn take_pending(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn tool_call_started(
+            &self,
+            id: &str,
+            cancel: CancellationToken,
+            _yield_now: CancellationToken,
+        ) {
+            if id == "dup" && !self.0.swap(true, Ordering::SeqCst) {
+                cancel.cancel();
+            }
+        }
+    }
+
+    let mut fx = fixture(vec![
+        tool_call(
+            "dup",
+            "apply_patch",
+            serde_json::json!({
+                "patch": "*** Begin Patch\n*** Update File: src/lib.rs\n pub fn old() {}\n+pub fn cancelled() {}\n*** End Patch"
+            }),
+        ),
+        tool_call(
+            "dup",
+            "apply_patch",
+            serde_json::json!({
+                "patch": "*** Begin Patch\n*** Update File: src/lib.rs\n pub fn old() {}\n+pub fn applied() {}\n*** End Patch"
+            }),
+        ),
+        declared_answer(),
+        text("I kept the prior results."),
+    ])
+    .await;
+    let path = fx.dir.path().join("src/lib.rs");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "pub fn old() {}\n").unwrap();
+    let steering = Arc::new(CancelFirst(AtomicBool::new(false)));
+    fx.coding.factory.steering = Some(steering.clone());
+    let armed = Arc::new(AtomicBool::new(true));
+    fx.coding.engine.stores.messages = Arc::new(FailToolTranscriptAppend {
+        inner: Arc::new(fx.db.clone()),
+        armed: armed.clone(),
+        skip: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+    });
+    let spec = spec(&fx);
+    let first = std::panic::AssertUnwindSafe(fx.coding.run(
+        &fx.session,
+        &spec,
+        &mut |_| {},
+        CancellationToken::new(),
+    ))
+    .catch_unwind()
+    .await;
+    assert!(first.is_err() && !armed.load(Ordering::SeqCst));
+    assert!(steering.0.load(Ordering::SeqCst));
+    let rows = leveler_storage::EventRepository::new(&fx.db)
+        .load(&fx.session)
+        .await
+        .unwrap();
+    let starts: Vec<_> = rows
+        .iter()
+        .filter_map(
+            |row| match EngineEvent::from_payload(&row.payload).unwrap() {
+                EngineEvent::ToolCallStarted {
+                    call_id,
+                    model_step: Some(step),
+                    ..
+                } if call_id == "dup" => Some((TurnId::new(row.turn_id.clone().unwrap()), step)),
+                _ => None,
+            },
+        )
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(
+        starts[0].0, starts[1].0,
+        "single-call cancellation keeps the turn alive"
+    );
+    assert_ne!(starts[0].1, starts[1].1);
+    assert_eq!(
+        rows.iter()
+            .filter(
+                |row| matches!(EngineEvent::from_payload(&row.payload).unwrap(),
+            EngineEvent::ToolCallFinished { call_id, .. } if call_id == "dup")
+            )
+            .count(),
+        2,
+        "both operations finished before the transcript crash"
+    );
+    for ((turn, step), expected) in starts.iter().zip([
+        OperationOutcome::CancelledBeforeDispatch,
+        OperationOutcome::Applied,
+    ]) {
+        let command = OperationScope::command_id(turn, "main", *step, "dup");
+        let id = OperationScope::operation_id(&fx.session, &command);
+        let operation = OperationStore::get(&fx.db, &fx.session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(operation.state, OperationState::Settled(result) if result.outcome == expected)
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "pub fn old() {}\npub fn applied() {}\n"
+    );
+
+    async fn results(fx: &Fixture) -> Vec<String> {
+        MessageRepository::new(&fx.db)
+            .load(&fx.session)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|payload| serde_json::from_str::<Message>(&payload).unwrap())
+            .flat_map(|message| message.content)
+            .filter_map(|part| match part {
+                ContentPart::ToolResult { result } if result.call_id.as_str() == "dup" => {
+                    Some(result.content)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let before = results(&fx).await;
+    assert_eq!(before.len(), 1);
+    assert!(before[0].contains("cancelled before dispatch"));
+
+    let recovered = fresh_coding(&fx);
+    assert_eq!(
+        recovered
+            .resume(&fx.session, &spec, &mut |_| {}, CancellationToken::new())
+            .await
+            .unwrap()
+            .final_text,
+        ANSWER
+    );
+    let after = results(&fx).await;
+    assert_eq!(
+        after.len(),
+        2,
+        "must restore the missing applied occurrence: {after:?}"
+    );
+    assert_eq!(after[0], before[0]);
+    assert!(after[1].contains("Authority confirmed the external effect was applied"));
+
+    fresh_coding(&fx)
+        .chat(
+            &fx.session,
+            &spec,
+            vec![ContentPart::Text {
+                text: "Read the prior facts.".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        results(&fx).await,
+        after,
+        "a second repair cannot append another exchange"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "pub fn old() {}\npub fn applied() {}\n"
+    );
+}
