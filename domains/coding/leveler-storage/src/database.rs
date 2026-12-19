@@ -7,6 +7,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 #[cfg(feature = "coding")]
 use sqlx::{Pool, Sqlite};
 
+/// Maximum number of free pages reclaimed from one session store per cleanup.
+pub const SESSION_COMPACTION_MAX_PAGES: u32 = 256;
+
 /// Embedded migrations, applied at startup.
 #[cfg(feature = "coding")]
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -114,6 +117,64 @@ impl Database {
         sqlx::query("PRAGMA foreign_keys=ON").execute(&pool).await?;
         Ok(Self(leveler_runtime_storage::Database::from_pool(pool)))
     }
+
+    /// Only stores created with the incremental pointer map can reclaim pages
+    /// without a full rebuild. The count is an estimate until a write commits.
+    pub async fn incremental_free_pages(&self) -> Result<(u64, u64), StorageError> {
+        let (mode, page_size, free): (u64, u64, u64) = sqlx::query_as(
+            "SELECT auto_vacuum, page_size, freelist_count FROM pragma_auto_vacuum(), pragma_page_size(), pragma_freelist_count()",
+        )
+        .fetch_one(self.pool())
+        .await?;
+        Ok((page_size, if mode == 2 { free } else { 0 }))
+    }
+}
+
+/// Reclaim a bounded batch of pages on an existing incremental store. Opens
+/// without migrations and leaves the logical data and previous vacuum mode
+/// intact. SQLite serializes this transaction with the runtime's writers.
+pub async fn compact_session_store(path: &Path, max_pages: u32) -> Result<bool, StorageError> {
+    let max_pages = max_pages.min(SESSION_COMPACTION_MAX_PAGES);
+    if max_pages == 0 {
+        return Ok(false);
+    }
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false)
+                .busy_timeout(std::time::Duration::from_millis(100)),
+        )
+        .await?;
+    let result = async {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (mode, free): (i64, i64) = sqlx::query_as(
+            "SELECT auto_vacuum, freelist_count FROM pragma_auto_vacuum(), pragma_freelist_count()",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if mode != 2 || free == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        // Step the statement through all returned page rows before committing.
+        sqlx::query(&format!("PRAGMA incremental_vacuum({max_pages})"))
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        if let Err(error) = sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
+            .execute(&pool)
+            .await
+        {
+            // Vacuum already committed. A reader may delay the WAL checkpoint.
+            tracing::debug!(%error, "session store checkpoint deferred after compaction");
+        }
+        Ok::<_, StorageError>(true)
+    }
+    .await;
+    pool.close().await;
+    result
 }
 
 impl AsRef<leveler_runtime_storage::Database> for Database {
@@ -183,6 +244,60 @@ pub async fn peek_repository(db_path: &Path) -> Option<String> {
 #[cfg(all(test, feature = "coding"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bounded_compaction_reclaims_only_free_pages_in_new_stores() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sessions.db");
+        let db = Database::connect(&path).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE compaction_sample (id INTEGER PRIMARY KEY, value BLOB);
+             INSERT INTO compaction_sample VALUES (1, 'keep'), (2, zeroblob(1000000));
+             DELETE FROM compaction_sample WHERE id=2;",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let (page_size, free_before) = db.incremental_free_pages().await.unwrap();
+        assert!(page_size >= 512);
+        assert!(free_before > 32);
+        assert!(compact_session_store(&path, 32).await.unwrap());
+        let (_, after) = db.incremental_free_pages().await.unwrap();
+        assert_eq!(free_before - after, 32);
+        let preserved: String =
+            sqlx::query_scalar("SELECT value FROM compaction_sample WHERE id=1")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(preserved, "keep");
+    }
+
+    #[tokio::test]
+    async fn new_connection_preserves_the_mode_of_an_existing_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("older.db");
+        let prior = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE old_app_data (body TEXT)")
+            .execute(&prior)
+            .await
+            .unwrap();
+        prior.close().await;
+        let db = Database::connect(&path).await.unwrap();
+        let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(mode, 0);
+        assert!(!compact_session_store(&path, 32).await.unwrap());
+    }
 
     use crate::{SessionInputRepository, SessionInputState, SessionRecord, SessionRepository};
     use leveler_core::{SessionId, TurnId};

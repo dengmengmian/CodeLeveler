@@ -84,6 +84,56 @@ async fn table_columns(conn: &mut SqliteConnection, table: &str) -> Result<Colum
 }
 
 impl Database {
+    /// Serialized message/event payloads per session. This accounts for the
+    /// session's logical data, without assigning shared database pages to it.
+    pub async fn session_payload_sizes(&self) -> Result<HashMap<String, u64>, StorageError> {
+        let mut tx = self.pool().begin().await?;
+        let mut totals = HashMap::<String, u64>::new();
+        for (table, statement) in [
+            (
+                "session_messages",
+                "SELECT session_id, SUM(length(CAST(payload AS BLOB))) FROM session_messages GROUP BY session_id",
+            ),
+            (
+                "events",
+                "SELECT session_id, SUM(length(CAST(payload AS BLOB))) FROM events GROUP BY session_id",
+            ),
+        ] {
+            let columns = table_columns(&mut tx, table).await?;
+            if !columns.has("session_id") || !columns.has("payload") {
+                continue;
+            }
+            let sizes = sqlx::query_as::<_, (String, i64)>(statement)
+                .fetch_all(&mut *tx)
+                .await?;
+            for (id, bytes) in sizes {
+                let total = totals.entry(id).or_default();
+                *total = total.saturating_add(u64::try_from(bytes).unwrap_or_default());
+            }
+        }
+        tx.commit().await?;
+        Ok(totals)
+    }
+
+    /// Managed work directories are application-provisioned, user-owned files.
+    /// A database that predates managed workspaces has none to account for.
+    pub async fn managed_workspace_paths(&self) -> Result<Vec<(String, String)>, StorageError> {
+        let mut tx = self.pool().begin().await?;
+        if !table_columns(&mut tx, "session_execution_workspaces")
+            .await?
+            .has("ready")
+        {
+            return Ok(Vec::new());
+        }
+        let paths = sqlx::query_as(
+            "SELECT w.session_id,w.path FROM session_execution_workspaces w JOIN sessions s ON s.id=w.session_id WHERE w.ready=1 AND s.repository IS NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(paths)
+    }
+
     /// Resolve only a session's workspace, without requiring later schema columns.
     /// The outer option means the session exists; the inner option is its workspace.
     pub async fn session_workspace_for(

@@ -281,6 +281,11 @@ impl Tool for CommandTool {
             return Ok(ToolOutput::error("command must not be empty"));
         }
         let background = input.background.unwrap_or(false);
+        if background && context.execution.managed_workspace {
+            return Ok(ToolOutput::error(
+                "This chat's workspace supports foreground commands. Omit background to run the command in the foreground.",
+            ));
+        }
         if background && context.policy.role_read_only {
             return Ok(ToolOutput::error(
                 "Refused: `background: true` is unavailable to a read-only role. \

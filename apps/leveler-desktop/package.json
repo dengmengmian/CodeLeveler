@@ -32,6 +32,8 @@
     "test:r2c": "node scripts/r2c-tool-output.mjs && node scripts/r2c-goal-boundary.mjs",
     "test:long-session": "node scripts/long-session.mjs",
     "test:session-actions": "node scripts/session-actions.mjs",
+    "test:storage": "node scripts/storage-management.mjs",
+    "test:managed-workspaces": "node scripts/managed-workspaces.mjs",
     "test:conversation": "node scripts/conversation.mjs",
     "test:composer": "node scripts/composer.mjs",
     "test:composer-narrow": "node scripts/composer-narrow.mjs",

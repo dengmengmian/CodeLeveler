@@ -14,6 +14,7 @@ const { AttachmentIngress }=require('./attachment-ingress.cjs');
 const { copyText }=require('./clipboard-write.cjs');
 const { settingsMenuItem }=require('./settings-menu.cjs');
 const { WorkspaceFiles }=require('./workspace-files.cjs');
+const managedWorkspace=require('./managed-workspace.cjs');
 const { installTerminalIpc }=require('./terminal-ipc.cjs');
 const { installUserShellIpc }=require('./user-shell-ipc.cjs');
 let closeTerminals=async()=>{};
@@ -31,6 +32,7 @@ let indexReadGeneration=0;
 let lastTask=null,restoring=false;
 const allowedRoots=new Set();
 const sessionRoots=new Map();
+const managedSessionRoots=new Map();
 const appIcons=new Map();
 // The runtime is an explicit input, never a PATH lookup: an installed CLI must
 // not silently become this Desktop's execution authority. A packaged build
@@ -59,11 +61,24 @@ function listSkillCatalog(workspace){
 }
 function addRoot(value){if(typeof value!=='string'||!value||value.length>4096)return;try{allowedRoots.add(realpathSync(value));}catch{/* a missing root is not an authorized path */}}
 function trackSnapshot(snapshot){
-  if(!snapshot||typeof snapshot.repository!=='string')return;
-  addRoot(snapshot.repository);
-  if(typeof snapshot.id==='string'){
-    try{sessionRoots.set(snapshot.id,realpathSync(snapshot.repository));}catch{/* a missing root grants no files */}
+  if(typeof snapshot?.id!=='string')return;
+  if(typeof snapshot.repository==='string'){
+    addRoot(snapshot.repository);
+    try{sessionRoots.set(snapshot.id,realpathSync(snapshot.repository));}catch{sessionRoots.delete(snapshot.id);}
   }
+  if(typeof snapshot.execution_workspace==='string'){
+    managedSessionRoots.set(snapshot.id,snapshot.execution_workspace);
+  }else{
+    managedSessionRoots.delete(snapshot.id);
+  }
+}
+function managedPreferenceFile(){return path.join(app.getPath('userData'),'managed-workspace.json');}
+function getManagedWorkspaceBase(){
+  return managedWorkspace.readBase(managedPreferenceFile(),path.join(app.getPath('documents'),'Leveler'));
+}
+function managedRootFor(sessionId){
+  const workspace=managedSessionRoots.get(sessionId);
+  return workspace ? managedWorkspace.ownedRoot(workspace,sessionId) : null;
 }
 let fileRequests=0;
 const MAX_FILE_REQUESTS=4;
@@ -74,7 +89,7 @@ function withFileSlot(action){
 }
 function workspaceFiles(sessionId){
   if(typeof sessionId!=='string'||!sessionId)throw new Error('Invalid session');
-  const root=sessionRoots.get(sessionId);
+  const root=sessionRoots.get(sessionId)??managedRootFor(sessionId);
   if(!root)throw new Error('当前会话没有可读取的工作区');
   return new WorkspaceFiles({root});
 }
@@ -148,7 +163,21 @@ async function restoreSession(){
   }finally{restoring=false;}
 }
 async function createWindow(){
-  bridge=new Bridge(runtimeBinary(),{onEvent:frame=>{userShellIpc?.observe(frame);if(frame.session_id===attachments.selected?.sessionId){if(frame.event==='snapshot')attachmentSession(frame.data);if(frame.event==='runtime'&&frame.data?.type==='session_updated')attachmentSession(frame.data.session);}if(frame.event==='snapshot')rememberTask(frame.data);attachments.observe(frame);sendFrame(frame);},onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();}});
+  bridge=new Bridge(runtimeBinary(),{
+    onEvent:frame=>{
+      userShellIpc?.observe(frame);
+      const update=frame.event==='snapshot'?frame.data
+        :frame.event==='runtime'&&frame.data?.type==='session_updated'?frame.data.session:null;
+      if(update){
+        trackSnapshot(update);
+        if(frame.session_id===attachments.selected?.sessionId)attachmentSession(update);
+      }
+      if(frame.event==='snapshot')rememberTask(frame.data);
+      attachments.observe(frame);
+      sendFrame(frame);
+    },
+    onState:state=>{sendFrame(state);if(state.state==='connected'&&state.resumed===true&&lastTask)restoreSession();},
+  });
   const workArea=screen.getPrimaryDisplay().workAreaSize;
   // Open comfortably inside the screen: at most 1280×820, never more than ~86% of the work area.
   window=new BrowserWindow({width:Math.max(960,Math.min(1280,Math.round(workArea.width*.86))),height:Math.max(640,Math.min(820,Math.round(workArea.height*.86))),center:true,minWidth:520,minHeight:520,title:'CodeLeveler',...(process.platform==='darwin'?{titleBarStyle:'hiddenInset',trafficLightPosition:{x:16,y:26},vibrancy:'sidebar',visualEffectState:'active',backgroundColor:'#00000000'}:{backgroundColor:'#f9fafb',...(!app.isPackaged&&existsSync(brandIcon)?{icon:brandIcon}:{})}),webPreferences:{preload:path.join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
@@ -247,8 +276,56 @@ app.whenReady().then(async()=>{
   });
   handle('desktop:discard-upload',value=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||!Object.hasOwn(value,'sessionId')||!Object.hasOwn(value,'importId'))throw new Error('Invalid upload discard');return attachments.discard(text(value.sessionId,'session'),text(value.importId,'import'));});
   handle('desktop:folder',async()=>{const result=await dialog.showOpenDialog(window,{title:'选择 Workspace 文件夹',properties:['openDirectory']});if(result.canceled)return null;const id=randomUUID();folders.set(id,result.filePaths[0]);return {id,path:result.filePaths[0]};});
+  handle('desktop:managed-workspace-base',getManagedWorkspaceBase);
+  handle('desktop:managed-workspace-choose-base',async()=>{
+    const result=await dialog.showOpenDialog(window,{title:'选择会话工作目录的存放位置',properties:['openDirectory','createDirectory']});
+    if(result.canceled||!result.filePaths[0])return null;
+    return managedWorkspace.saveBase(managedPreferenceFile(),result.filePaths[0]);
+  });
+  handle('desktop:managed-workspace-reset-base',()=>{
+    rmSync(managedPreferenceFile(),{force:true});
+    return getManagedWorkspaceBase();
+  });
+  handle('desktop:managed-workspace-open-base',async()=>{
+    const {path:base}=getManagedWorkspaceBase();
+    if(!existsSync(base))throw new Error('会话工作目录的存放位置尚未创建');
+    const target=realpathSync(base);
+    if(!statSync(target).isDirectory())throw new Error('会话工作目录的存放位置无法访问');
+    const error=await shell.openPath(target);
+    if(error)throw new Error(error);
+    return {ok:true};
+  });
+  handle('desktop:managed-workspace-open-outputs',async sessionId=>{
+    const root=managedRootFor(text(sessionId,'session'));
+    if(!root)throw new Error('当前会话还没有输出文件夹');
+    const target=managedWorkspace.existingManagedDirectory(path.join(root,'outputs'));
+    const error=await shell.openPath(target);
+    if(error)throw new Error(error);
+    return {ok:true};
+  });
   handle('desktop:create',async selection=>{let workspace=null;if(selection!==null){workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}attachments.activate(null);const connection=await bridge.request('connect',{workspace});selectedSource=connection.source_id;const result=await bridge.request('create',{goal:''});addRoot(workspace);trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
-  handle('desktop:create-identified',async ({selection,requestId,model,collaboration})=>{if(typeof requestId!=='string'||!requestId)throw new Error('identified creation requires request_id');let workspace=null;if(selection!==null){workspace=folders.get(selection);if(!workspace)throw new Error('请重新选择 Workspace 文件夹');}let pinned=null;if(model!==undefined&&model!==null){if(typeof model!=='object'||Array.isArray(model)||Object.keys(model).length!==2||typeof model.provider!=='string'||!model.provider||model.provider.length>256||typeof model.model!=='string'||!model.model||model.model.length>256)throw new Error('Invalid model selection');pinned={provider:model.provider,model:model.model};}let axis=null;if(collaboration!==undefined&&collaboration!==null){if(!['chat','plan','goal'].includes(collaboration))throw new Error('Invalid collaboration selection');axis=collaboration;}attachments.activate(null);const connection=await bridge.request('connect',{workspace});selectedSource=connection.source_id;const result=await bridge.request('create_identified',{goal:'',request_id:requestId,model:pinned,...(axis?{collaboration:axis}:{})});addRoot(workspace);trackSnapshot(result.session);rememberTask(result.session);attachmentSession(result.session);return result;});
+  handle('desktop:create-identified',async ({selection,requestId,model,collaboration})=>{
+    if(typeof requestId!=='string'||!requestId)throw new Error('identified creation requires request_id');
+    const workspace=selection===null?null:folders.get(selection);
+    if(selection!==null&&!workspace)throw new Error('请重新选择 Workspace 文件夹');
+    const pinned=model??null;
+    if(pinned!==null&&(typeof pinned!=='object'||Array.isArray(pinned)||Object.keys(pinned).length!==2
+      ||typeof pinned.provider!=='string'||!pinned.provider||pinned.provider.length>256
+      ||typeof pinned.model!=='string'||!pinned.model||pinned.model.length>256))throw new Error('Invalid model selection');
+    if(collaboration!=null&&!['chat','plan','goal'].includes(collaboration))throw new Error('Invalid collaboration selection');
+    const managed=workspace===null?{managed_workspace_base:getManagedWorkspaceBase().path}:{};
+    attachments.activate(null);
+    const connection=await bridge.request('connect',{workspace});
+    selectedSource=connection.source_id;
+    const result=await bridge.request('create_identified',{
+      goal:'',request_id:requestId,model:pinned,...managed,...(collaboration?{collaboration}:{}),
+    });
+    addRoot(workspace);
+    trackSnapshot(result.session);
+    rememberTask(result.session);
+    attachmentSession(result.session);
+    return result;
+  });
   handle('desktop:open',async task=>{if(!task||typeof task!=='object')throw new Error('Invalid task');attachments.activate(null);let result;try{result=await bridge.request('open',{source_id:text(task.source_id,'source'),session_id:text(task.id,'session')});}catch(error){// A missing workspace is an external state the person can restore; the
     // raw OS error names neither the cause nor the next step.
     if(/No such file or directory|os error 2/i.test(String(error?.message??'')))throw new Error('会话的工作区文件夹不存在或无法访问。请恢复该文件夹后重新打开会话。');
@@ -262,6 +339,7 @@ app.whenReady().then(async()=>{
       throw error;
     }
     sessionRoots.delete(target.session_id);
+    managedSessionRoots.delete(target.session_id);
     if(lastTask?.id===target.session_id&&lastTask.source_id===target.source_id){
       lastTask=null;
       selectedSource=null;
@@ -421,11 +499,49 @@ app.whenReady().then(async()=>{
     if(request.product!==null&&!['safari','chrome','edge','chromium'].includes(request.product))throw new Error('Invalid browser setting');
     return bridge.request('browser_settings_save',{product:request.product});
   });
+  handle('desktop:storage-usage',()=>bridge.request('storage_usage'));
+  handle('desktop:storage-sessions',params=>bridge.request('storage_sessions',params));
+  handle('desktop:storage-session-export',async task=>{
+    if(!task||typeof task!=='object'||Array.isArray(task)||Object.keys(task).length!==2||!Object.hasOwn(task,'id')||!Object.hasOwn(task,'source_id'))throw new Error('Invalid task');
+    const sessionId=text(task.id,'session');
+    const sourceId=text(task.source_id,'source');
+    const filename=sessionId.replace(/[^a-zA-Z0-9-]/g,'').slice(0,40);
+    const selection=await dialog.showSaveDialog(window,{title:'导出对话文本',defaultPath:filename?`leveler-chat-${filename}.md`:'leveler-chat.md',filters:[{name:'Markdown',extensions:['md']}]});
+    if(selection.canceled||!selection.filePath)return {status:'cancelled'};
+    try{return await bridge.request('storage_export_session',{session_id:sessionId,source_id:sourceId,output_path:selection.filePath});}
+    catch(error){if(['outcome_unknown','transport'].includes(error.kind))return {status:'unknown'};throw error;}
+  });
+  handle('desktop:storage-clean-safe',previewId=>{
+    if(typeof previewId!=='string'||!previewId||previewId.length>128)throw new Error('清理预览无效');
+    return bridge.request('storage_clean_safe',{preview_id:previewId});
+  });
   handle('desktop:runtime-reload',()=>bridge.request('runtime_reload',{}));
   handle('desktop:connection-status',()=>bridge.status());
   handle('desktop:reconnect',()=>bridge.reconnect());
   handle('desktop:open-in-app-apps',async()=>{const apps=installedCatalog();return Promise.all(apps.map(async app=>({...app,icon:await appIcon(app.path)})));});
-  handle('desktop:open-in-app',async value=>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid open request');const keys=Object.keys(value);if(keys.some(key=>!['path','appId','action'].includes(key)))throw new Error('Invalid open request');const action=value.action;if(!['open','reveal','default'].includes(action))throw new Error('Invalid open action');const target=resolveTarget(value.path,[...allowedRoots]);if(action==='default'){const error=await shell.openPath(target);if(error)throw new Error(error);return {ok:true};}if(action==='reveal'){if(statSync(target).isDirectory()){const error=await shell.openPath(target);if(error)throw new Error(error);}else shell.showItemInFolder(target);return {ok:true};}const appId=text(value.appId,'application');const catalog=installedCatalog();const selected=catalog.find(candidate=>candidate.id===appId);if(!selected)throw new Error('应用不可用');if(selected.id==='finder'){const error=await shell.openPath(target);if(error)throw new Error(error);return {ok:true};}const child=spawn('/usr/bin/open',['-a',selected.path,target],{detached:true,stdio:'ignore'});child.unref();return {ok:true};});
+  handle('desktop:open-in-app',async value=>{
+    if(!value||typeof value!=='object'||Array.isArray(value)
+      ||Object.keys(value).some(key=>!['path','appId','action','sessionId'].includes(key)))throw new Error('Invalid open request');
+    const action=value.action;
+    if(!['open','reveal','default'].includes(action))throw new Error('Invalid open action');
+    const root=value.sessionId==null?null:managedRootFor(text(value.sessionId,'session'));
+    const target=resolveTarget(value.path,root?[root]:[...allowedRoots]);
+    if(action==='reveal'&&!statSync(target).isDirectory()){
+      shell.showItemInFolder(target);
+      return {ok:true};
+    }
+    if(action!=='open'||value.appId==='finder'){
+      const error=await shell.openPath(target);
+      if(error)throw new Error(error);
+      return {ok:true};
+    }
+    const appId=text(value.appId,'application');
+    const selected=installedCatalog().find(candidate=>candidate.id===appId);
+    if(!selected)throw new Error('应用不可用');
+    const child=spawn('/usr/bin/open',['-a',selected.path,target],{detached:true,stdio:'ignore'});
+    child.unref();
+    return {ok:true};
+  });
   handle('desktop:deliver',envelope=>{validateEnvelope(envelope,(sessionId,ref)=>attachments.authorize(sessionId,ref));if(['submit_message','submit_user_input'].includes(envelope.command.type)&&envelope.command.attachments?.length&&attachments.selected?.vision!==true)throw new Error('当前模型不支持图片，请切换到视觉模型或移除附件');if(envelope.command.type==='run_interactive_shell')userShellIpc?.track(envelope.command_id,envelope.session_id);return bridge.request('deliver',{envelope}).then(()=>({ok:true}),error=>{if(envelope.command.type==='run_interactive_shell'&&error.kind==='rejected')userShellIpc?.untrack(envelope.command_id);return {ok:false,error:{message:error.message,kind:error.kind ?? 'outcome_unknown'}};});});
   // Read-only credential review: the host runs the same detector the runtime
   // admission uses and returns masks, names and spans — never the value.

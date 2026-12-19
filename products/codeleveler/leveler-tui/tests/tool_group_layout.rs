@@ -39,6 +39,7 @@ fn opened() -> AppState {
     let snap = UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("~/x".into()),
         task_status: None,
         task_terminal: None,

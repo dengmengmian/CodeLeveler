@@ -20,6 +20,7 @@ fn snapshot(repo: Option<&str>) -> UiSessionSnapshot {
     UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: repo.map(str::to_string),
         task_status: None,
         task_terminal: None,

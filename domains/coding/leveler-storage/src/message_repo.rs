@@ -18,6 +18,37 @@ impl<'a> MessageRepository<'a> {
         }
     }
 
+    /// Canonical records that can still name a content-addressed text artifact.
+    /// Keep any matching string, including carried context and archived rows.
+    pub async fn artifact_reference_hashes(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, StorageError> {
+        use futures_util::TryStreamExt;
+        let mut rows = sqlx::query_scalar::<_, String>(
+            "SELECT payload FROM session_messages WHERE instr(payload, '.txt') > 0
+             UNION ALL SELECT payload FROM events WHERE instr(payload, '.txt') > 0
+             UNION ALL SELECT payload FROM turns WHERE instr(payload, '.txt') > 0
+             UNION ALL SELECT content FROM session_inputs WHERE instr(content, '.txt') > 0
+             UNION ALL SELECT path FROM artifacts WHERE instr(path, '.txt') > 0",
+        )
+        .fetch(self.db.pool());
+        let mut hashes = std::collections::HashSet::new();
+        while let Some(payload) = rows.try_next().await? {
+            for (end, _) in payload.match_indices(".txt") {
+                let Some(start) = end.checked_sub(64) else {
+                    continue;
+                };
+                let Some(hash) = payload.get(start..end) else {
+                    continue;
+                };
+                if hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    hashes.insert(hash.to_ascii_lowercase());
+                }
+            }
+        }
+        Ok(hashes)
+    }
+
     /// Every durable payload that may reference a media-store object, across
     /// all sessions.
     ///
@@ -102,6 +133,37 @@ impl<'a> std::ops::Deref for MessageRepository<'a> {
 mod tests {
     use super::*;
     use crate::{SessionRecord, SessionRepository};
+
+    #[tokio::test]
+    async fn artifact_cleanup_sees_references_in_archived_messages_events_and_turns() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let now = leveler_core::now();
+        let session = SessionRecord::new("/r", "g", "m", now);
+        let sessions = SessionRepository::new(&db);
+        sessions.create(&session).await.unwrap();
+        let id = SessionId::new(session.id);
+        let hashes = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
+        let payload =
+            |hash: &str| serde_json::json!({"text": format!("目录/{hash}.txt")}).to_string();
+        let messages = MessageRepository::new(&db);
+        messages
+            .append(&id, &[payload(&hashes[0])], now)
+            .await
+            .unwrap();
+        crate::EventRepository::new(&db)
+            .append(&id, None, "context_snapshot", &payload(&hashes[1]), now)
+            .await
+            .unwrap();
+        crate::TurnRepository::new(&db)
+            .start(&id, "user", Some(&payload(&hashes[2])), now)
+            .await
+            .unwrap();
+        sessions.set_archived(&id, Some(now)).await.unwrap();
+        assert_eq!(
+            messages.artifact_reference_hashes().await.unwrap(),
+            hashes.into_iter().collect()
+        );
+    }
 
     /// The delivery record is the structured review settlement notice, not a
     /// review row or a phrase in some other row.

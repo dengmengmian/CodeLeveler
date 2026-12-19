@@ -94,6 +94,7 @@ impl ScriptedRuntime {
         UiSessionSnapshot {
             history: None,
             id: session.clone(),
+            execution_workspace: None,
             repository: None,
             goal: "Scheduled action: edge".into(),
             title: None,

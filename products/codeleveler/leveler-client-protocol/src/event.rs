@@ -1480,6 +1480,7 @@ mod tests {
         UiSessionSnapshot {
             history: None,
             id: SessionId::new("sess-1"),
+            execution_workspace: None,
             repository: Some("repo".to_string()),
             task_status: None,
             task_terminal: None,

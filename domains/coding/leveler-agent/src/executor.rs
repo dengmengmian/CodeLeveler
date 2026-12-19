@@ -3037,6 +3037,7 @@ impl Executor {
             .execution
             .workspace
             .as_ref()
+            .filter(|_| !self.tool_context.execution.managed_workspace)
             .map(|workspace| workspace.root());
         let Some(root) = root else {
             return RuleTurnContext {
@@ -3212,6 +3213,9 @@ impl Executor {
             })
             .segments();
         let mut prompt = String::new();
+        if self.tool_context.execution.managed_workspace {
+            prompt.push_str("\n\nSave deliverables under outputs/ in this chat's working directory unless the user specifies a different location. Run commands in the foreground.");
+        }
         match self.agent_role {
             AgentRole::Explorer => prompt.push_str(
                 "\n\nYou are an EXPLORER sub-agent. You have read-only tools: `read` and a \

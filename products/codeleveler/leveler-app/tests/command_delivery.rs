@@ -2047,6 +2047,130 @@ async fn no_workspace_session_persists_none_and_cannot_start_a_user_shell() {
 }
 
 #[tokio::test]
+async fn managed_workspace_is_created_by_first_turn_and_restored_by_session_id() {
+    use leveler_test_support::{MockResponse, MockServer};
+    let invocation = |id: &str, command: &str, background: bool| {
+        let arguments =
+            serde_json::json!({"command": command, "background": background}).to_string();
+        let call = serde_json::json!({
+            "choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": id, "type": "function",
+                "function": {"name": "command", "arguments": arguments},
+            }]}}]
+        })
+        .to_string();
+        let finish = serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}).to_string();
+        MockResponse::sse(&[&call, &finish])
+    };
+    let command = if cfg!(windows) {
+        r"echo managed-output>outputs\result.txt"
+    } else {
+        "echo managed-output > outputs/result.txt"
+    };
+    let chunk =
+        serde_json::json!({"choices":[{"index":0,"delta":{"content":"done"} }]}).to_string();
+    let finish =
+        serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}).to_string();
+    let server = MockServer::start(vec![
+        invocation("call_background", command, true),
+        invocation("call_foreground", command, false),
+        MockResponse::sse(&[&chunk, &finish]),
+    ])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    write_config(tmp.path(), &server.base_url());
+    let home = leveler_core::LevelerHome::from_root(tmp.path().join("home"));
+    let open = || {
+        InProcessRuntimeClient::new(
+            Arc::new(
+                Application::assemble(Layout::no_workspace(
+                    home.clone(),
+                    Some(tmp.path().join("configs")),
+                ))
+                .unwrap(),
+            ),
+            ModelRef::new("mock", "m"),
+            PermissionProfile::Assisted,
+            false,
+        )
+    };
+    let documents = tmp.path().join("Documents");
+    let base = documents.join("Leveler");
+    let runtime = open();
+    let request = CreateSessionRequest {
+        request_id: Some(CommandId::new("managed-chat-create")),
+        collaboration: leveler_local_transport::CollaborationMode::Chat,
+        workspace: serde_json::from_value(serde_json::json!({"kind": "managed", "base": base}))
+            .unwrap(),
+        goal: "managed chat".into(),
+        model: None,
+        mode: WirePermissionProfile::Assisted,
+        permission_contract: None,
+        approval_policy: leveler_client_protocol::ApprovalPolicy::Interactive,
+    };
+    let first = runtime.create_session(request.clone()).await.unwrap();
+    let id = first.session.id;
+    assert!(first.session.repository.is_none());
+    assert!(!documents.exists());
+    let mut retry = request;
+    retry.workspace = serde_json::from_value(serde_json::json!({
+        "kind": "managed",
+        "base": tmp.path().join("changed-preference"),
+    }))
+    .unwrap();
+    let retry = runtime.create_session(retry).await.unwrap();
+    assert_eq!(retry.session.id, id);
+    assert!(
+        !base.exists(),
+        "blank drafts leave no visible workspace directory"
+    );
+
+    let mut events = runtime.subscribe_session(&id);
+    runtime
+        .deliver(submission("managed-chat-input", &id, "Hello"))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                RuntimeEvent::TurnAnswered | RuntimeEvent::TurnCompleted => break,
+                RuntimeEvent::TurnFailed { error, .. } => panic!("managed chat failed: {error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let state = serde_json::to_value(runtime.snapshot(&id).await.unwrap()).unwrap();
+    let workspace = std::path::PathBuf::from(state["execution_workspace"].as_str().unwrap());
+    assert!(workspace.starts_with(std::fs::canonicalize(&base).unwrap()));
+    assert_eq!(
+        workspace.file_name().unwrap().to_str().unwrap(),
+        format!("chat-{id}")
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("outputs/result.txt"))
+            .unwrap()
+            .trim(),
+        "managed-output",
+    );
+    let requests = server.request_bodies().await;
+    assert!(requests[0].contains("deliverables under outputs/"));
+    assert!(
+        requests[1].contains("supports foreground commands"),
+        "{requests:?}"
+    );
+    assert!(!tmp.path().join("changed-preference").exists());
+    drop(runtime);
+    let restored = open().snapshot(&id).await.unwrap();
+    assert!(restored.repository.is_none());
+    assert_eq!(
+        serde_json::to_value(restored).unwrap()["execution_workspace"],
+        state["execution_workspace"]
+    );
+}
+
+#[tokio::test]
 async fn no_workspace_chat_uses_the_existing_runtime_and_restores_answer_and_terminal() {
     use leveler_test_support::{MockResponse, MockServer};
     let chunk = serde_json::json!({"choices":[{"index":0,"delta":{"content":"这段文字已润色。"}}]})

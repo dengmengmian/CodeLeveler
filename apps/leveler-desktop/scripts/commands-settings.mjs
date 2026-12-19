@@ -210,10 +210,12 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('#settings-nav-list button').filter({ hasText: '模型' }).click();
   // R2a split the surfaces: the settings page owns providers and the default
-  // model, while the ACTIVE session's model is the composer picker. Assert the
-  // real settings rows, then switch the session through its real control.
-  await page.waitForFunction(() => document.querySelectorAll('.provider-row.provider-model-row').length >= 2);
-  evidence.settings_model_rows = await page.locator('.provider-row.provider-model-row').count();
+  // model, while the active session's model is the composer picker.
+  await page.locator('.provider-default-change').click();
+  const defaults = page.getByRole('menuitemradio');
+  assert.ok(await defaults.count() >= 2);
+  evidence.settings_model_rows = await defaults.count();
+  await page.keyboard.press('Escape');
   await closeSettings();
   await page.locator('#model-picker').click();
   await page.waitForSelector('.menu .menu-item');

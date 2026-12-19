@@ -20,6 +20,7 @@ fn session_snapshot(collaboration: Option<String>) -> UiSessionSnapshot {
     UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("~/Develop/codeleveler".to_string()),
         task_status: None,
         task_terminal: None,

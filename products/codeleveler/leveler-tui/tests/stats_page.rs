@@ -66,6 +66,7 @@ fn opened() -> AppState {
             session: UiSessionSnapshot {
                 history: None,
                 id: SessionId::new("stats"),
+                execution_workspace: None,
                 repository: Some("/repo".into()),
                 task_status: None,
                 task_terminal: None,

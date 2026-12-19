@@ -5405,6 +5405,20 @@ impl InProcessRuntimeClient {
                 .admit(session_id)
                 .map_err(|error| ClientError::Runtime(error.to_string()))?
         };
+        if !text.trim().is_empty() || !image_refs.is_empty() {
+            let workspace_ready = match self.app.prepare_managed_workspace(session_id).await {
+                Ok(changed) => changed,
+                Err(error) => {
+                    self.active.finish(&admission);
+                    return Err(ClientError::Runtime(error.to_string()));
+                }
+            };
+            if workspace_ready && let Ok(session) = self.snapshot(session_id).await {
+                let _ = self
+                    .events_for(session_id)
+                    .send(RuntimeEvent::SessionUpdated { session });
+            }
+        }
         // One session has one live turn. A seed or goal permit that the
         // previous turn never consumed must not reach this one; pending input
         // permits stay because they belong to journal rows this turn may
@@ -12179,10 +12193,18 @@ impl InteractiveRuntimeClient for InProcessRuntimeClient {
         )
         .await?;
         let foreign_origin = project_foreign_origin(&db, session_id).await;
+        let execution_workspace = if self.app.layout.primary_workspace().is_none() {
+            crate::managed_workspace::ready_path(&db, session_id)
+                .await
+                .map_err(|error| ClientError::Runtime(error.to_string()))?
+        } else {
+            None
+        };
 
         Ok(UiSessionSnapshot {
             history,
             id: session_id.clone(),
+            execution_workspace,
             repository: crate::session_projection::project_workspace_path(
                 record.repository.as_deref(),
             ),
@@ -12778,6 +12800,11 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
         match &request.workspace {
             CreateWorkspaceSelection::RuntimeDefault => {},
             CreateWorkspaceSelection::None if self.app.layout.primary_workspace().is_none() => {},
+            CreateWorkspaceSelection::Managed { .. }
+                if self.app.layout.primary_workspace().is_none() && request.request_id.is_some() => {}
+            CreateWorkspaceSelection::Managed { .. } => return Err(ClientError::Runtime(
+                "A managed workspace requires identified creation on the no-project runtime.".into(),
+            )),
             CreateWorkspaceSelection::Workspace { path } => {
                 let root = std::fs::canonicalize(path).map_err(|error| ClientError::Runtime(error.to_string()))?;
                 if self.app.layout.primary_workspace() != Some(root.as_path()) {
@@ -12786,9 +12813,15 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
             },
             _ => return Err(ClientError::Runtime("no-workspace session belongs to the no-workspace runtime source; connect to its owner".into())),
         }
+        // The base is a Desktop preference, not intent sent by the user.
+        // A lost response can be retried after that preference changes.
+        let mut intent = request.clone();
+        if let CreateWorkspaceSelection::Managed { base } = &mut intent.workspace {
+            base.clear();
+        }
         let fingerprint = format!(
             "create_session:{}",
-            serde_json::to_string(&request)
+            serde_json::to_string(&intent)
                 .map_err(|error| ClientError::Runtime(error.to_string()))?
         );
         if let Some(request_id) = request.request_id.as_ref() {
@@ -12881,6 +12914,13 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
         // its stderr is a log file nobody reads).
         let substitution_notice =
             substitution_notice.or_else(|| self.app.take_default_model_notice());
+        let managed_binding = match &request.workspace {
+            CreateWorkspaceSelection::Managed { base } => Some(
+                crate::managed_workspace::plan_workspace(base, self.app.layout.home().root())
+                    .map_err(|error| ClientError::Runtime(error.to_string()))?,
+            ),
+            _ => None,
+        };
         let identified = request.request_id.is_some();
         let (session_id, inserted) = if let Some(request_id) = request.request_id.as_ref() {
             let db = self
@@ -12916,6 +12956,9 @@ impl leveler_local_transport::LocalRuntimeService for InProcessRuntimeClient {
                     },
                     request_id,
                     &fingerprint,
+                    managed_binding
+                        .as_ref()
+                        .map(|(id, path)| (id, path.as_str())),
                 )
                 .await
                 .map_err(|error| ClientError::Runtime(error.to_string()))?
@@ -13910,6 +13953,7 @@ async fn compact_conversation(
             session: UiSessionSnapshot {
                 history: None,
                 id: session_id.clone(),
+                execution_workspace: None,
                 repository: crate::session_projection::project_workspace_path(
                     record.repository.as_deref(),
                 ),

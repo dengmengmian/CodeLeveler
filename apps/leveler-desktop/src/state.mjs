@@ -537,6 +537,7 @@ export function applySessionMetadata(state,snapshot,{liveProjection=true}={}){
   if(!Object.hasOwn(metadata,'execution_task'))metadata.execution_task=undefined;
   if(!Object.hasOwn(metadata,'task_terminal'))metadata.task_terminal=undefined;
   if(!Object.hasOwn(metadata,'model_switch'))metadata.model_switch=undefined;
+  if(!Object.hasOwn(metadata,'execution_workspace'))metadata.execution_workspace=undefined;
   // The header/picker shows the session's NEXT model (the committed choice).
   // `model` names the model a live turn is still sending to; showing it as
   // the selection would present the old model as current after a mid-turn

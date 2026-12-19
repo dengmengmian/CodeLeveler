@@ -1689,6 +1689,25 @@ pub(crate) async fn cmd_serve(
     // durable transcripts/turns/events. Run after ownership is established and
     // before any transport serves work, so no import can race the sweep.
     app.sweep_media_store().await;
+    let artifact_cleanup_app = Arc::clone(&app);
+    tokio::spawn(async move { artifact_cleanup_app.sweep_tool_artifacts().await });
+    // Tool caches are shared by workspace daemons. Cleanup keeps the cache
+    // lease for each deletion and runs away from the startup/turn lane.
+    let storage_home = app.layout.home().clone();
+    tokio::task::spawn_blocking(move || {
+        use leveler_project::hygiene::{execute_tool_cache_cleanup, plan_tool_cache_cleanup};
+        let options = crate::clean_cmd::options_from_config(&storage_home);
+        let plan = plan_tool_cache_cleanup(&storage_home, &options);
+        if !plan.is_empty() {
+            let report = execute_tool_cache_cleanup(&storage_home, &plan, &options);
+            if !report.failures.is_empty() {
+                tracing::debug!(
+                    failed = report.failures.len(),
+                    "tool-cache cleanup deferred"
+                );
+            }
+        }
+    });
     // The daemon is the workspace's runtime for every attached client. Resume
     // capture work a previous process left claimable; without this the daemon
     // would only retry it when the original session ran another turn.

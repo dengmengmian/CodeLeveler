@@ -77,6 +77,8 @@ pub struct ToolContext {
 #[derive(Clone)]
 pub struct ExecutionResources {
     pub workspace: Option<Arc<Workspace>>,
+    /// A chat-owned execution directory has no project config or background host.
+    pub managed_workspace: bool,
     pub runner: Arc<CommandRunner>,
     pub environment: Arc<leveler_core::EnvSnapshot>,
     /// Captures original file content before the first write, for rollback.
@@ -520,7 +522,15 @@ impl ToolContext {
         mode: PermissionProfile,
         environment: Arc<leveler_core::EnvSnapshot>,
     ) -> Self {
-        Self::with_optional_workspace(Some(workspace), mode, environment)
+        Self::with_optional_workspace(Some(workspace), mode, environment, false)
+    }
+
+    pub fn with_managed_workspace(
+        workspace: Workspace,
+        mode: PermissionProfile,
+        environment: Arc<leveler_core::EnvSnapshot>,
+    ) -> Self {
+        Self::with_optional_workspace(Some(workspace), mode, environment, true)
     }
 
     /// Construct a context without any user filesystem or shell capability.
@@ -528,21 +538,26 @@ impl ToolContext {
         mode: PermissionProfile,
         environment: Arc<leveler_core::EnvSnapshot>,
     ) -> Self {
-        Self::with_optional_workspace(None, mode, environment)
+        Self::with_optional_workspace(None, mode, environment, false)
     }
 
     fn with_optional_workspace(
         workspace: Option<Workspace>,
         mode: PermissionProfile,
         environment: Arc<leveler_core::EnvSnapshot>,
+        managed_workspace: bool,
     ) -> Self {
         let definition_trust = Arc::new(leveler_definition_trust::DefinitionTrustView::load(
             leveler_core::LevelerHome::resolve(&environment).root(),
-            workspace.as_ref().map(Workspace::root),
+            workspace
+                .as_ref()
+                .filter(|_| !managed_workspace)
+                .map(Workspace::root),
         ));
         Self {
             execution: ExecutionResources {
                 workspace: workspace.map(Arc::new),
+                managed_workspace,
                 definition_trust,
                 definition_trust_authorizer: None,
                 runner: Arc::new(CommandRunner::with_environment(environment.clone())),

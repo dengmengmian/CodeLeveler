@@ -1112,6 +1112,7 @@ fn a_reconnect_restores_the_running_clock_and_output() {
     let mut snap = leveler_client_protocol::UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,
@@ -1349,6 +1350,7 @@ fn background_command_identity_is_complete_live_and_restored() {
     let mut snap = leveler_client_protocol::UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,

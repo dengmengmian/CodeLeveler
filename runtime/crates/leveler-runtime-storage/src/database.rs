@@ -102,7 +102,6 @@ impl Database {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
             .busy_timeout(std::time::Duration::from_secs(5))
             .foreign_keys(true);
 
@@ -114,6 +113,26 @@ impl Database {
             .connect_with(options.clone().foreign_keys(false))
             .await?;
         let result = async {
+            // SQLite needs its pointer map before the first table is created.
+            // Existing stores keep their mode and migration checksums.
+            let empty: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table')",
+            )
+            .fetch_one(&migration_pool)
+            .await?;
+            let mode: i64 = sqlx::query_scalar("PRAGMA auto_vacuum")
+                .fetch_one(&migration_pool)
+                .await?;
+            if empty && mode == 0 {
+                sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
+                    .execute(&migration_pool)
+                    .await?;
+            }
+            // Switching an empty file to WAL first prevents SQLite from
+            // enabling the pointer map without a full rebuild.
+            sqlx::query("PRAGMA journal_mode = WAL")
+                .execute(&migration_pool)
+                .await?;
             migrate(&migration_pool).await?;
             if !sqlx::query("PRAGMA foreign_key_check")
                 .fetch_all(&migration_pool)
@@ -136,7 +155,7 @@ impl Database {
         leveler_core::private_fs::restrict_sqlite(path)?;
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
-            .connect_with(options)
+            .connect_with(options.journal_mode(SqliteJournalMode::Wal))
             .await?;
         Ok(Self { pool })
     }

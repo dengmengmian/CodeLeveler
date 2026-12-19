@@ -8,11 +8,12 @@
 
 use std::path::PathBuf;
 
+use leveler_core::LevelerHome;
 use leveler_project::Layout;
 use leveler_project::hygiene::{
     CleanupKind, CleanupOptions, CleanupPlan, CleanupReport, DEFAULT_CACHE_IDLE_TTL,
     DEFAULT_EPHEMERAL_TTL, DEFAULT_TOOL_CACHE_BUDGET_BYTES, Safety, ephemeral_base_dir,
-    execute_plan_under, plan_cleanup,
+    execute_plan_under, execute_tool_cache_cleanup, plan_cleanup, plan_tool_cache_cleanup,
 };
 use leveler_tui::Locale;
 
@@ -49,10 +50,13 @@ pub struct CleanArgs {
 }
 
 /// Options assembled from the user's `[storage]` config, falling back to the
-/// built-in policy. Centralised so the CLI and a future TUI entry agree.
-fn options_from_config() -> CleanupOptions {
+/// built-in policy. The CLI, TUI and Desktop share this policy.
+pub(crate) fn options_from_config(home: &LevelerHome) -> CleanupOptions {
     let mut options = CleanupOptions::default();
-    let Ok(config) = leveler_app::GlobalConfig::load() else {
+    let Some(config) = std::fs::read_to_string(home.config_file())
+        .ok()
+        .and_then(|text| leveler_app::GlobalConfig::from_toml_str(&text).ok())
+    else {
         return options;
     };
     if let Some(bytes) = config.tool_cache_max_bytes() {
@@ -67,6 +71,51 @@ fn options_from_config() -> CleanupOptions {
         DEFAULT_CACHE_IDLE_TTL,
     );
     options
+}
+
+fn scan_selected_cleanup(
+    home: &LevelerHome,
+    ephemeral: &std::path::Path,
+    options: &CleanupOptions,
+) -> CleanupPlan {
+    let mut plan = plan_cleanup(
+        home,
+        ephemeral,
+        &CleanupOptions {
+            include_cache: false,
+            ..options.clone()
+        },
+    );
+    if options.include_cache {
+        plan.entries
+            .extend(plan_tool_cache_cleanup(home, options).entries);
+        plan.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    }
+    plan
+}
+
+fn execute_selected_cleanup(
+    home: &LevelerHome,
+    ephemeral: PathBuf,
+    options: &CleanupOptions,
+    plan: CleanupPlan,
+) -> CleanupReport {
+    let (cache, other): (Vec<_>, Vec<_>) = plan
+        .entries
+        .into_iter()
+        .partition(|entry| entry.kind == CleanupKind::ToolCache);
+    let roots = [home.root().to_path_buf(), ephemeral];
+    let mut report = execute_plan_under(&CleanupPlan { entries: other }, false, &roots);
+    if cache.is_empty() {
+        return report;
+    }
+    let cache = execute_tool_cache_cleanup(home, &CleanupPlan { entries: cache }, options);
+    report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(cache.reclaimed_bytes);
+    report.removed += cache.removed;
+    report.skipped += cache.skipped;
+    report.reclaimed_by_kind.extend(cache.reclaimed_by_kind);
+    report.failures.extend(cache.failures);
+    report
 }
 
 fn human_bytes(bytes: u64) -> String {
@@ -195,6 +244,13 @@ fn render_report(report: &CleanupReport, lang: Lang) -> String {
         pad_label(lang.pick("条目", "Items"), 24),
         report.removed
     ));
+    if report.skipped > 0 {
+        out.push_str(&format!(
+            "  {}{:>10}\n",
+            pad_label(lang.pick("已跳过", "Skipped"), 24),
+            report.skipped
+        ));
+    }
     if !report.failures.is_empty() {
         out.push('\n');
         out.push_str(lang.pick("部分数据未能清理\n", "Some items could not be cleaned\n"));
@@ -220,9 +276,9 @@ fn render_report(report: &CleanupReport, lang: Lang) -> String {
 
 pub fn cmd_clean(layout: Layout, args: CleanArgs) -> anyhow::Result<std::process::ExitCode> {
     let lang = Lang::detect();
-    let options = options_from_config();
+    let options = options_from_config(layout.home());
     let ephemeral = ephemeral_base_dir();
-    let plan = plan_cleanup(layout.home(), &ephemeral, &options);
+    let plan = scan_selected_cleanup(layout.home(), &ephemeral, &options);
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&plan)?);
@@ -238,7 +294,8 @@ pub fn cmd_clean(layout: Layout, args: CleanArgs) -> anyhow::Result<std::process
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
-    // Freeze the selection from the plan: no re-scan between here and deletion.
+    // Freeze the approved selection. Execution can leave a selected item
+    // alone if it is now in use, but cannot add newly eligible paths.
     let mut selection = plan.clone();
     if args.safe {
         selection.safe_only();
@@ -283,8 +340,7 @@ pub fn cmd_clean(layout: Layout, args: CleanArgs) -> anyhow::Result<std::process
         );
     }
 
-    let roots = vec![layout.home().root().to_path_buf(), ephemeral];
-    let report = execute_plan_under(&selection, false, &roots);
+    let report = execute_selected_cleanup(layout.home(), ephemeral, &options, selection);
     print!("{}", render_report(&report, lang));
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -369,9 +425,9 @@ pub fn clean_host() -> leveler_tui::CleanHost {
     let scan_frozen = frozen.clone();
     let scan = Arc::new(move || {
         match std::panic::catch_unwind(|| {
-            let options = options_from_config();
             let home = leveler_core::LevelerHome::resolve(leveler_core::environment());
-            plan_cleanup(&home, &ephemeral_base_dir(), &options)
+            let options = options_from_config(&home);
+            scan_selected_cleanup(&home, &ephemeral_base_dir(), &options)
         }) {
             Ok(plan) => {
                 let view = plan_view(&plan);
@@ -392,8 +448,8 @@ pub fn clean_host() -> leveler_tui::CleanHost {
         let mut selection = plan;
         selection.safe_only();
         let home = leveler_core::LevelerHome::resolve(leveler_core::environment());
-        let roots = vec![home.root().to_path_buf(), ephemeral_base_dir()];
-        let report = execute_plan_under(&selection, false, &roots);
+        let options = options_from_config(&home);
+        let report = execute_selected_cleanup(&home, ephemeral_base_dir(), &options, selection);
         result_view(&report)
     });
     leveler_tui::CleanHost { scan, run_safe }

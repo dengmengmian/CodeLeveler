@@ -79,6 +79,7 @@ fn snapshot(origin: Option<UiForeignOrigin>) -> leveler_client_protocol::UiSessi
     leveler_client_protocol::UiSessionSnapshot {
         history: None,
         id: SessionId::new("requester"),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,

@@ -184,6 +184,10 @@ pub enum CreateWorkspaceSelection {
     Workspace {
         path: String,
     },
+    /// A managed per-session directory rooted at the user's selected base.
+    Managed {
+        base: String,
+    },
 }
 
 /// Everything the daemon needs to create a new interactive session.
@@ -1542,6 +1546,16 @@ mod transport {
                 // no approvals, and the Agent may read the control plane.
                 // The local socket's file permission is the human boundary;
                 // a TCP token is not.
+                if !transport_trusted
+                    && matches!(request.workspace, CreateWorkspaceSelection::Managed { .. })
+                {
+                    return send_result(
+                        &mut stream,
+                        Err(ClientError::Runtime(
+                            "managed workspaces may only be requested from the trusted local transport".into(),
+                        )),
+                    ).await;
+                }
                 if !transport_trusted && request.mode == PermissionProfile::FullAccess {
                     return send_result(
                         &mut stream,
@@ -4825,6 +4839,7 @@ mod tests {
                 snapshot: Arc::new(Mutex::new(UiSessionSnapshot {
                     history: None,
                     id: SessionId::new("s1"),
+                    execution_workspace: None,
                     repository: Some("/repo".to_string()),
                     task_status: None,
                     task_terminal: None,

@@ -90,6 +90,7 @@ fn snapshot(id: &str, goal: &str, repo: Option<&str>, model: &str) -> UiSessionS
     UiSessionSnapshot {
         history: None,
         id: SessionId::new(id),
+        execution_workspace: None,
         repository: repo.map(str::to_string),
         task_status: None,
         task_terminal: None,

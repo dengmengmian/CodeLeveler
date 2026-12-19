@@ -533,7 +533,7 @@ impl TaskEngine {
     /// Create and persist the session row, including its execution config,
     /// and the durable task row associated with it.
     pub async fn create_task(&self, session: &NewSession) -> Result<SessionId, EngineError> {
-        Ok(self.create_task_with_identity(session, None).await?.0)
+        Ok(self.create_task_with_identity(session, None, None).await?.0)
     }
 
     /// Create using an issuer identity bound to the caller's original intent.
@@ -542,15 +542,21 @@ impl TaskEngine {
         session: &NewSession,
         request_id: &leveler_core::CommandId,
         fingerprint: &str,
+        execution_workspace: Option<(&SessionId, &str)>,
     ) -> Result<(SessionId, bool), EngineError> {
-        self.create_task_with_identity(session, Some((request_id, fingerprint)))
-            .await
+        self.create_task_with_identity(
+            session,
+            Some((request_id, fingerprint)),
+            execution_workspace,
+        )
+        .await
     }
 
     async fn create_task_with_identity(
         &self,
         session: &NewSession,
         identity: Option<(&leveler_core::CommandId, &str)>,
+        execution_workspace: Option<(&SessionId, &str)>,
     ) -> Result<(SessionId, bool), EngineError> {
         let now = leveler_core::now();
         let mut record = SessionRecord::new_with_optional_model(
@@ -560,6 +566,9 @@ impl TaskEngine {
             now,
         );
         record.model_pinned = session.model_pinned;
+        if let Some((id, _)) = execution_workspace {
+            record.id = id.as_str().into();
+        }
         if let Some(axes) = &session.axes {
             record = record.with_axes(&axes.collaboration, "single");
         }
@@ -575,6 +584,7 @@ impl TaskEngine {
                     session.kind.as_str(),
                     request_id,
                     fingerprint,
+                    execution_workspace.map(|(_, path)| path),
                 )
                 .await?;
             return Ok((SessionId::new(task.as_str()), inserted));

@@ -135,12 +135,14 @@ try {
   // Model capability facts are shown read-only on the model page.
   await page.keyboard.press(shortcut(','));
   await page.locator('#settings-nav-list button').filter({ hasText: '模型与 Provider' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.provider-model-row').length > 0, null, { timeout: 30000 });
-  const rowText = await page.locator('.provider-model-row').first().innerText();
+  const provider = page.locator('.provider-card').first();
+  await provider.locator('summary').click();
+  const modelRow = provider.locator('.provider-model-row').first();
+  await modelRow.waitFor();
+  const rowText = await modelRow.innerText();
   assert.match(rowText, /视觉/);
   assert.match(rowText, /推理/);
   assert.match(rowText, /上下文/);
-  assert.match(await page.locator('#settings-content').innerText(), /只读展示/);
   assert.equal(await page.locator('.provider-model-row input, .provider-model-row select').count(), 0, 'capability facts are not editable controls');
   evidence.model_facts = rowText.replace(/\n/g, ' | ');
   await page.screenshot({ path: path.join(output, 'r5-settings-model-facts.png') });

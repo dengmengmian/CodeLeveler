@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 
-use leveler_core::TaskId;
+use leveler_core::{SessionId, TaskId};
 
 use crate::{Database, SessionRecord, StorageError};
 
@@ -36,6 +36,7 @@ pub trait TaskCreationStore: Send + Sync {
         kind: &str,
         request_id: &leveler_core::CommandId,
         fingerprint: &str,
+        execution_workspace: Option<&str>,
     ) -> Result<(TaskId, bool), StorageError>;
 }
 
@@ -50,7 +51,7 @@ impl TaskCreationStore for Database {
         kind: &str,
     ) -> Result<TaskId, StorageError> {
         Ok(self
-            .create_task_once(record, mode, permission_contract, sandbox, kind, None)
+            .create_task_once(record, mode, permission_contract, sandbox, kind, None, None)
             .await?
             .0)
     }
@@ -64,6 +65,7 @@ impl TaskCreationStore for Database {
         kind: &str,
         request_id: &leveler_core::CommandId,
         fingerprint: &str,
+        execution_workspace: Option<&str>,
     ) -> Result<(TaskId, bool), StorageError> {
         self.create_task_once(
             record,
@@ -72,12 +74,45 @@ impl TaskCreationStore for Database {
             sandbox,
             kind,
             Some((request_id, fingerprint)),
+            execution_workspace,
         )
         .await
     }
 }
 
 impl Database {
+    /// Read the optional durable execution path and its provisioning state.
+    pub async fn session_execution_workspace(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<(String, bool)>, StorageError> {
+        Ok(sqlx::query_as(
+            "SELECT path, ready FROM session_execution_workspaces WHERE session_id = ?1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    /// A fully provisioned directory may be shown to the user and used by tools.
+    pub async fn mark_session_execution_workspace_ready(
+        &self,
+        id: &SessionId,
+    ) -> Result<(), StorageError> {
+        let updated =
+            sqlx::query("UPDATE session_execution_workspaces SET ready = 1 WHERE session_id = ?1")
+                .bind(id.as_str())
+                .execute(self.pool())
+                .await?;
+        if updated.rows_affected() != 1 {
+            return Err(StorageError::InvalidData(
+                "execution workspace no longer belongs to the session".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn create_task_once(
         &self,
         record: &SessionRecord,
@@ -86,6 +121,7 @@ impl Database {
         sandbox: bool,
         kind: &str,
         identity: Option<(&leveler_core::CommandId, &str)>,
+        execution_workspace: Option<&str>,
     ) -> Result<(TaskId, bool), StorageError> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         if let Some((request_id, fingerprint)) = identity {
@@ -141,6 +177,15 @@ impl Database {
             .bind(&record.created_at)
             .execute(&mut *tx)
             .await?;
+        if let Some(path) = execution_workspace {
+            sqlx::query(
+                "INSERT INTO session_execution_workspaces (session_id, path) VALUES (?1, ?2)",
+            )
+            .bind(&record.id)
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+        }
         if let Some((request_id, fingerprint)) = identity {
             sqlx::query(
                 "INSERT INTO command_receipts \
@@ -247,7 +292,16 @@ mod tests {
         let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
         let id = leveler_core::CommandId::new("logical-create");
         let (task, inserted) = db
-            .create_task_identified(&record, "read_only", 2, true, "direct", &id, "create:first")
+            .create_task_identified(
+                &record,
+                "read_only",
+                2,
+                true,
+                "direct",
+                &id,
+                "create:first",
+                None,
+            )
             .await
             .unwrap();
         assert!(inserted);
@@ -260,9 +314,18 @@ mod tests {
         .unwrap();
         let retry = SessionRecord::new("/repo", "goal", "mock/newdefault", leveler_core::now());
         assert_eq!(
-            db.create_task_identified(&retry, "assisted", 2, false, "direct", &id, "create:first")
-                .await
-                .unwrap(),
+            db.create_task_identified(
+                &retry,
+                "assisted",
+                2,
+                false,
+                "direct",
+                &id,
+                "create:first",
+                None
+            )
+            .await
+            .unwrap(),
             (task, false)
         );
         assert!(
@@ -273,7 +336,8 @@ mod tests {
                 false,
                 "direct",
                 &id,
-                "create:changed"
+                "create:changed",
+                None
             )
             .await
             .is_err()
@@ -306,7 +370,8 @@ mod tests {
                 false,
                 "direct",
                 &other,
-                "create:first"
+                "create:first",
+                None
             )
             .await
             .unwrap()
@@ -327,7 +392,8 @@ mod tests {
                 false,
                 "direct",
                 &leveler_core::CommandId::new("create"),
-                "create:fp"
+                "create:fp",
+                None
             )
             .await
             .is_err()
@@ -351,8 +417,8 @@ mod tests {
         let two = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
         let id = leveler_core::CommandId::new("create-concurrent");
         let (left, right) = tokio::join!(
-            db.create_task_identified(&one, "assisted", 2, false, "direct", &id, "create:fp"),
-            db.create_task_identified(&two, "assisted", 2, false, "direct", &id, "create:fp")
+            db.create_task_identified(&one, "assisted", 2, false, "direct", &id, "create:fp", None),
+            db.create_task_identified(&two, "assisted", 2, false, "direct", &id, "create:fp", None)
         );
         let (left, right) = (left.unwrap(), right.unwrap());
         assert_eq!(left.0, right.0);
@@ -383,7 +449,8 @@ mod tests {
                 false,
                 "direct",
                 &leveler_core::CommandId::new("shared-id"),
-                "create:fp"
+                "create:fp",
+                None
             )
             .await
             .is_err()

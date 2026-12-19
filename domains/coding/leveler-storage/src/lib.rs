@@ -59,7 +59,7 @@ pub use command_receipt_repo::{Admission, CommandReceiptRepository, DispatchingB
 pub use context_epoch_repo::EpochEventRow;
 #[cfg(feature = "coding")]
 pub use database::peek_repository;
-pub use database::{Database, StorageError};
+pub use database::{Database, SESSION_COMPACTION_MAX_PAGES, StorageError, compact_session_store};
 #[cfg(feature = "coding")]
 pub use engine_stores::EngineStores;
 #[cfg(feature = "coding")]

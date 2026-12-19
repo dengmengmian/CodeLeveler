@@ -123,6 +123,7 @@ fn snapshot(session: &str) -> UiSessionSnapshot {
     UiSessionSnapshot {
         history: None,
         id: SessionId::new(session),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,

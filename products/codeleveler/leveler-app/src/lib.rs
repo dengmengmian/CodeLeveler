@@ -35,6 +35,8 @@ pub mod goal_discovery;
 mod goal_recap;
 mod interactive;
 mod live_view;
+mod managed_workspace;
+pub use managed_workspace::verify_managed_workspace;
 pub mod mcp_config;
 mod mcp_service;
 mod media_gc;
@@ -1961,6 +1963,43 @@ impl Application {
         Ok(db)
     }
 
+    /// Reclaim old text artifacts after checking the source's durable records.
+    /// The grace window also protects new references made during this scan.
+    pub async fn sweep_tool_artifacts(&self) {
+        let store = crate::tool_output::artifact_store(self);
+        if !store.root().is_dir() {
+            return;
+        }
+        let result = async {
+            let now = std::time::SystemTime::now();
+            let grace = std::time::Duration::from_secs(24 * 60 * 60);
+            let candidate_store = store.clone();
+            let expired = tokio::task::spawn_blocking(move || {
+                candidate_store.has_expired_entries(now, grace)
+            })
+            .await??;
+            if !expired {
+                return Ok::<u64, anyhow::Error>(0);
+            }
+            let db = self.open_database().await?;
+            let hashes = leveler_storage::MessageRepository::new(&db)
+                .artifact_reference_hashes()
+                .await?;
+            let removed =
+                tokio::task::spawn_blocking(move || store.sweep_unreferenced(&hashes, now, grace))
+                    .await??;
+            Ok::<u64, anyhow::Error>(removed)
+        }
+        .await;
+        match result {
+            Ok(removed) if removed > 0 => {
+                tracing::info!(removed, "reclaimed unreferenced tool output")
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "tool output cleanup did not complete"),
+        }
+    }
+
     /// Remove media objects no durable payload references.
     ///
     /// Runs at a daemon startup boundary: the daemon owns the workspace and no
@@ -2480,11 +2519,16 @@ impl Application {
         plan_mode: bool,
         session_scope: Option<&str>,
     ) -> Result<(CapabilityPacks, ToolContext, leveler_tools::ToolRegistry), AppError> {
-        let workspace = self
-            .layout
-            .primary_workspace()
-            .map(Workspace::new)
-            .transpose()?;
+        let managed = self.managed_execution_workspace(session_scope).await?;
+        let managed_workspace = managed.is_some();
+        let workspace = match managed {
+            Some(workspace) => Some(workspace),
+            None => self
+                .layout
+                .primary_workspace()
+                .map(Workspace::new)
+                .transpose()?,
+        };
         // The ablation seam (`leveler eval ablate`): overrides reach BOTH
         // consumers — the executor factory's resolver and the tool-context
         // limits — so a run differs from control in exactly the flipped knob.
@@ -2511,6 +2555,9 @@ impl Application {
                 self.environment.as_ref(),
             ));
         let tool_context = match workspace {
+            Some(workspace) if managed_workspace => {
+                ToolContext::with_managed_workspace(workspace, mode, self.environment.clone())
+            }
             Some(workspace) => {
                 ToolContext::with_environment(workspace, mode, self.environment.clone())
             }
@@ -2607,7 +2654,15 @@ impl Application {
             )));
         }
         let registry = if self.layout.primary_workspace().is_none() {
-            registry.workspace_independent_subset()
+            let mut subset = registry.workspace_independent_subset();
+            if managed_workspace {
+                for name in ["read", "edit", "write", "command", "secret_apply"] {
+                    if let Some(tool) = registry.get(name) {
+                        subset.register(tool.clone());
+                    }
+                }
+            }
+            subset
         } else {
             registry
         };

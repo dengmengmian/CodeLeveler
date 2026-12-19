@@ -31,6 +31,7 @@ impl MockRuntimeClient {
         let snapshot = UiSessionSnapshot {
             history: None,
             id: session_id,
+            execution_workspace: None,
             repository: Some("/repo".to_string()),
             task_status: None,
             task_terminal: None,

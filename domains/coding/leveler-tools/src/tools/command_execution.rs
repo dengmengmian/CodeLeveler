@@ -765,6 +765,11 @@ impl CommandExecution {
         // stated one, and the default budget otherwise — never "the process may
         // run forever".
         request.timeout = resolve_timeout(timeout_seconds);
+        if context.execution.managed_workspace {
+            request.timeout = request
+                .timeout
+                .min(Duration::from_secs(DEFAULT_TIMEOUT_SECS));
+        }
         let foreground_timeout = request.timeout;
         let network_scope = context.policy.network_scope().enforced_on_this_backend();
         let network_denied = matches!(network_scope, leveler_execution::NetworkScope::None);
@@ -904,6 +909,7 @@ impl CommandExecution {
             wait
         };
         let handoff = wait.handoff
+            && !context.execution.managed_workspace
             && !isolation
                 .as_ref()
                 .is_some_and(|iso| iso.carries_credential());

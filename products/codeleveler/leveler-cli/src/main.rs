@@ -20,7 +20,10 @@ mod desktop_budget;
 mod desktop_options;
 mod desktop_provider;
 mod desktop_search;
+mod desktop_storage;
+mod desktop_storage_export;
 mod desktop_thinking;
+mod diagnostic_log;
 mod eval_cmd;
 mod eval_commitment;
 mod eval_signals;
@@ -103,7 +106,12 @@ async fn async_main() -> std::process::ExitCode {
     // screen). Logs written to stderr there paint straight over the UI and
     // corrupt it, so TUI mode logs to a file instead.
     let is_tui = matches!(args.command, None | Some(Command::Tui { .. }));
-    init_tracing(args.verbose, is_tui);
+    let detached = detached_serve(&args.command);
+    if !detached {
+        let file = is_tui
+            .then(|| leveler_core::LevelerHome::resolve(leveler_core::environment()).main_log());
+        init_tracing(args.verbose, file);
+    }
 
     match run(args).await {
         Ok(code) => code,
@@ -146,7 +154,17 @@ fn render_error_chain(error: &anyhow::Error) -> String {
     out
 }
 
-fn init_tracing(verbose: u8, is_tui: bool) {
+fn detached_serve(command: &Option<Command>) -> bool {
+    matches!(
+        command,
+        Some(Command::Serve {
+            ready_json: Some(_),
+            ..
+        })
+    )
+}
+
+fn init_tracing(verbose: u8, file: Option<PathBuf>) {
     let level = match verbose {
         0 => "warn",
         1 => "info",
@@ -154,11 +172,10 @@ fn init_tracing(verbose: u8, is_tui: bool) {
     };
     let filter = std::env::var("RUST_LOG")
         .unwrap_or_else(|_| format!("leveler={level},leveler_runtime_lifecycle=info"));
-    if is_tui {
-        // The TUI owns the terminal; stderr must stay clean. Redirect to a log
-        // file, or disable logging entirely — never fall back to stderr, which
-        // would be the very corruption we are avoiding.
-        if let Some(file) = tui_log_file() {
+    if let Some(path) = file {
+        // Keep terminal output and detached startup diagnostics independent of
+        // this rotating tracing stream.
+        if let Ok(file) = diagnostic_log::DiagnosticLog::open(path) {
             let _ = tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
@@ -171,26 +188,6 @@ fn init_tracing(verbose: u8, is_tui: bool) {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .try_init();
-}
-
-/// Append-mode `~/.leveler/leveler.log` (next to the global config) for TUI
-/// runs. `None` disables file logging rather than risk corrupting the screen.
-fn tui_log_file() -> Option<std::fs::File> {
-    let path = leveler_app::GlobalConfig::path()?
-        .parent()?
-        .join("leveler.log");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok()?;
-        leveler_core::private_fs::restrict_dir(parent).ok()?;
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok()?;
-    // Diagnostics can quote command lines and paths; keep the log owner-only.
-    leveler_core::private_fs::restrict_file(&path).ok()?;
-    Some(file)
 }
 
 fn resolve_layout(repo: Option<PathBuf>, config_dir: Option<PathBuf>) -> anyhow::Result<Layout> {
@@ -263,6 +260,12 @@ async fn run(args: Cli) -> anyhow::Result<std::process::ExitCode> {
     } else {
         resolve_layout(args.repo, args.config_dir)?
     };
+    if detached_serve(&args.command) {
+        init_tracing(
+            args.verbose,
+            Some(layout.state_dir.join("daemon-trace.log")),
+        );
+    }
 
     // The ordinary first launch should become a working product, not a TUI
     // that can only report "no model configured". Reuse `leveler login` as the

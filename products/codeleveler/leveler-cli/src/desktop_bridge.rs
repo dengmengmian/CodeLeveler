@@ -1039,6 +1039,7 @@ struct Bridge {
     /// request or snapshot that follows the attach.
     runtime_info: Option<leveler_client_protocol::RuntimeInfo>,
     output: mpsc::Sender<Value>,
+    storage: Arc<tokio::sync::Mutex<crate::desktop_storage::StorageMaintenance>>,
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
@@ -1643,15 +1644,31 @@ impl Bridge {
                     .layout
                     .as_ref()
                     .and_then(|layout| layout.primary_workspace());
+                let managed_base = params
+                    .get("managed_workspace_base")
+                    .map(|value| {
+                        value.as_str().ok_or_else(|| {
+                            anyhow::anyhow!("managed_workspace_base must be a string")
+                        })
+                    })
+                    .transpose()?;
+                let workspace = match (workspace, managed_base) {
+                    (None, Some(base)) if request_id.is_some() => {
+                        CreateWorkspaceSelection::Managed { base: base.into() }
+                    }
+                    (None, Some(_)) | (Some(_), Some(_)) => {
+                        anyhow::bail!("managed workspace requires identified no-project creation")
+                    }
+                    (None, None) => CreateWorkspaceSelection::None,
+                    (Some(root), None) => CreateWorkspaceSelection::Workspace {
+                        path: root.display().to_string(),
+                    },
+                };
                 let request = CreateSessionRequest {
                     request_id,
                     permission_contract: None,
                     collaboration: requested_collaboration(&params)?,
-                    workspace: workspace.map_or(CreateWorkspaceSelection::None, |root| {
-                        CreateWorkspaceSelection::Workspace {
-                            path: root.display().to_string(),
-                        }
-                    }),
+                    workspace,
                     goal: params["goal"].as_str().unwrap_or("New task").to_owned(),
                     model: params
                         .get("model")
@@ -1837,6 +1854,7 @@ pub(crate) async fn run(config_dir: Option<PathBuf>) -> anyhow::Result<std::proc
         subscription: None,
         runtime_info: None,
         output: output.clone(),
+        storage: Default::default(),
     };
     serve_requests(bridge, BufReader::new(tokio::io::stdin())).await?;
     drop(output);
@@ -1851,6 +1869,7 @@ async fn serve_requests(
     let output = bridge.output.clone();
     let mut lines = input.lines();
     let mut directory_reads = tokio::task::JoinSet::<Value>::new();
+    let storage_sessions = Arc::new(crate::desktop_storage::StorageSessions::default());
     const MAX_DIRECTORY_READS: usize = 4;
     loop {
         let line = tokio::select! {
@@ -1866,6 +1885,64 @@ async fn serve_requests(
             },
         };
         let response = match serde_json::from_str::<Request>(&line) {
+            Ok(request) if request.method == "storage_export_session" => {
+                if directory_reads.len() >= MAX_DIRECTORY_READS {
+                    json!({"id":request.id,"ok":false,"error":{"kind":"busy","message":"会话读取繁忙，请稍后重试"}})
+                } else {
+                    let home = bridge.home.clone();
+                    directory_reads.spawn(async move {
+                        match crate::desktop_storage_export::export(&home, request.params).await {
+                            Ok(result) => json!({"id":request.id,"ok":true,"result":result}),
+                            Err(error) => {
+                                json!({"id":request.id,"ok":false,"error":error_payload(&error)})
+                            }
+                        }
+                    });
+                    continue;
+                }
+            }
+            Ok(request)
+                if matches!(
+                    request.method.as_str(),
+                    "storage_usage" | "storage_clean_safe"
+                ) =>
+            {
+                if let Ok(mut maintenance) = bridge.storage.clone().try_lock_owned() {
+                    let home = bridge.home.clone();
+                    directory_reads.spawn(async move {
+                        let result = if request.method == "storage_usage" {
+                            maintenance.usage(home, request.params).await
+                        } else {
+                            maintenance.clean_safe(home, request.params).await
+                        };
+                        match result {
+                            Ok(result) => json!({"id":request.id,"ok":true,"result":result}),
+                            Err(error) => {
+                                json!({"id":request.id,"ok":false,"error":error_payload(&error)})
+                            }
+                        }
+                    });
+                    continue;
+                }
+                json!({"id":request.id,"ok":false,"error":{"kind":"busy","message":"存储维护正在运行，请稍后重试"}})
+            }
+            Ok(request) if request.method == "storage_sessions" => {
+                if directory_reads.len() >= MAX_DIRECTORY_READS {
+                    json!({"id":request.id,"ok":false,"error":{"kind":"busy","message":"会话列表读取繁忙，请等待当前读取完成后重试"}})
+                } else {
+                    let home = bridge.home.clone();
+                    let sessions = storage_sessions.clone();
+                    directory_reads.spawn(async move {
+                        match sessions.list(&home, request.params).await {
+                            Ok(result) => json!({"id":request.id,"ok":true,"result":result}),
+                            Err(error) => {
+                                json!({"id":request.id,"ok":false,"error":error_payload(&error)})
+                            }
+                        }
+                    });
+                    continue;
+                }
+            }
             Ok(request) if request.method == "list_tasks" => {
                 if directory_reads.len() >= MAX_DIRECTORY_READS {
                     json!({"id":request.id,"ok":false,"error":{"kind":"busy","message":"会话列表读取繁忙，请等待当前读取完成后重试"}})
@@ -2123,6 +2200,7 @@ mod tests {
             subscription: None,
             runtime_info: None,
             output,
+            storage: Default::default(),
         };
         let (mut input, reader) = tokio::io::duplex(4096);
         let task = tokio::spawn(serve_requests(bridge, BufReader::new(reader)));
@@ -3616,6 +3694,7 @@ compatibility: { synthesize_tool_call_ids: true, drop_unsupported_fields: true }
                 snapshot: std::sync::Mutex::new(leveler_client_protocol::UiSessionSnapshot {
                     history: None,
                     id: leveler_client_protocol::SessionId::new("s1"),
+                    execution_workspace: None,
                     repository: Some("/repo".to_string()),
                     task_status: None,
                     task_terminal: None,

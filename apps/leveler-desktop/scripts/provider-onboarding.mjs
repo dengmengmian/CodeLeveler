@@ -230,6 +230,15 @@ const closeSettings = async () => {
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open === false);
 };
 const providerCard = id => page.locator('.provider-card').filter({ hasText: id }).first();
+const expandProvider = async id => {
+  const card = providerCard(id);
+  if (!await card.evaluate(node => node.open)) await card.locator('summary').click();
+  return card;
+};
+const selectDefault = async (provider, model) => {
+  await page.locator('.provider-default-change').click();
+  await page.getByRole('menu').getByTitle(`${provider}/${model}`, { exact: true }).click();
+};
 const providerEditor = () => page.locator('dialog.provider-editor');
 const addProviderFromSettings = async () => {
   await page.locator('.settings-page-head').getByRole('button', { name: '添加 Provider' }).click();
@@ -338,7 +347,7 @@ try {
 
   // 4) Provider management page against the same live configuration.
   await openModels();
-  const realCard = providerCard(realProvider.id);
+  const realCard = await expandProvider(realProvider.id);
   assert.match(await realCard.innerText(), /已保存密钥/);
   assert.ok((await realCard.innerText()).includes(new URL(realProvider.baseUrl).host));
   await realCard.getByRole('button', { name: '测试连接' }).click();
@@ -410,7 +419,7 @@ try {
   await addDialog.getByRole('button', { name: '保存', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('dialog.provider-editor'), null, { timeout: 60000 });
   await page.waitForFunction(() => [...document.querySelectorAll('.provider-card')].some(card => card.textContent.includes('localmock')));
-  const localCard = providerCard('localmock');
+  const localCard = await expandProvider('localmock');
   await localCard.getByRole('button', { name: '测试连接' }).click();
   await page.waitForFunction(() => {
     const card = [...document.querySelectorAll('.provider-card')].find(node => node.textContent.includes('localmock'));
@@ -419,7 +428,7 @@ try {
   }, null, { timeout: 60000 });
   const localTest = (await localCard.locator('.provider-test').innerText()).trim();
   assert.match(localTest, /连接正常/, localTest);
-  await localCard.locator('.provider-model-row').filter({ hasText: 'alpha' }).getByRole('button', { name: '设为默认' }).click();
+  await selectDefault('localmock', 'alpha');
   await page.waitForFunction(() => [...document.querySelectorAll('.provider-card')]
     .find(node => node.textContent.includes('localmock'))?.textContent.includes('默认来源'));
   evidence.steps.added_provider = { state: 'PASS', id: 'localmock', connection: localTest, default: 'localmock/alpha' };
@@ -465,7 +474,7 @@ try {
     }
   };
   const testProviderLine = async id => {
-    const card = providerCard(id);
+    const card = await expandProvider(id);
     await card.getByRole('button', { name: '测试连接' }).click();
     await page.waitForFunction(providerId => {
       const node = [...document.querySelectorAll('.provider-card')].find(card => card.textContent.includes(providerId));
@@ -512,15 +521,14 @@ try {
   // 7) Remove the second provider; the default is cleared with it, and a
   // fresh session starts on the remaining configured default.
   await openModels();
-  await providerCard('localmock').getByRole('button', { name: '移除' }).click();
+  await (await expandProvider('localmock')).getByRole('button', { name: '移除' }).click();
   await page.locator('dialog.confirm-modal').waitFor();
   await page.locator('dialog.confirm-modal').getByRole('button', { name: '移除', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open || ![...document.querySelectorAll('.provider-card')].some(card => card.textContent.includes('localmock')));
   const afterRemove = await page.evaluate(() => window.desktop.providers({ selection: null, sessionId: null }));
   assert.equal(afterRemove.providers.some(provider => provider.id === 'localmock'), false);
   assert.equal(afterRemove.default_model, null, 'removing the default provider clears the default');
-  const realCardAgain = providerCard(realProvider.id);
-  await realCardAgain.locator('.provider-model-row').filter({ has: page.getByText(realProvider.model, { exact: true }) }).getByRole('button', { name: '设为默认' }).click();
+  await selectDefault(realProvider.id, realProvider.model);
   await page.waitForFunction(id => [...document.querySelectorAll('.provider-card')]
     .find(node => node.textContent.includes(id))?.textContent.includes('默认来源'), realProvider.id);
   evidence.steps.removed_provider = { state: 'PASS', default_after_remove: null, default_restored: `${realProvider.id}/${realProvider.model}` };

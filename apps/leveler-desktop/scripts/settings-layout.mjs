@@ -87,8 +87,10 @@ try {
     for (const [id, label] of sections) {
       const tab = await select(id, label);
       if (id === 'models') {
-        await content.getByText(model, { exact: true }).waitFor();
-        assert.match(await content.locator('.provider-runtime').innerText(), /打开会话后加载 Runtime 配置/);
+        await content.locator('.provider-default-card').getByText(model, { exact: true }).waitFor();
+        assert.equal(await content.locator('.provider-card[open]').count(), 0);
+        const runtime = content.locator('.provider-config-details .provider-runtime');
+        assert.match(await runtime.textContent(), /打开会话后加载 Runtime 配置/);
       }
       if (id === 'search' || id === 'budget') await content.locator('.setting-row').first().waitFor();
       const bounds = await content.evaluate(node => ({ width: node.clientWidth, scrollWidth: node.scrollWidth }));

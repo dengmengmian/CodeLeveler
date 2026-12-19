@@ -57,6 +57,7 @@ fn opened() -> AppState {
             session: UiSessionSnapshot {
                 history: None,
                 id: SessionId::new("e2e"),
+                execution_workspace: None,
                 repository: Some("~/Develop/demo".into()),
                 task_status: None,
                 task_terminal: None,

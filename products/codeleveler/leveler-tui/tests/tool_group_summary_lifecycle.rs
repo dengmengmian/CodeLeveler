@@ -46,6 +46,7 @@ fn app_with(theme: Theme) -> AppState {
     let snap = UiSessionSnapshot {
         history: None,
         id: SessionId::new("summary"),
+        execution_workspace: None,
         repository: Some("~/repo".into()),
         task_status: None,
         task_terminal: None,

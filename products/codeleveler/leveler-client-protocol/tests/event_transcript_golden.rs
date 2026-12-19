@@ -36,6 +36,7 @@ fn snapshot() -> UiSessionSnapshot {
     UiSessionSnapshot {
         history: None,
         id: SessionId::new("s_golden"),
+        execution_workspace: None,
         repository: Some("/repo".to_string()),
         task_status: None,
         task_terminal: None,

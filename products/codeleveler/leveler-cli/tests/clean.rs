@@ -147,6 +147,12 @@ fn gc_over_budget_reclaims_oldest_entry() {
     let marker = old.join(".leveler-last-used");
     fs::write(&marker, b"").unwrap();
     set_old_mtime(&marker);
+    let lease = old.join(leveler_core::TOOL_CACHE_LOCK_FILE);
+    fs::write(&lease, b"").unwrap();
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    let inode = fs::metadata(&lease).unwrap().ino();
     sandbox.write_budget(8 * 1024 * 1024);
 
     let out = sandbox.run(&["--cache", "--manifest", null_device()], "en");
@@ -155,7 +161,16 @@ fn gc_over_budget_reclaims_oldest_entry() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(!old.exists(), "oldest idle cache must be reclaimed");
+    assert!(
+        !old.join("blob").exists(),
+        "oldest idle cache must be reclaimed"
+    );
+    assert!(
+        lease.is_file(),
+        "cleanup must keep the cache lease for workers"
+    );
+    #[cfg(unix)]
+    assert_eq!(fs::metadata(&lease).unwrap().ino(), inode);
     assert!(new.exists(), "recent cache must be preserved");
 }
 

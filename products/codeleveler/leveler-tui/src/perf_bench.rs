@@ -56,6 +56,7 @@ fn opened() -> AppState {
     let snap = UiSessionSnapshot {
         history: None,
         id: SessionId::new("perf"),
+        execution_workspace: None,
         repository: Some("~/perf".into()),
         task_status: None,
         task_terminal: None,

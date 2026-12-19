@@ -157,6 +157,7 @@ let fontSettingsOpen = false;
 // renderer never keeps a key: it sends one once and stores only this projection.
 let providerState = { status: 'idle', data: null, error: null, context: null, request: 0 };
 let providerTest = null;
+const expandedProviders = new Set();
 // Provider buttons have their own busy state. The global `loading` flag is
 // true only while an action runs, but a page rendered during that action keeps
 // the disabled attribute forever (nothing re-renders it afterwards).
@@ -521,6 +522,9 @@ function isHome() {
 }
 function hasWorkspace() {
   return typeof current?.session.repository === 'string' && current.session.repository !== '';
+}
+function sessionFileRoot(session = current?.session) {
+  return session?.execution_workspace ?? session?.repository ?? '';
 }
 function attachments() { return attachmentDrafts.get(draftKey()) ?? []; }
 function draftKey() { return current?.session.id ?? 'new-session'; }
@@ -1581,8 +1585,7 @@ async function deleteTask(task) {
   });
   if (!ok || loading || uncertain) return;
   await action(async () => {
-    const result = await api.deleteTask({ id: task.id, source_id: task.source_id });
-    if (result.status === 'unknown') {
+    if (!await removeStoredTask(task)) {
       toast('未收到删除确认。连接恢复后可刷新会话列表。', {
         tone: 'warning',
         holdMs: 6500,
@@ -1590,34 +1593,40 @@ async function deleteTask(task) {
       });
       return;
     }
-    if (settings.pinnedSessions.includes(task.id)) {
-      settings.pinnedSessions = settings.pinnedSessions.filter(id => id !== task.id);
-      saveSettings();
-    }
-    drafts.delete(task.id);
-    cleanDrafts.delete(task.id);
-    legacyDrafts.delete(task.id);
-    attachmentDrafts.delete(task.id);
-    saveDrafts();
-    if (current?.session.id === task.id && currentSource === task.source_id) {
-      current = null;
-      currentSource = null;
-      history = [];
-      activeView = 'chat';
-      resetScheduleProjection();
-      resetMcpForSessionChange();
-      resetMemoryForSessionChange();
-      resetSkillsForSessionChange();
-      draftScanSeq += 1;
-      $('message').value = drafts.get('new-session') ?? '';
-      queueDraftScan('new-session', $('message').value);
-      composerError('');
-      $('conversation').replaceChildren();
-      render();
-    }
     await refreshTasks();
     toast('已删除会话', { tone: 'success', holdMs: 1800 });
   });
+}
+
+async function removeStoredTask(task) {
+  const result = await api.deleteTask({ id: task.id, source_id: task.source_id });
+  if (result.status !== 'deleted') return false;
+  if (settings.pinnedSessions.includes(task.id)) {
+    settings.pinnedSessions = settings.pinnedSessions.filter(id => id !== task.id);
+    saveSettings();
+  }
+  drafts.delete(task.id);
+  cleanDrafts.delete(task.id);
+  legacyDrafts.delete(task.id);
+  attachmentDrafts.delete(task.id);
+  saveDrafts();
+  if (current?.session.id === task.id && currentSource === task.source_id) {
+    current = null;
+    currentSource = null;
+    history = [];
+    activeView = 'chat';
+    resetScheduleProjection();
+    resetMcpForSessionChange();
+    resetMemoryForSessionChange();
+    resetSkillsForSessionChange();
+    draftScanSeq += 1;
+    $('message').value = drafts.get('new-session') ?? '';
+    queueDraftScan('new-session', $('message').value);
+    composerError('');
+    $('conversation').replaceChildren();
+    render();
+  }
+  return true;
 }
 
 function openAccountMenu(anchor) {
@@ -2325,7 +2334,7 @@ async function openInApp(path, appId, { action = 'open', remember = false } = {}
   renderConversation();
   if (rightbarOpen) renderRightbar();
   try {
-    await api.openInApp({ path, appId, action });
+    await api.openInApp({ path, appId, action, sessionId: current?.session.id ?? null });
     if (action === 'open' && remember) {
       openInAppState.preferred = appId;
       rememberOpenApp(appId);
@@ -2369,8 +2378,8 @@ function openInAppMenu(anchor, path, kind) {
 
 function absoluteOpenPath(value) {
   if (!value) return null;
-  if (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value)) return value;
-  const root = current?.session.repository;
+  if (value.startsWith('/') || value.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(value)) return value;
+  const root = sessionFileRoot();
   if (!root) return null;
   const separator = root.includes('\\') ? '\\' : '/';
   return `${root.replace(/[\\/]+$/, '')}${separator}${value.replace(/^[\\/]+/, '')}`;
@@ -2380,6 +2389,14 @@ function renderOpenInAppInto(host, value, kind) {
   if (!host) return;
   const path = absoluteOpenPath(value);
   if (!path) { host.hidden = true; host.replaceChildren(); return; }
+  if (kind === 'file' && current?.session.execution_workspace && api.platform !== 'darwin') {
+    host.hidden = false;
+    const button = iconButton('external', '使用系统默认应用', { className: 'open-app-primary' });
+    button.disabled = openInAppState.busy;
+    button.addEventListener('click', () => openInApp(path, null, { action: 'default' }));
+    host.replaceChildren(button);
+    return;
+  }
   ensureOpenInApps();
   host.hidden = false;
   host.replaceChildren();
@@ -2412,8 +2429,24 @@ function renderOpenInAppInto(host, value, kind) {
 }
 
 function renderOpenInAppControls() {
-  const path = current?.session.repository || null;
-  renderOpenInAppInto($('open-in-app'), path, 'directory');
+  renderFileDirectoryControl($('open-in-app'), current?.session);
+}
+
+function renderFileDirectoryControl(host, session) {
+  if (!session?.execution_workspace) {
+    renderOpenInAppInto(host, session?.repository, 'directory');
+    return;
+  }
+  host.hidden = false;
+  const button = iconButton('folderOpen', '打开输出文件夹', {
+    className: 'open-app-primary',
+    tooltip: '打开输出文件夹',
+  });
+  button.addEventListener('click', () => action(() => api.openManagedOutputs(session.id), {
+    clearGlobal: false,
+    onError: message => toast(message, { tone: 'error' }),
+  }));
+  host.replaceChildren(button);
 }
 
 /* --------------------------------------------------------------- composer */
@@ -2479,13 +2512,14 @@ function placeModePicker() {
 
 function renderComposerMeta() {
   const workspacePath = current?.session.repository || selection?.path || '';
+  const managedWorkspace = current?.session.execution_workspace;
   const workspace = $('workspace-picker');
   workspace.replaceChildren(
     iconNode('folder', { size: 16 }),
-    el('span', 'trigger-label', workspacePath ? workspaceDisplayName(workspacePath) : '选择工作区'),
+    el('span', 'trigger-label', workspacePath ? workspaceDisplayName(workspacePath) : managedWorkspace ? '会话工作目录' : '选择工作区'),
     iconNode('chevronDown', { size: 12, className: 'trigger-chevron' }),
   );
-  workspace.dataset.tooltip = workspacePath || '选择或打开工作区';
+  workspace.dataset.tooltip = workspacePath || managedWorkspace || '选择或打开工作区';
   const mode = current?.session.mode;
   const permission = $('permission-picker');
   permission.replaceChildren(
@@ -3461,7 +3495,7 @@ function renderToolDetails(row, id) {
     const banner = el('div', 'tool-terminal-banner');
     const run = el('span', 'tool-run-dot');
     run.dataset.status = row.dataset.status;
-    const cwd = typeof args?.cwd === 'string' ? args.cwd : current?.session.repository ?? '';
+    const cwd = typeof args?.cwd === 'string' ? args.cwd : sessionFileRoot();
     const command = typeof args?.command === 'string' ? args.command
       : typeof args?.program === 'string' ? [args.program, ...(Array.isArray(args.args) ? args.args : [])].join(' ') : String(toolTarget(tool) ?? '');
     banner.append(run, el('span', 'tool-terminal-cwd', cwd || '工作区'), el('span', 'tool-terminal-command', command), toolCopyButton(output));
@@ -6576,7 +6610,7 @@ function openWorkspaceMenu(anchor) {
     items.push({ divider: true });
   }
   items.push({ label: '打开本地文件夹…', icon: 'folderPlus', onSelect: () => openDirectoryPicker() });
-  items.push({ label: '不使用工作区', icon: 'chat', checked: !selection && !hasWorkspace(), onSelect: () => { selection = null; if (current && isHome()) current = null; requestHomeSkills({ force: true }); render(); } });
+  items.push({ label: '使用会话工作目录', icon: 'chat', checked: !selection && !hasWorkspace(), onSelect: () => { selection = null; if (current && isHome()) current = null; requestHomeSkills({ force: true }); render(); } });
   openMenu({ anchor, items, width: 280, side: 'top' });
 }
 
@@ -6818,7 +6852,7 @@ function commandCatalog() {
   // requirements are unmet. Terminal-only commands keep their instructions.
   const entries = [
     ['add', 'file', '添加图片', true, 'paperclip', null, null, ['image', 'attach']],
-    ['add', 'reference', '引用工作区文件', workspace, 'file', null, '请先打开有工作区的会话'],
+    ['add', 'reference', '引用工作区文件', !!sessionFileRoot(), 'file', null, '请先打开有工作目录的会话'],
     ['add', 'secret', '安全粘贴凭据', session, 'shield', null, '请先选择或新建会话'],
     ['agent', 'model', '模型', true, 'layers', null, null],
     ['agent', 'permission', '权限', session, 'shield', null, '请先选择会话，或在设置中调整新会话的默认权限', ['mode']],
@@ -6840,7 +6874,7 @@ function commandCatalog() {
     ['session', 'fork', '分叉会话', session, 'branch', null, '请先选择或新建会话'],
     ['session', 'copy', '复制最后回答', session, 'copy', null, '请先选择或新建会话'],
     ['session', 'output', '完整工具输出', !!lastToolWithOutput(), 'terminal', null, session ? '当前会话还没有可查看的工具输出' : sessionReason],
-    ['session', 'export', '导出会话', false, 'download', true, '在终端打开对应会话后运行 /export [path]，可导出为 Markdown', ['save']],
+    ['session', 'export', '导出会话', false, 'download', true, '在设置 → 存储管理选择会话的「导出当前文本」', ['save']],
     ['system', 'settings', '设置', true, 'settings', null, null],
     ['system', 'mcp', 'MCP 服务', true, 'plugins', null, null],
     ['system', 'schedules', '自动化任务', true, 'automation', null, null],
@@ -8008,7 +8042,7 @@ function localFileReference(value) {
 
 function openLocalReference(reference) {
   if (!reference) return false;
-  if (!current?.session?.repository) {
+  if (!sessionFileRoot()) {
     toast('当前会话没有工作区，无法打开文件', { tone: 'info', holdMs: 2600 });
     return true;
   }
@@ -9467,11 +9501,12 @@ const fileTreeStates = new Map();
 
 function filesStateFor(session) {
   const key = session.id;
+  const fileRoot = sessionFileRoot(session);
   let state = fileTreeStates.get(key);
   if (!state) {
     state = {
       sessionId: key,
-      root: session.repository ?? '',
+      root: fileRoot,
       status: 'idle',
       entries: new Map(),
       expanded: new Set(),
@@ -9480,8 +9515,8 @@ function filesStateFor(session) {
     };
     fileTreeStates.set(key, state);
   }
-  if (state.root !== (session.repository ?? '')) {
-    state.root = session.repository ?? '';
+  if (state.root !== fileRoot) {
+    state.root = fileRoot;
     state.status = 'idle';
     state.entries.clear();
     state.errors.clear();
@@ -9613,7 +9648,7 @@ function filesTree(state, rel, depth, host, selectedPath = null) {
 function filesView() {
   const view = el('div', 'files-view');
   const session = current?.session;
-  const path = session?.repository ?? '';
+  const path = sessionFileRoot(session);
   const toolbar = el('div', 'view-toolbar');
   const pathNode = el('div', 'toolbar-path');
   if (path) {
@@ -9624,7 +9659,7 @@ function filesView() {
   const refresh = iconButton('refresh', '刷新文件列表', { size: 15, tooltip: '刷新文件列表' });
   const open = el('div', 'open-in-app-pane');
   toolbar.append(pathNode, refresh, open);
-  renderOpenInAppInto(open, path, 'directory');
+  renderFileDirectoryControl(open, session);
   if (!session || !path) {
     refresh.disabled = true;
     const state = el('div', 'files-empty');
@@ -10581,7 +10616,7 @@ function toolOutputView(tab) {
 
 async function referenceWorkspaceFile(path) {
   const sessionId = current?.session.id;
-  if (!sessionId || !hasWorkspace()) return;
+  if (!sessionId || !sessionFileRoot()) return;
   await action(async () => {
     const normalized = api.platform === 'win32' ? path.replaceAll('\\', '/') : path;
     const parent = normalized.slice(0, Math.max(0, normalized.lastIndexOf('/')));
@@ -10645,7 +10680,7 @@ function previewView(tab) {
   reload.addEventListener('click', () => void loadPreview(tab, { force: true }));
   const open = el('div', 'open-in-app-pane');
   const reference = iconButton('paperclip', '引用到消息', { size: 15, tooltip: '引用到消息' });
-  reference.disabled = !path || !hasWorkspace();
+  reference.disabled = !path || !sessionFileRoot();
   reference.addEventListener('click', () => void referenceWorkspaceFile(path));
   toolbar.append(pathNode, renderer, wrap, copy, reference, review, reload, open);
   renderOpenInAppInto(open, path, 'file');
@@ -10833,6 +10868,7 @@ function openSettings(section = 'general') {
   settingsSection = section;
   if (section === 'models') void refreshProviders({ quiet: true });
   if (section === 'search') { searchForm = null; searchSaveNote = null; void refreshSearchSettings(); }
+  if (section === 'storage') openStorageSettings();
   if (section === 'presets') {
     void refreshThinkingSettings();
     void refreshBrowserSettings();
@@ -10851,6 +10887,7 @@ function closeSettings() {
   $('settings-dialog').close();
   $('settings-content').dataset.section = '';
   settingsRuntimeProbe = null;
+  expandedProviders.clear();
   scheduleBrowserSurface();
 }
 
@@ -10924,6 +10961,7 @@ function settingsNav() {
     ['general', '通用设置', 'settings'], ['models', '模型与 Provider', 'layers'],
     ['search', '搜索', 'search'],
     ['budget', '资源预算', 'sliders'],
+    ['storage', '存储管理', 'archive'],
     ['mcp', 'MCP 服务', 'plugins'],
     ['presets', 'Agent 与技能', 'bot'],
   ]) {
@@ -10933,11 +10971,14 @@ function settingsNav() {
     button.setAttribute('aria-current', settingsSection === id ? 'page' : 'false');
     button.append(iconNode(icon, { size: 16 }), el('span', undefined, label));
     button.addEventListener('click', () => {
+      const enteringModels = id === 'models' && settingsSection !== id;
       settingsSection = id;
+      if (enteringModels) void refreshProviders({ quiet: true });
       if (id === 'mcp') openMcpPage();
       else stopMcpPolling();
       if (id === 'search') { searchForm = null; searchSaveNote = null; void refreshSearchSettings(); }
       if (id === 'budget') { budgetForm = null; budgetSettingsView = null; budgetNote = null; void refreshBudgetSettings(); }
+      if (id === 'storage') openStorageSettings();
       if (id === 'presets') {
         agentOptionsForm = null; agentOptionsNote = null;
         void refreshAgentOptions();
@@ -10961,6 +11002,7 @@ function renderSettings() {
   else if (settingsSection === 'models') renderModelSettings(content);
   else if (settingsSection === 'search') renderSearchSettings(content);
   else if (settingsSection === 'budget') renderBudgetSettings(content);
+  else if (settingsSection === 'storage') renderStorageSettings(content);
   else if (settingsSection === 'mcp') renderMcpSettings(content);
   else renderPresetSettings(content);
   content.scrollTop = sameSection ? priorScroll : 0;
@@ -11139,6 +11181,492 @@ function settingsBlock(title) {
   const block = el('section', 'settings-block');
   block.append(el('h3', 'settings-block-title', title));
   return block;
+}
+
+const STORAGE_CATEGORY_LABELS = {
+  sessions: '会话和执行记录', media: '附件', artifacts: '工具产物', cache: '缓存',
+  logs: '日志', memory: '长期记忆', other: '其他应用数据',
+};
+let storageUsage = null;
+let storagePhase = 'idle';
+let storageNotice = null;
+let managedWorkspaceBase = null;
+let managedWorkspacePending = false;
+let managedWorkspaceError = null;
+let storageOverviewSessions = null;
+let storageSessions = null;
+let storageSessionsLoading = false;
+let storageSessionsError = false;
+let storageSessionRequest = 0;
+let storageSessionSearchTimer = null;
+let storageSessionSearchComposing = false;
+let storageSessionView = 'overview';
+let storageSessionRequestedPage = 1;
+let storageOverviewScroll = 0;
+let storageSessionFilters = { sort: 'size', query: '', archive: 'all', workspace: null };
+let storageSessionAction = null;
+let storageSessionNotice = null;
+const storageSelectedSessions = new Map();
+const STORAGE_OVERVIEW_PAGE_SIZE = 5;
+const STORAGE_SESSIONS_PAGE_SIZE = 20;
+
+function storageSize(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit += 1;
+  }
+  return `${bytes.toLocaleString('zh-CN', { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+
+function paintStorageSettings() {
+  if (!$('settings-dialog').open || settingsSection !== 'storage') return;
+  const active = document.activeElement;
+  const control = active?.dataset.storageControl;
+  if (control === 'session-search' && storageSessionSearchComposing) return;
+  storageSessionSearchComposing = false;
+  const selection = control === 'session-search'
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  renderSettings();
+  if (!control) return;
+  const content = $('settings-content');
+  const replacement = content.querySelector(`[data-storage-control="${CSS.escape(control)}"]:enabled`);
+  const pageFallback = (control === 'next-page' || control === 'previous-page')
+    ? content.querySelector('[data-storage-control="previous-page"]:enabled, [data-storage-control="next-page"]:enabled')
+      ?? content.querySelector('[data-storage-control="session-search"]:enabled')
+    : null;
+  (replacement ?? pageFallback ?? $('settings-nav-list').querySelector('[aria-current="page"]'))?.focus({ preventScroll: true });
+  if (selection && replacement) replacement.setSelectionRange(...selection);
+}
+
+async function refreshStorageUsage() {
+  if (storagePhase === 'loading' || storagePhase === 'cleaning') return;
+  storagePhase = 'loading';
+  paintStorageSettings();
+  try {
+    storageUsage = await api.storageUsage();
+    storagePhase = 'ready';
+  } catch {
+    storageUsage = null;
+    storagePhase = 'error';
+  }
+  paintStorageSettings();
+}
+
+async function cleanStorage() {
+  if (storagePhase !== 'ready' || !storageUsage?.preview_id || !storageUsage.reclaimable_entries) return;
+  storagePhase = 'cleaning';
+  storageNotice = null;
+  paintStorageSettings();
+  try {
+    const result = await api.cleanSafeStorage(storageUsage.preview_id);
+    const notes = [`已释放 ${storageSize(result.freed_bytes)}。`];
+    const removedFiles = result.removed_entries - (result.compacted_entries ?? 0);
+    if (removedFiles > 0) notes.push(`清理 ${removedFiles} 项。`);
+    if (result.compacted_entries) notes.push(`整理 ${result.compacted_entries} 个数据库。`);
+    if (result.skipped_entries) notes.push(`跳过 ${result.skipped_entries} 项。`);
+    if (result.failed_entries) notes.push(`${result.failed_entries} 项清理失败。`);
+    storageNotice = { text: notes.join(' '), error: result.failed_entries > 0 };
+  } catch {
+    storageNotice = { text: '无法确认本次清理结果。请查看刷新后的占用。', error: true };
+  }
+  storagePhase = 'idle';
+  await refreshStorageUsage();
+}
+
+async function updateManagedWorkspaceBase(method) {
+  if (managedWorkspacePending) return;
+  managedWorkspacePending = true;
+  managedWorkspaceError = null;
+  paintStorageSettings();
+  try {
+    const value = await api[method]();
+    if (typeof value?.path === 'string') managedWorkspaceBase = value;
+  } catch {
+    if (method === 'getManagedWorkspaceBase') managedWorkspaceBase = null;
+    managedWorkspaceError = method === 'openManagedWorkspaceBase'
+      ? '无法打开工作目录，请确认文件夹可访问。'
+      : '无法读取或保存工作目录位置，请重试。';
+  }
+  managedWorkspacePending = false;
+  paintStorageSettings();
+}
+
+function openStorageSettings() {
+  storageSessionView = 'overview';
+  storageOverviewScroll = 0;
+  storageSessionSearchComposing = false;
+  storageSessions = null;
+  storageSelectedSessions.clear();
+  storageSessionNotice = null;
+  void refreshStorageUsage();
+  void refreshStorageSessions();
+  void updateManagedWorkspaceBase('getManagedWorkspaceBase');
+}
+
+function refreshStorageSettings() {
+  void refreshStorageUsage();
+  void refreshStorageSessions({ refresh: true });
+}
+
+function storageSessionKey(task) { return JSON.stringify([task.source_id, task.id]); }
+
+async function refreshStorageSessions({ page = 1, refresh = false } = {}) {
+  clearTimeout(storageSessionSearchTimer);
+  storageSessionSearchTimer = null;
+  const request = ++storageSessionRequest;
+  const overview = storageSessionView === 'overview';
+  const filters = overview ? { sort: 'size', query: '', archive: 'all', workspace: null } : storageSessionFilters;
+  const requestedPage = overview ? 1 : page;
+  storageSessionRequestedPage = requestedPage;
+  storageSessionsLoading = true;
+  storageSessionsError = false;
+  paintStorageSettings();
+  try {
+    const result = await api.storageSessions({
+      page: requestedPage,
+      page_size: overview ? STORAGE_OVERVIEW_PAGE_SIZE : STORAGE_SESSIONS_PAGE_SIZE, ...filters, refresh,
+    });
+    if (request !== storageSessionRequest) return;
+    if (overview) storageOverviewSessions = result;
+    else storageSessions = result;
+    for (const task of result.sessions) {
+      const key = storageSessionKey(task);
+      if (!storageSelectedSessions.has(key)) continue;
+      if (task.active) storageSelectedSessions.delete(key);
+      else storageSelectedSessions.set(key, task);
+    }
+  } catch {
+    if (request !== storageSessionRequest) return;
+    storageSessionsError = true;
+  }
+  storageSessionsLoading = false;
+  paintStorageSettings();
+}
+
+function changeStorageSessionView(view) {
+  const content = $('settings-content');
+  if (view === 'all') storageOverviewScroll = content.scrollTop;
+  storageSessionView = view;
+  storageSessionFilters = { sort: 'size', query: '', archive: 'all', workspace: null };
+  storageSessionNotice = null;
+  storageSessions = null;
+  storageSelectedSessions.clear();
+  void refreshStorageSessions();
+  content.scrollTop = view === 'all' ? 0 : storageOverviewScroll;
+  content.querySelector(`[data-storage-control="${view === 'all' ? 'session-search' : 'manage-all'}"]`)?.focus({ preventScroll: true });
+}
+
+function setStorageSessionFilter(filter, value) {
+  if (storageSessionFilters[filter] === value) return;
+  storageSessionFilters = { ...storageSessionFilters, [filter]: value };
+  if (filter !== 'sort') storageSelectedSessions.clear();
+  storageSessionNotice = null;
+  void refreshStorageSessions();
+}
+
+function scheduleStorageSessionSearch(query) {
+  if (storageSessionFilters.query === query) return;
+  storageSessionFilters = { ...storageSessionFilters, query };
+  storageSelectedSessions.clear();
+  storageSessionNotice = null;
+  // Ignore a response for the previous query immediately, including during the debounce.
+  storageSessionRequest += 1;
+  clearTimeout(storageSessionSearchTimer);
+  storageSessionSearchTimer = setTimeout(() => { void refreshStorageSessions(); }, 180);
+}
+
+async function exportStorageSession(task) {
+  if (storageSessionAction || storageSessionsLoading || storageSessionSearchTimer !== null) return;
+  storageSessionAction = 'export';
+  storageSessionNotice = null;
+  paintStorageSettings();
+  try {
+    const result = await api.exportStoredConversation({ id: task.id, source_id: task.source_id });
+    if (result.status === 'exported') storageSessionNotice = { text: '对话文本已导出。' };
+    if (result.status === 'unknown') storageSessionNotice = { text: '未收到导出确认，请检查所选位置。', error: true };
+  } catch {
+    storageSessionNotice = { text: '无法导出。请确认会话有对话文本，并选择一个新文件名。', error: true };
+  }
+  storageSessionAction = null;
+  paintStorageSettings();
+}
+
+async function deleteSelectedStorageSessions() {
+  if (storageSessionAction || storageSessionsLoading || storageSessionsError || storageSessionSearchTimer !== null || loading || uncertain || !storageSessions) return;
+  const selected = [...storageSelectedSessions.values()];
+  const page = storageSessions.page;
+  if (!selected.length) return;
+  storageSessionAction = 'confirm';
+  const confirmed = await confirmDialog({
+    title: '删除选中的会话？',
+    body: `将永久删除 ${selected.length} 个会话的记录和附件。导出仅包含当前保留的文本，已压缩内容可能只有摘要。工作文件会保留。`,
+    confirm: '删除会话', danger: true,
+  });
+  if (!confirmed || loading || uncertain) {
+    storageSessionAction = null;
+    $('settings-content').querySelector('[data-storage-control="delete-selected"]:enabled')?.focus({ preventScroll: true });
+    return;
+  }
+  storageSessionAction = 'delete';
+  storageSessionNotice = null;
+  paintStorageSettings();
+  let deleted = 0;
+  let unknown = 0;
+  let failed = 0;
+  for (const task of selected) {
+    try {
+      if (await removeStoredTask(task)) {
+        storageSelectedSessions.delete(storageSessionKey(task));
+        deleted += 1;
+      } else {
+        unknown += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+  const summary = [`已删除 ${deleted} 个会话。`];
+  if (failed) summary.push(`${failed} 个删除失败。`);
+  if (unknown) summary.push(`${unknown} 个未收到删除确认。`);
+  storageSessionNotice = { text: summary.join(' '), error: failed + unknown > 0 };
+  await Promise.allSettled([refreshTasks(), refreshStorageSessions({ page, refresh: true }), refreshStorageUsage()]);
+  storageSessionAction = null;
+  paintStorageSettings();
+}
+
+function storageButton(id, label, onClick, { primary = false, disabled = false } = {}) {
+  const button = el('button', primary ? 'button primary' : 'button secondary', label);
+  button.type = 'button';
+  button.dataset.storageControl = id;
+  button.disabled = disabled;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function renderStorageSessionStatus(block, sessions) {
+  if (storageSessionView === 'all' && storageSessionNotice) {
+    const result = el('p', `settings-note ${storageSessionNotice.error ? 'settings-error' : 'settings-success'}`, storageSessionNotice.text);
+    result.setAttribute('role', 'status');
+    block.append(result);
+  }
+  if (storageSessionsLoading) {
+    if (storageSessionView === 'overview' || !sessions?.total) {
+      const status = el('p', 'settings-note', '正在读取会话…');
+      status.setAttribute('role', 'status');
+      block.append(status);
+    }
+  } else if (storageSessionsError) {
+    const status = el('p', 'settings-note settings-error', '无法读取会话占用。');
+    status.setAttribute('role', 'status');
+    block.append(status);
+  } else if (sessions?.incomplete) {
+    block.append(el('p', 'settings-note', '部分会话来源未能读取。'));
+  }
+}
+
+function renderStorageSessionOverview(content) {
+  const block = settingsBlock('会话管理');
+  const heading = el('div', 'storage-session-overview-head');
+  heading.append(block.firstElementChild, storageButton('manage-all', '管理全部会话', () => changeStorageSessionView('all')));
+  block.append(heading);
+  renderStorageSessionStatus(block, storageOverviewSessions);
+  if (storageOverviewSessions?.sessions.length) {
+    block.append(el('p', 'settings-lead', `占用最大的 ${storageOverviewSessions.sessions.length} 个会话（估算）`));
+    for (const task of storageOverviewSessions.sessions) {
+      const row = el('div', 'storage-session-row storage-session-preview');
+      const title = task.title || '未命名会话';
+      const copy = el('div', 'setting-copy');
+      const label = el('div', 'setting-label', title);
+      label.title = title;
+      copy.append(label, el('div', 'setting-desc', formatDateTime(task.updated_at)));
+      row.append(copy, el('span', 'storage-size', task.logical_bytes == null ? '占用未知' : storageSize(task.logical_bytes)));
+      block.append(row);
+    }
+  } else if (!storageSessionsLoading && !storageSessionsError) {
+    block.append(el('p', 'settings-note', '没有可管理的会话。'));
+  }
+  content.append(block);
+}
+
+function renderStorageSessionSearch(disabled) {
+  const search = el('input', 'settings-input storage-session-search');
+  search.type = 'text';
+  search.maxLength = 512;
+  search.value = storageSessionFilters.query;
+  search.placeholder = '搜索会话标题、ID 或项目路径';
+  search.setAttribute('aria-label', '搜索会话');
+  search.dataset.storageControl = 'session-search';
+  search.disabled = disabled;
+  search.addEventListener('compositionstart', () => { storageSessionSearchComposing = true; });
+  search.addEventListener('compositionend', () => {
+    storageSessionSearchComposing = false;
+    if (search.value === storageSessionFilters.query) paintStorageSettings();
+    else scheduleStorageSessionSearch(search.value);
+  });
+  search.addEventListener('input', event => {
+    if (!event.isComposing) scheduleStorageSessionSearch(search.value);
+  });
+  return search;
+}
+
+function renderStorageSessionPagination({ page, page_size: pageSize, total, sessions }) {
+  const start = (page - 1) * pageSize + 1;
+  const end = start + sessions.length - 1;
+  const pagination = el('div', 'storage-session-pagination');
+  const summary = el('span', 'settings-note', storageSessionsLoading ? '正在读取会话…' : `第 ${start}–${end} 条，共 ${total} 条`);
+  summary.setAttribute('role', 'status');
+  pagination.append(summary);
+  for (const [id, label, target, atBoundary] of [
+    ['previous-page', '上一页', page - 1, page <= 1],
+    ['next-page', '下一页', page + 1, end >= total],
+  ]) {
+    const button = storageButton(id, label, () => {
+      if (storageSessionsLoading || storageSessionSearchTimer !== null || storageSessionAction) return;
+      void refreshStorageSessions({ page: target });
+    }, { disabled: atBoundary || storageSessionAction !== null });
+    if (storageSessionsLoading && !button.disabled) button.setAttribute('aria-disabled', 'true');
+    pagination.append(button);
+  }
+  return pagination;
+}
+
+function renderStorageSessions(content) {
+  const head = el('div', 'settings-page-head');
+  const busy = storageSessionAction !== null;
+  head.append(el('h2', undefined, '全部会话'),
+    storageButton('storage-overview', '返回存储管理', () => changeStorageSessionView('overview'), { disabled: busy }));
+  content.append(head);
+  const block = el('section', 'settings-block');
+  block.setAttribute('aria-label', '会话管理');
+  const actions = el('div', 'storage-session-actions');
+  const facets = storageSessions ?? storageOverviewSessions;
+  const projects = [{ value: null, label: '全部项目' }];
+  if (facets?.has_no_workspace) projects.push({ value: '', label: '无项目' });
+  for (const project of facets?.projects ?? []) projects.push({ value: project, label: project });
+  // Retain the selected filter if a reload removes the last session in that project.
+  if (!projects.some(option => option.value === storageSessionFilters.workspace)) {
+    const value = storageSessionFilters.workspace;
+    projects.push({ value, label: value || '无项目' });
+  }
+  for (const [filter, label, options] of [
+    ['workspace', '项目筛选', projects],
+    ['archive', '归档状态', [{ value: 'all', label: '全部状态' }, { value: 'unarchived', label: '未归档' }, { value: 'archived', label: '已归档' }]],
+    ['sort', '会话排序', [{ value: 'size', label: '占用从大到小' }, { value: 'recent', label: '最近使用优先' }]],
+  ]) {
+    const control = menuControl(storageSessionFilters[filter], options, value => setStorageSessionFilter(filter, value), { label, disabled: busy });
+    control.dataset.storageControl = `filter-${filter}`;
+    actions.append(control);
+  }
+  const unavailable = storageSessionsLoading || storageSessionsError || busy || storageSessionSearchTimer !== null;
+  const count = storageSelectedSessions.size;
+  actions.append(storageButton('delete-selected', count ? `删除选中会话 (${count})` : '删除选中会话', () => {
+    void deleteSelectedStorageSessions();
+  }, { disabled: unavailable || !count || loading || uncertain }));
+  block.append(renderStorageSessionSearch(busy), actions,
+    el('p', 'settings-lead', '会话大小按记录估算。Markdown 导出当前保留的文本，已压缩内容可能只有摘要。附件需要单独保存。'));
+  content.append(block);
+  renderStorageSessionStatus(block, storageSessions);
+  if (storageSessionsError) {
+    block.append(storageButton('retry-sessions', '重新读取会话', () => {
+      void refreshStorageSessions({ page: storageSessionRequestedPage, refresh: true });
+    }, { disabled: busy }));
+    return;
+  }
+  if (storageSessions?.total) block.append(renderStorageSessionPagination(storageSessions));
+  if (storageSessionsLoading || !storageSessions) return;
+  const { sessions } = storageSessions;
+  if (!sessions.length) block.append(el('p', 'settings-note', '没有符合条件的会话。'));
+
+  for (const [index, task] of sessions.entries()) {
+    const key = storageSessionKey(task);
+    const title = task.title || '未命名会话';
+    const size = task.logical_bytes == null ? '占用未知' : `约 ${storageSize(task.logical_bytes)}`;
+    const details = [size, formatDateTime(task.updated_at), task.primary_workspace ? workspaceDisplayName(task.primary_workspace) : '',
+      task.archived_at ? '已归档' : '', task.active ? '运行或等待中' : ''].filter(Boolean);
+    const exportButton = storageButton(`export-${index}`, '导出当前文本', () => { void exportStorageSession(task); }, { disabled: unavailable });
+    const row = el('div', 'storage-session-row');
+    const checkbox = el('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = storageSelectedSessions.has(key);
+    checkbox.disabled = unavailable || task.active;
+    checkbox.dataset.storageControl = `select-${index}`;
+    checkbox.setAttribute('aria-label', `选中会话：${title}`);
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) storageSelectedSessions.set(key, task);
+      else storageSelectedSessions.delete(key);
+      paintStorageSettings();
+    });
+    row.append(checkbox, settingRow(title, details.join(' · '), exportButton));
+    block.append(row);
+  }
+}
+
+function renderStorageSettings(content) {
+  if (storageSessionView === 'all') {
+    renderStorageSessions(content);
+    return;
+  }
+  const busy = storagePhase === 'loading' || storagePhase === 'cleaning';
+  const head = el('div', 'settings-page-head');
+  head.append(el('h2', undefined, '存储管理'), storageButton('refresh', '刷新占用', refreshStorageSettings,
+    { disabled: busy || storageSessionsLoading || !!storageSessionAction }));
+  content.append(head);
+
+  const status = el('p', `settings-note${storagePhase === 'error' || storageNotice?.error ? ' settings-error' : ''}`);
+  status.setAttribute('role', 'status');
+  if (storagePhase === 'error') status.textContent = '无法读取本机占用，请刷新重试。';
+  else if (storagePhase === 'loading') status.textContent = '正在统计占用…';
+  else if (storagePhase === 'cleaning') status.textContent = '正在安全清理…';
+  if (status.textContent) content.append(status);
+  if (storageNotice && !busy) {
+    const result = el('p', `settings-note ${storageNotice.error ? 'settings-error' : 'settings-success'}`, storageNotice.text);
+    result.setAttribute('role', 'status');
+    content.append(result);
+  }
+  renderStorageSessionOverview(content);
+  if (storageUsage) {
+    const usage = settingsBlock('应用占用');
+    const amount = bytes => el('span', 'storage-size', storageSize(bytes));
+    usage.append(settingRow('合计', null, amount(storageUsage.total_bytes)));
+    for (const { kind, bytes } of storageUsage.categories) {
+      usage.append(settingRow(STORAGE_CATEGORY_LABELS[kind] ?? '其他应用数据', null, amount(bytes)));
+    }
+    if (storageUsage.incomplete) usage.append(el('p', 'settings-note', '部分目录无法读取，占用仅包含已统计的项目。'));
+    const cleanup = settingsBlock('可安全释放');
+    const count = storageUsage.reclaimable_entries;
+    if (storageUsage.compaction_entries) {
+      cleanup.append(el('p', 'settings-lead', `包含 ${storageUsage.compaction_entries} 个数据库的可回收空间，约 ${storageSize(storageUsage.compaction_bytes)}。`));
+    }
+    cleanup.append(settingRow(count ? `${storageSize(storageUsage.reclaimable_bytes)} · ${count} 项` : '当前没有可安全清理的项目。',
+      count ? '仅清理可回收的应用数据，保留聊天记录和工作文件。' : null,
+      storageButton('clean', '安全清理', () => { void cleanStorage(); },
+        { primary: true, disabled: busy || !count || !storageUsage.preview_id })));
+    content.append(usage, cleanup);
+  }
+
+  const files = settingsBlock('工作文件');
+  const workspacePath = managedWorkspaceBase?.path;
+  const label = workspacePath ?? (managedWorkspacePending ? '正在读取默认位置…' : '默认位置暂不可用');
+  const workspaceActions = document.createDocumentFragment();
+  workspaceActions.append(
+    storageButton('open-workspace', '打开存放位置', () => { void updateManagedWorkspaceBase('openManagedWorkspaceBase'); },
+      { disabled: managedWorkspacePending || !workspacePath }),
+    storageButton('choose', '更改位置', () => { void updateManagedWorkspaceBase('chooseManagedWorkspaceBase'); },
+      { disabled: managedWorkspacePending }),
+  );
+  if (managedWorkspaceBase?.custom || (!managedWorkspaceBase && managedWorkspaceError)) {
+    workspaceActions.append(storageButton('reset', '恢复默认', () => { void updateManagedWorkspaceBase('resetManagedWorkspaceBase'); },
+      { disabled: managedWorkspacePending }));
+  }
+  files.append(settingRow('新建无项目会话的位置', label, workspaceActions));
+  if (typeof storageUsage?.managed_workspace_bytes === 'number') {
+    files.append(settingRow('已关联会话的工作文件', '已删除会话保留的文件可从「打开存放位置」查看。',
+      el('span', 'storage-size', storageSize(storageUsage.managed_workspace_bytes))));
+  }
+  if (managedWorkspaceError) files.append(el('p', 'settings-note settings-error', managedWorkspaceError));
+  content.append(files);
 }
 
 function renderGeneralSettings(content) {
@@ -11574,8 +12102,17 @@ function providerErrorCard(message) {
 }
 
 function renderModelSettings(content) {
+  const data = providerState.data;
+  const models = data?.models ?? [];
+  const reference = data?.resolved_default_model;
+  const defaultModel = models.find(model => model.provider === reference?.provider && model.model === reference?.model);
   const head = el('div', 'settings-page-head');
   head.append(el('h2', undefined, '模型与 Provider'));
+  content.append(head, providerDefaultCard(data, defaultModel, models));
+  if (providerState.status === 'error') content.append(providerErrorCard(providerState.error));
+
+  const providerHead = el('div', 'settings-page-head provider-list-head');
+  providerHead.append(el('h3', undefined, '模型服务商'));
   const tools = el('div', 'settings-toolbar');
   const add = el('button', 'button primary small', '添加 Provider');
   add.type = 'button';
@@ -11585,19 +12122,84 @@ function renderModelSettings(content) {
   refresh.type = 'button';
   refresh.addEventListener('click', () => void refreshProviders());
   tools.append(add, refresh);
-  head.append(tools);
-  content.append(head, el('p', 'settings-lead', '新会话使用默认模型。正在进行的会话在输入区切换。'));
+  providerHead.append(tools);
+  content.append(providerHead);
+  if (!data) return;
 
-  if (providerState.status === 'error') content.append(providerErrorCard(providerState.error));
-  const data = providerState.data;
-  if (!data) {
-    content.append(el('div', 'settings-note', providerState.status === 'loading' ? '正在读取 Provider 配置…' : '尚未读取 Provider 配置。'));
-    return;
+  if (data.issues?.length && data.providers.length) {
+    content.append(el('div', 'settings-note provider-issues', data.issues.join('；')));
   }
+  const runtime = runtimeConfigState(data.runtime, { waitingForSession: !current && connectionState.state === 'connected' });
+  if (runtime.canReload) content.append(providerRuntimeNote(runtime));
+  if (!data.providers.length) {
+    const empty = el('div', 'settings-card');
+    empty.append(el('p', undefined, '添加服务商和模型后，即可开始新会话。'));
+    content.append(empty);
+  }
+  for (const provider of data.providers) content.append(providerCard(provider, data));
+
+  const advanced = el('details', 'provider-config-details');
   const meta = el('div', 'provider-config-meta');
   meta.append(el('span', 'provider-config-path', `配置文件：${data.config_path}${data.config_exists ? '' : '（尚未创建）'}`));
-  const runtime = runtimeConfigState(data.runtime, { waitingForSession: !current && connectionState.state === 'connected' });
-  meta.append(el('span', `provider-runtime ${runtime.tone}`, runtime.text));
+  if (!runtime.canReload) meta.append(providerRuntimeNote(runtime));
+  if (models.length) {
+    meta.append(el('span', undefined, '模型能力、上下文和价格来自运行时配置。可在 config.toml 的 [models.<id>] 中覆盖。'));
+  }
+  advanced.append(el('summary', undefined, '配置与运行时'), meta);
+  content.append(advanced);
+}
+
+function providerDefaultCard(data, defaultModel, models) {
+  const card = el('div', 'settings-card provider-default-card');
+  const copy = el('div', 'provider-default-copy');
+  copy.append(el('h3', undefined, '新会话默认模型'));
+  card.append(copy);
+  if (!data) {
+    copy.append(el('p', undefined, providerState.status === 'error' ? '无法读取默认模型。' : '正在读取模型配置…'));
+    return card;
+  }
+  if (defaultModel) {
+    const identity = el('div', 'provider-default-identity');
+    identity.append(el('strong', undefined, defaultModel.model), el('span', undefined, defaultModel.provider));
+    copy.append(identity);
+    for (const badge of modelRouteBadges(defaultModel.effective_route)) {
+      const route = el('span', 'provider-badge', badge.label);
+      route.title = badge.title;
+      identity.append(route);
+    }
+  } else if (models.length) {
+    copy.append(el('p', undefined, data.default_model
+      ? `已设的 ${data.default_model} 在当前环境不可用，由运行时自动选择。`
+      : '尚未设定，由运行时自动选择。'));
+  } else {
+    copy.append(el('p', undefined, '暂无可用模型。'));
+  }
+  if (current && models.length) copy.append(el('p', undefined, '可在输入区切换当前会话的模型。'));
+  if (models.length) {
+    const change = el('button', 'button secondary small provider-default-change', providerBusy ? '设置中…' : (defaultModel ? '更换' : '选择'));
+    change.type = 'button';
+    change.disabled = Boolean(providerBusy);
+    change.setAttribute('aria-haspopup', 'menu');
+    change.setAttribute('aria-expanded', 'false');
+    change.addEventListener('click', () => openMenu({
+      anchor: change, align: 'end', width: 240, className: 'provider-default-menu',
+      items: models.map(model => ({
+        label: model.model, badge: model.provider, title: `${model.provider}/${model.model}`,
+        checked: model === defaultModel,
+        onSelect: () => {
+          if (model === defaultModel) change.focus();
+          else void setDefaultModelFlow(model);
+        },
+      })),
+    }));
+    card.append(change);
+  }
+  return card;
+}
+
+function providerRuntimeNote(runtime) {
+  const note = el('div', 'provider-runtime-note');
+  note.append(el('span', `provider-runtime ${runtime.tone}`, runtime.text));
   if (runtime.canReload) {
     const reload = el('button', 'button ghost small', '立即重载');
     reload.type = 'button';
@@ -11606,47 +12208,48 @@ function renderModelSettings(content) {
       toast('已请求 Runtime 重新加载配置', { tone: 'info', holdMs: 2200 });
       await refreshProviders({ quiet: true });
     }));
-    meta.append(reload);
+    note.append(reload);
   }
-  content.append(meta);
-  if (!data.default_model && data.models?.length) {
-    content.append(el('p', 'settings-lead', '还没有默认模型。新会话会使用 Runtime 的后备模型，可在模型行设为默认。'));
-  }
-  if (data.issues?.length) content.append(el('div', 'settings-note provider-issues', data.issues.join('；')));
-  if (!data.providers.length) {
-    const empty = el('div', 'settings-card');
-    empty.append(el('h3', undefined, '还没有 Provider'), el('p', undefined, '添加一个 Provider 和模型后即可开始第一个任务。'));
-    content.append(empty);
-    return;
-  }
-  for (const provider of data.providers) content.append(providerCard(provider, data));
-  if ((data.models ?? []).length) {
-    content.append(el('p', 'settings-lead', '视觉、推理、上下文和价格只读，来自 Runtime 正在使用的模型配置。精确覆盖写在 config.toml 的 [models.<id>]。'));
-  }
-  if (current) {
-    const count = (current.session.available_models ?? []).length;
-    content.append(el('div', 'settings-note', `当前会话可使用 ${count} 个模型（由 Runtime 提供）。切换当前会话的模型请使用输入区的模型选择器。`));
-  }
+  return note;
 }
 
 function providerCard(provider, data) {
-  const card = el('div', 'settings-card provider-card');
-  const head = el('div', 'provider-card-head');
-  head.append(el('span', 'provider-name', provider.id));
-  head.append(el('span', 'provider-tag', protocolLabel(provider.protocol)));
-  head.append(el('span', 'provider-tag', provider.source === 'project' ? '项目配置' : '全局配置'));
-  if ((data.models ?? []).some(model => model.provider === provider.id && model.default)) {
+  const card = el('details', 'settings-card provider-card');
+  const key = `${provider.source}:${provider.id}`;
+  card.open = expandedProviders.has(key);
+  const summary = el('summary', 'provider-card-summary');
+  summary.addEventListener('click', event => {
+    event.preventDefault();
+    card.open = !card.open;
+    if (card.open) expandedProviders.add(key);
+    else expandedProviders.delete(key);
+  });
+  const head = el('span', 'provider-card-head');
+  const name = el('span', 'provider-name', provider.id);
+  head.append(name);
+  if (data.resolved_default_model?.provider === provider.id) {
     head.append(el('span', 'provider-tag accent', '默认来源'));
   }
-  card.append(head);
-  const credential = el('span', `provider-credential ${provider.api_key_configured ? 'ready' : 'missing'}`, providerCredentialText(provider));
+  if (!provider.editable) head.append(el('span', 'provider-tag', '项目配置'));
+  const summaryMeta = el('span', 'provider-card-meta');
+  summaryMeta.append(el('span', undefined, `${provider.model_count} 个模型`));
+  const credential = el('span', `provider-credential${!provider.api_key_configured && provider.api_key_env ? ' missing' : ''}`, providerCredentialText(provider));
+  summaryMeta.append(credential);
+  if (providerTest?.providerId === provider.id && providerTest.status === 'done') {
+    const result = connectionPresentation(providerTest.result);
+    const status = el('span', 'provider-connection-summary', result.label);
+    status.dataset.tone = result.tone;
+    summaryMeta.append(status);
+  }
+  summary.append(head, summaryMeta, iconNode('chevronDown', { size: 14, className: 'provider-card-chevron' }));
+  card.append(summary);
+
+  const details = el('div', 'provider-card-details');
   const facts = el('div', 'provider-facts');
   const base = el('span', 'provider-fact provider-endpoint', `Base URL：${provider.base_url || '未设置'}`);
   base.title = provider.base_url || '';
-  facts.append(base);
-  facts.append(credential);
-  facts.append(el('span', 'provider-fact', `模型：${provider.model_count} 个`));
-  card.append(facts);
+  facts.append(base, el('span', 'provider-tag', protocolLabel(provider.protocol)));
+  details.append(facts);
 
   const models = (data.models ?? []).filter(model => model.provider === provider.id);
   if (models.length) {
@@ -11699,17 +12302,9 @@ function providerCard(provider, data) {
       }
       row.append(main);
       if (model.default) row.append(el('span', 'provider-tag accent', '默认'));
-      else {
-        const busy = providerBusy === `default:${model.provider}/${model.model}`;
-        const use = el('button', 'button ghost small', busy ? '设置中…' : '设为默认');
-        use.type = 'button';
-        use.disabled = Boolean(providerBusy);
-        use.addEventListener('click', () => void setDefaultModelFlow(model));
-        row.append(use);
-      }
       list.append(row);
     }
-    card.append(list);
+    details.append(list);
   }
 
   const actions = el('div', 'settings-actions provider-actions');
@@ -11732,7 +12327,7 @@ function providerCard(provider, data) {
   } else {
     actions.append(el('span', 'provider-note', '由项目配置提供，桌面不能修改'));
   }
-  card.append(actions);
+  details.append(actions);
 
   if (providerTest?.providerId === provider.id) {
     const line = el('div', 'provider-test');
@@ -11750,8 +12345,9 @@ function providerCard(provider, data) {
         line.append(' ', retry);
       }
     }
-    card.append(line);
+    details.append(line);
   }
+  card.append(details);
   return card;
 }
 
@@ -11792,7 +12388,12 @@ async function setDefaultModelFlow(model) {
     toast(`默认模型保存失败：${error?.message ?? '未知错误'}`, { tone: 'error', holdMs: 5000 });
   } finally {
     providerBusy = null;
-    if ($('settings-dialog').open) renderSettings();
+    if ($('settings-dialog').open && settingsSection === 'models') {
+      renderSettings();
+      if (document.activeElement === document.body || document.activeElement === $('settings-dialog')) {
+        $('settings-content').querySelector('.provider-default-change')?.focus({ preventScroll: true });
+      }
+    }
   }
 }
 
@@ -15782,12 +16383,14 @@ api.onEvent(frame => {
       else showError(error.message);
     });
   }
-  if (terminalEvents.has(event.type) && current?.session?.repository) {
+  if (terminalEvents.has(event.type) && sessionFileRoot()) {
     // The turn may have created, changed or removed files. Reload the file
     // tree's already-open directories and every open preview from disk; the
     // tab's own renderer choice and scroll target survive, only the bytes
     // change. A preview is read-only, so there is no edit to protect.
     refreshWorkspaceViews(current.session);
+  }
+  if (terminalEvents.has(event.type) && hasWorkspace()) {
     const attemptDiff = (attempt = 0) => {
       if (attempt > 6 || !current?.session?.repository) return;
       if (loading || uncertain) { setTimeout(() => attemptDiff(attempt + 1), 400); return; }

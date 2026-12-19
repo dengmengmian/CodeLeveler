@@ -28,6 +28,7 @@ fn snapshot(repository: &std::path::Path) -> UiSessionSnapshot {
     UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some(repository.to_string_lossy().into_owned()),
         task_status: None,
         task_terminal: None,

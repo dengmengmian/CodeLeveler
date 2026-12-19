@@ -1479,6 +1479,11 @@ impl Executor {
         call: &ToolCall,
         ctx: &ToolContext,
     ) -> Result<Option<leveler_coding_grants::GrantRequest>, String> {
+        // A chat directory may live under an unrelated Git tree. It does
+        // not inherit that project's standing approval authority.
+        if ctx.execution.managed_workspace {
+            return Ok(None);
+        }
         let Some(request) = self.resolve_request_identity(call, ctx).await? else {
             return Ok(None);
         };

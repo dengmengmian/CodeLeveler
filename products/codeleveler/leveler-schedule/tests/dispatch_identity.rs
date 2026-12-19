@@ -53,6 +53,7 @@ impl ForeignExecutionRuntime {
         UiSessionSnapshot {
             history: None,
             id: self.session.clone(),
+            execution_workspace: None,
             repository: None,
             goal: "Scheduled action: identity".into(),
             title: None,

@@ -43,6 +43,7 @@ fn snapshot(calls: Vec<UiInterruptedToolCall>, last_sequence: Option<i64>) -> Ui
     UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,

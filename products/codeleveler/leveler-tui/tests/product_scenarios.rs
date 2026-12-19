@@ -68,6 +68,7 @@ fn opened(goal: &str) -> AppState {
     let snap = UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("~/Develop/navsvc".into()),
         task_status: None,
         task_terminal: None,
@@ -713,6 +714,7 @@ fn s10_resume() {
     let snap = UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("~/Develop/navsvc".into()),
         task_status: None,
         task_terminal: None,

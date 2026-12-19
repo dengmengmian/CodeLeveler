@@ -192,6 +192,7 @@ fn input_recovery_session_switch_from_btw_clears_main_undo() {
             session: UiSessionSnapshot {
                 history: None,
                 id: SessionId::new("new-session"),
+                execution_workspace: None,
                 repository: None,
                 task_status: None,
                 task_terminal: None,
@@ -425,6 +426,7 @@ fn snapshot(status: &str) -> leveler_client_protocol::UiSessionSnapshot {
     leveler_client_protocol::UiSessionSnapshot {
         history: None,
         id: SessionId::new("input-recovery"),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,

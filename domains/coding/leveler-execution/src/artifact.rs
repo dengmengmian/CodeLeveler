@@ -3,9 +3,11 @@
 //! deduplicating pattern: identical content hashes to the same file, so a
 //! preview shown to the model can always point at the full, retrievable output.
 
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -20,10 +22,8 @@ pub struct ArtifactRef {
 /// A content-addressed text-artifact store rooted at a directory (kept OUTSIDE
 /// the workspace so artifacts never pollute the repo or verification scope).
 ///
-/// The store is bounded: writing a new artifact sweeps the oldest files once
-/// the directory exceeds `max_bytes`. A reference to a swept file is honestly
-/// unavailable rather than silently pointing at different bytes (dedup means a
-/// surviving file never changes content).
+/// The budget limits new writes. A published output can still be referenced by
+/// a durable session, regardless of its age.
 #[derive(Debug, Clone)]
 pub struct ArtifactStore {
     root: PathBuf,
@@ -33,6 +33,7 @@ pub struct ArtifactStore {
 /// 512 MiB. Large enough for a long session's paged command output, small
 /// enough that it cannot silently consume a disk.
 pub const DEFAULT_ARTIFACT_QUOTA_BYTES: u64 = 512 * 1024 * 1024;
+const PENDING_ARTIFACT_PREFIX: &str = ".pending-artifact-";
 
 /// Why a stored artifact could not be served to a reader.
 #[derive(Debug)]
@@ -42,7 +43,7 @@ pub enum ArtifactReadError {
     /// anything else, so a forged reference can never become an arbitrary
     /// local file read.
     NotArtifact,
-    /// The file no longer exists (swept by the quota, or deleted).
+    /// The file no longer exists.
     Missing,
     /// The requested offset is beyond the end of the file.
     OffsetOutOfRange { total_bytes: u64 },
@@ -237,7 +238,7 @@ impl ArtifactStore {
         }
     }
 
-    /// Set the directory quota (bytes). 0 disables cleanup and is refused.
+    /// Set the directory quota in bytes.
     pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
         self.max_bytes = max_bytes.max(1);
         self
@@ -257,11 +258,47 @@ impl ArtifactStore {
         let content = leveler_core::sanitize_model_visible(content).0;
         let sha256 = hex(&Sha256::digest(content.as_bytes()));
         std::fs::create_dir_all(&self.root)?;
+        let _lock = self.write_lock()?;
         let path = self.root.join(format!("{sha256}.txt"));
-        if !path.exists() {
-            std::fs::write(&path, &content)?;
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == content.len() as u64 => {
+                // A concurrent writer can adopt an old, orphaned artifact.
+                // Its new durable reference follows the return from this call.
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.custom_flags(nix::libc::O_NOFOLLOW);
+                }
+                options.open(&path)?.set_modified(SystemTime::now())?;
+            }
+            Ok(_) => return Err(std::io::Error::other("invalid existing artifact")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut used = 0u64;
+                for entry in std::fs::read_dir(&self.root)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_file()
+                        && entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(is_content_addressed_name)
+                    {
+                        used = used.saturating_add(entry.metadata()?.len());
+                    }
+                }
+                if used.saturating_add(content.len() as u64) > self.max_bytes {
+                    return Err(std::io::Error::other("artifact storage quota exceeded"));
+                }
+                let mut staged = tempfile::Builder::new()
+                    .prefix(PENDING_ARTIFACT_PREFIX)
+                    .tempfile_in(&self.root)?;
+                staged.write_all(content.as_bytes())?;
+                staged.as_file().sync_all()?;
+                staged.persist_noclobber(&path)?;
+            }
+            Err(error) => return Err(error),
         }
-        self.sweep(&path);
         Ok(ArtifactRef {
             path,
             sha256,
@@ -269,51 +306,78 @@ impl ArtifactStore {
         })
     }
 
-    /// Delete oldest artifacts until the directory fits the quota.
-    ///
-    /// Best-effort by design: a failed delete leaves the directory over quota
-    /// rather than failing the tool call whose output was already produced.
-    /// The file just written is never a deletion candidate — the caller holds a
-    /// live reference to it.
-    fn sweep(&self, keep: &std::path::Path) {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return;
-        };
-        let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-        let mut total = 0u64;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if !meta.is_file() || path == keep {
-                total = total.saturating_add(meta.len());
-                continue;
-            }
-            total = total.saturating_add(meta.len());
-            files.push((
-                meta.modified().unwrap_or(std::time::UNIX_EPOCH),
-                meta.len(),
-                path,
+    fn write_lock(&self) -> std::io::Result<File> {
+        if !std::fs::symlink_metadata(&self.root)?.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                "artifact root must be a real directory",
             ));
         }
-        if total <= self.max_bytes {
-            return;
+        // Share the write budget across runtimes. Publish only after the
+        // complete content has landed, so another writer can safely dedup it.
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(nix::libc::O_NOFOLLOW);
         }
-        files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
-        for (_, size, path) in files {
-            if total <= self.max_bytes {
-                break;
-            }
-            match std::fs::remove_file(&path) {
-                Ok(()) => total = total.saturating_sub(size),
-                Err(error) => tracing::debug!(
-                    %error,
-                    path = %path.display(),
-                    "artifact quota sweep could not remove a file"
-                ),
+        let lock = options.open(self.root.join(".write.lock"))?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        Ok(lock)
+    }
+
+    /// Check whether a durable reference scan is needed.
+    pub fn has_expired_entries(&self, now: SystemTime, grace: Duration) -> std::io::Result<bool> {
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|name| {
+                is_content_addressed_name(name) || name.starts_with(PENDING_ARTIFACT_PREFIX)
+            }) && entry.file_type()?.is_file()
+                && now
+                    .duration_since(entry.metadata()?.modified()?)
+                    .is_ok_and(|age| age >= grace)
+            {
+                return Ok(true);
             }
         }
+        Ok(false)
+    }
+
+    /// The caller supplies the durable references from a complete store scan.
+    /// Recent content and artifacts republished since the scan stay live.
+    pub fn sweep_unreferenced(
+        &self,
+        live_hashes: &HashSet<String>,
+        now: SystemTime,
+        grace: Duration,
+    ) -> std::io::Result<u64> {
+        let _lock = self.write_lock()?;
+        let mut removed = 0u64;
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let unreferenced = if is_content_addressed_name(name) {
+                let hash = name.trim_end_matches(".txt");
+                !live_hashes.contains(hash)
+            } else {
+                name.starts_with(PENDING_ARTIFACT_PREFIX)
+            };
+            if !unreferenced || !entry.file_type()?.is_file() {
+                continue;
+            }
+            let metadata = entry.metadata()?;
+            if now
+                .duration_since(metadata.modified()?)
+                .is_ok_and(|age| age >= grace)
+            {
+                std::fs::remove_file(entry.path())?;
+                removed = removed.saturating_add(metadata.len());
+            }
+        }
+        Ok(removed)
     }
 }
 
@@ -358,33 +422,52 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// The store is bounded: once the quota is exceeded the oldest files are
-    /// removed, and the newly written artifact (the caller's live reference)
-    /// always survives. A swept reference is honestly missing, never a
-    /// different file with the same name.
     #[test]
-    fn the_artifact_quota_sweeps_oldest_files_but_keeps_the_new_one() {
+    fn the_artifact_quota_keeps_published_references_and_deduplicates_at_capacity() {
         let root = tmp();
         let store = ArtifactStore::new(&root).with_max_bytes(120);
         let first = store.write_text(&"a".repeat(60)).unwrap();
         let second = store.write_text(&"b".repeat(60)).unwrap();
-        let third = store.write_text(&"c".repeat(60)).unwrap();
-        assert!(
-            third.path.is_file(),
-            "the newly written artifact is never a sweep candidate"
-        );
+        let duplicate = store.write_text(&"a".repeat(60)).unwrap();
+        assert_eq!(duplicate, first);
+        assert!(store.write_text(&"c".repeat(60)).is_err());
         assert!(second.path.is_file());
-        assert!(
-            !first.path.is_file(),
-            "the oldest artifact is removed to stay within the quota"
-        );
+        assert!(first.path.is_file(), "a published artifact stays readable");
         let total: u64 = std::fs::read_dir(&root)
             .unwrap()
             .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "txt"))
             .filter_map(|entry| entry.metadata().ok())
             .map(|meta| meta.len())
             .sum();
         assert!(total <= 120, "quota exceeded: {total}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn cleanup_keeps_referenced_and_recent_artifacts() {
+        let root = tmp();
+        let store = ArtifactStore::new(&root);
+        let live = store.write_text("durable record").unwrap();
+        let orphan = store.write_text("unused artifact").unwrap();
+        let recent = store.write_text("new artifact").unwrap();
+        let now = SystemTime::now();
+        let grace = Duration::from_secs(3600);
+        for artifact in [&live, &orphan] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&artifact.path)
+                .unwrap()
+                .set_modified(now - grace * 2)
+                .unwrap();
+        }
+        let bytes = store
+            .sweep_unreferenced(&HashSet::from([live.sha256]), now, grace)
+            .unwrap();
+        assert_eq!(bytes, orphan.size_bytes as u64);
+        assert!(live.path.is_file());
+        assert!(recent.path.is_file());
+        assert!(!orphan.path.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -493,17 +576,11 @@ mod tests {
     }
 
     #[test]
-    fn a_swept_artifact_is_reported_missing_not_served_as_empty() {
+    fn a_deleted_artifact_is_reported_missing_not_served_as_empty() {
         let root = tmp();
-        let store = ArtifactStore::new(&root).with_max_bytes(1);
-        let art = store.write_text("will be swept by the next write").unwrap();
-        // A second write exceeds the 1-byte quota and sweeps the first file.
-        let keep = store.write_text("survivor").unwrap();
-        assert!(keep.path.is_file());
-        assert!(
-            !art.path.exists(),
-            "the test needs a swept artifact to prove the missing state"
-        );
+        let store = ArtifactStore::new(&root);
+        let art = store.write_text("will be deleted").unwrap();
+        std::fs::remove_file(&art.path).unwrap();
         assert!(matches!(
             store.read_page(&art.path, 0, 1024),
             Err(ArtifactReadError::Missing)

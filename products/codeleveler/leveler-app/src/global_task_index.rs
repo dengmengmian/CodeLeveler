@@ -8,7 +8,7 @@ use leveler_storage::Database;
 use std::path::{Path, PathBuf};
 
 /// Discover actual state databases, retaining historical stores whose checkout disappeared.
-fn sources(home: &LevelerHome) -> (Vec<PathBuf>, Vec<UiGlobalTaskSourceError>) {
+pub fn discover_session_stores(home: &LevelerHome) -> (Vec<PathBuf>, Vec<UiGlobalTaskSourceError>) {
     let mut paths = Vec::new();
     let mut errors = Vec::new();
     let directory = home.projects_dir();
@@ -73,7 +73,7 @@ fn source_error(
 pub async fn query_global_tasks(home: &LevelerHome, include_archived: bool) -> UiGlobalTaskIndex {
     // Each store owns its boot-lock namespace. A probe for the requesting
     // runtime cannot establish another source's boot liveness.
-    let (paths, source_errors) = sources(home);
+    let (paths, source_errors) = discover_session_stores(home);
     let mut index = UiGlobalTaskIndex {
         tasks: Vec::new(),
         source_errors,
@@ -154,7 +154,7 @@ pub async fn resolve_global_task_source(
     source_id: &str,
     session_id: &SessionId,
 ) -> Result<(PathBuf, Option<String>), ClientError> {
-    let (paths, _) = sources(home);
+    let (paths, _) = discover_session_stores(home);
     let path = paths
         .into_iter()
         .find(|path| path.to_string_lossy() == source_id)

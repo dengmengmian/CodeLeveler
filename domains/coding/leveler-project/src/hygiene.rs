@@ -25,6 +25,297 @@ use std::time::{Duration, SystemTime};
 use leveler_core::LevelerHome;
 use serde::Serialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    Sessions,
+    Media,
+    Artifacts,
+    Cache,
+    Logs,
+    Memory,
+    Other,
+}
+
+#[derive(Debug, Default)]
+pub struct StorageInventory {
+    pub bytes: std::collections::BTreeMap<StorageKind, u64>,
+    pub incomplete: bool,
+}
+
+impl StorageInventory {
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes.values().copied().fold(0, u64::saturating_add)
+    }
+}
+
+pub fn storage_inventory(home: &LevelerHome) -> StorageInventory {
+    let mut inventory = StorageInventory::default();
+    for kind in [
+        StorageKind::Sessions,
+        StorageKind::Media,
+        StorageKind::Artifacts,
+        StorageKind::Cache,
+        StorageKind::Logs,
+        StorageKind::Memory,
+        StorageKind::Other,
+    ] {
+        inventory.bytes.insert(kind, 0);
+    }
+    inventory.incomplete = visit_storage_files(home.root(), |path, size| {
+        let relative = path
+            .strip_prefix(home.root())
+            .expect("scan stays under its root");
+        let bytes = inventory.bytes.entry(storage_kind(relative)).or_default();
+        *bytes = bytes.saturating_add(size);
+    });
+    inventory
+}
+
+fn storage_kind(relative: &Path) -> StorageKind {
+    let mut parts = relative
+        .iter()
+        .map(|part| part.to_str().unwrap_or_default());
+    match parts.next() {
+        Some("cache") => StorageKind::Cache,
+        Some("logs" | "leveler.log") => StorageKind::Logs,
+        Some("memory") => StorageKind::Memory,
+        Some("state") => {
+            match parts.next() {
+                Some("projects") => {
+                    parts.next(); // Encoded project path.
+                }
+                Some("no-workspace") => {}
+                _ => return StorageKind::Other,
+            }
+            match parts.next() {
+                Some(
+                    "sessions.db" | "sessions.db-wal" | "sessions.db-shm" | "sessions.db-journal",
+                ) => StorageKind::Sessions,
+                Some("media") => StorageKind::Media,
+                Some("artifacts" | "shell-output") => StorageKind::Artifacts,
+                Some(
+                    "daemon.log"
+                    | "daemon-trace.log"
+                    | "daemon-trace.log.1"
+                    | "daemon-trace.log.lock",
+                ) => StorageKind::Logs,
+                _ => StorageKind::Other,
+            }
+        }
+        _ => StorageKind::Other,
+    }
+}
+
+/// Count regular file bytes. Links, Windows reparse points, sockets and other
+/// non-regular files never contribute bytes or lead the scan elsewhere.
+pub fn storage_file_bytes(root: &Path) -> (u64, bool) {
+    let mut bytes = 0u64;
+    let incomplete = visit_storage_files(root, |_, size| {
+        bytes = bytes.saturating_add(size);
+    });
+    (bytes, incomplete)
+}
+
+fn visit_storage_files(root: &Path, mut file: impl FnMut(&Path, u64)) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    let mut incomplete = false;
+    while let Some(path) = stack.pop() {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if storage_link(&metadata) => {}
+            Ok(metadata) if metadata.is_file() => file(&path, metadata.len()),
+            Ok(metadata) if metadata.is_dir() => match std::fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => stack.push(entry.path()),
+                            Err(_) => incomplete = true,
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => incomplete = true,
+            },
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => incomplete = true,
+        }
+    }
+    incomplete
+}
+
+fn storage_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
+
+/// Use the existing budget and age policy, counting the files that can be
+/// removed with the cache's existing lease kept in place.
+pub fn plan_tool_cache_cleanup(home: &LevelerHome, options: &CleanupOptions) -> CleanupPlan {
+    let mut plan = CleanupPlan::default();
+    let Ok(cache_root) = desktop_cache_root(home) else {
+        return plan;
+    };
+    plan_tool_cache(home, options, &mut plan.entries);
+    plan.entries.retain_mut(|entry| {
+        let Ok(path) = desktop_cache_candidate(&cache_root, &entry.path) else {
+            return false;
+        };
+        let Ok(children) = cache_payload(&path) else {
+            return false;
+        };
+        entry.size_bytes = children
+            .iter()
+            .map(|(_, bytes)| *bytes)
+            .fold(0, u64::saturating_add);
+        entry.size_bytes > 0
+    });
+    plan
+}
+
+/// Re-check quota and recency, then hold each cache's exclusive lease for the
+/// entire cleanup. Keep the lease file and directory in place so a command
+/// waiting on that inode can recreate the cache after cleanup.
+pub fn execute_tool_cache_cleanup(
+    home: &LevelerHome,
+    plan: &CleanupPlan,
+    options: &CleanupOptions,
+) -> CleanupReport {
+    let mut report = CleanupReport::default();
+    let Ok(cache_root) = desktop_cache_root(home) else {
+        report.skipped = plan.entries.len();
+        return report;
+    };
+    let eligible: std::collections::HashSet<_> = plan_tool_cache_cleanup(home, options)
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    for entry in &plan.entries {
+        if entry.kind != CleanupKind::ToolCache
+            || entry.safety != Safety::Safe
+            || !eligible.contains(&entry.path)
+        {
+            report.skipped += 1;
+            continue;
+        }
+        let result = desktop_cache_candidate(&cache_root, &entry.path)
+            .and_then(|path| reclaim_cache_payload(&path, &cache_root, options, &mut report));
+        match result {
+            Ok(true) => report.removed += 1,
+            Ok(false) => report.skipped += 1,
+            Err(error) => report.failures.push(CleanupFailure {
+                path: entry.path.clone(),
+                size_bytes: entry.size_bytes,
+                error: error.to_string(),
+            }),
+        }
+    }
+    report
+}
+
+fn desktop_cache_root(home: &LevelerHome) -> std::io::Result<PathBuf> {
+    let root = home.root().canonicalize()?;
+    let expected = root.join(
+        home.tool_cache_dir()
+            .strip_prefix(home.root())
+            .expect("cache under home"),
+    );
+    if home.tool_cache_dir().canonicalize()? != expected {
+        return Err(std::io::Error::other("tool cache root is redirected"));
+    }
+    Ok(expected)
+}
+
+fn desktop_cache_candidate(cache_root: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("invalid cache entry"))?;
+    let metadata = std::fs::symlink_metadata(path)?;
+    let canonical = path.canonicalize()?;
+    if !metadata.is_dir() || storage_link(&metadata) || canonical != cache_root.join(name) {
+        return Err(std::io::Error::other(
+            "cache entry is redirected or unavailable",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn cache_payload(path: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() == TOOL_CACHE_LOCK_FILE
+            || entry.file_name() == TOOL_CACHE_LAST_USED_FILE
+        {
+            continue;
+        }
+        let (bytes, incomplete) = storage_file_bytes(&entry.path());
+        if incomplete {
+            return Err(std::io::Error::other("unable to enumerate cache contents"));
+        }
+        if !storage_link(&std::fs::symlink_metadata(entry.path())?) {
+            files.push((entry.path(), bytes));
+        }
+    }
+    Ok(files)
+}
+
+fn reclaim_cache_payload(
+    path: &Path,
+    cache_root: &Path,
+    options: &CleanupOptions,
+    report: &mut CleanupReport,
+) -> std::io::Result<bool> {
+    let lock_path = path.join(TOOL_CACHE_LOCK_FILE);
+    if std::fs::symlink_metadata(&lock_path)
+        .is_ok_and(|meta| !meta.is_file() || storage_link(&meta))
+    {
+        return Err(std::io::Error::other("invalid cache lease"));
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        return Ok(false);
+    }
+    let marker = path.join(TOOL_CACHE_LAST_USED_FILE);
+    if marker.is_file() && age_of(&marker, options.now) < options.cache_idle_ttl {
+        return Ok(false);
+    }
+    let children = cache_payload(path)?;
+    let mut removed = false;
+    let mut failure = None;
+    let roots = [cache_root.to_path_buf()];
+    for (child, bytes) in children {
+        match safe_remove(&child, &roots) {
+            Ok(()) => {
+                report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
+                let reclaimed = report
+                    .reclaimed_by_kind
+                    .entry(CleanupKind::ToolCache)
+                    .or_default();
+                *reclaimed = reclaimed.saturating_add(bytes);
+                removed = true;
+            }
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(removed), Err)
+}
+
 /// Directory name under the system temp dir that owns every ephemeral run.
 pub const EPHEMERAL_NAMESPACE: &str = "codeleveler";
 
@@ -596,6 +887,7 @@ fn entry_size(path: &Path) -> u64 {
 pub struct CleanupReport {
     pub reclaimed_bytes: u64,
     pub removed: usize,
+    pub skipped: usize,
     /// Reclaimed bytes per kind, for a grouped result view.
     pub reclaimed_by_kind: std::collections::BTreeMap<CleanupKind, u64>,
     pub failures: Vec<CleanupFailure>,
@@ -1128,5 +1420,75 @@ mod tests {
         fs::create_dir_all(&entry).unwrap();
         fs::write(entry.join("blob"), b"rebuilt").unwrap();
         assert!(entry.join("blob").is_file());
+    }
+
+    #[test]
+    fn desktop_safe_cleanup_leaves_caches_acquired_after_storage_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home_at(temp.path());
+        let candidate = home.tool_cache_dir().join("candidate");
+        fs::create_dir_all(&candidate).unwrap();
+        fs::write(candidate.join("data"), b"cache").unwrap();
+        let options = CleanupOptions {
+            cache_idle_ttl: Duration::ZERO,
+            tool_cache_budget_bytes: 1,
+            ..CleanupOptions::default()
+        };
+        let plan = plan_tool_cache_cleanup(&home, &options);
+        assert_eq!(plan.entries.len(), 1);
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(candidate.join(TOOL_CACHE_LOCK_FILE))
+            .unwrap();
+        fs2::FileExt::lock_shared(&lock).unwrap();
+
+        let report = execute_tool_cache_cleanup(&home, &plan, &options);
+
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(fs::read(candidate.join("data")).unwrap(), b"cache");
+        drop(lock);
+
+        let plan = plan_tool_cache_cleanup(&home, &options);
+        let report = execute_tool_cache_cleanup(&home, &plan, &options);
+        assert_eq!(report.removed, 1);
+        assert_eq!(report.reclaimed_bytes, b"cache".len() as u64);
+        assert!(candidate.join(TOOL_CACHE_LOCK_FILE).is_file());
+        assert!(!candidate.join("data").exists());
+        assert!(plan_tool_cache_cleanup(&home, &options).is_empty());
+    }
+
+    #[test]
+    fn desktop_storage_inventory_counts_durable_namespaces_separately() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = home_at(temp.path());
+        let project = home.project_state_dir("sample");
+        let no_project = home.no_workspace_state_dir();
+        for (path, bytes) in [
+            (project.join("sessions.db"), 10),
+            (project.join("sessions.db-wal"), 20),
+            (project.join("media/picture.png"), 30),
+            (no_project.join("artifacts/tool.txt"), 40),
+            (no_project.join("daemon.log"), 50),
+            (home.cache_dir().join("tools/example"), 60),
+            (home.memory_dir().join("global/MEMORY.md"), 70),
+            (home.config_file(), 80),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![0; bytes]).unwrap();
+        }
+
+        let inventory = storage_inventory(&home);
+        assert!(!inventory.incomplete);
+        assert_eq!(inventory.total_bytes(), 360);
+        assert_eq!(inventory.bytes[&StorageKind::Sessions], 30);
+        assert_eq!(inventory.bytes[&StorageKind::Media], 30);
+        assert_eq!(inventory.bytes[&StorageKind::Artifacts], 40);
+        assert_eq!(inventory.bytes[&StorageKind::Logs], 50);
+        assert_eq!(inventory.bytes[&StorageKind::Cache], 60);
+        assert_eq!(inventory.bytes[&StorageKind::Memory], 70);
+        assert_eq!(inventory.bytes[&StorageKind::Other], 80);
     }
 }

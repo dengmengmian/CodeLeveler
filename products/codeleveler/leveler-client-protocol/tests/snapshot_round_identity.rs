@@ -84,6 +84,7 @@ fn a_session_snapshot_carries_the_rounds_of_its_running_calls() {
     let snapshot = UiSessionSnapshot {
         history: None,
         id: SessionId::new("s1"),
+        execution_workspace: None,
         repository: Some("/repo".into()),
         task_status: None,
         task_terminal: None,

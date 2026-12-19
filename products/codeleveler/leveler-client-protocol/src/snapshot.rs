@@ -177,6 +177,7 @@ mod tests {
         let mut snap = UiSessionSnapshot {
             history: None,
             id: crate::SessionId::new("s1"),
+            execution_workspace: None,
             repository: Some("/repo".into()),
             task_status: None,
             task_terminal: None,
@@ -261,6 +262,7 @@ mod tests {
         let snap = UiSessionSnapshot {
             history: None,
             id: crate::SessionId::new("s1"),
+            execution_workspace: None,
             repository: Some("/repo".into()),
             task_status: None,
             task_terminal: None,
@@ -946,6 +948,9 @@ pub struct UiSessionSnapshot {
     pub history: Option<UiSessionHistory>,
     pub id: SessionId,
     pub repository: Option<String>,
+    /// A provisioned chat-owned execution directory, independent of project identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_workspace: Option<String>,
     pub goal: String,
     /// Display title (rename / first-message naming). Additive: an older
     /// runtime omits it and clients fall back to `goal`.

@@ -98,18 +98,13 @@ const openModels = async () => {
   await page.getByRole('menuitem', { name: '设置' }).click();
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open === true);
   await page.locator('#settings-nav-list').getByRole('button', { name: '模型与 Provider' }).click();
-  await page.waitForFunction(() => document.querySelector('.provider-page-head'));
+  await page.locator('.provider-default-card').waitFor();
 };
 const closeSettings = async () => {
   await page.locator('#settings-close').click();
   await page.waitForFunction(() => document.querySelector('#settings-dialog')?.open === false);
 };
 const providerCard = id => page.locator('.provider-card').filter({ hasText: id }).first();
-const escapeText = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const modelRow = (provider, model) => providerCard(provider)
-  .locator('.provider-model-row')
-  .filter({ has: page.locator('.provider-name', { hasText: new RegExp(`^${escapeText(model)}$`) }) })
-  .first();
 const hostView = (session = null) => page.evaluate(id => window.desktop.providers({ selection: null, sessionId: id }), session);
 const waitRuntimeCurrent = async session => {
   await page.waitForFunction(async id => {
@@ -121,11 +116,12 @@ const ensureModels = async () => {
   const open = await page.evaluate(() => document.querySelector('#settings-dialog')?.open === true);
   if (!open) { await openModels(); return; }
   await page.locator('#settings-nav-list').getByRole('button', { name: '模型与 Provider' }).click();
-  await page.waitForFunction(() => document.querySelector('.provider-page-head'));
+  await page.locator('.provider-default-card').waitFor();
 };
 const setDefault = async (provider, model) => {
   await ensureModels();
-  await modelRow(provider, model).getByRole('button', { name: '设为默认' }).click();
+  await page.locator('.provider-default-change').click();
+  await page.getByRole('menu').getByTitle(`${provider}/${model}`, { exact: true }).click();
   await page.waitForFunction(({ provider, model }) => [...document.querySelectorAll('.provider-card')]
     .find(node => node.textContent.includes(provider))?.textContent.includes('默认来源')
     && [...document.querySelectorAll('.provider-model-row')]
@@ -169,6 +165,7 @@ try {
 
   // 1) The provider page reflects the real configuration and really connects.
   await openModels();
+  await providerCard('bigmodel').locator('summary').click();
   const cardText = await providerCard('bigmodel').innerText();
   assert.match(cardText, /已保存密钥/);
   assert.match(cardText, /glm-5\.3/);

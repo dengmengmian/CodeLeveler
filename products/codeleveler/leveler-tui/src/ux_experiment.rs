@@ -56,6 +56,7 @@ fn opened(goal: &str) -> AppState {
     let snap = UiSessionSnapshot {
         history: None,
         id: SessionId::new("uxexp"),
+        execution_workspace: None,
         repository: Some("~/Develop/navsvc".into()),
         task_status: None,
         task_terminal: None,

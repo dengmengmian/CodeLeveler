@@ -89,6 +89,7 @@ impl AgentRuntime {
         UiSessionSnapshot {
             history: None,
             id: session.clone(),
+            execution_workspace: None,
             repository: None,
             goal: GOAL.into(),
             title: None,
