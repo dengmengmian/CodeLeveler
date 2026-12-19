@@ -1305,12 +1305,11 @@ mod tests {
         fs::create_dir_all(&old_run).unwrap();
         fs::create_dir_all(&fresh_run).unwrap();
         fs::write(old_run.join("sessions.db"), b"residue").unwrap();
-        // Age the whole old tree by `touch`.
-        let _ = std::process::Command::new("touch")
-            .args(["-t", "202001010000"])
-            .arg(old_run.join("sessions.db"))
-            .arg(&old_run)
-            .status();
+        // Spawning a child can briefly retain other tests' file locks on macOS.
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_577_836_800);
+        for path in [old_run.join("sessions.db"), old_run.clone()] {
+            fs::File::open(path).unwrap().set_modified(old).unwrap();
+        }
 
         let plan = plan_cleanup(&home, &base, &options(SystemTime::now()));
         assert!(
