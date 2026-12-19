@@ -415,6 +415,33 @@ impl<'a> MessageRepository<'a> {
         payload: &str,
         now: Timestamp,
     ) -> Result<bool, crate::OwnershipError> {
+        self.repair_initiation(token, session_id, turn_id, payload, now, false)
+            .await
+    }
+
+    /// The standalone WAL seed has no journal ID. Earlier queued inputs may
+    /// already be projected into this turn and cannot stand in for its seed.
+    pub async fn ensure_runtime_seed_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &leveler_core::TurnId,
+        payload: &str,
+        now: Timestamp,
+    ) -> Result<bool, crate::OwnershipError> {
+        self.repair_initiation(token, session_id, turn_id, payload, now, true)
+            .await
+    }
+
+    async fn repair_initiation(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &leveler_core::TurnId,
+        payload: &str,
+        now: Timestamp,
+        unlinked: bool,
+    ) -> Result<bool, crate::OwnershipError> {
         let redacted = crate::redact_json_payload_for_session(
             "session message",
             payload,
@@ -442,10 +469,11 @@ impl<'a> MessageRepository<'a> {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM session_messages \
              WHERE session_id = ?1 AND turn_id = ?2 \
-             AND json_extract(payload, '$.role') = 'user')",
+             AND (NOT ?3 OR input_id IS NULL) AND json_extract(payload, '$.role') = 'user')",
         )
         .bind(session_id.as_str())
         .bind(turn_id.as_str())
+        .bind(unlinked)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| crate::OwnershipError::Storage(e.into()))?;
@@ -463,15 +491,16 @@ impl<'a> MessageRepository<'a> {
         // so re-inserting would resurrect history the user compacted and break
         // the summary-only epoch. Legacy turns with no journal row keep the
         // old repair behavior.
-        let consumed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM session_inputs \
+        let consumed = !unlinked
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM session_inputs \
              WHERE session_id = ?1 AND turn_id = ?2 AND state = 'consumed')",
-        )
-        .bind(session_id.as_str())
-        .bind(turn_id.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| crate::OwnershipError::Storage(e.into()))?;
+            )
+            .bind(session_id.as_str())
+            .bind(turn_id.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| crate::OwnershipError::Storage(e.into()))?;
         if consumed {
             tx.commit()
                 .await

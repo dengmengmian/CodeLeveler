@@ -81,6 +81,21 @@ impl<'a> TurnRepository<'a> {
         Self { db }
     }
 
+    /// A standalone task remains open until its task terminal commits,
+    /// even if the turn terminal landed immediately before a crash.
+    pub async fn pending_runtime_turn(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<TurnRecord>, StorageError> {
+        Ok(sqlx::query_as(
+            "SELECT t.* FROM turns t JOIN sessions s ON s.id=t.session_id
+            WHERE s.id=?1 AND s.status='running' ORDER BY t.ordinal DESC LIMIT 1",
+        )
+        .bind(session.as_str())
+        .fetch_optional(self.db.pool())
+        .await?)
+    }
+
     /// Start a new turn: assigns the next ordinal for the session, inserts the
     /// row with status `running`, and returns it.
     pub async fn start(

@@ -31,7 +31,7 @@ use leveler_model::{
 use leveler_storage::{
     Database, EngineStores, EventRecord, GoalState, GoalTerminalUpdate, MessageRepository,
     ModelRequestRepository, OwnershipError, SessionRecord, SessionRepository, StorageError,
-    TaskTerminalCommit, TerminalStore,
+    TaskTerminalCommit, TerminalStore, TurnTerminalCommit,
 };
 use leveler_tools::ToolContext;
 
@@ -148,7 +148,7 @@ impl TerminalStore for FailNextFinish {
         payload: &str,
         outcome: TurnOutcome,
         now: Timestamp,
-    ) -> Result<EventRecord, OwnershipError> {
+    ) -> Result<TurnTerminalCommit, OwnershipError> {
         if self.should_fail_turn() {
             return Err(OwnershipError::Storage(StorageError::InvalidData(
                 "injected crash inside the turn terminal commit".into(),

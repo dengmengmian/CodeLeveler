@@ -476,3 +476,49 @@ fn generic_context_cannot_reintroduce_definition_trust() {
         "{detail}"
     );
 }
+
+#[test]
+fn standalone_persistent_engine_excludes_product_features() {
+    // Workspace resolution unifies the product's explicit SQLite adapter
+    // features. Resolve the standalone engine by itself as well.
+    let tree = std::process::Command::new("cargo")
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "leveler-engine-core",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        tree.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tree.stderr)
+    );
+    let text = String::from_utf8(tree.stdout).unwrap();
+    let packages: std::collections::BTreeSet<_> = text
+        .lines()
+        .flat_map(|l| l.split_whitespace().next())
+        .filter(|s| s.starts_with("leveler-"))
+        .collect();
+    assert_eq!(
+        packages,
+        [
+            "leveler-core",
+            "leveler-engine-core",
+            "leveler-lifecycle",
+            "leveler-model",
+            "leveler-storage"
+        ]
+        .into_iter()
+        .collect()
+    );
+}

@@ -71,15 +71,7 @@ pub enum TurnStart {
     Internal,
 }
 
-/// Versioned write-ahead record for the input that initiated a fresh user
-/// turn. It lives in the same row that makes the turn `running`, so a crash
-/// can leave the transcript projection behind but can never lose the accepted
-/// request itself.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct TurnInitiationPayload {
-    version: u8,
-    initiating_message: Message,
-}
+use leveler_engine_core::TurnInitiationPayload;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TurnInitiationPayloadV2 {
@@ -100,49 +92,6 @@ pub struct TurnContinuation {
     pub objective: ObjectiveAnchor,
     pub root_turn_id: Option<TurnId>,
     pub goal_id: Option<GoalId>,
-}
-
-impl TurnInitiationPayload {
-    const VERSION: u8 = 1;
-
-    fn encode(message: Message) -> Result<String, EngineError> {
-        if message.role != Role::User {
-            return Err(EngineError::Config(
-                "a turn initiating message must have the user role".to_string(),
-            ));
-        }
-        Ok(serde_json::to_string(&Self {
-            version: Self::VERSION,
-            initiating_message: message,
-        })?)
-    }
-
-    pub(crate) fn decode(payload: &str) -> Result<Message, EngineError> {
-        let version = serde_json::from_str::<serde_json::Value>(payload)?
-            .get("version")
-            .and_then(|value| value.as_u64())
-            .ok_or_else(|| EngineError::Corrupt("turn initiation payload has no version".into()))?;
-        if version == 2 {
-            return decode_turn_continuation(payload)?
-                .initiating_message
-                .ok_or_else(|| {
-                    EngineError::Corrupt("continuation turn has no initiating message".into())
-                });
-        }
-        let decoded: Self = serde_json::from_str(payload)?;
-        if decoded.version != Self::VERSION {
-            return Err(EngineError::Corrupt(format!(
-                "unsupported turn initiation payload version {}",
-                decoded.version
-            )));
-        }
-        if decoded.initiating_message.role != Role::User {
-            return Err(EngineError::Corrupt(
-                "turn initiation payload is not a user message".to_string(),
-            ));
-        }
-        Ok(decoded.initiating_message)
-    }
 }
 
 fn encode_anchored(
@@ -221,7 +170,8 @@ pub fn decode_turn_continuation(payload: &str) -> Result<TurnContinuation, Engin
 /// Asynchronous consumers must use this
 /// boundary instead of duplicating the versioned wire format.
 pub fn decode_turn_initiating_message(payload: &str) -> Result<Message, EngineError> {
-    TurnInitiationPayload::decode(payload)
+    decode_turn_initiating_message_opt(payload)?
+        .ok_or_else(|| EngineError::Corrupt("continuation turn has no initiating message".into()))
 }
 
 /// The initiating user message of a write-ahead payload, when the payload IS a
@@ -479,84 +429,9 @@ impl TranscriptSink for TurnSink {
     }
 }
 
-/// The durable row for one model call, whoever made it: the root turn, a
-/// delegated child, or the harness-launched closure reviewer. The record
-/// already carries the caller's `agent_id`; the engine owns the row's
-/// identity and the session it belongs to.
-pub fn storage_model_request(
-    record: &ModelRequestRecord,
-    session_id: &SessionId,
-) -> leveler_storage::ModelRequestRecord {
-    let finish_reason = serde_json::to_value(record.finish_reason)
-        .ok()
-        .and_then(|value| value.as_str().map(ToOwned::to_owned));
-    leveler_storage::ModelRequestRecord {
-        budget_scope: record.budget_scope.clone(),
-        estimated_tokens: record.estimated_tokens,
-        // The engine owns the row's identity; the provider's id rides
-        // along as a diagnostic. Two calls that report the same id are
-        // two rows, not a persistence failure that ends the turn.
-        id: leveler_core::EventId::generate().into_inner(),
-        provider_request_id: record.provider_request_id.clone(),
-        session_id: session_id.clone(),
-        provider: record.provider.clone(),
-        model: record.model.clone(),
-        input_tokens: record.usage.input_tokens,
-        output_tokens: record.usage.output_tokens,
-        // An attempt with no usage measurement does not establish zero cache use.
-        cached_input_tokens: (record.usage.total() > 0).then_some(record.usage.cached_input_tokens),
-        // Likewise recorded, never inferred: `None` here means the provider
-        // reported no reasoning breakdown on this call.
-        reasoning_tokens: record.usage.reasoning_tokens,
-        cost_usd_micros: record.cost_usd_micros,
-        projected_input_tokens: record.projected_input_tokens,
-        projected_reasoning_tokens: record.projected_reasoning_tokens,
-        agent_id: record.agent_id.clone(),
-        finish_reason,
-        error_kind: record.error_kind.clone(),
-        error_detail: record.error_detail.clone(),
-        turn_id: None,
-        latency_ms: Some(record.latency_ms),
-        attempt_ms: record.attempt_ms,
-        connect_ms: record.connect_ms,
-        ttft_ms: record.ttft_ms,
-        max_event_gap_ms: record.max_event_gap_ms,
-        retry_count: record.retry_count,
-        kind: leveler_storage::ModelCallKind::from_stored(record.kind.as_str()),
-        created_at: leveler_core::now(),
-        reasoning_effort: record.reasoning_effort.clone(),
-    }
-}
+pub use leveler_engine_core::model_request::storage_model_request;
 
-/// The engine's [`ExecutionFence`]: before a tool dispatch,
-/// re-read the task's current owner and compare it to this run's token.
-/// Inherently check-then-dispatch (§ the fence guarantees a runtime already
-/// known stale dispatches nothing new; it does not claim exactly-once).
-pub(crate) struct OwnershipFence {
-    ownership: Arc<dyn leveler_storage::OwnershipStore>,
-    token: leveler_core::OwnershipToken,
-}
-
-#[async_trait::async_trait]
-impl ExecutionFence for OwnershipFence {
-    async fn ensure_current(&self) -> Result<(), String> {
-        match self.ownership.current(&self.token.task_id).await {
-            Ok(Some(owner))
-                if owner.runtime.as_ref() == Some(&self.token.runtime_id)
-                    && owner.epoch == self.token.owner_epoch =>
-            {
-                Ok(())
-            }
-            Ok(current) => Err(format!(
-                "token {} is stale (current owner: {:?})",
-                self.token,
-                current.map(|o| (o.runtime, o.epoch))
-            )),
-            // A fence that cannot be verified must fail closed.
-            Err(error) => Err(format!("ownership check failed: {error}")),
-        }
-    }
-}
+use leveler_engine_core::OwnershipFence;
 
 /// Everything a strategy needs to run persisted turns. Persistence enters
 /// through the same narrow ports as the engine — never a concrete database.
@@ -971,10 +846,10 @@ impl TurnRunner<'_> {
     /// execution outside [`Self::run_turn`] — a closure-boundary child, say.
     /// Fenced the same way: a stale runtime dispatches nothing new.
     pub fn ownership_fence(&self) -> Arc<dyn ExecutionFence> {
-        Arc::new(OwnershipFence {
-            ownership: self.stores.ownership.clone(),
-            token: self.token.clone(),
-        })
+        Arc::new(OwnershipFence::new(
+            self.stores.ownership.clone(),
+            self.token.clone(),
+        ))
     }
 
     /// Aggregate this turn's persisted model requests for its terminal.
@@ -1059,7 +934,7 @@ impl TurnRunner<'_> {
         };
         let payload = match (&kind, start) {
             (TurnKind::User | TurnKind::Chat, TurnStart::Fresh(message)) => {
-                Some(TurnInitiationPayload::encode(message)?)
+                Some(TurnInitiationPayload::encode(&message)?)
             }
             (
                 TurnKind::User | TurnKind::Chat,
@@ -1282,10 +1157,10 @@ impl TurnRunner<'_> {
                 barrier: Arc::new(crate::recorders::PumpBarrier {
                     events: events.clone(),
                 }),
-                fence: Arc::new(OwnershipFence {
-                    ownership: self.stores.ownership.clone(),
-                    token: self.token.clone(),
-                }),
+                fence: Arc::new(OwnershipFence::new(
+                    self.stores.ownership.clone(),
+                    self.token.clone(),
+                )),
                 goals: Arc::new(TurnGoalBinder {
                     stores: self.stores.clone(),
                     token: self.token.clone(),
@@ -1477,7 +1352,8 @@ impl TurnRunner<'_> {
                 "could not serialize the turn terminal: {error}"
             ))
         })?;
-        self.stores
+        let commit = self
+            .stores
             .terminal
             .finish_turn_owned(
                 &self.token,
@@ -1494,8 +1370,10 @@ impl TurnRunner<'_> {
                     "could not commit the turn terminal: {error}"
                 ))
             })?;
-        leveler_core::test_crash::point("after_turn_terminal");
-        observer(event);
+        if commit.inserted {
+            leveler_core::test_crash::point("after_turn_terminal");
+            observer(event);
+        }
         if let Some(settling_started) = settling_started {
             tracing::debug!(
                 phase = "settling_turn",

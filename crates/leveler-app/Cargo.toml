@@ -18,7 +18,7 @@ leveler-core = { workspace = true }
 leveler-model = { workspace = true }
 leveler-provider = { workspace = true }
 leveler-model-catalog = { workspace = true }
-leveler-storage = { workspace = true }
+leveler-storage = { workspace = true, features = ["coding"] }
 leveler-project = { workspace = true }
 leveler-execution = { workspace = true }
 leveler-lifecycle = { workspace = true }

@@ -7,11 +7,13 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
 
 /// Embedded migrations, applied at startup.
+#[cfg(feature = "coding")]
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// The exact migration shipped in v1.0.22 before historical event bodies were
 /// preserved. It is only selected to validate an already-applied migration;
 /// fresh and pre-retirement stores must never execute this definition.
+#[cfg(feature = "coding")]
 fn released_retirement_migration() -> sqlx::migrate::Migration {
     sqlx::migrate::Migration::new(
         47,
@@ -22,6 +24,7 @@ fn released_retirement_migration() -> sqlx::migrate::Migration {
     )
 }
 
+#[cfg(feature = "coding")]
 async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), StorageError> {
     let has_history: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
@@ -142,7 +145,25 @@ pub struct Database {
 
 impl Database {
     /// Open (creating if needed) a database at `path` and run migrations.
+    #[cfg(feature = "coding")]
     pub async fn connect(path: &Path) -> Result<Self, StorageError> {
+        Self::open(path, run_migrations).await
+    }
+
+    /// Open an independent runtime database with no product tables.
+    pub async fn connect_runtime(path: &Path) -> Result<Self, StorageError> {
+        static RUNTIME: sqlx::migrate::Migrator = sqlx::migrate!("./runtime_migrations");
+        Self::open(path, async |pool| {
+            RUNTIME.run(pool).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn open(
+        path: &Path,
+        migrate: impl AsyncFnOnce(&Pool<Sqlite>) -> Result<(), StorageError>,
+    ) -> Result<Self, StorageError> {
         let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))
             .unwrap_or_else(|_| SqliteConnectOptions::new().filename(path))
             .create_if_missing(true)
@@ -158,7 +179,7 @@ impl Database {
             .connect_with(options.clone().foreign_keys(false))
             .await?;
         let result = async {
-            run_migrations(&migration_pool).await?;
+            migrate(&migration_pool).await?;
             if !sqlx::query("PRAGMA foreign_key_check")
                 .fetch_all(&migration_pool)
                 .await?
@@ -186,6 +207,7 @@ impl Database {
     }
 
     /// Open an in-memory database (used by tests) and run migrations.
+    #[cfg(feature = "coding")]
     pub async fn connect_in_memory() -> Result<Self, StorageError> {
         let options = SqliteConnectOptions::from_str("sqlite::memory:")
             .unwrap()
@@ -197,6 +219,22 @@ impl Database {
         run_migrations(&pool).await?;
         sqlx::query("PRAGMA foreign_keys=ON").execute(&pool).await?;
         Ok(Self { pool })
+    }
+
+    /// Insert the initial session and task association in one transaction.
+    pub async fn create_runtime_session(&self) -> Result<leveler_core::SessionId, StorageError> {
+        let session = leveler_core::SessionId::generate();
+        let now = leveler_core::now().to_rfc3339();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO sessions(id,status,state,created_at,updated_at) VALUES(?1,'created','created',?2,?2)")
+            .bind(session.as_str()).bind(&now).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO tasks(id,session_id,created_at) VALUES(?1,?1,?2)")
+            .bind(session.as_str())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(session)
     }
 
     pub(crate) fn pool(&self) -> &Pool<Sqlite> {
@@ -231,6 +269,7 @@ pub(crate) async fn create_legacy_database(path: &Path, before: i64) -> sqlx::Sq
 /// database; any failure (missing file, foreign schema, lock) is `None`.
 /// Reads the most recently updated row so a repository that moved reports its
 /// latest location.
+#[cfg(feature = "coding")]
 pub async fn peek_repository(db_path: &Path) -> Option<String> {
     if !db_path.is_file() {
         return None;

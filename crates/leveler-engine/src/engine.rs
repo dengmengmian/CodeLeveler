@@ -15,7 +15,7 @@ use leveler_lifecycle::{SessionStatus, StopReason};
 use leveler_storage::{EngineStores, EventStore, SessionRecord};
 
 use crate::log::{DanglingCall, EventLog, SnapshotView};
-use crate::{EngineError, EngineEvent, ExecutionKind, TaskOutcome};
+use crate::{EngineBoot, EngineError, EngineEvent, ExecutionKind, TaskOutcome};
 
 /// What the merge found: the merged base fits (and whether a
 /// snapshot was merged into it, i.e. a shorter snapshot is worth persisting),
@@ -149,14 +149,6 @@ pub struct TaskEngine {
     /// runtime identity; ownership and recovery decide by boot, never by
     /// runtime identity alone.
     pub boot: EngineBoot,
-}
-
-/// A boot as the engine sees it: its id, and the host's answer to whether
-/// some other boot is still alive.
-#[derive(Clone)]
-pub struct EngineBoot {
-    pub id: leveler_core::BootId,
-    pub liveness: std::sync::Arc<dyn leveler_core::BootLivenessProbe>,
 }
 
 /// The persisted description of a session to create.
@@ -357,55 +349,15 @@ impl TaskEngine {
         &self,
         session_id: &SessionId,
     ) -> Result<leveler_core::OwnershipToken, EngineError> {
-        let task_id = self
-            .stores
-            .tasks
-            .ensure_for_session(session_id, leveler_core::now())
-            .await?;
-        // Acquire (or same-runtime reacquire) ownership BEFORE any
-        // authoritative write. A task owned by another runtime is a hard
-        // conflict — never auto-stolen; the CAS itself refuses concurrent
-        // racers. The epoch always advances, so tokens from this runtime's
-        // previous incarnation become stale here.
-        let current = self
-            .stores
-            .ownership
-            .current(&task_id)
-            .await?
-            .ok_or_else(|| EngineError::Config(format!("no task row for session {session_id}")))?;
-        // A turn left running before boots were recorded has no boot whose
-        // death could be proven; whoever runs it may still be running it.
-        if self
-            .stores
-            .turns
-            .list_running(Some(session_id))
-            .await?
-            .iter()
-            .any(|turn| turn.owner_boot_id.is_none())
-        {
-            return Err(EngineError::OwnershipUnknown { task_id });
-        }
-        if let Some(refusal) = self.owner_refusal(&task_id, &current) {
-            return Err(refusal);
-        }
-        match self
-            .stores
-            .ownership
-            .acquire(&task_id, &self.runtime_id, &self.boot.id, current.epoch)
+        self.boot
+            .acquire(
+                &self.runtime_id,
+                self.stores.tasks.as_ref(),
+                self.stores.turns.as_ref(),
+                self.stores.ownership.as_ref(),
+                session_id,
+            )
             .await
-        {
-            Ok(token) => Ok(token),
-            // Losing the compare-and-swap means someone acquired first. Say
-            // who, by the same rules; a change no refusal describes — this
-            // boot racing itself, a winner already gone — stays stale.
-            Err(error @ leveler_storage::OwnershipError::Stale { .. }) => {
-                let winner = self.stores.ownership.current(&task_id).await?;
-                Err(winner
-                    .and_then(|winner| self.owner_refusal(&task_id, &winner))
-                    .unwrap_or(EngineError::Ownership(error)))
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     /// The current ownership token, but only when it belongs to THIS runtime.
@@ -486,37 +438,6 @@ impl TaskEngine {
             // A turn or another runtime won the unowned epoch first.
             Err(leveler_storage::OwnershipError::Stale { .. }) => Ok(None),
             Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Why this boot may not take a task from `owner`, if it may not: another
-    /// runtime holds it, or another boot that is alive or cannot be probed.
-    fn owner_refusal(
-        &self,
-        task_id: &leveler_core::TaskId,
-        owner: &leveler_storage::TaskOwner,
-    ) -> Option<EngineError> {
-        if let Some(runtime) = &owner.runtime
-            && runtime != &self.runtime_id
-        {
-            return Some(EngineError::OwnershipConflict {
-                task_id: task_id.clone(),
-                owner: runtime.clone(),
-                epoch: owner.epoch,
-                this_runtime: self.runtime_id.clone(),
-            });
-        }
-        let boot = owner.boot.as_ref().filter(|boot| *boot != &self.boot.id)?;
-        match self.boot.liveness.liveness(boot) {
-            // An ended boot never comes back, so this cannot turn stale
-            // before the compare-and-swap.
-            leveler_core::BootLiveness::Dead => None,
-            leveler_core::BootLiveness::Alive => Some(EngineError::OwnedByLiveBoot {
-                task_id: task_id.clone(),
-            }),
-            leveler_core::BootLiveness::Unknown => Some(EngineError::OwnershipUnknown {
-                task_id: task_id.clone(),
-            }),
         }
     }
 

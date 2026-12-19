@@ -12,7 +12,7 @@
 use async_trait::async_trait;
 
 use leveler_execution::RiskLevel;
-use leveler_model::{FinishReason, Message, TokenUsage};
+use leveler_model::Message;
 
 /// Why a lifecycle port refused.
 #[derive(Debug, thiserror::Error)]
@@ -29,16 +29,7 @@ pub enum PortError {
     Invalid(String),
 }
 
-/// The ownership fence: proves the runtime still owns its task before a
-/// model-proposed tool may produce an external side effect. Checked AFTER
-/// the persistence barriers (ToolCallStarted + approval durable) and BEFORE
-/// dispatch. It cannot make side effects exactly-once - it only guarantees a
-/// runtime already known stale dispatches nothing new.
-#[async_trait::async_trait]
-pub trait ExecutionFence: Send + Sync {
-    /// Err(reason) = the token is stale; the run must abort.
-    async fn ensure_current(&self) -> Result<(), String>;
-}
+pub use leveler_engine_core::ExecutionFence;
 
 /// What a `commit_task` declaration asserts about the running goal.
 ///
@@ -370,95 +361,7 @@ pub trait TranscriptSink: Send {
     }
 }
 
-/// Diagnostic facts for one provider attempt, including failed attempts.
-/// Persisting the normalized finish reason distinguishes truncation from completion.
-#[derive(Debug, Clone)]
-pub struct ModelRequestRecord {
-    /// Goal identity, or root turn identity for a conversation without a goal.
-    /// Recovery reconciles only this budget's attempts.
-    pub budget_scope: Option<String>,
-    /// Admission estimate when usage is absent; never provider-reported usage.
-    pub estimated_tokens: Option<u64>,
-    /// The provider's request id, when it reported one. A diagnostic, not a
-    /// key: the engine generates the row's identity, because a repeated
-    /// provider id used to abort the turn on a UNIQUE violation.
-    pub provider_request_id: Option<String>,
-    pub provider: String,
-    pub model: String,
-    pub usage: TokenUsage,
-    pub finish_reason: Option<FinishReason>,
-    /// Stable failure class for attempts that did not finish normally.
-    pub error_kind: Option<String>,
-    /// JSON observation of the response whose body could not be read, when the
-    /// failure carried one. Diagnostic only; never an input to delivery, retry
-    /// or settlement.
-    pub error_detail: Option<String>,
-    pub latency_ms: u64,
-    /// Wall-clock duration of this attempt. `None` on a path that never
-    /// measured it — an absent measurement, never a zero.
-    pub attempt_ms: Option<u64>,
-    /// Request start to response headers.
-    pub connect_ms: Option<u64>,
-    /// Request start to the first generated content event. Synthetic start
-    /// markers and usage-only events are not tokens.
-    pub ttft_ms: Option<u64>,
-    /// Longest stretch inside the stream with no event at all.
-    pub max_event_gap_ms: Option<u64>,
-    /// Retry contribution: 1 for a retried attempt, 0 for an initial attempt.
-    /// Legacy rows aggregate retries for a logical call; summing this field
-    /// retains the total number of retries across both formats.
-    pub retry_count: u32,
-    /// The runtime's own estimate of the prompt it sent, priced over the
-    /// provider-visible request projection. Beside — never instead of —
-    /// `usage.input_tokens`: the provider's number is what was billed.
-    /// `None` on a path that never projected a request (an auxiliary call).
-    pub projected_input_tokens: Option<u64>,
-    /// The runtime's own estimate of how much of that projected prompt was the
-    /// historical-reasoning channel — the replayed thinking the route carries.
-    /// `Some(0)` is "projected, and this route carries no reasoning"; `None`
-    /// is "no projection was measured". Beside
-    /// [`Self::usage`]`.reasoning_tokens`, which is a SUBSET of the
-    /// provider's *output*; this is a slice of the *input*.
-    pub projected_reasoning_tokens: Option<u64>,
-    /// Which lane this call belongs to. A fold's summarization is a provider
-    /// call like any other; recording it under its own lane is what lets a
-    /// session's cost be attributed to the work versus the overhead.
-    pub kind: ModelCallKind,
-    /// The sub-agent that made this call, or `None` for the parent's own. A
-    /// child runs as an owned `'static` future and cannot borrow the parent's
-    /// sink, so its records travel back over the progress channel carrying
-    /// this; without it a reviewer's spend has nowhere to land.
-    pub agent_id: Option<String>,
-    /// Estimated cost in micro-USD, priced where the model has pricing
-    /// configured. `None` means unpriced, never free.
-    pub cost_usd_micros: Option<u64>,
-    /// The reasoning effort this call asked the provider for (`high`, …), as
-    /// sent on the wire. `None`: the request named none, so the provider's
-    /// default applied. Recorded so an agent's declared effort can be checked
-    /// against what actually ran, not against configuration.
-    pub reasoning_effort: Option<String>,
-}
-
-impl ModelRequestRecord {
-    /// Fill in the estimated cost from the model's pricing, if any.
-    ///
-    /// Cost is priced once, here, against the usage the provider actually
-    /// reported — including how much of the prompt it served from cache. A row
-    /// that carries its own cost can be summed later without re-deriving it
-    /// from a price table that may since have changed.
-    ///
-    /// Reasoning tokens are deliberately absent from the pricing inputs: the
-    /// provider's `output_tokens` already contains them, so charging them again
-    /// would bill the same thinking twice.
-    pub fn priced(mut self, pricing: Option<&leveler_model::ModelPricing>) -> Self {
-        if self.cost_usd_micros.is_none() {
-            self.cost_usd_micros = pricing
-                .filter(|_| self.usage.total() > 0)
-                .and_then(|p| p.cost_for_usage(&self.usage));
-        }
-        self
-    }
-}
+pub type ModelRequestRecord = leveler_engine_core::model_request::ModelRequestRecord<ModelCallKind>;
 
 /// Which lane a model call belongs to. The drive loop's rounds are the work;
 /// everything else is overhead the runtime chose to spend, and cost
@@ -536,6 +439,12 @@ impl ModelCallKind {
             | Self::MemoryCapture
             | Self::MemoryDream => Some(ReasoningEffort::Low),
         }
+    }
+}
+
+impl From<ModelCallKind> for leveler_storage::ModelCallKind {
+    fn from(kind: ModelCallKind) -> Self {
+        Self::from_stored(kind.as_str())
     }
 }
 

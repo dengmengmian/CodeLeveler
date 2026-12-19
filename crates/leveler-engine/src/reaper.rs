@@ -4,7 +4,7 @@
 //! is proven dead, or when this boot is settling its own work. A runtime
 //! identity proves nothing here: several live boots share one.
 
-use leveler_core::{BootId, BootLiveness, OwnershipToken, SessionId, TurnId};
+use leveler_core::{OwnershipToken, SessionId, TurnId};
 use leveler_storage::{MessageStore, TerminalStore, TurnRecord, TurnStore};
 
 use crate::{EngineError, EngineEvent, TaskEngine, TurnOutcome};
@@ -72,7 +72,7 @@ async fn interrupt_turns_owned(
             usage: None,
         };
         let (event_type, payload) = event.to_row()?;
-        terminal
+        let commit = terminal
             .finish_turn_owned(
                 token,
                 &session_id,
@@ -83,35 +83,14 @@ async fn interrupt_turns_owned(
                 leveler_core::now(),
             )
             .await?;
-        events.push(event);
+        if commit.inserted {
+            events.push(event);
+        }
     }
     Ok(events)
 }
 
-/// Which running turns a reap may settle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReapScope {
-    /// Recovery — at startup, or on opening a session: only turns whose boot
-    /// is proven dead. This boot's own turns may be live and are left alone.
-    EndedBoots,
-    /// This boot shutting down: only the turns it started.
-    OwnBoot,
-    /// A cancel with nothing of this boot running in the session: this
-    /// boot's leftover turns and those of boots proven dead.
-    OwnAndEndedBoots,
-}
-
-/// Why a reap left a running turn alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReapRefusal {
-    /// A live boot is running it.
-    LiveBoot,
-    /// Whether its boot is alive cannot be established: the probe failed, or
-    /// the turn predates boot records.
-    UnknownOwner,
-    /// A different runtime owns the session's task.
-    ForeignRuntime,
-}
+pub use leveler_engine_core::{ReapRefusal, ReapScope};
 
 /// A session the reaper refused to touch, and why.
 #[derive(Debug)]
@@ -159,29 +138,16 @@ pub async fn reap_after_restart(
     let mut candidates: Vec<(SessionId, Vec<TurnRecord>)> = Vec::new();
     for turn in running {
         let session = SessionId::new(turn.session_id.clone());
-        let owner = turn.owner_boot_id.as_deref().map(BootId::new);
-        let refusal = match owner {
-            None if scope == ReapScope::OwnBoot => continue,
-            None => Some(ReapRefusal::UnknownOwner),
-            Some(boot) if boot == engine.boot.id => {
-                if scope == ReapScope::EndedBoots {
-                    continue;
-                }
-                None
+        match scope.permits(&engine.boot, &turn) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(refusal) => {
+                outcome.conflicts.push(ReapConflict {
+                    session_id: session,
+                    refusal,
+                });
+                continue;
             }
-            Some(_) if scope == ReapScope::OwnBoot => continue,
-            Some(boot) => match engine.boot.liveness.liveness(&boot) {
-                BootLiveness::Dead => None,
-                BootLiveness::Alive => Some(ReapRefusal::LiveBoot),
-                BootLiveness::Unknown => Some(ReapRefusal::UnknownOwner),
-            },
-        };
-        if let Some(refusal) = refusal {
-            outcome.conflicts.push(ReapConflict {
-                session_id: session,
-                refusal,
-            });
-            continue;
         }
         match candidates.last_mut() {
             Some((last, turns)) if *last == session => turns.push(turn),
@@ -265,16 +231,14 @@ async fn reap_session(
             .iter()
             .find(|turn| event.turn_id.as_deref() == Some(turn.id.as_str()))
         {
-            if task_id != token.task_id
-                || turn_id.as_str() != turn.id
-                || Some(boot_id.as_str()) != turn.owner_boot_id.as_deref()
-                || owner_epoch.get() == 0
-                || owner_epoch >= token.owner_epoch
-            {
-                return Err(EngineError::Corrupt(
-                    "task cancellation intent has invalid ownership binding".to_string(),
-                ));
-            }
+            leveler_engine_core::validate_recovered_cancel(
+                token,
+                turn,
+                &task_id,
+                &turn_id,
+                &boot_id,
+                owner_epoch,
+            )?;
             cancelled = true;
         }
     }
@@ -301,5 +265,57 @@ pub async fn release_reaped(engine: &TaskEngine, reaped: &[ReapedSession]) {
                 "recovery could not release the session it settled"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use leveler_core::{BootId, OwnerEpoch, RuntimeId, now};
+    use leveler_storage::{Database, EngineStores, SessionRecord};
+
+    #[tokio::test]
+    async fn repeating_an_interruption_does_not_report_the_terminal_twice() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let stores = EngineStores::from_database(&db);
+        let record = SessionRecord::new("/repo", "goal", "mock/model", now());
+        let session = SessionId::new(&record.id);
+        stores.sessions.create(&record).await.unwrap();
+        let task = stores
+            .tasks
+            .ensure_for_session(&session, now())
+            .await
+            .unwrap();
+        let token = stores
+            .ownership
+            .acquire(
+                &task,
+                &RuntimeId::generate(),
+                &BootId::generate(),
+                OwnerEpoch::new(0),
+            )
+            .await
+            .unwrap();
+        let running = [stores
+            .turns
+            .start_owned(&token, &session, "user", None, now())
+            .await
+            .unwrap()];
+
+        let interrupt = || {
+            interrupt_turns_owned(
+                stores.messages.as_ref(),
+                stores.terminal.as_ref(),
+                &token,
+                &running,
+            )
+        };
+        assert_eq!(interrupt().await.unwrap().len(), 1);
+        let repeated = interrupt().await.unwrap();
+        assert_eq!(stores.events.load(&session).await.unwrap().len(), 1);
+        assert!(
+            repeated.is_empty(),
+            "a prior terminal must not be announced again"
+        );
     }
 }

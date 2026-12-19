@@ -614,7 +614,7 @@ impl leveler_storage::TerminalStore for FailingTerminal {
         payload: &str,
         outcome: leveler_engine::TurnOutcome,
         now: leveler_core::Timestamp,
-    ) -> Result<leveler_storage::EventRecord, leveler_storage::OwnershipError> {
+    ) -> Result<leveler_storage::TurnTerminalCommit, leveler_storage::OwnershipError> {
         if matches!(self.failure, TerminalFailure::Turn) {
             return Err(leveler_storage::OwnershipError::Storage(
                 leveler_storage::StorageError::InvalidData("injected turn terminal failure".into()),

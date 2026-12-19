@@ -112,7 +112,7 @@ async fn open_session(db: &Database) -> SessionId {
         .create_task(&NewSession {
             // No repository: this harness has no workspace, and the engine
             // must not need one.
-            workspace: Some("/nowhere".into()),
+            workspace: None,
             goal: "process alpha".into(),
             model: Some("mock/minimal".into()),
             mode: "read-only".into(),

@@ -257,6 +257,7 @@ impl MemoryOwnershipState {
     /// keeping its epoch. Once released, the same generation may run `commit`
     /// again only when its terminal is `recorded` — a replay, never a second
     /// terminal; any later generation makes the token stale.
+    #[cfg(feature = "coding")]
     pub(crate) fn finish_task(
         &self,
         token: &OwnershipToken,

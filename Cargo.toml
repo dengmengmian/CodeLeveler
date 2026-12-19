@@ -24,6 +24,7 @@ members = [
     "crates/leveler-lsp",
     "crates/leveler-skills",
     "crates/leveler-eval",
+    "crates/leveler-engine-core",
     "crates/leveler-engine",
     "crates/leveler-app",
     "crates/leveler-client-protocol",
@@ -61,7 +62,7 @@ leveler-model = { version = "1.0.30", path = "crates/leveler-model" }
 leveler-protocol = { version = "1.0.30", path = "crates/leveler-protocol" }
 leveler-provider = { version = "1.0.30", path = "crates/leveler-provider" }
 leveler-model-catalog = { version = "1.0.30", path = "crates/leveler-model-catalog" }
-leveler-storage = { version = "1.0.30", path = "crates/leveler-storage" }
+leveler-storage = { default-features = false, version = "1.0.30", path = "crates/leveler-storage" }
 leveler-project = { version = "1.0.30", path = "crates/leveler-project" }
 leveler-execution = { version = "1.0.30", path = "crates/leveler-execution" }
 leveler-win-confine = { version = "1.0.30", path = "crates/leveler-win-confine" }
@@ -78,7 +79,8 @@ leveler-vcs = { version = "1.0.30", path = "crates/leveler-vcs" }
 leveler-lsp = { version = "1.0.30", path = "crates/leveler-lsp" }
 leveler-skills = { version = "1.0.30", path = "crates/leveler-skills" }
 leveler-eval = { version = "1.0.30", path = "crates/leveler-eval" }
-leveler-engine = { version = "1.0.30", path = "crates/leveler-engine" }
+leveler-engine-core = { version = "1.0.30", path = "crates/leveler-engine-core" }
+leveler-engine = { package = "leveler-coding-engine", version = "1.0.30", path = "crates/leveler-engine" }
 leveler-app = { version = "1.0.30", path = "crates/leveler-app" }
 leveler-client-protocol = { version = "1.0.30", path = "crates/leveler-client-protocol" }
 leveler-local-transport = { version = "1.0.30", path = "crates/leveler-local-transport" }

@@ -1,14 +1,18 @@
 [package]
-name = "leveler-engine"
+name = "leveler-coding-engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "The persistent task/turn engine: session, task and turn lifecycle, an append-only event log with persist-before-forward, ownership fencing, checkpoint/resume, and crash recovery."
+description = "CodeLeveler domain adapter for the persistent engine and legacy event protocol"
+
+[lib]
+name = "leveler_engine"
 
 [dependencies]
+leveler-engine-core.workspace = true
 leveler-context = { workspace = true }
 leveler-coding-context = { workspace = true }
 leveler-skills = { workspace = true }
@@ -16,7 +20,7 @@ leveler-core = { workspace = true }
 leveler-lifecycle = { workspace = true }
 leveler-execution = { workspace = true }
 leveler-model = { workspace = true }
-leveler-storage = { workspace = true }
+leveler-storage = { workspace = true, features = ["coding"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

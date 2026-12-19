@@ -3407,7 +3407,8 @@ impl CodingRuntime {
                 "could not serialize the recovered turn terminal: {error}"
             ))
         })?;
-        self.engine
+        let commit = self
+            .engine
             .stores
             .terminal
             .finish_turn_owned(
@@ -3425,7 +3426,9 @@ impl CodingRuntime {
                     "could not commit the recovered turn terminal: {error}"
                 ))
             })?;
-        observer(event);
+        if commit.inserted {
+            observer(event);
+        }
         Ok(())
     }
 

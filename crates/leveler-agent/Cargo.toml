@@ -23,7 +23,7 @@ leveler-tools = { workspace = true }
 leveler-agent-core = { workspace = true }
 leveler-execution = { workspace = true }
 leveler-engine = { workspace = true }
-leveler-storage = { workspace = true }
+leveler-storage = { workspace = true, features = ["coding"] }
 leveler-context = { workspace = true }
 leveler-coding-context = { workspace = true }
 leveler-project = { workspace = true }

@@ -617,6 +617,7 @@ impl MemoryEventStore {
     }
 
     /// Canonical terminal event already committed for an ownership epoch.
+    #[cfg(feature = "coding")]
     pub(crate) fn task_terminal_for_epoch(
         &self,
         session_id: &SessionId,
@@ -663,6 +664,7 @@ impl MemoryEventStore {
     /// Crate-internal synchronous append for the memory terminal store,
     /// whose commit body must run under the ownership lock. Redacts and
     /// validates the payload up front; a refused payload never reaches the log.
+    #[cfg(feature = "coding")]
     pub(crate) fn append_record_for_terminal_validated(
         &self,
         session_id: &SessionId,

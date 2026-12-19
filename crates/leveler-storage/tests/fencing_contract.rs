@@ -13,8 +13,8 @@ use leveler_storage::{
     Database, EventStore, GoalState, GoalStore, GoalTerminalUpdate, MemoryEventStore,
     MemoryGoalStore, MemoryMessageStore, MemoryOwnershipState, MemoryOwnershipStore,
     MemorySessionStore, MemoryTerminalStore, MemoryTurnStore, MessageRepository, MessageStore,
-    OwnershipError, OwnershipStore, SessionRecord, SessionStore, TaskOwner, TerminalStore,
-    TurnStore,
+    OwnershipError, OwnershipStore, SessionRecord, SessionStore, StorageError, TaskOwner,
+    TerminalStore, TurnStore,
 };
 
 struct Ports<'a> {
@@ -347,7 +347,62 @@ async fn assert_fencing_contract(
     assert_eq!(unchanged_goal.windows_run, 0);
     assert_eq!(unchanged_goal.state, GoalState::Running);
 
+    let other_record = SessionRecord::new("/repo", "other goal", "mock/m", now());
+    let other_session = SessionId::new(&other_record.id);
+    ports.sessions.create(&other_record).await.unwrap();
+    let other_turn = ports
+        .turns
+        .start(&other_session, "user", None, now())
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            ports
+                .terminal
+                .finish_turn_owned(
+                    current,
+                    session,
+                    &TurnId::new(&other_turn.id),
+                    "turn_finished",
+                    "{}",
+                    TurnOutcome::Failed,
+                    now(),
+                )
+                .await,
+            Err(OwnershipError::Storage(StorageError::InvalidData(_)))
+        ),
+        "the current owner may only finish turns in its session"
+    );
+    assert_eq!(
+        ports.events.load(session).await.unwrap().len(),
+        events_before
+    );
+    assert!(ports.events.load(&other_session).await.unwrap().is_empty());
+    assert_eq!(
+        ports
+            .turns
+            .list_running(Some(&other_session))
+            .await
+            .unwrap(),
+        vec![other_turn]
+    );
+
     // Scenario I (terminal): the current owner commits normally.
+    let secret = "turn-terminal-fixture-secret";
+    let (_, secrets) = leveler_core::sanitize_model_visible(&format!("API_PASSWORD={secret}"));
+    leveler_core::register_session_secrets(session.as_str(), &secrets);
+    let stop_reason = format!("Completed after handling {secret}");
+    let terminal_payload = serde_json::json!({
+        "type": "turn_finished",
+        "payload": {
+            "turn_id": turn_id.as_str(),
+            "outcome": "completed",
+            "stop_reason": stop_reason,
+            "stop": null,
+            "rounds": 0,
+            "modified_files": [],
+        },
+    });
     let turn_event = ports
         .terminal
         .finish_turn_owned(
@@ -355,12 +410,14 @@ async fn assert_fencing_contract(
             session,
             &turn_id,
             "turn_finished",
-            "{}",
+            &terminal_payload.to_string(),
             TurnOutcome::Completed,
             now(),
         )
         .await
         .unwrap();
+    assert!(turn_event.inserted);
+    assert!(!turn_event.event.payload.contains(secret));
     // TERM-01/02: retrying the same fenced turn terminal returns the committed
     // row and appends nothing, even though the retry is a separate call.
     let repeated = ports
@@ -370,31 +427,64 @@ async fn assert_fencing_contract(
             session,
             &turn_id,
             "turn_finished",
-            "{}",
+            &terminal_payload.to_string(),
             TurnOutcome::Completed,
             now(),
         )
         .await
         .unwrap();
-    assert_eq!(repeated.id, turn_event.id);
-    // TERM-03: a different terminal for the same turn is refused, and the
-    // original row survives.
-    assert!(
-        ports
+    assert!(!repeated.inserted);
+    assert_eq!(repeated.event.id, turn_event.event.id);
+    let legacy = serde_json::json!({"turn_id": turn_id.as_str(), "stop_reason": stop_reason});
+    for payload in [
+        legacy.clone(),
+        serde_json::json!({"type": "turn_finished", "payload": legacy}),
+    ] {
+        let retry = ports
             .terminal
             .finish_turn_owned(
                 current,
                 session,
                 &turn_id,
                 "turn_finished",
-                r#"{"outcome":"failed"}"#,
-                TurnOutcome::Failed,
+                &payload.to_string(),
+                TurnOutcome::Completed,
                 now(),
             )
             .await
-            .is_err(),
-        "a conflicting fenced turn terminal must be refused"
-    );
+            .unwrap();
+        assert!(!retry.inserted);
+        assert_eq!(retry.event.id, turn_event.event.id);
+    }
+    // TERM-03: a different terminal for the same turn is refused, and the
+    // original row survives.
+    for (field, value, outcome) in [
+        ("outcome", "failed", TurnOutcome::Failed),
+        ("stop", "answered", TurnOutcome::Completed),
+    ] {
+        let mut conflict = terminal_payload.clone();
+        conflict["payload"][field] = value.into();
+        assert!(
+            matches!(
+                ports
+                    .terminal
+                    .finish_turn_owned(
+                        current,
+                        session,
+                        &turn_id,
+                        "turn_finished",
+                        &conflict.to_string(),
+                        outcome,
+                        now(),
+                    )
+                    .await,
+                Err(OwnershipError::Storage(StorageError::InvalidData(message)))
+                    if message.contains("conflicting terminal for turn")
+            ),
+            "a change to {field} must be refused"
+        );
+    }
+    leveler_core::clear_session_secrets(session.as_str());
     ports
         .terminal
         .finish_task_owned(

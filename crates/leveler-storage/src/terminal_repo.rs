@@ -1,11 +1,38 @@
 //! Atomic terminal transitions for the execution aggregate.
 
+#[cfg(feature = "coding")]
+use crate::GoalTerminalUpdate;
+use crate::envelope::{EventPayload, MechanicalEvent};
+use crate::terminal_store::Projection;
+#[cfg(feature = "coding")]
 use leveler_coding_workflow::AgentState;
 use leveler_core::{SessionId, Timestamp, TurnId};
-use leveler_lifecycle::{SessionStatus, TaskOutcome, TurnOutcome};
+use leveler_lifecycle::{SessionStatus, StopReason, TaskOutcome, TurnOutcome};
 
 use crate::event_repo::EVENT_SCHEMA_VERSION;
-use crate::{Database, EventRecord, GoalTerminalUpdate, StorageError, TaskTerminalCommit};
+use crate::{Database, EventRecord, StorageError, TaskTerminalCommit, TurnTerminalCommit};
+
+#[derive(Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+struct TurnTerminalFields {
+    turn_id: Option<TurnId>,
+    outcome: TurnOutcome,
+    stop_reason: Option<String>,
+    stop: Option<StopReason>,
+    rounds: u32,
+    modified_files: Vec<String>,
+}
+
+fn turn_terminal_fields(payload: &str) -> Option<TurnTerminalFields> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let fields = match value.get("type") {
+        Some(tag) if tag == "turn_finished" => value.get("payload")?,
+        Some(_) => return None,
+        None => &value,
+    };
+    fields.as_object()?;
+    serde_json::from_value(fields.clone()).ok()
+}
 
 /// Whether a persisted `turn_finished` payload is the same terminal fact as
 /// the one a caller is retrying. The turn identity is the lookup key; the
@@ -13,23 +40,24 @@ use crate::{Database, EventRecord, GoalTerminalUpdate, StorageError, TaskTermina
 /// (and therefore serialized independently) is still idempotent. A different
 /// outcome/stop is a typed conflict, never a second terminal row.
 ///
-/// Field defaults match the event decoder: a legacy row without `outcome` is
-/// `Completed`, without `rounds` is zero, and without `modified_files` is
-/// empty.
-pub(crate) fn turn_terminal_payload_matches(existing: &str, incoming: &str) -> bool {
-    let Ok(existing) = serde_json::from_str::<serde_json::Value>(existing) else {
+/// Accept both the event envelope and older bare payloads. Usage is a derived
+/// projection. Compare against the same redacted data that would be persisted.
+pub(crate) fn turn_terminal_payload_matches(
+    existing: &str,
+    incoming: &str,
+    session_id: &SessionId,
+) -> bool {
+    let Some(existing) = turn_terminal_fields(existing) else {
         return false;
     };
-    let Ok(incoming) = serde_json::from_str::<serde_json::Value>(incoming) else {
+    let Ok(incoming) = crate::redact_json_payload_for_session(
+        "turn terminal event",
+        incoming,
+        Some(session_id.as_str()),
+    ) else {
         return false;
     };
-    let field = |value: &serde_json::Value, key: &str| value.get(key).cloned().unwrap_or_default();
-    existing.get("turn_id") == incoming.get("turn_id")
-        && field(&existing, "outcome") == field(&incoming, "outcome")
-        && field(&existing, "stop_reason") == field(&incoming, "stop_reason")
-        && field(&existing, "stop") == field(&incoming, "stop")
-        && field(&existing, "rounds") == field(&incoming, "rounds")
-        && field(&existing, "modified_files") == field(&incoming, "modified_files")
+    turn_terminal_fields(&incoming).is_some_and(|incoming| existing == incoming)
 }
 
 /// Writes that must land together: appending the terminal event, marking the
@@ -37,6 +65,12 @@ pub(crate) fn turn_terminal_payload_matches(existing: &str, incoming: &str) -> b
 /// uses one transaction, so a crash cannot expose a partial terminal fact.
 pub struct TerminalRepository<'a> {
     db: &'a Database,
+}
+
+enum TurnTerminalScope {
+    #[cfg(feature = "coding")]
+    Coding,
+    Runtime,
 }
 
 impl<'a> TerminalRepository<'a> {
@@ -56,6 +90,7 @@ impl<'a> TerminalRepository<'a> {
     /// Rolls back and returns [`StorageError::InvalidData`] if `session_id`
     /// matches no row — a terminal transition for an unknown session is a bug,
     /// not a no-op.
+    #[cfg(feature = "coding")]
     pub async fn finish_task(
         &self,
         session_id: &SessionId,
@@ -146,7 +181,7 @@ impl<'a> TerminalRepository<'a> {
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(prior) = prior {
-            if !turn_terminal_payload_matches(&prior.payload, payload) {
+            if !turn_terminal_payload_matches(&prior.payload, payload, session_id) {
                 tx.rollback().await?;
                 return Err(StorageError::InvalidData(format!(
                     "conflicting terminal for turn {}",
@@ -211,17 +246,9 @@ impl TerminalRepository<'_> {
             .await
             .map_err(StorageError::from)?;
         let owner = task_owner_in_tx(&mut tx, token, session_id).await?;
-        let boot_current: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND owner_boot_id = ?2)",
-        )
-        .bind(token.task_id.as_str())
-        .bind(token.boot_id.as_str())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(StorageError::from)?;
-        if !owner_is_current(owner.as_ref(), token) || !boot_current {
+        if !owner_is_current(owner.as_ref(), token) {
             // A terminal that beat this request already released this epoch.
-            if owner.as_ref().is_some_and(|(runtime, epoch)| {
+            if owner.as_ref().is_some_and(|(runtime, _, epoch)| {
                 runtime.is_none() && *epoch == token.owner_epoch.get() as i64
             }) {
                 tx.commit().await.map_err(StorageError::from)?;
@@ -275,6 +302,7 @@ impl TerminalRepository<'_> {
     /// assert, append, project, COMMIT, with any failure rolling back all of
     /// it. No assert-then-begin TOCTOU.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "coding")]
     pub async fn finish_task_owned(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -285,6 +313,63 @@ impl TerminalRepository<'_> {
         status: SessionStatus,
         state: AgentState,
         goal: Option<&GoalTerminalUpdate>,
+        now: Timestamp,
+    ) -> Result<TaskTerminalCommit, crate::OwnershipError> {
+        self.commit_task(
+            token,
+            session_id,
+            event_type,
+            payload,
+            outcome,
+            status,
+            Projection::Coding(state, goal.cloned()),
+            now,
+        )
+        .await
+    }
+
+    /// Commit the domain-free terminal and release the current epoch atomically.
+    pub async fn finish_runtime_task(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        start: Option<&leveler_core::EventId>,
+        outcome: TaskOutcome,
+    ) -> Result<TaskTerminalCommit, crate::OwnershipError> {
+        let status = match outcome {
+            TaskOutcome::Completed => SessionStatus::Completed,
+            TaskOutcome::Blocked => SessionStatus::Blocked,
+            TaskOutcome::BudgetLimited | TaskOutcome::Yielded => SessionStatus::Incomplete,
+            TaskOutcome::Failed => SessionStatus::Failed,
+            TaskOutcome::Interrupted => SessionStatus::Interrupted,
+            TaskOutcome::Cancelled => SessionStatus::Cancelled,
+        };
+        let (tag, payload) = EventPayload::Mechanical(MechanicalEvent::TaskFinished { outcome })
+            .encode(start, start)
+            .map_err(|e| StorageError::InvalidData(e.to_string()))?;
+        self.commit_task(
+            token,
+            session_id,
+            tag,
+            &payload,
+            outcome,
+            status,
+            Projection::Runtime,
+            leveler_core::now(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_task(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        event_type: &str,
+        payload: &str,
+        outcome: TaskOutcome,
+        status: SessionStatus,
+        projection: Projection,
         now: Timestamp,
     ) -> Result<TaskTerminalCommit, crate::OwnershipError> {
         // BEGIN IMMEDIATE: the ownership SELECT below precedes the writes, and
@@ -302,7 +387,7 @@ impl TerminalRepository<'_> {
         // may still replay that terminal, and nothing else.
         let owner = task_owner_in_tx(&mut tx, token, session_id).await?;
         let current = owner_is_current(owner.as_ref(), token);
-        let released = owner.as_ref().is_some_and(|(runtime, epoch)| {
+        let released = owner.as_ref().is_some_and(|(runtime, _, epoch)| {
             runtime.is_none() && *epoch == token.owner_epoch.get() as i64
         });
         if !current && !released {
@@ -310,7 +395,12 @@ impl TerminalRepository<'_> {
             return Err(crate::ownership_store::sqlite_stale_error(self.db, token).await);
         }
         let payload = crate::terminal_store::task_terminal_payload_for_epoch(
-            payload, session_id, token, outcome, status, state, goal,
+            payload,
+            session_id,
+            token,
+            outcome,
+            status,
+            &projection,
         )
         .map_err(crate::OwnershipError::Storage)?;
         // The idempotency key is the durable task ownership epoch, not event
@@ -407,7 +497,7 @@ impl TerminalRepository<'_> {
         .bind(session_id.as_str())
         .bind(outcome.as_str())
         .bind(status.as_str())
-        .bind(state.as_str())
+        .bind(projection.state(status))
         .bind(now.to_rfc3339())
         .execute(&mut *tx)
         .await;
@@ -424,7 +514,8 @@ impl TerminalRepository<'_> {
                 return Err(crate::OwnershipError::Storage(error.into()));
             }
         }
-        if let Some(goal) = goal {
+        #[cfg(feature = "coding")]
+        if let Projection::Coding(_, Some(goal)) = &projection {
             let updated = if goal.settle {
                 sqlx::query(
                     "UPDATE goals SET windows_run = windows_run + ?3, state = 'settled', \
@@ -512,7 +603,8 @@ impl TerminalRepository<'_> {
         })
     }
 
-    /// Fenced [`Self::finish_turn`], same single-transaction contract.
+    /// Fenced [`Self::finish_turn`], with an insertion flag for live observers.
+    #[cfg(feature = "coding")]
     pub async fn finish_turn_owned(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -522,7 +614,61 @@ impl TerminalRepository<'_> {
         payload: &str,
         outcome: TurnOutcome,
         now: Timestamp,
-    ) -> Result<EventRecord, crate::OwnershipError> {
+    ) -> Result<TurnTerminalCommit, crate::OwnershipError> {
+        self.commit_turn(
+            token,
+            session_id,
+            turn_id,
+            event_type,
+            payload,
+            outcome,
+            now,
+            TurnTerminalScope::Coding,
+        )
+        .await
+    }
+
+    /// Commit the standalone turn terminal without closing its task. A durable
+    /// cancellation requires the caller to submit an interrupted turn.
+    pub async fn finish_runtime_turn(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        start: Option<&leveler_core::EventId>,
+        outcome: TurnOutcome,
+    ) -> Result<TurnTerminalCommit, crate::OwnershipError> {
+        let (tag, payload) = EventPayload::Mechanical(MechanicalEvent::TurnFinished {
+            turn_id: turn_id.clone(),
+            outcome,
+        })
+        .encode(start, start)
+        .map_err(|e| StorageError::InvalidData(e.to_string()))?;
+        self.commit_turn(
+            token,
+            session_id,
+            turn_id,
+            tag,
+            &payload,
+            outcome,
+            leveler_core::now(),
+            TurnTerminalScope::Runtime,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_turn(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+        event_type: &str,
+        payload: &str,
+        outcome: TurnOutcome,
+        now: Timestamp,
+        scope: TurnTerminalScope,
+    ) -> Result<TurnTerminalCommit, crate::OwnershipError> {
         // BEGIN IMMEDIATE: the ownership SELECT below precedes the writes, and
         // a deferred read-then-write upgrade deadlocks against a concurrent
         // writer with an immediate "database is locked" no busy_timeout can
@@ -545,7 +691,8 @@ impl TerminalRepository<'_> {
         let prior = sqlx::query_as::<_, EventRecord>(
             "SELECT id, session_id, turn_id, sequence, type AS event_type, payload, \
              created_at, schema_version FROM events WHERE session_id = ?1 AND turn_id = ?2 \
-             AND type = ?3 ORDER BY sequence DESC LIMIT 1",
+             AND type = ?3 AND EXISTS(SELECT 1 FROM turns WHERE id = ?2 AND session_id = ?1) \
+             ORDER BY sequence DESC LIMIT 1",
         )
         .bind(session_id.as_str())
         .bind(turn_id.as_str())
@@ -555,7 +702,7 @@ impl TerminalRepository<'_> {
         .map_err(StorageError::from)
         .map_err(crate::OwnershipError::Storage)?;
         if let Some(prior) = prior {
-            if !turn_terminal_payload_matches(&prior.payload, payload) {
+            if !turn_terminal_payload_matches(&prior.payload, payload, session_id) {
                 let _ = tx.rollback().await;
                 return Err(crate::OwnershipError::Storage(StorageError::InvalidData(
                     format!("conflicting terminal for turn {}", turn_id.as_str()),
@@ -565,7 +712,25 @@ impl TerminalRepository<'_> {
                 .await
                 .map_err(StorageError::from)
                 .map_err(crate::OwnershipError::Storage)?;
-            return Ok(prior);
+            return Ok(TurnTerminalCommit {
+                event: prior,
+                inserted: false,
+            });
+        }
+        if matches!(scope, TurnTerminalScope::Runtime) && outcome != TurnOutcome::Interrupted {
+            let requested: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id = ?1 AND turn_id = ?2 \
+                 AND type = 'task_cancel_requested')",
+            )
+            .bind(session_id.as_str())
+            .bind(turn_id.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(StorageError::from)?;
+            if requested {
+                tx.rollback().await.map_err(StorageError::from)?;
+                return Err(crate::OwnershipError::CancelRequested);
+            }
         }
         let event = append_event(
             &mut tx,
@@ -577,12 +742,15 @@ impl TerminalRepository<'_> {
         )
         .await
         .map_err(crate::OwnershipError::Storage)?;
-        let updated = sqlx::query("UPDATE turns SET status = ?2, finished_at = ?3 WHERE id = ?1")
-            .bind(turn_id.as_str())
-            .bind(outcome.as_str())
-            .bind(now.to_rfc3339())
-            .execute(&mut *tx)
-            .await;
+        let updated = sqlx::query(
+            "UPDATE turns SET status = ?2, finished_at = ?3 WHERE id = ?1 AND session_id = ?4",
+        )
+        .bind(turn_id.as_str())
+        .bind(outcome.as_str())
+        .bind(now.to_rfc3339())
+        .bind(session_id.as_str())
+        .execute(&mut *tx)
+        .await;
         match updated {
             Ok(updated) if updated.rows_affected() == 1 => {}
             Ok(_) => {
@@ -596,11 +764,10 @@ impl TerminalRepository<'_> {
                 return Err(crate::OwnershipError::Storage(error.into()));
             }
         }
-        // A turn interruption is resumable, not a TaskFinished fact. Project
-        // it only for the latest turn while this fenced session is still live.
-        // An older reaped turn must not overwrite a newly admitted turn or a
-        // previously committed task terminal.
-        if outcome == TurnOutcome::Interrupted {
+        // Coding projects the latest interruption while its session is live.
+        // The standalone session stays open until its task terminal commits.
+        #[cfg(feature = "coding")]
+        if matches!(scope, TurnTerminalScope::Coding) && outcome == TurnOutcome::Interrupted {
             sqlx::query(
                 "UPDATE sessions SET status = 'interrupted', state = 'execute', updated_at = ?3 \
                  WHERE id = ?1 AND status = 'running' AND outcome IS NULL \
@@ -617,7 +784,10 @@ impl TerminalRepository<'_> {
             .await
             .map_err(StorageError::from)
             .map_err(crate::OwnershipError::Storage)?;
-        Ok(event)
+        Ok(TurnTerminalCommit {
+            event,
+            inserted: true,
+        })
     }
 }
 
@@ -631,14 +801,16 @@ async fn owner_current_in_tx(
     Ok(owner_is_current(owner.as_ref(), token))
 }
 
-/// The task's (owner runtime, epoch), read inside the transaction.
+type OwnerRow = (Option<String>, Option<String>, i64);
+
+/// The complete ownership tuple read inside the transaction.
 async fn task_owner_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     token: &leveler_core::OwnershipToken,
     session_id: &SessionId,
-) -> Result<Option<(Option<String>, i64)>, crate::OwnershipError> {
+) -> Result<Option<OwnerRow>, crate::OwnershipError> {
     sqlx::query_as(
-        "SELECT owner_runtime_id, owner_epoch FROM tasks WHERE session_id = ?1 AND id = ?2",
+        "SELECT owner_runtime_id, owner_boot_id, owner_epoch FROM tasks WHERE session_id = ?1 AND id = ?2",
     )
     .bind(session_id.as_str())
     .bind(token.task_id.as_str())
@@ -647,12 +819,10 @@ async fn task_owner_in_tx(
     .map_err(|e| crate::OwnershipError::Storage(e.into()))
 }
 
-fn owner_is_current(
-    owner: Option<&(Option<String>, i64)>,
-    token: &leveler_core::OwnershipToken,
-) -> bool {
-    owner.is_some_and(|(runtime, epoch)| {
-        runtime.as_deref() == Some(token.runtime_id.as_str())
+fn owner_is_current(owner: Option<&OwnerRow>, token: &leveler_core::OwnershipToken) -> bool {
+    owner.is_some_and(|(runtime, boot, epoch)| {
+        boot.as_deref() == Some(token.boot_id.as_str())
+            && runtime.as_deref() == Some(token.runtime_id.as_str())
             && *epoch == token.owner_epoch.get() as i64
     })
 }
@@ -739,6 +909,137 @@ mod tests {
             .await
             .unwrap();
         (db, session, token, goal)
+    }
+
+    async fn owned_runtime_turn(
+        dir: &std::path::Path,
+    ) -> (Database, SessionId, OwnershipToken, TurnId) {
+        let db = Database::connect_runtime(&dir.join("runtime.sqlite"))
+            .await
+            .unwrap();
+        let session = db.create_runtime_session().await.unwrap();
+        let task = leveler_core::TaskId::new(session.as_str());
+        let token = db
+            .acquire(
+                &task,
+                &RuntimeId::generate(),
+                &leveler_core::BootId::generate(),
+                OwnerEpoch::UNOWNED,
+            )
+            .await
+            .unwrap();
+        let turn =
+            crate::TurnStore::start_owned(&db, &token, &session, "user", None, leveler_core::now())
+                .await
+                .unwrap();
+        (db, session, token, TurnId::new(turn.id))
+    }
+
+    #[tokio::test]
+    async fn runtime_terminal_requires_the_current_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, session, mut token, turn) = owned_runtime_turn(dir.path()).await;
+        token.boot_id = leveler_core::BootId::generate();
+        assert!(matches!(
+            TerminalRepository::new(&db)
+                .finish_runtime_turn(&token, &session, &turn, None, TurnOutcome::Completed)
+                .await,
+            Err(crate::OwnershipError::Stale { .. })
+        ));
+        assert!(
+            EventRepository::new(&db)
+                .load(&session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_terminal_uses_one_outcome_for_event_and_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, session, token, turn) = owned_runtime_turn(dir.path()).await;
+        let repo = TerminalRepository::new(&db);
+        let row = repo
+            .finish_runtime_turn(&token, &session, &turn, None, TurnOutcome::Failed)
+            .await
+            .unwrap();
+        let event = crate::envelope::EventEnvelope::decode(&row.event).unwrap();
+        assert_eq!(
+            event.payload,
+            EventPayload::Mechanical(MechanicalEvent::TurnFinished {
+                turn_id: turn,
+                outcome: TurnOutcome::Failed
+            })
+        );
+        assert_eq!(
+            TurnRepository::new(&db).list(&session).await.unwrap()[0].status,
+            "failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_turn_interruption_keeps_the_task_open_for_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, session, token, turn) = owned_runtime_turn(dir.path()).await;
+        let repo = TerminalRepository::new(&db);
+        repo.finish_runtime_turn(&token, &session, &turn, None, TurnOutcome::Interrupted)
+            .await
+            .unwrap();
+
+        let (status, state): (String, String) =
+            sqlx::query_as("SELECT status, state FROM sessions WHERE id = ?1")
+                .bind(session.as_str())
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!((status.as_str(), state.as_str()), ("running", "running"));
+        let pending = TurnRepository::new(&db)
+            .pending_runtime_turn(&session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.id, turn.as_str());
+        assert_eq!(pending.status, "interrupted");
+    }
+
+    #[tokio::test]
+    async fn runtime_turn_completion_cannot_override_a_durable_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, session, token, turn) = owned_runtime_turn(dir.path()).await;
+        let repo = TerminalRepository::new(&db);
+        assert!(repo.request_task_cancel(&token, &session).await.unwrap());
+        assert!(matches!(
+            repo.finish_runtime_turn(&token, &session, &turn, None, TurnOutcome::Completed,)
+                .await,
+            Err(crate::OwnershipError::CancelRequested)
+        ));
+        assert_eq!(
+            TurnRepository::new(&db).list(&session).await.unwrap()[0].status,
+            "running"
+        );
+        assert_eq!(
+            EventRepository::new(&db)
+                .load(&session)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let interrupted = repo
+            .finish_runtime_turn(&token, &session, &turn, None, TurnOutcome::Interrupted)
+            .await
+            .unwrap();
+        assert!(interrupted.inserted);
+        assert_eq!(
+            EventRepository::new(&db)
+                .load(&session)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]

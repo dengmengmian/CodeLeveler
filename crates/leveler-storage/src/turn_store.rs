@@ -69,6 +69,7 @@ pub trait TurnStore: Send + Sync {
     /// would let a later, unrelated turn adopt it. Compare-and-swap on the
     /// exact text, so a newer declaration written in between survives for
     /// the turn that should own it.
+    #[cfg(feature = "coding")]
     async fn start_owned_consuming_declaration(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -87,6 +88,7 @@ pub trait TurnStore: Send + Sync {
     /// later resume — or a retry after `blocked` — return to THAT goal instead
     /// of inferring one from the text. Fenced: the turn must still be running
     /// and the caller must still own the task.
+    #[cfg(feature = "coding")]
     async fn bind_goal(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -142,6 +144,7 @@ impl TurnStore for Database {
         TurnRepository::new(self).list(session_id).await
     }
 
+    #[cfg(feature = "coding")]
     async fn bind_goal(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -220,6 +223,7 @@ impl TurnStore for Database {
         .map_err(StorageError::from)?)
     }
 
+    #[cfg(feature = "coding")]
     async fn start_owned_consuming_declaration(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -315,6 +319,7 @@ impl MemoryTurnStore {
         self
     }
 
+    #[cfg(feature = "coding")]
     pub(crate) fn connect_events(&self, events: std::sync::Arc<crate::MemoryEventStore>) {
         let _ = self.events.set(events);
     }
@@ -490,6 +495,7 @@ impl TurnStore for MemoryTurnStore {
         })
     }
 
+    #[cfg(feature = "coding")]
     async fn start_owned_consuming_declaration(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -506,6 +512,7 @@ impl TurnStore for MemoryTurnStore {
             .await
     }
 
+    #[cfg(feature = "coding")]
     async fn bind_goal(
         &self,
         token: &leveler_core::OwnershipToken,

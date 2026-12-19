@@ -2030,11 +2030,11 @@ dependencies = [
  "jsonschema",
  "leveler-agent-core",
  "leveler-coding-context",
+ "leveler-coding-engine",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
  "leveler-definition-trust",
- "leveler-engine",
  "leveler-execution",
  "leveler-lifecycle",
  "leveler-media",
@@ -2087,12 +2087,12 @@ dependencies = [
  "leveler-browser",
  "leveler-client-protocol",
  "leveler-coding-context",
+ "leveler-coding-engine",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
  "leveler-cua",
  "leveler-definition-trust",
- "leveler-engine",
  "leveler-execution",
  "leveler-foreign-session",
  "leveler-lifecycle",
@@ -2159,10 +2159,10 @@ dependencies = [
  "leveler-agent",
  "leveler-app",
  "leveler-client-protocol",
+ "leveler-coding-engine",
  "leveler-coding-workflow",
  "leveler-core",
  "leveler-definition-trust",
- "leveler-engine",
  "leveler-eval",
  "leveler-execution",
  "leveler-lifecycle",
@@ -2227,6 +2227,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-coding-engine"
+version = "1.0.30"
+dependencies = [
+ "async-trait",
+ "futures",
+ "leveler-coding-context",
+ "leveler-coding-workflow",
+ "leveler-context",
+ "leveler-core",
+ "leveler-engine-core",
+ "leveler-execution",
+ "leveler-lifecycle",
+ "leveler-model",
+ "leveler-provider",
+ "leveler-skills",
+ "leveler-storage",
+ "leveler-test-support",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "leveler-coding-workflow"
 version = "1.0.30"
 dependencies = [
@@ -2287,22 +2314,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "leveler-engine"
+name = "leveler-engine-core"
 version = "1.0.30"
 dependencies = [
  "async-trait",
- "futures",
- "leveler-coding-context",
- "leveler-coding-workflow",
- "leveler-context",
+ "fs2",
  "leveler-core",
- "leveler-execution",
  "leveler-lifecycle",
  "leveler-model",
- "leveler-provider",
- "leveler-skills",
  "leveler-storage",
- "leveler-test-support",
  "serde",
  "serde_json",
  "tempfile",
@@ -2565,8 +2585,8 @@ dependencies = [
  "getrandom 0.2.17",
  "leveler-app",
  "leveler-client-protocol",
+ "leveler-coding-engine",
  "leveler-core",
- "leveler-engine",
  "leveler-local-transport",
  "leveler-project",
  "nix 0.29.0",

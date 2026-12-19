@@ -74,13 +74,21 @@
       "allowed_internal": []
     },
     {
-      "package": "leveler-engine",
+      "package": "leveler-coding-engine",
       "allowed_internal": [
         "leveler-core",
         "leveler-model",
         "leveler-lifecycle",
         "leveler-storage",
-        "leveler-context"
+        "leveler-context",
+        "leveler-engine-core",
+        "leveler-coding-context",
+        "leveler-coding-workflow",
+        "leveler-definition-trust",
+        "leveler-execution",
+        "leveler-skills",
+        "leveler-win-confine",
+        "leveler-linux-confine"
       ]
     },
     {
@@ -101,6 +109,15 @@
       "package": "leveler-coding-workflow",
       "allowed_internal": [
         "leveler-lifecycle"
+      ]
+    },
+    {
+      "package": "leveler-engine-core",
+      "allowed_internal": [
+        "leveler-core",
+        "leveler-model",
+        "leveler-lifecycle",
+        "leveler-storage"
       ]
     }
   ],
@@ -234,6 +251,20 @@
         "COMPACT_PROMPT",
         "COMPACT_UPDATE_PROMPT"
       ]
+    },
+    {
+      "package": "leveler-engine-core",
+      "symbols": [
+        "VerificationReport",
+        "AgentState",
+        "RuleDeliveryAudit",
+        "GoalBinder",
+        "GoalStore",
+        "GoalCheckpointStore",
+        "ObjectiveAnchor",
+        "ModifiedFiles",
+        "RepositoryMap"
+      ]
     }
   ],
   "external_assets": {
@@ -253,49 +284,11 @@
       "leveler-win-local-ipc",
       "leveler-os-helper",
       "leveler-coding-workflow",
-      "leveler-context"
+      "leveler-context",
+      "leveler-engine-core"
     ]
   },
   "ratchet": [
-    {
-      "id": "R3-C26-engine-rule-audit",
-      "kind": "dependency",
-      "package": "leveler-engine",
-      "target": "leveler-coding-context",
-      "chain": [
-        "leveler-engine",
-        "leveler-coding-context"
-      ],
-      "r1_id": "C-26/C-01",
-      "reason": "Existing EngineEvent::RuleDelivery carries the local Coding audit wire type, moved from leveler-context. Extract domain events in R4.",
-      "close_phase": "R4"
-    },
-    {
-      "id": "R2-C26-engine-execution",
-      "kind": "dependency",
-      "package": "leveler-engine",
-      "target": "leveler-execution",
-      "chain": [
-        "leveler-engine",
-        "leveler-execution"
-      ],
-      "r1_id": "C-26",
-      "reason": "Engine TurnPorts use Approver/Clarifier from execution; generic ports in P4",
-      "close_phase": "P4"
-    },
-    {
-      "id": "R2-C26-engine-skills",
-      "kind": "dependency",
-      "package": "leveler-engine",
-      "target": "leveler-skills",
-      "chain": [
-        "leveler-engine",
-        "leveler-skills"
-      ],
-      "r1_id": "C-26/C-02",
-      "reason": "EngineEvent::SkillDelivery carries SkillDeliveryAudit; P4 domain event extension",
-      "close_phase": "P4"
-    },
     {
       "id": "R2-C22-local-transport-protocol",
       "kind": "dependency",
@@ -443,19 +436,6 @@
       "close_phase": "P4"
     },
     {
-      "id": "R2-C01-engine-coding-workflow",
-      "kind": "dependency",
-      "package": "leveler-engine",
-      "target": "leveler-coding-workflow",
-      "chain": [
-        "leveler-engine",
-        "leveler-coding-workflow"
-      ],
-      "r1_id": "C-01/C-04",
-      "reason": "Engine terminal/event contract still carries Coding workflow state (moved to domain crate in R2 P2); P4 generic runtime contract",
-      "close_phase": "P4"
-    },
-    {
       "id": "R2-C03-storage-coding-workflow",
       "kind": "dependency",
       "package": "leveler-storage",
@@ -467,6 +447,30 @@
       "r1_id": "C-01/C-03",
       "reason": "Storage sessions/terminal rows persist Coding AgentState/verification; separate schema in P7",
       "close_phase": "P7"
+    },
+    {
+      "id": "R4-C03-storage-adapter",
+      "kind": "feature",
+      "package": "leveler-storage",
+      "target": "leveler-coding-workflow",
+      "feature": "coding",
+      "r1_id": "C-03",
+      "reason": "Optional legacy CodeLeveler session and goal adapters. Not enabled by the standalone engine.",
+      "close_phase": "R6"
+    },
+    {
+      "id": "R4-C03-unified-storage",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-coding-workflow",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-storage",
+        "leveler-coding-workflow"
+      ],
+      "r1_id": "C-03",
+      "reason": "Workspace-wide Cargo feature unification for legacy SQLite. Standalone dependency closure is checked independently.",
+      "close_phase": "R6"
     }
   ],
   "closed_exceptions": [
@@ -594,6 +598,62 @@
       "reason": "Coding rules and file observations moved to leveler-coding-context",
       "close_phase": "R3",
       "closed_in": "R3"
+    },
+    {
+      "id": "R3-C26-engine-rule-audit",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-coding-context",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-coding-context"
+      ],
+      "r1_id": "C-26/C-01",
+      "reason": "Existing EngineEvent::RuleDelivery carries the local Coding audit wire type, moved from leveler-context. Extract domain events in R4.",
+      "close_phase": "R4",
+      "closed_in": "R4"
+    },
+    {
+      "id": "R2-C26-engine-execution",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-execution",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-execution"
+      ],
+      "r1_id": "C-26",
+      "reason": "Engine TurnPorts use Approver/Clarifier from execution; generic ports in P4",
+      "close_phase": "P4",
+      "closed_in": "R4"
+    },
+    {
+      "id": "R2-C26-engine-skills",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-skills",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-skills"
+      ],
+      "r1_id": "C-26/C-02",
+      "reason": "EngineEvent::SkillDelivery carries SkillDeliveryAudit; P4 domain event extension",
+      "close_phase": "P4",
+      "closed_in": "R4"
+    },
+    {
+      "id": "R2-C01-engine-coding-workflow",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-coding-workflow",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-coding-workflow"
+      ],
+      "r1_id": "C-01/C-04",
+      "reason": "Engine terminal/event contract still carries Coding workflow state (moved to domain crate in R2 P2); P4 generic runtime contract",
+      "close_phase": "P4",
+      "closed_in": "R4"
     }
   ],
   "consumer_allowlists": [
@@ -613,7 +673,8 @@
         "leveler-model",
         "leveler-provider",
         "leveler-lifecycle",
-        "leveler-context"
+        "leveler-context",
+        "leveler-engine-core"
       ],
       "r1_id": "G-07",
       "reason": "Standalone non-Coding consumer uses only approved generic kernel/model/provider crates"

@@ -1282,38 +1282,10 @@ pub(crate) fn model_attempt_record(
     kind: crate::ModelCallKind,
     reasoning_effort: Option<leveler_model::ReasoningEffort>,
 ) -> ModelRequestRecord {
-    ModelRequestRecord {
-        budget_scope: None,
-        estimated_tokens: attempt.estimated_tokens,
-        provider_request_id: Some(attempt.request_id.clone()),
-        provider: model.provider.clone(),
-        model: model.model.clone(),
-        usage: attempt.usage.unwrap_or_default(),
-        finish_reason: attempt.finish_reason,
-        error_kind: attempt
-            .error
-            .as_ref()
-            .and_then(|error| serde_json::to_value(error.kind).ok())
-            .and_then(|value| value.as_str().map(str::to_owned)),
-        // What the transport saw of the body it could not read. Diagnostic: it
-        // explains a failure the error text alone leaves ambiguous.
-        error_detail: attempt
-            .error
-            .as_ref()
-            .and_then(|error| error.transport_observation_json()),
-        latency_ms: attempt.latency_ms,
-        attempt_ms: Some(attempt.latency_ms),
-        connect_ms: attempt.connect_ms,
-        ttft_ms: attempt.ttft_ms,
-        max_event_gap_ms: attempt.max_event_gap_ms,
-        retry_count: u32::from(attempt.attempt > 1),
-        kind,
-        agent_id: None,
-        projected_input_tokens: Some(attempt.projected_input_tokens),
-        projected_reasoning_tokens: None,
-        cost_usd_micros: attempt.cost_usd_micros,
-        reasoning_effort: reasoning_effort.map(|effort| effort.as_wire().to_string()),
-    }
+    let mut record = ModelRequestRecord::from_attempt(attempt, model, kind, reasoning_effort);
+    // Keep the historical Coding row's diagnostic correlation to the local request.
+    record.provider_request_id = Some(attempt.request_id.clone());
+    record
 }
 
 struct SubAgentProgressSink {

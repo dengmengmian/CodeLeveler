@@ -9,6 +9,7 @@ use tokio::sync::mpsc::{Receiver, Sender, error::TrySendError};
 use tokio_util::sync::CancellationToken;
 
 use leveler_core::TurnId;
+use leveler_engine_core::TurnInteraction;
 use leveler_execution::{
     ApprovalDecision, ApprovalOutcome, ApprovalRequest, Approver, ClarificationRequest, Clarifier,
     ClarifyOutcome,
@@ -245,8 +246,21 @@ impl Approver for RecordingApprover {
     }
 
     async fn decide_or_supersede(&self, request: &ApprovalRequest) -> ApprovalOutcome {
+        self.ask(&self.turn_id, request).await
+    }
+}
+
+#[async_trait]
+impl TurnInteraction for RecordingApprover {
+    type Request = ApprovalRequest;
+    type Answer = ApprovalOutcome;
+
+    async fn ask(&self, turn: &TurnId, request: &Self::Request) -> Self::Answer {
+        if turn != &self.turn_id {
+            return ApprovalOutcome::Superseded;
+        }
         let mut request = request.clone();
-        request.turn_id = Some(self.turn_id.clone());
+        request.turn_id = Some(turn.clone());
         self.events.emit(EngineEvent::ApprovalRequested {
             grant: request.grant.clone(),
             id: request.id.clone(),
@@ -299,8 +313,21 @@ impl Clarifier for RecordingClarifier {
     }
 
     async fn clarify(&self, request: &ClarificationRequest) -> ClarifyOutcome {
+        self.ask(&self.turn_id, request).await
+    }
+}
+
+#[async_trait]
+impl TurnInteraction for RecordingClarifier {
+    type Request = ClarificationRequest;
+    type Answer = ClarifyOutcome;
+
+    async fn ask(&self, turn: &TurnId, request: &Self::Request) -> Self::Answer {
+        if turn != &self.turn_id {
+            return ClarifyOutcome::Cancelled;
+        }
         let mut request = request.clone();
-        request.turn_id = Some(self.turn_id.clone());
+        request.turn_id = Some(turn.clone());
         self.events.emit(EngineEvent::ClarificationRequested {
             id: request.id.clone(),
             question: request.question.clone(),
