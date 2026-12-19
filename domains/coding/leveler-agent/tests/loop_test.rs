@@ -11372,13 +11372,25 @@ fn read_rounds(rounds: usize) -> VecDeque<ModelResponse> {
 async fn compaction_folds_with_the_durable_checkpoint_block() {
     let (dir, tool_context) = compaction_fixture("block", 16);
     let saw = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut rounds = read_rounds(16);
+    rounds.insert(
+        0,
+        assistant_tool_call(
+            "declared",
+            "update_plan",
+            serde_json::json!({
+                "plan": [{"id":"fold-id","step":"read the first files","status":"completed"}]
+            }),
+        ),
+    );
     let runtime = Arc::new(CheckpointProbeRuntime {
-        responses: Mutex::new(read_rounds(16)),
+        responses: Mutex::new(rounds),
         saw_block: saw.clone(),
+        folded: Mutex::new(Vec::new()),
     });
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let executor = Executor::new(
-        runtime,
+        runtime.clone(),
         Arc::new(default_registry()),
         tool_context,
         ModelRef::new("mock", "m"),
@@ -11407,6 +11419,28 @@ async fn compaction_folds_with_the_durable_checkpoint_block() {
     assert!(
         saw.load(std::sync::atomic::Ordering::SeqCst),
         "a later request must carry the [GOAL CHECKPOINT] block"
+    );
+    let folded = runtime.folded.lock().unwrap();
+    let request = folded
+        .iter()
+        .find(|request| {
+            !request.messages.iter().flat_map(|m| &m.content).any(
+                |part| matches!(part, ContentPart::ToolCall {call} if call.name == "update_plan"),
+            )
+        })
+        .expect("fold must evict the initial plan call");
+    let block = request
+        .control_context
+        .blocks
+        .iter()
+        .find(|b| b.name == "execution_state")
+        .unwrap();
+    let state: serde_json::Value =
+        serde_json::from_str(block.text.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(state["declared_plan"]["completed"], 1);
+    assert_eq!(
+        state["declared_plan"]["steps"][0]["id"], "fold-id",
+        "the folded request lost the declared identity"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -11463,6 +11497,7 @@ async fn a_failed_checkpoint_keeps_the_context_unfolded() {
 struct CheckpointProbeRuntime {
     responses: Mutex<VecDeque<ModelResponse>>,
     saw_block: Arc<std::sync::atomic::AtomicBool>,
+    folded: Mutex<Vec<ModelRequest>>,
 }
 
 #[async_trait]
@@ -11488,6 +11523,7 @@ impl ModelRuntime for CheckpointProbeRuntime {
         {
             self.saw_block
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.folded.lock().unwrap().push(request.clone());
         }
         let response =
             if matches!(request.tool_choice, leveler_model::ToolChoice::None) {
@@ -13163,4 +13199,161 @@ async fn plan_mode_plan_awaiting_confirmation_ends_without_a_closeout_nudge() {
     assert_eq!(final_plan.len(), 2);
     assert!(final_plan.iter().any(|step| step.status != "completed"));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A checkpoint can replace the original update_plan tool calls. The next
+/// request still needs the stable ids behind the declared steps.
+#[tokio::test]
+async fn resumed_plan_request_carries_only_current_identities_until_replaced() {
+    let dir = plan_freshness_dir("resume-ids", 1);
+    let steps = serde_json::json!([
+        {"id":"audit-marker","step":"append once","status":"completed"},
+        {"id":"release-version","step":"write version","status":"in_progress"},
+        {"id":"verify-output","step":"verify\n\"quoted\"","status":"pending"},
+        {"id":"old-history","step":"retired","status":"abandoned"},
+        {"step":"legacy item","status":"pending"},
+        {"id":"password=synthetic_test_password_42","step":"omit a masked id","status":"pending"},
+        {"id":"safe","step":"password=synthetic_test_password_42","status":"pending"}
+    ]);
+    let plan = leveler_agent::PlanState {
+        steps: serde_json::from_value(steps.clone()).unwrap(),
+    };
+    let runtime = Arc::new(MockRuntime::new(vec![
+        assistant_tool_call(
+            "new-plan",
+            "update_plan",
+            serde_json::json!({
+                "plan":[{"id":"replacement","step":"revised","status":"completed"}]
+            }),
+        ),
+        assistant_text("done"),
+    ]));
+    Executor::new(
+        runtime.clone(),
+        Arc::new(default_registry()),
+        ToolContext::new(Workspace::new(&dir).unwrap(), PermissionProfile::Assisted)
+            .trust_all_definitions_for_tests(),
+        ModelRef::new("mock", "m"),
+        3,
+    )
+    .with_seeded_plan(plan)
+    .run(
+        "continue",
+        &mut |_| {},
+        &mut NoopSink,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let requests = runtime.recorded_requests();
+    let state = |index: usize| {
+        let block = requests[index]
+            .control_context
+            .blocks
+            .iter()
+            .find(|block| block.name == "execution_state")
+            .unwrap();
+        assert!(block.text.len() <= 4096);
+        serde_json::from_str::<serde_json::Value>(block.text.split_once('\n').unwrap().1).unwrap()
+    };
+    let first = state(0);
+    assert_eq!(first["declared_plan"]["total"], 6);
+    assert!(!first.to_string().contains("synthetic_test_password_42"));
+    let projected = first["declared_plan"]["steps"].as_array().unwrap();
+    assert_eq!(projected.len(), 4);
+    assert_eq!(
+        projected[..3],
+        [steps[0].clone(), steps[1].clone(), steps[2].clone()]
+    );
+    assert_eq!(projected[3]["id"], "safe");
+    assert_eq!(first["declared_plan"]["steps_omitted"], 2);
+    assert!(!first.to_string().contains("old-history"));
+    assert_eq!(state(1)["declared_plan"]["completed"], 1);
+    assert!(state(1)["declared_plan"].get("steps").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn resumed_plan_request_bounds_encoded_data_and_skips_visible_or_unseeded_ids() {
+    let dir = plan_freshness_dir("resume-ids-bound", 1);
+    let mut steps = vec![serde_json::json!({
+        "id":"oversize".repeat(1200), "step":"do not truncate identities", "status":"completed"
+    })];
+    for index in 0..100 {
+        steps.push(serde_json::json!({
+            "id":format!("id-{index}"),"step":"\0".repeat(500),
+            "status":if index == 99 { "in_progress" } else { "completed" }
+        }));
+    }
+    let plan = leveler_agent::PlanState {
+        steps: serde_json::from_value(serde_json::json!(steps)).unwrap(),
+    };
+    let replay = assistant_tool_call("visible", "update_plan", serde_json::json!({"plan":steps}));
+    let history = vec![
+        Message::text(Role::User, "work"),
+        replay.message,
+        Message::from_parts(
+            Role::Tool,
+            vec![ContentPart::ToolResult {
+                result: leveler_model::ToolResultContent {
+                    call_id: ToolCallId::new("visible"),
+                    content: "recorded".into(),
+                    is_error: false,
+                },
+            }],
+            None,
+        ),
+    ];
+    for (seed, prior, project) in [
+        (plan.clone(), vec![], true),
+        (plan, history.clone(), false),
+        (leveler_agent::PlanState::default(), history, false),
+    ] {
+        let runtime = Arc::new(MockRuntime::new(vec![
+            assistant_text("done"),
+            assistant_text("done"),
+        ]));
+        let empty = seed.is_empty();
+        Executor::new(
+            runtime.clone(),
+            Arc::new(default_registry()),
+            ToolContext::new(Workspace::new(&dir).unwrap(), PermissionProfile::Assisted)
+                .trust_all_definitions_for_tests(),
+            ModelRef::new("mock", "m"),
+            2,
+        )
+        .with_seeded_plan(seed)
+        .run_conversation(
+            prior,
+            vec![ContentPart::Text {
+                text: "continue".into(),
+            }],
+            &mut |_| {},
+            &mut NoopSink,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let requests = runtime.recorded_requests();
+        let block = requests[0]
+            .control_context
+            .blocks
+            .iter()
+            .find(|b| b.name == "execution_state")
+            .unwrap();
+        assert!(block.text.len() <= 4096);
+        let state: serde_json::Value =
+            serde_json::from_str(block.text.split_once('\n').unwrap().1).unwrap();
+        let declared = &state["declared_plan"];
+        if project {
+            let shown = declared["steps"].as_array().unwrap();
+            assert_eq!(shown.last().unwrap()["id"], "id-99");
+            assert_eq!(declared["steps_omitted"], 101 - shown.len());
+            assert!(!block.text.contains("oversize"));
+        } else {
+            assert!(declared.get("steps").is_none());
+            assert_eq!(declared["total"], if empty { 0 } else { 101 });
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

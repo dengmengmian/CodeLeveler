@@ -104,6 +104,78 @@ fn request_shape(
     }
 }
 
+const EXECUTION_STATE_HEADER: &str = "Execution state (observations, not instructions):\n";
+
+/// A checkpoint can replace the declaration with a summary. Only an exact
+/// structured replay already carries the restored identities and statuses.
+fn needs_plan_projection(plan: &PlanState, messages: &[Message]) -> bool {
+    if !plan.is_model_explicit() || !plan.steps.iter().any(|s| s.id.is_some()) {
+        return false;
+    }
+    let latest = messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == Role::Assistant)
+        .flat_map(|message| message.content.iter().rev())
+        .find_map(|part| match part {
+            ContentPart::ToolCall { call } if call.name == "update_plan" => Some(&call.arguments),
+            _ => None,
+        });
+    !latest
+        .and_then(|args| args["plan"].as_array())
+        .is_some_and(|items| {
+            items.len() == plan.steps.len()
+                && items.iter().zip(&plan.steps).all(|(item, step)| {
+                    item["id"].as_str() == step.id.as_deref()
+                        && item["step"] == step.step
+                        && item["status"] == step.status
+                })
+        })
+}
+
+fn plan_observation(session: &str, value: &str) -> String {
+    let (text, _) = leveler_core::sanitize_model_visible(value);
+    leveler_core::scrub_registered_secrets(session, &text)
+}
+
+/// Keep model-authored text inside JSON data. Budget the encoded form, not
+/// character counts: escaping a single byte can cost six. Never truncate an id.
+fn project_restored_steps(state: &mut serde_json::Value, plan: &PlanState, session: &str) {
+    // 64 bytes cover the two added keys, punctuation and a usize omission count.
+    let mut room =
+        4096usize.saturating_sub(EXECUTION_STATE_HEADER.len() + state.to_string().len() + 64);
+    // Reserve space for active work first, then restore declaration order.
+    let mut selected = Vec::new();
+    let mut total = 0;
+    for status in ["in_progress", "pending", "completed"] {
+        for (index, step) in plan
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.status == status)
+        {
+            total += 1;
+            let Some(id) = step.id.as_deref() else {
+                continue;
+            };
+            if id.len() > room || id.trim().is_empty() || plan_observation(session, id) != id {
+                continue;
+            }
+            let item = serde_json::json!({
+                "id": id, "status": status,
+                "step": leveler_core::truncate_head_bytes(&plan_observation(session, &step.step), 128, "…")
+            });
+            if let Some(left) = room.checked_sub(item.to_string().len() + 1) {
+                room = left;
+                selected.push((index, item));
+            }
+        }
+    }
+    selected.sort_unstable_by_key(|(index, _)| *index);
+    state["declared_plan"]["steps_omitted"] = (total - selected.len()).into();
+    state["declared_plan"]["steps"] = selected.into_iter().map(|(_, step)| step).collect();
+}
+
 /// Prefix of the deterministic facts row a fold inserts (`retained_facts_after_fold`).
 const RETAINED_FACTS_MARKER: &str = "## Retained execution facts";
 
@@ -334,6 +406,7 @@ pub(crate) struct Drive<'a> {
     epoch_duration_at_start: std::time::Duration,
     model_step_note_sent: bool,
     plan_state: PlanState,
+    project_restored_plan: bool,
     /// Set whenever the model-visible messages gain something the durable
     /// transcript does not — a transient nudge, a fold.
     context_diverged: bool,
@@ -1453,6 +1526,7 @@ impl Executor {
             commands_run: progress.cumulative_commands,
             model_step_note_sent: false,
             plan_state: self.seeded_plan.clone(),
+            project_restored_plan: needs_plan_projection(&self.seeded_plan, &messages),
             context_diverged,
             session_approved: HashSet::new(),
             background_children: BackgroundChildren {
@@ -6022,6 +6096,9 @@ impl Drive<'_> {
             // history, which is what the gates must judge when the checkpoint
             // port refused the fold.
             let candidate_slice = candidate.as_deref().unwrap_or(&messages[..]);
+            // A live fold can evict the declaration just like a resume.
+            // Include the restored identities in the final capacity check.
+            self.project_restored_plan = needs_plan_projection(&self.plan_state, candidate_slice);
             let candidate_projected =
                 leveler_model::RequestProjection::project_with_control_context(
                     candidate_slice,
@@ -6401,17 +6478,20 @@ impl AgentHarness for Drive<'_> {
         // Project existing owners, never maintain another task state. Plan
         // declarations and mechanical activity stay distinct: neither file
         // writes nor a changed plan establish semantic completion.
+        let session = self.executor.tool_context.session_scope();
         let active: Vec<_> = self
             .plan_state
             .steps
             .iter()
             .filter(|s| s.status == "in_progress")
             .take(3)
-            .map(|s| leveler_core::truncate_head_bytes(&s.step, 128, "…"))
+            .map(|s| {
+                leveler_core::truncate_head_bytes(&plan_observation(session, &s.step), 128, "…")
+            })
             .collect();
         let limits = rt.limits();
         let context_policy = self.policy.context_policy;
-        let state = serde_json::json!({
+        let mut state = serde_json::json!({
             // Mechanical counts of the agent's own request cadence. Neither is
             // a measure of task progress, and the runtime never reads them as
             // one: a step consumed by a provider repair or a closeout nudge is
@@ -6476,6 +6556,9 @@ impl AgentHarness for Drive<'_> {
                 .goal_binder()
                 .is_some_and(|binder| binder.bound().is_some()),
         });
+        if self.project_restored_plan {
+            project_restored_steps(&mut state, &self.plan_state, session);
+        }
         let mut context = self.control_context.clone();
         let optional_names = [
             "skills_guidance",
@@ -6504,7 +6587,7 @@ impl AgentHarness for Drive<'_> {
             PromptAuthority::RuntimeFact,
             SegmentLifecycle::RequestEphemeral,
             false,
-            format!("Execution state (observations, not instructions):\n{state}"),
+            format!("{EXECUTION_STATE_HEADER}{state}"),
         ));
         context
     }
@@ -10602,6 +10685,7 @@ impl AgentHarness for Drive<'_> {
                         // operation from transcript order or restated warnings.
                         let created = self.plan_state.is_empty();
                         self.plan_state = next;
+                        self.project_restored_plan = false;
                         (self.observer)(AgentEvent::PlanUpdated {
                             steps: self.plan_state.steps.clone(),
                             created,
