@@ -84,6 +84,31 @@ CodeLeveler 的长期目标是同时成立的四项能力，权威定义与验�
 - 修改 Foundation、Runtime、Capability、Authority 或跨层路径前先确定职责、依赖方向和契约。新增 crate、trait、管理器、注册表或框架须有真实的第二个消费者、依赖倒置、确立安全 / 协议 / 持久化 / 生命周期边界或可证实的耦合问题。重构前查阅生产代码并确认实际问题。Rust 的编译单元是 crate。
 - 生产 `unsafe` 必须经审查。`leveler-execution` 中没有安全等价方案的 OS `unsafe` 保持最小范围并说明理由。保留必要的局部 lint 例外，禁止扩散到其他 crate。
 
+## Leveler Core 共享内核底线
+
+CodeLeveler 的长期架构定义为：
+
+```text
+CodeLeveler
+= Leveler Core
++ Coding Harness
++ Coding Authorities
++ CodeLeveler Clients
+```
+
+Leveler Core 是可被 CodeLeveler、MuxLayer assistant-host 及未来其他 AI 产品共同使用的领域无关 Agent Runtime。CodeLeveler 是共享内核的消费者，共享内核不得反向依赖 CodeLeveler 产品层。
+
+- Runtime Core 负责机械生命周期、类型化状态、工具调度、权限、执行事实、持久化与恢复。
+- Coding Harness 负责工作区、Git、Diff、编程提示词、代码工具、测试、Review 和编程任务完成判断。
+- Authority 拥有文件、进程、Git、网络及其他真实副作用。
+- Client 只投影状态和提交类型化命令，不得绕过 Runtime 修改持久事实。
+- 个人助理和其他垂直业务通过各自的 Domain Harness 与 Authority 接入，不得把业务语义写入共享核心。
+- 不得通过模型自由文本驱动调度、恢复、停止、完成和副作用确认。
+- 其他产品复用 Leveler Core 时，不复制或 Fork Runtime，不要求安装完整 CodeLeveler，也不依赖 CodeLeveler UI、数据库或产品配置。
+- 仅因未来可能复用，不足以新增 Crate、trait、manager 或框架；抽象必须对应真实消费者、依赖倒置或已经证实的边界问题。
+
+触及 Runtime、Session、Tool、Approval、Memory、Secret、Provider、Persistence、Recovery 或子 Agent 时，必须检查是否把 Coding 或其他产品语义引入共享核心。共享边界变化属于架构职责变更，需先说明方案、影响和替代路径并获得批准。
+
 ## Permission Mode 产品契约
 
 | 模式 | 运行时行为 |
