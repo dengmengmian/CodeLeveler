@@ -260,7 +260,7 @@ mod tests {
 
     #[tokio::test]
     async fn resource_grant_writes_exact_external_file_without_global_authority() {
-        use leveler_core::{Capability, GrantBinding, GrantRequest, GrantScope};
+        use leveler_coding_grants::{Capability, GrantBinding, GrantRequest, GrantScope};
         use leveler_execution::{
             AuthorizationEvidence, NetworkScope, PermissionProfile, ResolvedExecutionPolicy,
             WriteScope,

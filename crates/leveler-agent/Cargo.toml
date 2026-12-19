@@ -17,12 +17,14 @@ test-crash-barrier = []
 [dependencies]
 leveler-definition-trust = { workspace = true }
 leveler-core = { workspace = true }
+leveler-coding-grants = { workspace = true }
 leveler-lifecycle = { workspace = true }
 leveler-model = { workspace = true }
 leveler-tools = { workspace = true }
 leveler-agent-core = { workspace = true }
 leveler-execution = { workspace = true }
 leveler-engine = { workspace = true }
+leveler-engine-core.workspace = true
 leveler-storage = { workspace = true, features = ["coding"] }
 leveler-context = { workspace = true }
 leveler-coding-context = { workspace = true }

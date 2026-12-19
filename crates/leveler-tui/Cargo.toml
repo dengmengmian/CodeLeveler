@@ -39,6 +39,7 @@ base64 = { workspace = true }
 tempfile = "3"
 
 [dev-dependencies]
+leveler-coding-grants = { workspace = true }
 leveler-tools = { workspace = true, features = ["test-support"] }
 leveler-definition-trust = { workspace = true, features = ["test-support"] }
 async-trait = { workspace = true }

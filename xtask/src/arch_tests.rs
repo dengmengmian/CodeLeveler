@@ -478,6 +478,46 @@ fn generic_context_cannot_reintroduce_definition_trust() {
 }
 
 #[test]
+fn shared_core_cannot_restore_or_reexport_coding_grant_types() {
+    let fixture = Fixture::new();
+    fixture
+        .workspace(&["leveler-core", "leveler-coding-grants"])
+        .package("leveler-coding-grants", &[], "")
+        .package("leveler-core", &[("leveler-coding-grants", "")], "")
+        .write(
+            "leveler-core/src/lib.rs",
+            "pub use leveler_coding_grants::Capability;\n",
+        )
+        .write(
+            "leveler-core/src/resource_grant.rs",
+            "pub enum ResourceIdentity { ConfiguredRemote }\n",
+        );
+    let config = r#"{
+        "schema":1,
+        "forbidden_reach":[{
+            "id":"core-no-coding-grants","sources":["leveler-core"],"targets":["leveler-coding-grants"]
+        }],
+        "forbidden_symbols":[{"package":"leveler-core","symbols":["Capability","ConfiguredRemote"]}],
+        "closed_exceptions":[{
+            "id":"R2-C05-core-resource-closed","kind":"forbidden_symbol","package":"leveler-core",
+            "file":"src/resource_grant.rs","symbols":["ConfiguredRemote"],"r1_id":"C-05","closed_in":"R5"
+        }]
+    }"#;
+    let detail = issue_details(&fixture.evaluate(config));
+    assert!(
+        detail.contains("dependency leveler-core -> leveler-coding-grants"),
+        "{detail}"
+    );
+    assert!(detail.contains("`Capability` in src/lib.rs"), "{detail}");
+    assert!(
+        detail
+            .lines()
+            .any(|line| line.contains("ARCH_CLOSED_REVIVAL") && line.contains("ConfiguredRemote")),
+        "{detail}"
+    );
+}
+
+#[test]
 fn standalone_persistent_engine_excludes_product_features() {
     // Workspace resolution unifies the product's explicit SQLite adapter
     // features. Resolve the standalone engine by itself as well.
@@ -512,6 +552,7 @@ fn standalone_persistent_engine_excludes_product_features() {
     assert_eq!(
         packages,
         [
+            "leveler-agent-core",
             "leveler-core",
             "leveler-engine-core",
             "leveler-lifecycle",

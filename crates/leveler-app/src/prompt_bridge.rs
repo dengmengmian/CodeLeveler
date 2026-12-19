@@ -8,8 +8,8 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use leveler_agent::{ClarificationQuestionKind, ClarificationRequest, Clarifier, ClarifyOutcome};
+use leveler_coding_grants::{Capability, GrantBinding, ResourceIdentity};
 use leveler_core::{ApprovalId, ClarificationId, SessionId, TurnId};
-use leveler_core::{Capability, GrantBinding, ResourceIdentity};
 use leveler_execution::{ApprovalDecision, ApprovalOutcome, ApprovalRequest, Approver, RiskLevel};
 
 use leveler_client_protocol::{
@@ -598,11 +598,11 @@ mod tests {
     #[test]
     fn approval_projection_preserves_typed_resource_and_human_only_semantics() {
         let mut request = approval_request();
-        request.grant = Some(leveler_core::GrantRequest {
+        request.grant = Some(leveler_coding_grants::GrantRequest {
             project_identity: "project-a".into(),
-            bindings: vec![leveler_core::GrantBinding {
-                capability: leveler_core::Capability::FilesystemWrite,
-                resource: leveler_core::ResourceIdentity::FilesystemPath {
+            bindings: vec![leveler_coding_grants::GrantBinding {
+                capability: leveler_coding_grants::Capability::FilesystemWrite,
+                resource: leveler_coding_grants::ResourceIdentity::FilesystemPath {
                     canonical_path: "/fixture/file".into(),
                     object_identity: "object-a".into(),
                 },
@@ -663,21 +663,21 @@ mod tests {
         let mut request = approval_request();
         request.risk = RiskLevel::Network;
         request.command = Some("git push github main".into());
-        request.grant = Some(leveler_core::GrantRequest {
+        request.grant = Some(leveler_coding_grants::GrantRequest {
             project_identity: "sha256:project-identity".into(),
             bindings: vec![
-                leveler_core::GrantBinding {
-                    capability: leveler_core::Capability::RemoteMutate,
-                    resource: leveler_core::ResourceIdentity::ConfiguredRemote {
+                leveler_coding_grants::GrantBinding {
+                    capability: leveler_coding_grants::Capability::RemoteMutate,
+                    resource: leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                         repository: "sha256:repository-identity".into(),
                         remote_name: "github".into(),
                         canonical_url: "https://github.com/dengmengmian/devorder.git".into(),
                         transport: "https".into(),
                     },
                 },
-                leveler_core::GrantBinding {
-                    capability: leveler_core::Capability::CredentialUse,
-                    resource: leveler_core::ResourceIdentity::Credential {
+                leveler_coding_grants::GrantBinding {
+                    capability: leveler_coding_grants::Capability::CredentialUse,
+                    resource: leveler_coding_grants::ResourceIdentity::Credential {
                         project: "sha256:project-identity".into(),
                         host: "github.com".into(),
                         identity: "sha256:credential-incarnation".into(),
@@ -704,23 +704,26 @@ mod tests {
     #[test]
     fn a_repository_prompt_states_the_capability_without_its_identity() {
         for (capability, expected) in [
-            (leveler_core::Capability::RepositoryRead, "读取仓库"),
             (
-                leveler_core::Capability::RepositoryMetadataWrite,
+                leveler_coding_grants::Capability::RepositoryRead,
+                "读取仓库",
+            ),
+            (
+                leveler_coding_grants::Capability::RepositoryMetadataWrite,
                 "修改仓库元数据（不改变工作区内容）",
             ),
             (
-                leveler_core::Capability::RepositoryDestroy,
+                leveler_coding_grants::Capability::RepositoryDestroy,
                 "删除仓库或工作区数据",
             ),
         ] {
             let mut request = approval_request();
             request.risk = RiskLevel::Safe;
-            request.grant = Some(leveler_core::GrantRequest {
+            request.grant = Some(leveler_coding_grants::GrantRequest {
                 project_identity: "sha256:project-identity".into(),
-                bindings: vec![leveler_core::GrantBinding {
+                bindings: vec![leveler_coding_grants::GrantBinding {
                     capability,
-                    resource: leveler_core::ResourceIdentity::Repository {
+                    resource: leveler_coding_grants::ResourceIdentity::Repository {
                         identity: "sha256:repository-identity".into(),
                     },
                 }],

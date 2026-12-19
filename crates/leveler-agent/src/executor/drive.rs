@@ -4484,7 +4484,7 @@ impl Drive<'_> {
                         .instrument(span)
                         .await;
                     if let Some(batch) = web_batch {
-                        let outcome = if !out.1 {
+                        let outcome = if out.as_ref().is_ok_and(|row| !row.1) {
                             "ok"
                         } else if cancellation_ref.is_cancelled() {
                             "cancelled"
@@ -4502,7 +4502,7 @@ impl Drive<'_> {
             let mut raw: std::collections::HashMap<usize, (String, bool, serde_json::Value)> =
                 std::collections::HashMap::new();
             while let Some((idx, out)) = futs.next().await {
-                raw.insert(idx, out);
+                raw.insert(idx, out?);
             }
             drop(futs);
 
@@ -10216,6 +10216,7 @@ impl AgentHarness for Drive<'_> {
                 )
                 .instrument(web_span.clone())
                 .await
+                .map(|admitted| admitted.at_step(model_steps))
             {
                 Ok(admitted) if parallel => {
                     mark_web("admission_end", "ok");
@@ -10356,7 +10357,14 @@ impl AgentHarness for Drive<'_> {
                                 }
                             }
                         };
-                        mark_web("dispatch_returned", if result.1 { "error" } else { "ok" });
+                        mark_web(
+                            "dispatch_returned",
+                            if result.as_ref().is_ok_and(|r| !r.1) {
+                                "ok"
+                            } else {
+                                "error"
+                            },
+                        );
                         // The call returned. Sampled BEFORE this call's own
                         // mutation note is applied below, so the window covers
                         // what the command itself could have observed; the
@@ -10384,7 +10392,7 @@ impl AgentHarness for Drive<'_> {
                                 text,
                             });
                         }
-                        let mut result = result;
+                        let mut result = result?;
                         // A stopped command's result is only "cancelled"; the
                         // output the user already watched is what tells the
                         // model how far it got.

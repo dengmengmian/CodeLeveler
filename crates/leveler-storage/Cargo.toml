@@ -19,11 +19,12 @@ sqlx = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
 
+leveler-coding-grants = { workspace = true, optional = true }
 leveler-coding-workflow = { workspace = true, optional = true }
 
 [features]
 default = ["coding"]
-coding = ["dep:leveler-coding-workflow"]
+coding = ["dep:leveler-coding-grants", "dep:leveler-coding-workflow"]
 
 [dev-dependencies]
 tokio = { workspace = true }

@@ -9,6 +9,9 @@ repository.workspace = true
 description = "Persistent runtime mechanics, ownership, event envelopes and recovery"
 
 [dependencies]
+leveler-agent-core.workspace = true
+sha2.workspace = true
+jsonschema = { version = "0.26", default-features = false }
 leveler-core.workspace = true
 leveler-lifecycle.workspace = true
 leveler-model.workspace = true

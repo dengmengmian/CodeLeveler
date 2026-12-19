@@ -13,6 +13,7 @@ sha2 = { workspace = true }
 getrandom = "0.2"
 zeroize = { workspace = true }
 leveler-core = { workspace = true }
+leveler-coding-grants = { workspace = true }
 # The audited `unsafe` boundary for Windows write confinement. Depended on
 # unconditionally so `windows_confine`'s bookkeeping compiles and is tested on
 # every host; off Windows the crate is honest stubs.

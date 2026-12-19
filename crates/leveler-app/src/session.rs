@@ -424,7 +424,11 @@ pub(crate) fn app_error_from_engine(error: EngineError) -> AppError {
         EngineError::StaleOwnership(m) => {
             AppError::Agent(leveler_agent::AgentError::StaleOwnership(m))
         }
-        EngineError::Storage(e) => AppError::Storage(e),
+        EngineError::Storage(e)
+        | EngineError::Operation(leveler_storage::operation::OperationError::Storage(e)) => {
+            AppError::Storage(e)
+        }
+        EngineError::Operation(e) => AppError::Engine(e.to_string()),
         EngineError::Serde(e) => AppError::Serde(e.to_string()),
         EngineError::Config(m) | EngineError::Corrupt(m) => AppError::Engine(m),
         // A context that cannot fit the model's hard capacity is a harness

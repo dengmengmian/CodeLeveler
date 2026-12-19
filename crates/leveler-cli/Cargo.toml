@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 leveler-definition-trust = { workspace = true }
 leveler-core = { workspace = true }
+leveler-coding-grants = { workspace = true }
 leveler-model = { workspace = true }
 leveler-provider = { workspace = true }
 leveler-model-catalog = { workspace = true }

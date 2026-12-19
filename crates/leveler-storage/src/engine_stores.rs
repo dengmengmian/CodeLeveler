@@ -36,6 +36,8 @@ pub struct EngineStores {
     pub terminal: Arc<dyn TerminalStore>,
     /// Durable task ownership (CAS acquire + current-owner reads).
     pub ownership: Arc<dyn crate::OwnershipStore>,
+    /// Durable dispatch and settlement of external operations.
+    pub operations: Option<Arc<dyn crate::operation::OperationStore>>,
     /// Durable goal identity: what long-lived intent still owes work.
     pub goals: Arc<dyn crate::GoalStore>,
     /// Durable goal checkpoints: derived semantic continuity boundaries.
@@ -59,6 +61,7 @@ impl EngineStores {
             model_requests: Arc::new(db.clone()),
             terminal: Arc::new(db.clone()),
             ownership: Arc::new(db.clone()),
+            operations: Some(Arc::new(db.clone())),
             goals: Arc::new(db.clone()),
             goal_checkpoints: Arc::new(db.clone()),
             inputs: Arc::new(db.clone()),

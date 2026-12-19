@@ -25,7 +25,7 @@ use leveler_storage::ModelRequestStore;
 type Result<T> = std::result::Result<T, EngineError>;
 
 pub struct PersistentEngine {
-    db: Database,
+    pub(crate) db: Database,
     dir: PathBuf,
     runtime: RuntimeId,
 }
@@ -223,6 +223,7 @@ impl PersistentEngine {
                 task_id: token.task_id,
             });
         }
+        leveler_storage::operation::OperationStore::recover(&self.db, &token, session).await?;
         let id = TurnId::new(&row.id);
         let history = self.events(session).await?;
         let start = history
@@ -297,6 +298,15 @@ impl PersistentEngine {
 }
 
 impl ActiveTurn<'_> {
+    pub(crate) fn operations(&self) -> crate::tool_host::OperationScope {
+        crate::tool_host::OperationScope::new(
+            Arc::new(self.engine.db.clone()),
+            self.token.clone(),
+            self.session.clone(),
+            self.id.clone(),
+        )
+    }
+
     /// A child signal for an in-flight operation owned by this turn.
     pub fn cancellation(&self) -> CancellationToken {
         self.cancellation.child_token()

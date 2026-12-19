@@ -98,9 +98,9 @@ pub(crate) fn path_approval_reason(
 pub(crate) fn filesystem_grant_bindings(
     context: &crate::ToolContext,
     path: &str,
-    capabilities: &[leveler_core::Capability],
-) -> Result<Vec<leveler_core::GrantBinding>, String> {
-    use leveler_core::{Capability, GrantBinding, ResourceIdentity};
+    capabilities: &[leveler_coding_grants::Capability],
+) -> Result<Vec<leveler_coding_grants::GrantBinding>, String> {
+    use leveler_coding_grants::{Capability, GrantBinding, ResourceIdentity};
     let workspace = context
         .require_workspace()
         .map_err(|error| error.to_string())?;

@@ -9,6 +9,7 @@ mod persistent;
 mod recovery;
 pub mod runtime_boot;
 pub mod runtime_identity;
+pub mod tool_host;
 
 pub use initiation::TurnInitiationPayload;
 pub use interaction::TurnInteraction;
@@ -22,6 +23,8 @@ pub use recovery::{ReapRefusal, ReapScope, validate_recovered_cancel};
 /// the engine never silently drops history or runs ungated.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
+    #[error(transparent)]
+    Operation(#[from] leveler_storage::operation::OperationError),
     #[error("storage error: {0}")]
     Storage(#[from] leveler_storage::StorageError),
     /// The harness stopped this turn without reporting facts. The engine

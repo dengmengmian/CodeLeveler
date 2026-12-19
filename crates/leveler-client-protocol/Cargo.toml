@@ -10,6 +10,7 @@ description = "Stable client protocol (ClientCommand / RuntimeEvent) between UI 
 
 [dependencies]
 leveler-core = { workspace = true }
+leveler-coding-grants = { workspace = true }
 leveler-model = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

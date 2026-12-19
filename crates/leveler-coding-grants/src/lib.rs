@@ -1,4 +1,7 @@
-//! Exact resource identities and capabilities shared by admission and storage.
+//! Coding resource grant wire types shared by admission, storage, and clients.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 use serde::{Deserialize, Serialize};
 

@@ -841,7 +841,7 @@ async fn task_resource_authority(
     tasks: &BackgroundTaskRegistry,
     id: &str,
     context: &ToolContext,
-    capability: leveler_core::Capability,
+    capability: leveler_coding_grants::Capability,
 ) -> bool {
     context.policy.unrestricted_execution()
         || tasks
@@ -855,13 +855,13 @@ async fn task_resource_authority(
 async fn task_grant_bindings(
     tasks: &BackgroundTaskRegistry,
     input: &serde_json::Value,
-    capability: leveler_core::Capability,
-) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+    capability: leveler_coding_grants::Capability,
+) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
     let Some(id) = input.get("task_id").and_then(serde_json::Value::as_str) else {
         return Ok(None);
     };
     Ok(tasks.resource_identity(id.trim()).await?.map(|resource| {
-        vec![leveler_core::GrantBinding {
+        vec![leveler_coding_grants::GrantBinding {
             capability,
             resource,
         }]
@@ -872,7 +872,7 @@ async fn task_admission_reason(
     tasks: &BackgroundTaskRegistry,
     input: &serde_json::Value,
     context: &ToolContext,
-    capability: leveler_core::Capability,
+    capability: leveler_coding_grants::Capability,
 ) -> Option<String> {
     if context.policy.unrestricted_execution() {
         return None;
@@ -933,7 +933,7 @@ impl Tool for GetTaskTool {
             &self.tasks,
             input,
             context,
-            leveler_core::Capability::BackgroundTaskObserve,
+            leveler_coding_grants::Capability::BackgroundTaskObserve,
         )
         .await
     }
@@ -942,11 +942,11 @@ impl Tool for GetTaskTool {
         &self,
         input: &serde_json::Value,
         _context: &ToolContext,
-    ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+    ) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
         task_grant_bindings(
             &self.tasks,
             input,
-            leveler_core::Capability::BackgroundTaskObserve,
+            leveler_coding_grants::Capability::BackgroundTaskObserve,
         )
         .await
     }
@@ -963,7 +963,7 @@ impl Tool for GetTaskTool {
             &self.tasks,
             input.task_id.trim(),
             &context,
-            leveler_core::Capability::BackgroundTaskObserve,
+            leveler_coding_grants::Capability::BackgroundTaskObserve,
         )
         .await;
         match reg
@@ -1094,7 +1094,7 @@ impl Tool for WaitTaskTool {
             &self.tasks,
             input,
             context,
-            leveler_core::Capability::BackgroundTaskObserve,
+            leveler_coding_grants::Capability::BackgroundTaskObserve,
         )
         .await
     }
@@ -1103,11 +1103,11 @@ impl Tool for WaitTaskTool {
         &self,
         input: &serde_json::Value,
         _context: &ToolContext,
-    ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+    ) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
         task_grant_bindings(
             &self.tasks,
             input,
-            leveler_core::Capability::BackgroundTaskObserve,
+            leveler_coding_grants::Capability::BackgroundTaskObserve,
         )
         .await
     }
@@ -1148,7 +1148,7 @@ impl Tool for WaitTaskTool {
             &self.tasks,
             input.task_id.trim(),
             &context,
-            leveler_core::Capability::BackgroundTaskObserve,
+            leveler_coding_grants::Capability::BackgroundTaskObserve,
         )
         .await;
         // Set when this call ended with the task still running, so the shared
@@ -1190,7 +1190,7 @@ impl Tool for WaitTaskTool {
                                 &self.tasks,
                                 input.task_id.trim(),
                                 &context,
-                                leveler_core::Capability::BackgroundTaskObserve,
+                                leveler_coding_grants::Capability::BackgroundTaskObserve,
                             )
                             .await,
                         )
@@ -1210,7 +1210,7 @@ impl Tool for WaitTaskTool {
                     &self.tasks,
                     input.task_id.trim(),
                     &context,
-                    leveler_core::Capability::BackgroundTaskObserve,
+                    leveler_coding_grants::Capability::BackgroundTaskObserve,
                 )
                 .await,
                 &input,
@@ -1318,7 +1318,7 @@ impl Tool for WaitTaskTool {
                             &self.tasks,
                             input.task_id.trim(),
                             &context,
-                            leveler_core::Capability::BackgroundTaskObserve,
+                            leveler_coding_grants::Capability::BackgroundTaskObserve,
                         )
                         .await,
                     )
@@ -1420,7 +1420,7 @@ impl Tool for KillTaskTool {
             &self.tasks,
             input,
             context,
-            leveler_core::Capability::BackgroundTaskControl,
+            leveler_coding_grants::Capability::BackgroundTaskControl,
         )
         .await
     }
@@ -1429,11 +1429,11 @@ impl Tool for KillTaskTool {
         &self,
         input: &serde_json::Value,
         _context: &ToolContext,
-    ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+    ) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
         task_grant_bindings(
             &self.tasks,
             input,
-            leveler_core::Capability::BackgroundTaskControl,
+            leveler_coding_grants::Capability::BackgroundTaskControl,
         )
         .await
     }
@@ -1454,7 +1454,7 @@ impl Tool for KillTaskTool {
                     &self.tasks,
                     input.task_id.trim(),
                     &context,
-                    leveler_core::Capability::BackgroundTaskControl,
+                    leveler_coding_grants::Capability::BackgroundTaskControl,
                 )
                 .await,
             )
@@ -1518,20 +1518,20 @@ mod tests {
             leveler_execution::WriteScope::None,
             leveler_execution::NetworkScope::None,
             leveler_execution::AuthorizationEvidence::ResourceGrant {
-                request: leveler_core::GrantRequest {
+                request: leveler_coding_grants::GrantRequest {
                     project_identity: "p".into(),
                     bindings: vec![
-                        leveler_core::GrantBinding {
-                            capability: leveler_core::Capability::BackgroundTaskControl,
+                        leveler_coding_grants::GrantBinding {
+                            capability: leveler_coding_grants::Capability::BackgroundTaskControl,
                             resource: resource.clone(),
                         },
-                        leveler_core::GrantBinding {
-                            capability: leveler_core::Capability::BackgroundTaskObserve,
+                        leveler_coding_grants::GrantBinding {
+                            capability: leveler_coding_grants::Capability::BackgroundTaskObserve,
                             resource,
                         },
                     ],
                 },
-                scope: leveler_core::GrantScope::Session,
+                scope: leveler_coding_grants::GrantScope::Session,
             },
         );
         let approved = ctx
@@ -1567,7 +1567,7 @@ mod tests {
         let killer = KillTaskTool::new(registry.clone());
         let mut observe_request = approved.policy.resource_grant().unwrap().clone();
         observe_request.bindings.retain(|binding| {
-            binding.capability == leveler_core::Capability::BackgroundTaskObserve
+            binding.capability == leveler_coding_grants::Capability::BackgroundTaskObserve
         });
         let observe_only =
             approved
@@ -1577,7 +1577,7 @@ mod tests {
                     leveler_execution::NetworkScope::None,
                     leveler_execution::AuthorizationEvidence::ResourceGrant {
                         request: observe_request,
-                        scope: leveler_core::GrantScope::Session,
+                        scope: leveler_coding_grants::GrantScope::Session,
                     },
                 ));
         let cannot_kill = killer

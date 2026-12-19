@@ -19,7 +19,7 @@ use leveler_app::{Application, InProcessRuntimeClient};
 use leveler_client_protocol::{
     ApprovalDecision, ClientCommand, InteractiveRuntimeClient, RuntimeEvent, UiApprovalRequest,
 };
-use leveler_core::{Capability, GrantScope, ResourceIdentity};
+use leveler_coding_grants::{Capability, GrantScope, ResourceIdentity};
 use leveler_execution::PermissionProfile;
 use leveler_model::ModelRef;
 use leveler_project::Layout;

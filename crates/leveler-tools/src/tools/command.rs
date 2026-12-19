@@ -232,7 +232,7 @@ impl Tool for CommandTool {
         &self,
         input: &serde_json::Value,
         context: &ToolContext,
-    ) -> Result<Option<leveler_core::GrantRequest>, String> {
+    ) -> Result<Option<leveler_coding_grants::GrantRequest>, String> {
         if input
             .get("env")
             .is_some_and(|v| v.as_object().is_none_or(|vars| !vars.is_empty()))

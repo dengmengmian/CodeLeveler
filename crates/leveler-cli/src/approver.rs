@@ -383,11 +383,11 @@ mod tests {
             description: "push origin".into(),
             command: Some("git push origin main".into()),
             paths: Vec::new(),
-            grant: Some(leveler_core::GrantRequest {
+            grant: Some(leveler_coding_grants::GrantRequest {
                 project_identity: "project-a".into(),
-                bindings: vec![leveler_core::GrantBinding {
-                    capability: leveler_core::Capability::RemoteMutate,
-                    resource: leveler_core::ResourceIdentity::ConfiguredRemote {
+                bindings: vec![leveler_coding_grants::GrantBinding {
+                    capability: leveler_coding_grants::Capability::RemoteMutate,
+                    resource: leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                         repository: "repo-a".into(),
                         remote_name: "origin".into(),
                         canonical_url: "https://example.test/a.git".into(),

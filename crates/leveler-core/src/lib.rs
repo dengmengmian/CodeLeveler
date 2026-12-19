@@ -15,7 +15,6 @@ pub mod ids;
 pub mod ownership;
 pub mod path;
 pub mod private_fs;
-pub mod resource_grant;
 pub mod secret;
 pub mod test_crash;
 pub mod text;
@@ -48,5 +47,3 @@ pub use text::{
     sanitize_terminal_output_preserving_layout, truncate_head_bytes, truncate_tail_bytes,
 };
 pub use time::{Timestamp, now};
-
-pub use resource_grant::{Capability, GrantBinding, GrantRequest, GrantScope, ResourceIdentity};

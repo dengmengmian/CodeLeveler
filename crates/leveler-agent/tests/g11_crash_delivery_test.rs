@@ -1496,6 +1496,33 @@ async fn duplicate_call_ids_across_rounds_recover_the_missing_occurrence_once() 
         2,
         "both rounds finished durably"
     );
+    use leveler_engine_core::tool_host::{
+        OperationOutcome, OperationResult, OperationScope, OperationState,
+    };
+    use leveler_storage::operation::OperationStore;
+    let row = leveler_storage::EventRepository::new(&fx.db)
+        .load(&fx.session)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.turn_id.is_some())
+        .unwrap();
+    let turn = leveler_core::TurnId::new(row.turn_id.unwrap());
+    for step in [1, 2] {
+        let command = OperationScope::command_id(&turn, "main", step, "dup");
+        let id = OperationScope::operation_id(&fx.session, &command);
+        let op = OperationStore::get(&fx.db, &fx.session, &id)
+            .await
+            .unwrap()
+            .expect("each edit must be journaled before a transcript crash");
+        assert!(matches!(
+            op.state,
+            OperationState::Settled(OperationResult {
+                outcome: OperationOutcome::Applied,
+                ..
+            })
+        ));
+    }
     let transcript = MessageRepository::new(&fx.db)
         .load(&fx.session)
         .await

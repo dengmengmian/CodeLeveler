@@ -1,7 +1,7 @@
 //! Durable exact resource approvals. Legacy permission rules are not migrated.
 use crate::{Database, StorageError};
 use async_trait::async_trait;
-use leveler_core::{GrantBinding, GrantScope};
+use leveler_coding_grants::{GrantBinding, GrantScope};
 
 /// One persisted grant, with the opaque handle a human uses to revoke it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,7 +313,7 @@ impl ResourceGrantStore for MemoryResourceGrantStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_core::{Capability, ResourceIdentity};
+    use leveler_coding_grants::{Capability, ResourceIdentity};
     fn binding(name: &str) -> GrantBinding {
         GrantBinding {
             capability: Capability::RemoteRead,
@@ -487,7 +487,7 @@ mod tests {
 #[cfg(test)]
 mod management_tests {
     use super::*;
-    use leveler_core::{Capability, ResourceIdentity};
+    use leveler_coding_grants::{Capability, ResourceIdentity};
 
     fn binding(name: &str) -> GrantBinding {
         GrantBinding {

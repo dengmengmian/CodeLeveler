@@ -28,6 +28,7 @@ mod goal_store;
 mod message_repo;
 mod message_store;
 mod model_request_repo;
+pub mod operation;
 mod ownership_store;
 #[cfg(feature = "coding")]
 mod resource_grant_store;

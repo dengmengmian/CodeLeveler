@@ -137,7 +137,7 @@ pub struct Workspace {
     /// case-insensitive mount.
     case_insensitive: bool,
     unrestricted_access: bool,
-    resource_bindings: Vec<leveler_core::GrantBinding>,
+    resource_bindings: Vec<leveler_coding_grants::GrantBinding>,
     /// A review/investigation seat may read only the review workspace. The
     /// ordinary agent keeps the product's "absolute reads are allowed" rule;
     /// a review must not turn read-only into a licence for arbitrary host
@@ -268,14 +268,21 @@ impl Workspace {
     }
 
     /// Exact bindings attached to this call by admission, never a tree grant.
-    pub fn with_resource_bindings(mut self, bindings: Vec<leveler_core::GrantBinding>) -> Self {
+    pub fn with_resource_bindings(
+        mut self,
+        bindings: Vec<leveler_coding_grants::GrantBinding>,
+    ) -> Self {
         self.resource_bindings = bindings;
         self
     }
 
     /// Re-resolve the object before using the exact frozen resource permission.
-    pub fn allows_resource_path(&self, capability: leveler_core::Capability, path: &Path) -> bool {
-        use leveler_core::{Capability, ResourceIdentity};
+    pub fn allows_resource_path(
+        &self,
+        capability: leveler_coding_grants::Capability,
+        path: &Path,
+    ) -> bool {
+        use leveler_coding_grants::{Capability, ResourceIdentity};
         let path = self.normalize(path);
         let Ok(resource) = crate::resource_identity::resolve_filesystem_resource(&path) else {
             return false;
@@ -509,7 +516,7 @@ impl Workspace {
                 return Err(WorkspaceError::review_confined(input, &self.root));
             }
         }
-        if self.allows_resource_path(leveler_core::Capability::FilesystemRead, input) {
+        if self.allows_resource_path(leveler_coding_grants::Capability::FilesystemRead, input) {
             return self.clone().with_unrestricted_access(true).resolve_bounded(
                 input,
                 None,
@@ -545,7 +552,7 @@ impl Workspace {
         self.resolve_for_mutation(
             input.as_ref(),
             scope,
-            leveler_core::Capability::FilesystemWrite,
+            leveler_coding_grants::Capability::FilesystemWrite,
             PathAccess::Write,
         )
     }
@@ -570,7 +577,7 @@ impl Workspace {
         self.resolve_for_mutation(
             input,
             scope,
-            leveler_core::Capability::FilesystemWrite,
+            leveler_coding_grants::Capability::FilesystemWrite,
             PathAccess::SecretWrite,
         )
     }
@@ -599,7 +606,7 @@ impl Workspace {
         self.resolve_for_mutation(
             input.as_ref(),
             scope,
-            leveler_core::Capability::FilesystemDelete,
+            leveler_coding_grants::Capability::FilesystemDelete,
             PathAccess::Write,
         )
     }
@@ -608,7 +615,7 @@ impl Workspace {
         &self,
         input: &Path,
         scope: &WriteScope,
-        capability: leveler_core::Capability,
+        capability: leveler_coding_grants::Capability,
         access: PathAccess,
     ) -> Result<PathBuf, WorkspaceError> {
         if self.unrestricted_access || self.allows_resource_path(capability, input) {
@@ -1816,7 +1823,7 @@ mod scope_split_tests {
 #[cfg(all(test, unix))]
 mod resource_path_tests {
     use super::*;
-    use leveler_core::{Capability, GrantBinding};
+    use leveler_coding_grants::{Capability, GrantBinding};
     #[test]
     fn exact_external_resource_never_grants_neighbor_or_replacement() {
         let root = tempfile::tempdir().unwrap();

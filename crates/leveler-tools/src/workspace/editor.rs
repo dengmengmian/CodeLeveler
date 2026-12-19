@@ -32,7 +32,7 @@ pub(crate) enum Commit {
 fn editing_workspace(
     context: &ToolContext,
     resolved: &std::path::Path,
-    capability: leveler_core::Capability,
+    capability: leveler_coding_grants::Capability,
 ) -> Result<leveler_execution::Workspace, ToolError> {
     let exact = context
         .execution_workspace()?
@@ -85,8 +85,8 @@ fn editing_workspace(
 fn descriptor_resource_authority(
     context: &ToolContext,
     resolved: &std::path::Path,
-    capability: leveler_core::Capability,
-) -> Option<leveler_core::ResourceIdentity> {
+    capability: leveler_coding_grants::Capability,
+) -> Option<leveler_coding_grants::ResourceIdentity> {
     context
         .policy
         .resource_grant()?
@@ -97,9 +97,9 @@ fn descriptor_resource_authority(
                 return None;
             }
             match &binding.resource {
-                leveler_core::ResourceIdentity::FilesystemPath { canonical_path, .. }
-                    if std::path::Path::new(canonical_path) == resolved =>
-                {
+                leveler_coding_grants::ResourceIdentity::FilesystemPath {
+                    canonical_path, ..
+                } if std::path::Path::new(canonical_path) == resolved => {
                     Some(binding.resource.clone())
                 }
                 _ => None,
@@ -160,8 +160,11 @@ impl WorkspaceEditor {
         {
             return Ok(Commit::Rejected(message));
         }
-        let workspace =
-            editing_workspace(context, resolved, leveler_core::Capability::FilesystemWrite)?;
+        let workspace = editing_workspace(
+            context,
+            resolved,
+            leveler_coding_grants::Capability::FilesystemWrite,
+        )?;
         let lock_path =
             leveler_project::layout::target_lock_path(&context.execution.environment, resolved);
         #[cfg(any(unix, windows))]
@@ -207,7 +210,7 @@ impl WorkspaceEditor {
             let resource = descriptor_resource_authority(
                 context,
                 resolved,
-                leveler_core::Capability::FilesystemWrite,
+                leveler_coding_grants::Capability::FilesystemWrite,
             );
             let target = resolved.to_path_buf();
             let private = secret;
@@ -245,7 +248,7 @@ impl WorkspaceEditor {
             let resource = descriptor_resource_authority(
                 context,
                 resolved,
-                leveler_core::Capability::FilesystemWrite,
+                leveler_coding_grants::Capability::FilesystemWrite,
             );
             let target = resolved.to_path_buf();
             let private = secret;
@@ -410,8 +413,11 @@ impl WorkspaceEditor {
                 .await
                 .map_err(|e| ToolError::Io(format!("mkdir {}: {e}", parent.display())))?;
         }
-        let workspace =
-            editing_workspace(context, resolved, leveler_core::Capability::FilesystemWrite)?;
+        let workspace = editing_workspace(
+            context,
+            resolved,
+            leveler_coding_grants::Capability::FilesystemWrite,
+        )?;
         let lock_path =
             leveler_project::layout::target_lock_path(&context.execution.environment, resolved);
         let lock = tokio::task::spawn_blocking({
@@ -449,7 +455,7 @@ impl WorkspaceEditor {
             let resource = descriptor_resource_authority(
                 context,
                 resolved,
-                leveler_core::Capability::FilesystemWrite,
+                leveler_coding_grants::Capability::FilesystemWrite,
             );
             let target = resolved.to_path_buf();
             tokio::task::spawn_blocking(move || {
@@ -482,7 +488,7 @@ impl WorkspaceEditor {
             let resource = descriptor_resource_authority(
                 context,
                 resolved,
-                leveler_core::Capability::FilesystemWrite,
+                leveler_coding_grants::Capability::FilesystemWrite,
             );
             let journal_path = leveler_project::layout::target_transaction_path(
                 &context.execution.environment,
@@ -1720,7 +1726,7 @@ fn windows_replace_transaction(
     target_path: &std::path::Path,
     expected: &str,
     replacement: &str,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
     private: bool,
 ) -> std::io::Result<Option<std::fs::Permissions>> {
     use std::io::{Read as _, Seek as _};
@@ -1978,7 +1984,7 @@ fn windows_capability_replace(
     target_path: &std::path::Path,
     expected: &str,
     replacement: &str,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
 ) -> std::io::Result<Option<std::fs::Permissions>> {
     windows_replace_transaction(
         context,
@@ -2000,7 +2006,7 @@ fn windows_capability_replace_secret(
     target_path: &std::path::Path,
     expected: &str,
     replacement: &str,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
 ) -> std::io::Result<Option<std::fs::Permissions>> {
     windows_replace_transaction(
         context,
@@ -2181,7 +2187,7 @@ fn windows_capability_create_secret(
     journal_path: &std::path::Path,
     target_path: &std::path::Path,
     content: &str,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
 ) -> std::io::Result<bool> {
     let _ = authorization; // A new object has no prior identity to bind.
     windows_capability_create(
@@ -2223,7 +2229,7 @@ fn windows_capability_create_plain(
 #[cfg(windows)]
 fn verify_windows_resource_identity(
     file: &cap_std::fs::File,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
 ) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
 
@@ -2263,7 +2269,7 @@ fn windows_std_permissions_matching(readonly: bool) -> std::io::Result<std::fs::
 #[cfg(unix)]
 fn validate_descriptor_resource(
     metadata: &std::fs::Metadata,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
 ) -> std::io::Result<()> {
     if let Some((path, frozen)) = authorization {
         let actual = leveler_execution::filesystem_resource_from_metadata(path, metadata)
@@ -2773,7 +2779,7 @@ fn descriptor_relative_replace(
     temp_name: &str,
     expected: &str,
     replacement: &str,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
     private: bool,
     journal_path: &std::path::Path,
 ) -> std::io::Result<Option<(std::fs::Permissions, std::fs::Metadata)>> {
@@ -3258,7 +3264,7 @@ fn descriptor_relative_create(
     temp_name: &str,
     content: &str,
     permissions: Option<std::fs::Permissions>,
-    authorization: Option<(&std::path::Path, &leveler_core::ResourceIdentity)>,
+    authorization: Option<(&std::path::Path, &leveler_coding_grants::ResourceIdentity)>,
 ) -> std::io::Result<Option<std::fs::Metadata>> {
     use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
     use std::io::Write;
@@ -3610,12 +3616,13 @@ mod tests {
         let frozen = leveler_execution::resolve_filesystem_resource(&target).unwrap();
         let workspace = leveler_execution::Workspace::new(&parent).unwrap();
         // Deterministically model the gap before spawn_blocking opens the target.
-        let granted = workspace
-            .clone()
-            .with_resource_bindings(vec![leveler_core::GrantBinding {
-                capability: leveler_core::Capability::FilesystemWrite,
-                resource: frozen.clone(),
-            }]);
+        let granted =
+            workspace
+                .clone()
+                .with_resource_bindings(vec![leveler_coding_grants::GrantBinding {
+                    capability: leveler_coding_grants::Capability::FilesystemWrite,
+                    resource: frozen.clone(),
+                }]);
         granted
             .revalidate_write_path(&target, &leveler_execution::WriteScope::None)
             .unwrap();

@@ -180,6 +180,7 @@ pub async fn drive_turn(
         resumed_children,
         lost_children,
         barrier,
+        operations,
         fence,
         goals,
         approver,
@@ -318,6 +319,7 @@ pub async fn drive_turn(
         // Ownership fence: after the barriers, before dispatch, the host
         // re-proves this runtime still owns the task. Inherited by delegated
         // child executors.
+        .with_operations(operations)
         .with_execution_fence(fence)
         // Durable identity for a `/goal` declared while this Chat turn runs.
         .with_goal_binder(goals.clone())

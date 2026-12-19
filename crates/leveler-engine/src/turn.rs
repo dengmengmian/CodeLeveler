@@ -218,6 +218,8 @@ pub struct TurnPorts {
     /// Interrupted children this turn settled as lost before the harness ran.
     pub lost_children: Vec<crate::LostChild>,
     pub barrier: Arc<dyn EventBarrier>,
+    /// Durable tool dispatch bound to this owner and turn.
+    pub operations: Option<leveler_engine_core::tool_host::OperationScope>,
     pub fence: Arc<dyn ExecutionFence>,
     /// Durable goal identity for a Chat turn upgraded by `/goal`.
     pub goals: Arc<dyn crate::ports::GoalBinder>,
@@ -1156,6 +1158,14 @@ impl TurnRunner<'_> {
                 lost_children,
                 barrier: Arc::new(crate::recorders::PumpBarrier {
                     events: events.clone(),
+                }),
+                operations: self.stores.operations.as_ref().map(|store| {
+                    leveler_engine_core::tool_host::OperationScope::new(
+                        store.clone(),
+                        self.token.clone(),
+                        self.session_id.clone(),
+                        turn_id.clone(),
+                    )
                 }),
                 fence: Arc::new(OwnershipFence::new(
                     self.stores.ownership.clone(),

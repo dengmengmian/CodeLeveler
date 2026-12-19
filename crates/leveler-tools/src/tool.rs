@@ -292,7 +292,7 @@ impl ToolPolicy {
     }
 
     /// Exact resource bindings frozen by the admission owner.
-    pub fn resource_grant(&self) -> Option<&leveler_core::GrantRequest> {
+    pub fn resource_grant(&self) -> Option<&leveler_coding_grants::GrantRequest> {
         self.resolved
             .as_ref()
             .and_then(ResolvedExecutionPolicy::resource_grant)
@@ -301,8 +301,8 @@ impl ToolPolicy {
     /// True only for the exact capability and host-resolved identity admitted.
     pub fn allows_resource(
         &self,
-        capability: leveler_core::Capability,
-        resource: &leveler_core::ResourceIdentity,
+        capability: leveler_coding_grants::Capability,
+        resource: &leveler_coding_grants::ResourceIdentity,
     ) -> bool {
         self.resolved
             .as_ref()
@@ -648,14 +648,14 @@ impl ToolContext {
 
     /// Preserve ownership fences except for an exact admitted filesystem write.
     pub fn write_path_denied(&self, path: &str) -> Option<String> {
-        self.mutation_path_denied(path, leveler_core::Capability::FilesystemWrite)
+        self.mutation_path_denied(path, leveler_coding_grants::Capability::FilesystemWrite)
     }
 
     /// Preserve ownership except for this exact admitted mutation capability.
     pub fn mutation_path_denied(
         &self,
         path: &str,
-        capability: leveler_core::Capability,
+        capability: leveler_coding_grants::Capability,
     ) -> Option<String> {
         // The trust stores are not ordinary external files. An exact-call
         // resource grant may admit an external path, but it must never let a
@@ -1228,7 +1228,7 @@ pub enum ParallelClass {
 /// A tool the model can call. Implementations must be stateless (or internally
 /// synchronized) since one instance is shared across the process.
 #[async_trait]
-pub trait Tool: Send + Sync {
+pub trait Tool: Send + Sync + std::any::Any {
     /// The stable tool name exposed to the model. Borrowed from the tool
     /// instance so runtime-discovered tools (MCP, future extensions) can own
     /// their metadata; built-ins keep returning `&'static str` literals.
@@ -1301,7 +1301,7 @@ pub trait Tool: Send + Sync {
         &self,
         _input: &serde_json::Value,
         _context: &ToolContext,
-    ) -> Result<Option<leveler_core::GrantRequest>, String> {
+    ) -> Result<Option<leveler_coding_grants::GrantRequest>, String> {
         Ok(None)
     }
 
@@ -1310,7 +1310,7 @@ pub trait Tool: Send + Sync {
         &self,
         _input: &serde_json::Value,
         _context: &ToolContext,
-    ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+    ) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
         Ok(None)
     }
 

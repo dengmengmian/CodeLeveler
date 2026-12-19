@@ -1,5 +1,6 @@
 //! Host-resolved reusable identities. Unsupported attribution earns no grant.
-use leveler_core::{Capability, EnvSnapshot, GrantBinding, GrantRequest, ResourceIdentity};
+use leveler_coding_grants::{Capability, GrantBinding, GrantRequest, ResourceIdentity};
+use leveler_core::EnvSnapshot;
 use std::path::{Path, PathBuf};
 
 /// Bind the canonical checkout and Git common directory's current incarnation.

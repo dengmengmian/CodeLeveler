@@ -105,7 +105,7 @@ fn permissions_list_empty_repo_exits_zero() {
 /// runs the same on Windows and unix.
 #[tokio::test]
 async fn resource_grants_are_listed_and_revoked_on_windows() {
-    use leveler_core::{Capability, GrantBinding, GrantScope};
+    use leveler_coding_grants::{Capability, GrantBinding, GrantScope};
     use leveler_project::Layout;
 
     let home = tempfile::tempdir().unwrap();

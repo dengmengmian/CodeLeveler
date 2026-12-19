@@ -15,7 +15,8 @@
 //! the repository admission bound. `HEAD` is copied: Git validates it as a
 //! regular file, and for `fetch`/`ls-remote`/`push` it is read-only.
 
-use leveler_core::{Capability, EnvSnapshot, GrantRequest, ResourceIdentity};
+use leveler_coding_grants::{Capability, GrantRequest, ResourceIdentity};
+use leveler_core::EnvSnapshot;
 use std::path::{Path, PathBuf};
 
 /// The immutable facts one approved remote Git effect is bound to. Recovered

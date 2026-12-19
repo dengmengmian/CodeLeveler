@@ -34,7 +34,7 @@ pub struct ApprovalRequest {
     pub paths: Vec<PathBuf>,
     /// Exact host-resolved resources; absent requests retain legacy call rules.
     #[serde(default)]
-    pub grant: Option<leveler_core::GrantRequest>,
+    pub grant: Option<leveler_coding_grants::GrantRequest>,
     /// Whether approving this call lets its process write outside the
     /// workspace. The prompt must state this: consent to an action is not
     /// consent to an unstated filesystem boundary change.

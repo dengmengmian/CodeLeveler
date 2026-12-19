@@ -89,9 +89,9 @@ pub(crate) async fn cmd_permissions(
                         serde_json::json!({
                             "id": grant.id,
                             "scope": match grant.scope {
-                                leveler_core::GrantScope::Session => "session",
-                                leveler_core::GrantScope::Project => "project",
-                                leveler_core::GrantScope::Once => "once",
+                                leveler_coding_grants::GrantScope::Session => "session",
+                                leveler_coding_grants::GrantScope::Project => "project",
+                                leveler_coding_grants::GrantScope::Once => "once",
                             },
                             "session": grant.session_identity,
                             "capability": format!("{:?}", grant.binding.capability),
@@ -109,11 +109,11 @@ pub(crate) async fn cmd_permissions(
             println!("{}", Line::heading("Resource grants"));
             for grant in grants {
                 let scope = match grant.scope {
-                    leveler_core::GrantScope::Session => {
+                    leveler_coding_grants::GrantScope::Session => {
                         format!("session {}", grant.session_identity)
                     }
-                    leveler_core::GrantScope::Project => "project".to_string(),
-                    leveler_core::GrantScope::Once => "once".to_string(),
+                    leveler_coding_grants::GrantScope::Project => "project".to_string(),
+                    leveler_coding_grants::GrantScope::Once => "once".to_string(),
                 };
                 println!(
                     "  {}  [{}]  {:?}  {}",
@@ -150,8 +150,8 @@ pub(crate) async fn cmd_permissions(
 }
 
 /// A non-secret rendering of one resolved resource.
-fn resource_summary(resource: &leveler_core::ResourceIdentity) -> String {
-    use leveler_core::ResourceIdentity;
+fn resource_summary(resource: &leveler_coding_grants::ResourceIdentity) -> String {
+    use leveler_coding_grants::ResourceIdentity;
     match resource {
         ResourceIdentity::FilesystemPath { canonical_path, .. } => format!("path {canonical_path}"),
         ResourceIdentity::ConfiguredRemote { remote_name, .. } => {

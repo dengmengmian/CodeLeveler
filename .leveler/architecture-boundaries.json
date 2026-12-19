@@ -35,6 +35,10 @@
       "allowed_internal": []
     },
     {
+      "package": "leveler-coding-grants",
+      "allowed_internal": []
+    },
+    {
       "package": "leveler-browser",
       "allowed_internal": [
         "leveler-core"
@@ -76,6 +80,7 @@
     {
       "package": "leveler-coding-engine",
       "allowed_internal": [
+        "leveler-agent-core",
         "leveler-core",
         "leveler-model",
         "leveler-lifecycle",
@@ -83,6 +88,7 @@
         "leveler-context",
         "leveler-engine-core",
         "leveler-coding-context",
+        "leveler-coding-grants",
         "leveler-coding-workflow",
         "leveler-definition-trust",
         "leveler-execution",
@@ -114,6 +120,7 @@
     {
       "package": "leveler-engine-core",
       "allowed_internal": [
+        "leveler-agent-core",
         "leveler-core",
         "leveler-model",
         "leveler-lifecycle",
@@ -122,6 +129,11 @@
     }
   ],
   "forbidden_reach": [
+    {
+      "id": "core-no-coding-grants",
+      "sources": ["leveler-core"],
+      "targets": ["leveler-coding-grants"]
+    },
     {
       "id": "mixed-no-product",
       "sources": [
@@ -235,6 +247,11 @@
     {
       "package": "leveler-core",
       "symbols": [
+        "Capability",
+        "ResourceIdentity",
+        "GrantBinding",
+        "GrantRequest",
+        "GrantScope",
         "RepositoryRead",
         "ConfiguredRemote",
         "LevelerHome",
@@ -283,6 +300,7 @@
       "leveler-linux-confine",
       "leveler-win-local-ipc",
       "leveler-os-helper",
+      "leveler-coding-grants",
       "leveler-coding-workflow",
       "leveler-context",
       "leveler-engine-core"
@@ -368,17 +386,34 @@
       "close_phase": "P7"
     },
     {
-      "id": "R2-C05-core-resource",
-      "kind": "forbidden_symbol",
-      "package": "leveler-core",
-      "file": "src/resource_grant.rs",
-      "symbols": [
-        "ConfiguredRemote",
-        "RepositoryRead"
-      ],
+      "id": "R5-C05-storage-coding-grants",
+      "kind": "dependency",
+      "package": "leveler-storage",
+      "target": "leveler-coding-grants",
+      "chain": ["leveler-storage", "leveler-coding-grants"],
       "r1_id": "C-05",
-      "reason": "Coding resource universe enum in core; extensible resource contract in P6",
-      "close_phase": "P6"
+      "reason": "The legacy Coding SQLite adapter still reads and writes the existing resource grant JSON.",
+      "close_phase": "R6"
+    },
+    {
+      "id": "R5-C05-storage-coding-grants-feature",
+      "kind": "feature",
+      "package": "leveler-storage",
+      "target": "leveler-coding-grants",
+      "feature": "coding",
+      "r1_id": "C-05",
+      "reason": "Coding alone opts into the legacy grant adapter.",
+      "close_phase": "R6"
+    },
+    {
+      "id": "R5-C05-unified-coding-grants",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-coding-grants",
+      "chain": ["leveler-engine-core", "leveler-storage", "leveler-coding-grants"],
+      "r1_id": "C-05",
+      "reason": "Workspace-wide Cargo feature unification for the Coding SQLite adapter. Standalone isolation is checked independently.",
+      "close_phase": "R6"
     },
     {
       "id": "R2-C03-storage-coding-workflow",
@@ -419,6 +454,16 @@
     }
   ],
   "closed_exceptions": [
+    {
+      "id": "R2-C05-core-resource-closed",
+      "kind": "forbidden_symbol",
+      "package": "leveler-core",
+      "file": "src/resource_grant.rs",
+      "symbols": ["ConfiguredRemote", "RepositoryRead"],
+      "r1_id": "C-05",
+      "reason": "Coding grant wire types are owned by leveler-coding-grants.",
+      "closed_in": "R5"
+    },
     {
       "id": "R2-C15-provider-catalog-files-closed",
       "kind": "forbidden_file",

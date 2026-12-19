@@ -1950,11 +1950,11 @@ mod layout_tests {
             call_id: None,
             always_persists: false,
             requires_human_consent: false,
-            grant: Some(leveler_core::GrantRequest {
+            grant: Some(leveler_coding_grants::GrantRequest {
                 project_identity: "sha256:project-identity".into(),
-                bindings: vec![leveler_core::GrantBinding {
-                    capability: leveler_core::Capability::RemoteMutate,
-                    resource: leveler_core::ResourceIdentity::ConfiguredRemote {
+                bindings: vec![leveler_coding_grants::GrantBinding {
+                    capability: leveler_coding_grants::Capability::RemoteMutate,
+                    resource: leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                         repository: "sha256:repository-identity".into(),
                         remote_name: "github".into(),
                         canonical_url: "https://github.com/dengmengmian/devorder.git".into(),

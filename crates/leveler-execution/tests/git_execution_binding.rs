@@ -88,7 +88,7 @@ fn git(cwd: &Path, args: &[&str]) {
 
 /// A published bare repository under `served`, plus a consumer checkout that
 /// tracks it through the recorded server.
-fn grant_for(repo: &Path, args: &[&str]) -> leveler_core::GrantRequest {
+fn grant_for(repo: &Path, args: &[&str]) -> leveler_coding_grants::GrantRequest {
     let owned = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
     resolve_git_grant_blocking("git", &owned, repo)
         .expect("fixture Git command must be grant-eligible")
@@ -99,7 +99,7 @@ fn resolve_git_grant_blocking(
     program: &str,
     args: &[String],
     cwd: &Path,
-) -> Result<Option<leveler_core::GrantRequest>, String> {
+) -> Result<Option<leveler_coding_grants::GrantRequest>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -122,7 +122,7 @@ fn run_isolated(isolation: &leveler_execution::GitIsolation, cwd: &Path) -> std:
 
 fn isolate(
     repo: &Path,
-    grant: &leveler_core::GrantRequest,
+    grant: &leveler_coding_grants::GrantRequest,
     args: &[&str],
 ) -> Result<leveler_execution::GitIsolation, String> {
     let owned = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();

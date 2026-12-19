@@ -2031,10 +2031,12 @@ dependencies = [
  "leveler-agent-core",
  "leveler-coding-context",
  "leveler-coding-engine",
+ "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
  "leveler-definition-trust",
+ "leveler-engine-core",
  "leveler-execution",
  "leveler-lifecycle",
  "leveler-media",
@@ -2088,6 +2090,7 @@ dependencies = [
  "leveler-client-protocol",
  "leveler-coding-context",
  "leveler-coding-engine",
+ "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
@@ -2160,6 +2163,7 @@ dependencies = [
  "leveler-app",
  "leveler-client-protocol",
  "leveler-coding-engine",
+ "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-core",
  "leveler-definition-trust",
@@ -2202,6 +2206,7 @@ name = "leveler-client-protocol"
 version = "1.0.30"
 dependencies = [
  "async-trait",
+ "leveler-coding-grants",
  "leveler-core",
  "leveler-model",
  "schemars",
@@ -2233,6 +2238,7 @@ dependencies = [
  "async-trait",
  "futures",
  "leveler-coding-context",
+ "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
  "leveler-core",
@@ -2251,6 +2257,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "leveler-coding-grants"
+version = "1.0.30"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2319,12 +2332,15 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "fs2",
+ "jsonschema",
+ "leveler-agent-core",
  "leveler-core",
  "leveler-lifecycle",
  "leveler-model",
  "leveler-storage",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2352,6 +2368,7 @@ dependencies = [
  "fs2",
  "getrandom 0.2.17",
  "leveler-coding-context",
+ "leveler-coding-grants",
  "leveler-core",
  "leveler-definition-trust",
  "leveler-linux-confine",
@@ -2645,6 +2662,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "chrono",
+ "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-core",
  "leveler-lifecycle",
@@ -2684,6 +2702,7 @@ dependencies = [
  "jsonschema",
  "leveler-browser",
  "leveler-coding-context",
+ "leveler-coding-grants",
  "leveler-core",
  "leveler-cua",
  "leveler-definition-trust",
@@ -2727,6 +2746,7 @@ dependencies = [
  "futures",
  "image",
  "leveler-client-protocol",
+ "leveler-coding-grants",
  "leveler-core",
  "leveler-definition-trust",
  "leveler-lifecycle",

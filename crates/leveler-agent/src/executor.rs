@@ -1834,6 +1834,7 @@ pub struct Executor {
     compaction_checkpoint: Option<Arc<dyn CompactionCheckpoint>>,
     /// Ownership fence consulted after the admission barriers and before
     /// tool dispatch; None = unfenced (non-engine/test executors).
+    operations: Option<leveler_engine_core::tool_host::OperationScope>,
     execution_fence: Option<Arc<dyn ExecutionFence>>,
     /// Durable goal identity for a Chat turn that `/goal` upgrades mid-flight.
     /// `None` on a Goal turn (identity already exists) and on hosts without
@@ -1963,6 +1964,7 @@ impl Executor {
             model_request_store: None,
             budget_reservations: Arc::new(crate::budget::BudgetReservations::default()),
             compaction_checkpoint: None,
+            operations: None,
             execution_fence: None,
             goal_binder: None,
             agent_id: None,
@@ -2808,6 +2810,7 @@ impl Executor {
             // parent loop, and a child fold summarizing its own scratch
             // context must not write the goal's continuity record.
             compaction_checkpoint: None,
+            operations: self.operations.clone(),
             execution_fence: self.execution_fence.clone(),
             // A child never represents the top-level goal a declaration named.
             goal_binder: None,
@@ -2978,6 +2981,14 @@ impl Executor {
         switch: Option<Arc<crate::live_model::LiveModelSwitch>>,
     ) -> Self {
         self.model_switch = switch;
+        self
+    }
+
+    pub(crate) fn with_operations(
+        mut self,
+        operations: Option<leveler_engine_core::tool_host::OperationScope>,
+    ) -> Self {
+        self.operations = operations;
         self
     }
 

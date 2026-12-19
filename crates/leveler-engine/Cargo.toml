@@ -17,6 +17,7 @@ leveler-context = { workspace = true }
 leveler-coding-context = { workspace = true }
 leveler-skills = { workspace = true }
 leveler-core = { workspace = true }
+leveler-coding-grants = { workspace = true }
 leveler-lifecycle = { workspace = true }
 leveler-execution = { workspace = true }
 leveler-model = { workspace = true }

@@ -14,7 +14,8 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use leveler_core::{Capability, EnvSnapshot, ResourceIdentity};
+use leveler_coding_grants::{Capability, ResourceIdentity};
+use leveler_core::EnvSnapshot;
 use leveler_execution::{approved_git_target, isolate_git_command};
 
 const SECRET: &str = "LEVELER_SECRET_LEAK_TEST_9f3a1c";
@@ -218,7 +219,7 @@ fn run_isolated(isolation: &leveler_execution::GitIsolation, cwd: &Path) -> std:
     command.output().unwrap()
 }
 
-async fn resolve(consumer: &Path, home: &Path) -> leveler_core::GrantRequest {
+async fn resolve(consumer: &Path, home: &Path) -> leveler_coding_grants::GrantRequest {
     leveler_execution::resolve_git_grant_with_environment(
         "git",
         &["fetch".into(), "origin".into()],
@@ -230,7 +231,7 @@ async fn resolve(consumer: &Path, home: &Path) -> leveler_core::GrantRequest {
     .expect("an authenticated HTTP remote must resolve a grant")
 }
 
-fn target(grant: &leveler_core::GrantRequest) -> leveler_execution::ApprovedGitTarget {
+fn target(grant: &leveler_coding_grants::GrantRequest) -> leveler_execution::ApprovedGitTarget {
     approved_git_target(grant, "git", &["fetch".into(), "origin".into()])
         .unwrap()
         .expect("the grant must produce an approved target")

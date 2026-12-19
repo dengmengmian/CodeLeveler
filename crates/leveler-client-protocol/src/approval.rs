@@ -45,7 +45,7 @@ pub struct UiApprovalRequest {
     /// Exact host-resolved capability/resource metadata, never inferred from text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<serde_json::Value>"))]
-    pub grant: Option<leveler_core::GrantRequest>,
+    pub grant: Option<leveler_coding_grants::GrantRequest>,
     /// A human-only consent operation offers Once and Deny exclusively.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_human_consent: bool,
@@ -162,11 +162,11 @@ mod tests {
         let mut req: UiApprovalRequest = serde_json::from_str(legacy).unwrap();
         assert!(!req.project_available());
         assert!(!req.requires_human_consent);
-        req.grant = Some(leveler_core::GrantRequest {
+        req.grant = Some(leveler_coding_grants::GrantRequest {
             project_identity: "project-a".into(),
-            bindings: vec![leveler_core::GrantBinding {
-                capability: leveler_core::Capability::RemoteMutate,
-                resource: leveler_core::ResourceIdentity::ConfiguredRemote {
+            bindings: vec![leveler_coding_grants::GrantBinding {
+                capability: leveler_coding_grants::Capability::RemoteMutate,
+                resource: leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                     repository: "repo-a".into(),
                     remote_name: "origin".into(),
                     canonical_url: "https://example.test/a.git".into(),

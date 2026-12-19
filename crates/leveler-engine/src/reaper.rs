@@ -194,6 +194,9 @@ async fn reap_session(
     outcome: &mut ReapOutcome,
 ) -> Result<(), EngineError> {
     let stores = &engine.stores;
+    if let Some(operations) = &stores.operations {
+        operations.recover(token, session).await?;
+    }
     let events = interrupt_turns_owned(
         stores.messages.as_ref(),
         stores.terminal.as_ref(),

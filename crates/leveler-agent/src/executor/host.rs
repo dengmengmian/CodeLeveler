@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use leveler_coding_workflow::PlanStep;
 use leveler_core::ApprovalId;
+use leveler_engine_core::tool_host::{Access, DispatchPermit, OperationScope, ResourceAction};
 use leveler_execution::{
     ApprovalDecision, ApprovalOutcome, ApprovalRequest, AuthorizationEvidence, CommandView,
     PendingApproval, PolicyDenial, PolicyResolution, Requirement, ResolvedExecutionPolicy,
@@ -41,6 +42,8 @@ use crate::authorization::{
 /// by [`Executor::admit`]; possession is the proof that hooks, rules, policy,
 /// approval, and the side-effect barrier all ran for exactly this call.
 pub(crate) struct AdmittedCall {
+    registry: Arc<ToolRegistry>,
+    model_step: u32,
     pub(crate) call: ToolCall,
     /// The execution context, frozen to `resolved` (PR 5): the tool reads its
     /// write scope and network policy from here, never from the live profile.
@@ -51,6 +54,11 @@ pub(crate) struct AdmittedCall {
 }
 
 impl AdmittedCall {
+    pub(crate) fn at_step(mut self, step: u32) -> Self {
+        self.model_step = step;
+        self
+    }
+
     /// Hand the call back for the loop's post-execution bookkeeping.
     pub(crate) fn into_call(self) -> ToolCall {
         self.call
@@ -175,8 +183,8 @@ pub(crate) enum PendingStandingGrant {
         paths: Vec<String>,
     },
     Resource {
-        request: leveler_core::GrantRequest,
-        scope: leveler_core::GrantScope,
+        request: leveler_coding_grants::GrantRequest,
+        scope: leveler_coding_grants::GrantScope,
     },
 }
 
@@ -224,36 +232,16 @@ impl AdmissionRefusal {
 }
 
 impl Executor {
-    /// Dispatch through the registry, falling back to this turn's discovered
-    /// tools. Both paths are the registry's own `execute` (same schema
-    /// validation and normalization), never a second implementation.
-    ///
-    /// This is the execution entry, so it lives with the host boundary: the
-    /// architecture tripwire allows `registry.execute` only in this file.
-    pub(crate) async fn execute_tool(
-        &self,
-        name: &str,
-        input: serde_json::Value,
-        context: ToolContext,
-        cancellation: CancellationToken,
-    ) -> Result<leveler_tools::tool::ToolOutput, ToolError> {
+    fn registry_for(&self, name: &str) -> Arc<ToolRegistry> {
         if self.registry.get(name).is_some() {
-            return self
-                .registry
-                .execute(name, input, context, cancellation)
-                .await;
+            return self.registry.clone();
         }
-        let overlay = Arc::clone(
-            &self
-                .discovered
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        overlay.execute(name, input, context, cancellation).await
+        self.discovered
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
-}
 
-impl Executor {
     /// Admit one tool call through the host pipeline. `parallel` marks a call
     /// the loop will defer to the read-only concurrent batch: such tools are
     /// side-effect-free by declaration, so the post-approval barrier wait is
@@ -266,6 +254,7 @@ impl Executor {
         session_approved: &mut HashSet<String>,
         cancellation: &CancellationToken,
     ) -> Result<AdmittedCall, AdmitError> {
+        let registry = self.registry_for(&call.name);
         if ctx.execution.workspace.is_none()
             && self
                 .registry
@@ -518,6 +507,8 @@ impl Executor {
         }
         let ctx = ctx.with_resolved_policy(resolved.clone());
         Ok(AdmittedCall {
+            registry,
+            model_step: 0,
             call,
             ctx,
             resolved,
@@ -1318,7 +1309,7 @@ impl Executor {
             match self.resolve_request_identity(call, ctx).await {
                 Ok(Some(request))
                     if request.bindings.iter().any(|binding| {
-                        binding.capability == leveler_core::Capability::CredentialUse
+                        binding.capability == leveler_coding_grants::Capability::CredentialUse
                     }) =>
                 {
                     Requirement::NeedApproval
@@ -1375,7 +1366,7 @@ impl Executor {
                         Ok(true) => {
                             return allow(AuthorizationEvidence::ResourceGrant {
                                 request: request.clone(),
-                                scope: leveler_core::GrantScope::Once,
+                                scope: leveler_coding_grants::GrantScope::Once,
                             });
                         }
                         Ok(false) => {}
@@ -1487,7 +1478,7 @@ impl Executor {
         &self,
         call: &ToolCall,
         ctx: &ToolContext,
-    ) -> Result<Option<leveler_core::GrantRequest>, String> {
+    ) -> Result<Option<leveler_coding_grants::GrantRequest>, String> {
         let Some(request) = self.resolve_request_identity(call, ctx).await? else {
             return Ok(None);
         };
@@ -1506,8 +1497,8 @@ impl Executor {
         &self,
         call: &ToolCall,
         ctx: &ToolContext,
-    ) -> Result<Option<leveler_core::GrantRequest>, String> {
-        use leveler_core::GrantRequest;
+    ) -> Result<Option<leveler_coding_grants::GrantRequest>, String> {
+        use leveler_coding_grants::GrantRequest;
         let Some(tool) = self.tool(&call.name) else {
             return Ok(None);
         };
@@ -1546,8 +1537,8 @@ impl Executor {
     /// bindings are re-resolved against the granted incarnation at every use;
     /// frozen Git targets remain unix-only, so Windows Git commands keep
     /// exact-call approval rather than pretending the binding holds.
-    fn execution_bound_request(request: &leveler_core::GrantRequest) -> bool {
-        use leveler_core::{Capability, ResourceIdentity};
+    fn execution_bound_request(request: &leveler_coding_grants::GrantRequest) -> bool {
+        use leveler_coding_grants::{Capability, ResourceIdentity};
         if request.bindings.is_empty() {
             return false;
         }
@@ -1683,9 +1674,9 @@ impl Executor {
         }
         if let Some(request) = &pending.request.grant {
             let scope = match decision {
-                ApprovalDecision::ApproveOnce => leveler_core::GrantScope::Once,
-                ApprovalDecision::ApproveSession => leveler_core::GrantScope::Session,
-                ApprovalDecision::ApproveProject => leveler_core::GrantScope::Project,
+                ApprovalDecision::ApproveOnce => leveler_coding_grants::GrantScope::Once,
+                ApprovalDecision::ApproveSession => leveler_coding_grants::GrantScope::Session,
+                ApprovalDecision::ApproveProject => leveler_coding_grants::GrantScope::Project,
                 ApprovalDecision::ApproveAlways => {
                     return AskOutcome::DeniedUnattended(
                         "legacy rule approval cannot create a resource grant".into(),
@@ -1693,7 +1684,7 @@ impl Executor {
                 }
                 ApprovalDecision::Deny => return AskOutcome::DeniedByUser,
             };
-            if scope != leveler_core::GrantScope::Once {
+            if scope != leveler_coding_grants::GrantScope::Once {
                 let Some(slot) = pending_always else {
                     return AskOutcome::DeniedUnattended(
                         "this execution surface cannot persist a resource grant".into(),
@@ -1848,6 +1839,64 @@ impl Executor {
             .extend(leveler_execution::PermissionRuleSet::from_rules(rules));
     }
 
+    async fn claim_dispatch(
+        &self,
+        admitted: &AdmittedCall,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<DispatchPermit>, AgentError> {
+        let Some(scope) = &self.operations else {
+            // Direct, non-session hosts have no durable task to recover.
+            return Ok(None);
+        };
+        let call = &admitted.call;
+        let actor = self.agent_id.as_deref().unwrap_or("main");
+        let command = OperationScope::command_id(
+            scope.turn_id(),
+            actor,
+            admitted.model_step,
+            call.id.as_str(),
+        );
+        // The journal hashes the frozen policy and the actual workspace. Do
+        // not persist raw paths, approval credentials or tool arguments.
+        let resource = ResourceAction {
+            version: 1,
+            authority: "codeleveler.tools".into(),
+            resource: format!(
+                "{:?}/{:?}",
+                admitted.ctx.execution.workspace.as_ref().map(|w| w.root()),
+                admitted.resolved()
+            ),
+            action: call.name.clone(),
+            generation: scope.owner_epoch(),
+            access: if admitted.registry.replay_is_side_effect_free(&call.name) {
+                Access::Read
+            } else {
+                Access::Write
+            },
+        };
+        let admission = match &admitted.resolved().authorization {
+            AuthorizationEvidence::Policy {
+                profile: leveler_execution::PermissionProfile::FullAccess,
+            } => "policy.full",
+            AuthorizationEvidence::Policy { .. } => "policy.scoped",
+            AuthorizationEvidence::Reviewer => "reviewer",
+            AuthorizationEvidence::Rule => "rule",
+            AuthorizationEvidence::ApprovedOnce => "approval.once",
+            AuthorizationEvidence::ApprovedAlways => "approval.always",
+            AuthorizationEvidence::SessionGrant { .. } => "grant.session",
+            AuthorizationEvidence::ResourceGrant { .. } => "grant.resource",
+        };
+        let pending = scope
+            .prepare(&command, actor, call, &resource, admission)
+            .await
+            .map_err(operation_error)?;
+        if cancellation.is_cancelled() {
+            pending.refuse(true).await.map_err(operation_error)?;
+            return Err(AgentError::Cancelled);
+        }
+        pending.claim().await.map(Some).map_err(operation_error)
+    }
+
     /// Execute one admitted call, returning `(content, is_error, images,
     /// image_refs, workspace_snapshot, plan, modified paths, executed commands,
     /// applied diff)` to feed
@@ -1865,21 +1914,24 @@ impl Executor {
         modified_files: &mut Vec<String>,
         cancellation: &CancellationToken,
         output: Option<tokio::sync::mpsc::Sender<leveler_execution::OutputChunk>>,
-    ) -> (
-        String,
-        bool,
-        Vec<ContentPart>,
-        Option<Result<Vec<leveler_model::StoredImageRef>, String>>,
-        Option<String>,
-        Option<Vec<PlanStep>>,
-        Vec<String>,
-        Vec<Vec<String>>,
-        Option<String>,
-        super::dispatch::CommandFacts,
-    ) {
+    ) -> Result<
+        (
+            String,
+            bool,
+            Vec<ContentPart>,
+            Option<Result<Vec<leveler_model::StoredImageRef>, String>>,
+            Option<String>,
+            Option<Vec<PlanStep>>,
+            Vec<String>,
+            Vec<Vec<String>>,
+            Option<String>,
+            super::dispatch::CommandFacts,
+        ),
+        AgentError,
+    > {
         let (content, is_error, metadata) = self
             .dispatch_raw(admitted, cancellation, output, None)
-            .await;
+            .await?;
         // The call's own modified paths, BEFORE merging into the epoch set:
         // a re-edit of an already-modified file is invisible in the merged
         // list, and the caller needs to know the call mutated at all (R011-F1).
@@ -1900,7 +1952,7 @@ impl Executor {
         let executed = extract_executed_commands(&metadata);
         let applied_diff = extract_applied_diff(&metadata);
         let command = super::dispatch::extract_command_facts(&metadata);
-        (
+        Ok((
             content,
             is_error,
             images,
@@ -1911,7 +1963,7 @@ impl Executor {
             executed,
             applied_diff,
             command,
-        )
+        ))
     }
 
     /// Execute one already-narrowed read-only call for a host-owned surface
@@ -1943,7 +1995,7 @@ impl Executor {
         let mut modified_files = Vec::new();
         let (content, is_error, ..) = self
             .dispatch(&admitted, &mut modified_files, cancellation, None)
-            .await;
+            .await?;
         Ok((content, is_error))
     }
 
@@ -1957,8 +2009,18 @@ impl Executor {
         cancellation: &CancellationToken,
         output: Option<tokio::sync::mpsc::Sender<leveler_execution::OutputChunk>>,
         network_trace: Option<&Arc<leveler_tools::NetworkTrace>>,
-    ) -> (String, bool, serde_json::Value) {
+    ) -> Result<(String, bool, serde_json::Value), AgentError> {
         let call = &admitted.call;
+        let current = self.registry_for(&call.name);
+        if !Arc::ptr_eq(&current, &admitted.registry) {
+            return Ok((
+                "tool registration changed; request a fresh admission".into(),
+                true,
+                serde_json::Value::Null,
+            ));
+        }
+        let started = std::time::Instant::now();
+        let permit = self.claim_dispatch(admitted, cancellation).await?;
         // The tool runs under the policy admission froze — the one place the
         // decision and the execution are tied together (PR 5).
         let resolved = admitted.resolved();
@@ -1989,14 +2051,14 @@ impl Executor {
         }
         ctx.yield_now = Some(yield_now);
         ctx.output = output;
-        let started = std::time::Instant::now();
         if let Some(barrier) = &self.event_barrier {
             barrier.record_tool_timing(call.id.as_str(), self.agent_id.as_deref(), started, false);
         }
         let execution = WebPhase::begin("tool_execution");
         let observed_cancellation = execution.as_ref().map(|_| call_cancel.clone());
-        let executed = self
-            .execute_tool(&call.name, call.arguments.clone(), ctx, call_cancel)
+        let executed = admitted
+            .registry
+            .execute(&call.name, call.arguments.clone(), ctx, call_cancel)
             .await;
         WebPhase::finish(
             execution,
@@ -2006,11 +2068,22 @@ impl Executor {
                 _ => "error",
             },
         );
-        if let Some(barrier) = &self.event_barrier {
-            barrier.record_tool_timing(call.id.as_str(), self.agent_id.as_deref(), started, true);
-        }
         if let Some(host) = &self.steering {
             host.tool_call_ended(call.id.as_str());
+        }
+        if let Some(permit) = permit {
+            settle_dispatch(
+                permit,
+                admitted
+                    .registry
+                    .get(&call.name)
+                    .map(|tool| std::any::Any::type_id(tool.as_ref())),
+                &executed,
+            )
+            .await?;
+        }
+        if let Some(barrier) = &self.event_barrier {
+            barrier.record_tool_timing(call.id.as_str(), self.agent_id.as_deref(), started, true);
         }
         let outcome = match executed {
             Ok(output) => (output.content, output.is_error, output.metadata),
@@ -2103,8 +2176,63 @@ impl Executor {
                 preview: super::dispatch::preview(&outcome.0),
             });
         }
-        outcome
+        Ok(outcome)
     }
+}
+
+fn operation_error(error: leveler_agent_core::ToolRuntimeError) -> AgentError {
+    AgentError::Persistence(error.message)
+}
+
+async fn settle_dispatch(
+    permit: DispatchPermit,
+    tool: Option<std::any::TypeId>,
+    result: &Result<leveler_tools::tool::ToolOutput, ToolError>,
+) -> Result<(), AgentError> {
+    use leveler_execution::ToolExecutionStatus;
+    use leveler_tools::tools::{CommandTool, EditTool, WriteTool};
+    use std::any::TypeId;
+    // Extensions can return the same JSON as a built-in. Only the concrete
+    // authority can attest to its process or workspace effects.
+    let command = tool == Some(TypeId::of::<CommandTool>());
+    let edit = tool == Some(TypeId::of::<EditTool>()) || tool == Some(TypeId::of::<WriteTool>());
+    let status = match result {
+        Ok(output) if command => {
+            super::dispatch::extract_command_facts(&output.metadata).execution_status
+        }
+        Err(ToolError::Process(e)) if command => Some(e.execution_status()),
+        _ => None,
+    };
+    // The call completing is different from its requested business effect.
+    // In particular a timeout, interrupted write or transport failure can
+    // leave an externally visible change without an acknowledgement.
+    match (status, result) {
+        (Some(ToolExecutionStatus::SpawnFailed | ToolExecutionStatus::SandboxPolicy), _)
+        | (
+            _,
+            Err(
+                ToolError::WorkspaceUnavailable
+                | ToolError::NotFound(_)
+                | ToolError::InvalidArguments { .. }
+                | ToolError::NotPermitted { .. },
+            ),
+        ) => permit.no_effect("host.not_started").await,
+        (Some(ToolExecutionStatus::Completed), _) => permit.executed("process.exit").await,
+        (None, Ok(output)) if !output.is_error => {
+            if edit
+                && output
+                    .metadata
+                    .get("applied_diff")
+                    .is_some_and(|v| v.is_string())
+            {
+                permit.applied("workspace.applied_diff").await
+            } else {
+                permit.executed("tool.returned").await
+            }
+        }
+        _ => permit.unknown().await,
+    }
+    .map_err(operation_error)
 }
 
 /// Tool output often arrives as a JSON document. Parse it first so a
@@ -2357,7 +2485,8 @@ mod authorize_tests {
                 let admitted = admitted.ok().unwrap();
                 let (_, error, _) = executor
                     .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
-                    .await;
+                    .await
+                    .unwrap();
                 assert!(!error);
                 assert_eq!(
                     std::fs::read_to_string(dir.path().join("timing.txt")).unwrap(),
@@ -2464,7 +2593,8 @@ mod authorize_tests {
             .expect("human can approve Auto readonly action");
         let (_, error, _) = executor
             .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
-            .await;
+            .await
+            .unwrap();
         assert!(!error);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("approved.txt")).unwrap(),
@@ -4512,7 +4642,8 @@ mod authorize_tests {
         assert!(admitted.resolved().unrestricted_execution());
         let (content, failed, _) = exec
             .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
-            .await;
+            .await
+            .unwrap();
         assert!(!failed, "{content}");
         assert!(
             !victim.exists(),
@@ -4576,7 +4707,8 @@ mod authorize_tests {
         };
         let (content, failed, _) = exec
             .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
-            .await;
+            .await
+            .unwrap();
         assert!(!failed, "{content}");
         assert_eq!(approver.asks(), 1);
         let snapshot = tasks.get(&id).await.unwrap();
@@ -4656,7 +4788,7 @@ mod authorize_tests {
             .grant(
                 &request.project_identity,
                 "real-session-A",
-                leveler_core::GrantScope::Session,
+                leveler_coding_grants::GrantScope::Session,
                 &request.bindings,
             )
             .await
@@ -4882,7 +5014,7 @@ mod authorize_tests {
                 .bindings
                 .iter()
                 .filter_map(|binding| match &binding.resource {
-                    leveler_core::ResourceIdentity::ConfiguredRemote {
+                    leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                         remote_name,
                         canonical_url,
                         ..
@@ -5384,7 +5516,7 @@ mod authorize_tests {
             &self,
             _: &str,
             _: &str,
-            _: &[leveler_core::GrantBinding],
+            _: &[leveler_coding_grants::GrantBinding],
         ) -> Result<bool, leveler_storage::StorageError> {
             self.covers
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -5396,8 +5528,8 @@ mod authorize_tests {
             &self,
             _: &str,
             _: &str,
-            _: leveler_core::GrantScope,
-            _: &[leveler_core::GrantBinding],
+            _: leveler_coding_grants::GrantScope,
+            _: &[leveler_coding_grants::GrantBinding],
         ) -> Result<(), leveler_storage::StorageError> {
             self.writes
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -5446,7 +5578,7 @@ mod authorize_tests {
             &self,
             _: &serde_json::Value,
             _: &ToolContext,
-        ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
+        ) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
             panic!("Full must not resolve reusable resource identities")
         }
         async fn execute(
@@ -5461,7 +5593,7 @@ mod authorize_tests {
 
     #[tokio::test]
     async fn resource_full_capability_matrix_bypasses_poisoned_store_and_approval() {
-        use leveler_core::Capability::*;
+        use leveler_coding_grants::Capability::*;
         use std::sync::atomic::Ordering;
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(PoisonedResourceStore::default());
@@ -5523,7 +5655,8 @@ mod authorize_tests {
         let admitted = admit_resource(&executor, ordinary).await;
         let (content, failed, _) = executor
             .dispatch_raw(&admitted, &CancellationToken::new(), None, None)
-            .await;
+            .await
+            .unwrap();
         assert!(!failed, "{content}");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("ordinary.txt")).unwrap(),
@@ -5561,7 +5694,7 @@ mod authorize_tests {
     #[cfg(unix)]
     #[test]
     fn a_credential_binding_is_execution_bound_but_never_authorizes_alone() {
-        use leveler_core::{Capability, GrantBinding, GrantRequest, ResourceIdentity};
+        use leveler_coding_grants::{Capability, GrantBinding, GrantRequest, ResourceIdentity};
         let remote = GrantBinding {
             capability: Capability::RemoteRead,
             resource: ResourceIdentity::ConfiguredRemote {

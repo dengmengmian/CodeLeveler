@@ -105,8 +105,8 @@ impl Tool for EditTool {
         &self,
         input: &serde_json::Value,
         context: &ToolContext,
-    ) -> Result<Option<Vec<leveler_core::GrantBinding>>, String> {
-        use leveler_core::Capability::{FilesystemRead, FilesystemWrite};
+    ) -> Result<Option<Vec<leveler_coding_grants::GrantBinding>>, String> {
+        use leveler_coding_grants::Capability::{FilesystemRead, FilesystemWrite};
         let Some(path) = input.get("path").and_then(serde_json::Value::as_str) else {
             return Ok(None);
         };

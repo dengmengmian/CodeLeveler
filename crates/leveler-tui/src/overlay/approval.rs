@@ -173,11 +173,11 @@ mod tests {
     #[test]
     fn resource_bound_choices_offer_project_and_session_and_human_consent_does_not() {
         let mut req = request();
-        req.grant = Some(leveler_core::GrantRequest {
+        req.grant = Some(leveler_coding_grants::GrantRequest {
             project_identity: "project-a".into(),
-            bindings: vec![leveler_core::GrantBinding {
-                capability: leveler_core::Capability::RemoteMutate,
-                resource: leveler_core::ResourceIdentity::ConfiguredRemote {
+            bindings: vec![leveler_coding_grants::GrantBinding {
+                capability: leveler_coding_grants::Capability::RemoteMutate,
+                resource: leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                     repository: "repo-a".into(),
                     remote_name: "origin".into(),
                     canonical_url: "https://example.test/repo.git".into(),
@@ -282,11 +282,11 @@ mod tests {
                 vec!["仅允许本次", "本轮对话内允许", "此项目内始终允许", "拒绝"],
             ),
             (
-                Some(leveler_core::GrantRequest {
+                Some(leveler_coding_grants::GrantRequest {
                     project_identity: "project-a".into(),
-                    bindings: vec![leveler_core::GrantBinding {
-                        capability: leveler_core::Capability::RemoteMutate,
-                        resource: leveler_core::ResourceIdentity::ConfiguredRemote {
+                    bindings: vec![leveler_coding_grants::GrantBinding {
+                        capability: leveler_coding_grants::Capability::RemoteMutate,
+                        resource: leveler_coding_grants::ResourceIdentity::ConfiguredRemote {
                             repository: "repo-a".into(),
                             remote_name: "origin".into(),
                             canonical_url: "https://example.test/a.git".into(),

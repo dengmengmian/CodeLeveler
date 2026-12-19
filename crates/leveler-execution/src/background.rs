@@ -2772,7 +2772,7 @@ impl BackgroundTaskRegistry {
     pub async fn resource_identity(
         &self,
         id: &str,
-    ) -> Result<Option<leveler_core::ResourceIdentity>, String> {
+    ) -> Result<Option<leveler_coding_grants::ResourceIdentity>, String> {
         if id.starts_with("host-") {
             return Ok(None);
         }
@@ -2784,15 +2784,17 @@ impl BackgroundTaskRegistry {
         let Some(pid) = task.pid else {
             return Ok(None);
         };
-        Ok(Some(leveler_core::ResourceIdentity::BackgroundTask {
-            runtime: self.instance_identity.to_string(),
-            task_id: task.id.clone(),
-            owner: task
-                .owner_scope
-                .clone()
-                .unwrap_or_else(|| format!("runtime:{}", self.instance_identity)),
-            process_identity: format!("{}:{}:{pid}", self.instance_identity, task.id),
-        }))
+        Ok(Some(
+            leveler_coding_grants::ResourceIdentity::BackgroundTask {
+                runtime: self.instance_identity.to_string(),
+                task_id: task.id.clone(),
+                owner: task
+                    .owner_scope
+                    .clone()
+                    .unwrap_or_else(|| format!("runtime:{}", self.instance_identity)),
+                process_identity: format!("{}:{}:{pid}", self.instance_identity, task.id),
+            },
+        ))
     }
 
     pub async fn get_owned(&self, id: &str, owner: &str) -> Result<BackgroundTaskSnapshot, String> {

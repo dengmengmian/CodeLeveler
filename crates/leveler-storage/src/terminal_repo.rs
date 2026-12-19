@@ -764,6 +764,7 @@ impl TerminalRepository<'_> {
                 return Err(crate::OwnershipError::Storage(error.into()));
             }
         }
+        crate::operation::close_turn_operations(&mut tx, token, session_id, turn_id, now).await?;
         // Coding projects the latest interruption while its session is live.
         // The standalone session stays open until its task terminal commits.
         #[cfg(feature = "coding")]
@@ -792,11 +793,11 @@ impl TerminalRepository<'_> {
 }
 
 /// The in-transaction ownership assertion shared by both fenced terminals.
-async fn owner_current_in_tx(
+pub(crate) async fn owner_current_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     token: &leveler_core::OwnershipToken,
     session_id: &SessionId,
-) -> Result<bool, crate::OwnershipError> {
+) -> Result<bool, StorageError> {
     let owner = task_owner_in_tx(tx, token, session_id).await?;
     Ok(owner_is_current(owner.as_ref(), token))
 }
@@ -808,7 +809,7 @@ async fn task_owner_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     token: &leveler_core::OwnershipToken,
     session_id: &SessionId,
-) -> Result<Option<OwnerRow>, crate::OwnershipError> {
+) -> Result<Option<OwnerRow>, StorageError> {
     sqlx::query_as(
         "SELECT owner_runtime_id, owner_boot_id, owner_epoch FROM tasks WHERE session_id = ?1 AND id = ?2",
     )
@@ -816,7 +817,7 @@ async fn task_owner_in_tx(
     .bind(token.task_id.as_str())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| crate::OwnershipError::Storage(e.into()))
+    .map_err(StorageError::from)
 }
 
 fn owner_is_current(owner: Option<&OwnerRow>, token: &leveler_core::OwnershipToken) -> bool {

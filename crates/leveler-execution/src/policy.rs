@@ -10,7 +10,7 @@
 use crate::NetworkScope;
 use crate::approval::ApprovalRequest;
 use crate::risk::{PermissionProfile, WriteScope};
-use leveler_core::{Capability, GrantRequest, GrantScope, ResourceIdentity};
+use leveler_coding_grants::{Capability, GrantRequest, GrantScope, ResourceIdentity};
 
 /// Why this call is allowed to run. Recorded on the admitted call so a reader
 /// can tell a profile auto-allow from a human decision.
@@ -256,7 +256,7 @@ pub enum PolicyResolution {
 #[cfg(test)]
 mod resource_grant_tests {
     use super::*;
-    use leveler_core::GrantBinding;
+    use leveler_coding_grants::GrantBinding;
     #[test]
     fn resource_consent_preserves_execution_boundaries() {
         let resource = ResourceIdentity::Repository {

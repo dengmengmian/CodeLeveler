@@ -10,7 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use leveler_core::GrantScope;
+use leveler_coding_grants::GrantScope;
 use leveler_execution::{
     AuthorizationEvidence, NetworkScope, PermissionProfile, ResolvedExecutionPolicy, Workspace,
     WriteScope,
@@ -302,7 +302,7 @@ fn credential_environment_with(home: &Path, password: &str) -> Arc<leveler_core:
 #[tokio::test]
 async fn background_git_cannot_use_an_approved_credential() {
     let _serial = ISOLATION_TEST_LOCK.lock().await;
-    use leveler_core::Capability;
+    use leveler_coding_grants::Capability;
     let served = tempfile::tempdir().unwrap();
     let (base, _log) = serve(served.path().to_path_buf());
     let consumer = fixture(served.path(), &base);
@@ -462,7 +462,7 @@ fn handle_auth(
 #[tokio::test]
 async fn authenticated_fetch_never_exposes_the_secret_to_any_observed_surface() {
     let _serial = ISOLATION_TEST_LOCK.lock().await;
-    use leveler_core::Capability;
+    use leveler_coding_grants::Capability;
     let served = tempfile::tempdir().unwrap();
     let (base, log) = serve_auth(served.path().to_path_buf());
     let consumer = fixture(served.path(), &base);
