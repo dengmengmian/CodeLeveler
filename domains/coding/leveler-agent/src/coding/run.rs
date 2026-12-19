@@ -351,7 +351,82 @@ fn place_retained_facts(
 /// active facts exceed it, the least critical tail is truncated explicitly.
 const MAX_COMPACTION_FACTS_CHARS: usize = 3_500;
 
+/// A manual cut resets live progress. Keep the preceding user stop as
+/// historical information for the same Goal, never as a new execution or
+/// a replacement budget. Do not carry a decision across a later turn.
+fn previous_goal_stop(
+    rows: &[leveler_storage::EventRecord],
+    goal: &str,
+) -> Result<Option<String>, EngineError> {
+    let cuts = leveler_engine::ConversationCuts::from_events(rows)?;
+    let Some(epoch) = latest_manual_epoch(rows, &cuts) else {
+        return Ok(None);
+    };
+    let live = || rows.iter().rev().filter(|row| !cuts.discards(row.sequence));
+    let Some(last) = live().find(|row| row.event_type == "turn_finished") else {
+        return Ok(None);
+    };
+    let Some(id) = last.turn_id.as_deref() else {
+        return Ok(None);
+    };
+    if last.sequence >= epoch || !user_stop_before_epoch(rows, &cuts, &TurnId::new(id), epoch) {
+        return Ok(None);
+    }
+    let mut refusal = None;
+    let mut progress = None;
+    for row in
+        live().filter(|row| row.turn_id.as_deref() == Some(id) && row.sequence < last.sequence)
+    {
+        match row.event_type.as_str() {
+            "progress_updated" if progress.is_none() => {
+                if let EngineEvent::ProgressUpdated { ledger } =
+                    EngineEvent::from_payload(&row.payload)?
+                {
+                    if ledger.budget_scope.as_deref() != Some(goal) {
+                        return Ok(None);
+                    }
+                    progress = Some(ledger);
+                }
+            }
+            "goal_intercepted" if refusal.is_none() => {
+                if let EngineEvent::GoalIntercepted { kind, detail } =
+                    EngineEvent::from_payload(&row.payload)?
+                {
+                    refusal = Some((kind, detail));
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(progress) = progress else {
+        return Ok(None);
+    };
+    let mut history = format!(
+        "Before manual compaction (historical, recheck current evidence): modified_files={}\n",
+        progress.cumulative_modified_files
+    );
+    if !progress.cumulative_modified_paths.is_empty() {
+        let paths = progress
+            .cumulative_modified_paths
+            .iter()
+            .take(10)
+            .map(|path| clip(path, 120))
+            .collect::<Vec<_>>()
+            .join(", ");
+        history.push_str(&format!("Modified paths: {paths}\n"));
+    }
+    if let Some((kind, detail)) = refusal {
+        history.push_str(&format!(
+            "Last prior Goal interception [{}]: {}\n",
+            clip(&kind, 80),
+            clip(&detail, 1000)
+        ));
+    }
+    Ok(Some(history))
+}
+
 struct CompactionFactsInput<'a> {
+    previous_stop: Option<&'a str>,
     objective: Option<&'a str>,
     effective: &'a [leveler_coding_workflow::RequirementItem],
     amendments: &'a [String],
@@ -467,7 +542,9 @@ fn render_compaction_facts(input: &CompactionFactsInput<'_>) -> Option<String> {
             }
         }
     }
-    if let Some(progress) = input.progress {
+    if let Some(history) = input.previous_stop {
+        out.push_str(history);
+    } else if let Some(progress) = input.progress {
         out.push_str(&format!(
             "Execution so far: phase={:?}, model_steps={}, commands={}, modified_files={}\n",
             progress.phase,
@@ -978,6 +1055,81 @@ impl leveler_agent_core::ModelRoundObserver for PreTurnSummaryObserver<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// A committed manual cut replaces the transcript and writes its ledger and
+/// snapshot atomically. An automatic fold or a failed attempt leaves the
+/// original turn-owned transcript authoritative for crash reconciliation.
+fn latest_manual_epoch(
+    rows: &[leveler_storage::EventRecord],
+    cuts: &leveler_engine::ConversationCuts,
+) -> Option<i64> {
+    rows.iter().rev().find_map(|row| {
+        if row.event_type != "context_compaction"
+            || row.turn_id.is_some()
+            || cuts.discards(row.sequence)
+        {
+            return None;
+        }
+        match EngineEvent::from_payload(&row.payload) {
+            Ok(EngineEvent::ContextCompaction { ledger })
+                if ledger.trigger == leveler_model::CompactionTrigger::Manual
+                    && ledger.outcome == leveler_model::CompactionOutcome::Committed =>
+            {
+                Some(row.sequence)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The cancellation path drains its tool batch before committing the turn.
+/// Require its own user-stop terminal too: an orphan reaped after an unclean
+/// exit also has an interrupted turn, but no such delivery guarantee.
+fn user_stop_before_epoch(
+    rows: &[leveler_storage::EventRecord],
+    cuts: &leveler_engine::ConversationCuts,
+    turn: &TurnId,
+    epoch: i64,
+) -> bool {
+    let mut before = rows
+        .iter()
+        .take_while(|row| row.sequence < epoch)
+        .filter(|row| !cuts.discards(row.sequence));
+    let Some(finish) = before.find(|row| {
+        row.event_type == "turn_finished" && row.turn_id.as_deref() == Some(turn.as_str())
+    }) else {
+        return false;
+    };
+    if !matches!(EngineEvent::from_payload(&finish.payload), Ok(EngineEvent::TurnFinished {
+        turn_id, outcome: TurnOutcome::Interrupted, model_steps: 1.., ..
+    }) if &turn_id == turn)
+    {
+        return false;
+    }
+    // A later task's stop cannot settle this turn.
+    before
+        .find(|row| {
+            matches!(
+                row.event_type.as_str(),
+                "turn_started" | "task_started" | "task_finished"
+            )
+        })
+        .is_some_and(|row| {
+            row.turn_id.is_none()
+                && matches!(
+                    EngineEvent::from_payload(&row.payload),
+                    Ok(EngineEvent::TaskFinished {
+                        outcome: TaskOutcome::Interrupted,
+                        stop: Some(StopReason::Cancelled),
+                        ..
+                    } | EngineEvent::TaskFinished {
+                        outcome: TaskOutcome::Cancelled,
+                        stop: None,
+                        ..
+                    })
+                )
+        })
 }
 
 impl CodingRuntime {
@@ -1628,7 +1780,16 @@ impl CodingRuntime {
             Some(goal) => stores.goals.requirements(&goal.id).await?,
             None => Vec::new(),
         };
+        let previous_stop = if let Some(goal) = goal.as_ref()
+            && goal.state == leveler_storage::GoalState::Running
+            && progress.as_ref() == Some(&ProgressLedger::new_context_epoch())
+        {
+            previous_goal_stop(&stores.events.load(session_id).await?, goal.id.as_str())?
+        } else {
+            None
+        };
         let input = CompactionFactsInput {
+            previous_stop: previous_stop.as_deref(),
             objective,
             effective: &effective,
             amendments: goal
@@ -4521,6 +4682,14 @@ impl CodingRuntime {
             return Ok(());
         };
         let turn_id = TurnId::new(turn.id.clone());
+        if turn.status == "interrupted"
+            && let Some(epoch) = latest_manual_epoch(&rows, &cuts)
+            && user_stop_before_epoch(&rows, &cuts, &turn_id, epoch)
+        {
+            // The retained tail now has no turn ids. Reconstructing from the
+            // old turn would duplicate that tail and resurrect elided calls.
+            return Ok(());
+        }
         let mut started: Vec<Started> = Vec::new();
         let mut finished: Vec<Finished> = Vec::new();
         // A clarification answer's pictures are part of the same transcript
@@ -6109,6 +6278,154 @@ mod terminal_mapping_tests {
 }
 
 #[cfg(test)]
+mod manual_epoch_tests {
+    use super::*;
+    use leveler_model::{CompactionLedger, CompactionOutcome, CompactionTrigger};
+    use leveler_storage::MemoryEventStore;
+
+    #[tokio::test]
+    async fn automatic_or_failed_folds_do_not_supersede_the_transcript() {
+        let store = MemoryEventStore::new();
+        let session = SessionId::generate();
+        let log = EventLog::new(&store, session.clone());
+        for (trigger, outcome) in [
+            (CompactionTrigger::Soft, CompactionOutcome::Committed),
+            (
+                CompactionTrigger::HardRequired,
+                CompactionOutcome::Committed,
+            ),
+            (CompactionTrigger::Manual, CompactionOutcome::Failed),
+            (CompactionTrigger::Manual, CompactionOutcome::Cancelled),
+        ] {
+            let ledger = CompactionLedger::new(trigger, outcome);
+            log.append(None, EngineEvent::ContextCompaction { ledger }, &mut |_| {})
+                .await
+                .unwrap();
+        }
+        let rows = store.load(&session).await.unwrap();
+        assert_eq!(latest_manual_epoch(&rows, &Default::default()), None);
+    }
+
+    #[tokio::test]
+    async fn only_the_stopped_goals_prior_refusal_is_visible_after_a_manual_cut() {
+        let store = MemoryEventStore::new();
+        let session = SessionId::generate();
+        let log = EventLog::new(&store, session.clone());
+        let turn = TurnId::generate();
+        let progress = ProgressLedger {
+            budget_scope: Some("goal-a".into()),
+            cumulative_modified_files: 1,
+            cumulative_modified_paths: vec!["first.txt".into()],
+            ..Default::default()
+        };
+        for event in [
+            EngineEvent::ProgressUpdated { ledger: progress },
+            EngineEvent::GoalIntercepted {
+                kind: "requirements_refused".into(),
+                detail: "R2 missing".into(),
+            },
+            EngineEvent::TurnFinished {
+                turn_id: turn.clone(),
+                outcome: TurnOutcome::Interrupted,
+                stop: None,
+                stop_reason: "已中断".into(),
+                model_steps: 3,
+                modified_files: vec!["first.txt".into()],
+                usage: None,
+            },
+        ] {
+            log.append(Some(&turn), event, &mut |_| {}).await.unwrap();
+        }
+        let task = EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Interrupted,
+            reason: None,
+            stop: Some(StopReason::Cancelled),
+            failure: None,
+            warnings: Vec::new(),
+            verification: None,
+        };
+        log.append(None, task, &mut |_| {}).await.unwrap();
+        let rows = store.load(&session).await.unwrap();
+        assert!(previous_goal_stop(&rows, "goal-a").unwrap().is_none());
+        let ledger = CompactionLedger::new(CompactionTrigger::Manual, CompactionOutcome::Committed);
+        log.append(None, EngineEvent::ContextCompaction { ledger }, &mut |_| {})
+            .await
+            .unwrap();
+        let rows = store.load(&session).await.unwrap();
+        assert!(previous_goal_stop(&rows, "goal-b").unwrap().is_none());
+        let facts = previous_goal_stop(&rows, "goal-a").unwrap().unwrap();
+        assert!(
+            facts.contains("first.txt") && facts.contains("R2 missing"),
+            "{facts}"
+        );
+        let next = TurnId::generate();
+        let completed = EngineEvent::TurnFinished {
+            turn_id: next.clone(),
+            outcome: TurnOutcome::Completed,
+            stop: None,
+            stop_reason: "done".into(),
+            model_steps: 1,
+            modified_files: Vec::new(),
+            usage: None,
+        };
+        log.append(Some(&next), completed, &mut |_| {})
+            .await
+            .unwrap();
+        let rows = store.load(&session).await.unwrap();
+        assert!(previous_goal_stop(&rows, "goal-a").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_orphan_or_a_later_tasks_stop_does_not_confirm_delivery() {
+        let turn = TurnId::generate();
+        for (steps, new_turn, stop) in [
+            (0, false, None),
+            (0, false, Some(StopReason::Cancelled)),
+            (2, true, Some(StopReason::Cancelled)),
+            (2, false, None),
+        ] {
+            let store = MemoryEventStore::new();
+            let session = SessionId::generate();
+            let log = EventLog::new(&store, session.clone());
+            let finish = EngineEvent::TurnFinished {
+                turn_id: turn.clone(),
+                outcome: TurnOutcome::Interrupted,
+                stop: None,
+                stop_reason: "cancelled".into(),
+                model_steps: steps,
+                modified_files: Vec::new(),
+                usage: None,
+            };
+            log.append(Some(&turn), finish, &mut |_| {}).await.unwrap();
+            if new_turn {
+                let next = TurnId::generate();
+                let event = EngineEvent::TurnStarted {
+                    turn_id: next.clone(),
+                    kind: TurnKind::User,
+                };
+                log.append(Some(&next), event, &mut |_| {}).await.unwrap();
+            }
+            let task = EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Interrupted,
+                reason: None,
+                stop,
+                failure: None,
+                warnings: Vec::new(),
+                verification: None,
+            };
+            log.append(None, task, &mut |_| {}).await.unwrap();
+            let rows = store.load(&session).await.unwrap();
+            assert!(!user_stop_before_epoch(
+                &rows,
+                &Default::default(),
+                &turn,
+                i64::MAX
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
 mod session_review_tests {
     use leveler_core::SessionId;
     use leveler_engine::{EngineEvent, EventLog};
@@ -6476,6 +6793,7 @@ mod compaction_facts_tests {
         progress: Option<&leveler_coding_workflow::ProgressLedger>,
     ) -> Option<String> {
         render_compaction_facts(&CompactionFactsInput {
+            previous_stop: None,
             objective,
             effective,
             amendments,
@@ -6629,6 +6947,7 @@ mod effective_acceptance_facts_tests {
             .map(|i| req(i, &format!("deliverable-{i}")))
             .collect();
         let text = render_compaction_facts(&CompactionFactsInput {
+            previous_stop: None,
             objective: Some("task"),
             effective: &effective,
             amendments: &[],

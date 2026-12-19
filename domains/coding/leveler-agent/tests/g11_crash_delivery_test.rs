@@ -1374,6 +1374,90 @@ impl leveler_storage::MessageStore for FailToolTranscriptAppend {
     }
 }
 
+/// A manual fold replaces the transcript with turn-less rows. Its retained
+/// exchange must reach the next request once, and elided exchanges stay folded.
+#[tokio::test]
+async fn manual_compaction_after_user_stop_does_not_recover_folded_tool_calls() {
+    let fx = fixture(vec![
+        tool_call("elided", "read", serde_json::json!({"path":"first.txt"})),
+        tool_call("hold", "read", serde_json::json!({"path":"second.txt"})),
+        declared_answer(),
+    ])
+    .await;
+    let cancellation = CancellationToken::new();
+    let stopped = fx.coding.run(&fx.session, &spec(&fx), &mut |event| {
+        if matches!(event, EngineEvent::ToolCallFinished { call_id, .. } if call_id == "hold") {
+            fx.coding.turn_cancel.store(true, Ordering::SeqCst);
+            cancellation.cancel();
+        }
+    }, cancellation.clone()).await;
+    assert!(
+        matches!(stopped, Err(leveler_engine::EngineError::Cancelled)),
+        "{stopped:?}"
+    );
+    assert!(events(&fx).await.iter().any(|event| matches!(
+        event,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Interrupted,
+            stop: Some(StopReason::Cancelled),
+            ..
+        }
+    )));
+    let repo = MessageRepository::new(&fx.db);
+    let before = repo.load(&fx.session).await.unwrap();
+    assert_eq!(before.len(), 5, "{before:?}");
+    let folded = [before[0].clone(), before[3].clone(), before[4].clone()];
+    let messages = folded
+        .iter()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let mut ledger = leveler_model::CompactionLedger::new(
+        leveler_model::CompactionTrigger::Manual,
+        leveler_model::CompactionOutcome::Committed,
+    );
+    ledger.messages_before = Some(before.len());
+    ledger.messages_after = Some(folded.len());
+    let epoch = [
+        EngineEvent::Compacted {
+            from: before.len(),
+            to: folded.len(),
+        },
+        EngineEvent::ContextCompaction { ledger },
+        EngineEvent::ContextSnapshot {
+            messages,
+            through_ordinal: Some(folded.len() as u64),
+        },
+    ]
+    .map(|event| event.to_row().unwrap());
+    fx.db
+        .cut_context_epoch(&fx.session, &folded, &epoch, leveler_core::now())
+        .await
+        .unwrap();
+    let resumed = fresh_coding(&fx);
+    resumed
+        .resume(
+            &fx.session,
+            &spec(&fx),
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let requests = fx.runtime.requests.lock().unwrap();
+    let request = requests.last().unwrap();
+    let mut calls = Vec::new();
+    let mut results = Vec::new();
+    for part in request.messages.iter().flat_map(|m| &m.content) {
+        match part {
+            ContentPart::ToolCall { call } => calls.push(call.id.as_str()),
+            ContentPart::ToolResult { result } => results.push(result.call_id.as_str()),
+            _ => {}
+        }
+    }
+    assert_eq!(calls, ["hold"]);
+    assert_eq!(results, ["hold"]);
+}
+
 /// A finished tool whose transcript batch was lost must be reconstructed from
 /// the durable event, not re-executed. The resumed model sees the recorded
 /// result and does not issue a second side effect.
