@@ -3836,6 +3836,9 @@ function executionNode(existing, item) {
     node.dataset.key = key;
     node.dataset.groupId = view.id;
     node.dataset.variant = view.variant;
+    // Seed new disclosures. Reused nodes retain their native state while
+    // the browser's asynchronous toggle updates openExecution.
+    node.open = openExecution.has(view.id);
     const summary = el('summary', 'execution-summary');
     summary.append(
       el('span', 'execution-glyph'),
@@ -3899,7 +3902,6 @@ function executionNode(existing, item) {
   const status = executionStatusLabel(view);
   summary.querySelector('.execution-status').textContent = status ? `· ${status}` : '';
   summary.querySelector('.execution-hint').textContent = view.variant === 'edit' ? '查看变更' : '';
-  node.open = openExecution.has(view.id);
   // Collapsed means nothing inside is painted: the real tool rows still exist
   // in the model's ledger and are built the moment the reader opens the group.
   if (node.open) fillExecutionBody(node, view, existing);

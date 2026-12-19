@@ -75,12 +75,29 @@ async function thoughts() {
   assert.equal(await page.locator('.thought-row:not(.thought-live)').count(), 0, 'a settled Thought was painted in the conversation');
   return [];
 }
-async function assertReceipt(selector, label, expectedIds) {
+async function assertReceipt(selector, label, expectedIds, repaintDuringOpen = false) {
   const group = page.locator(selector);
   assert.equal(await group.count(), 1);
   const summary = group.locator(':scope > .execution-summary');
   assert.equal(await summary.locator('.execution-label').innerText(), label);
-  await summary.click();
+  if (repaintDuringOpen) {
+    const opened = await group.evaluate(node => {
+      // Both tabs repaint the conversation synchronously. Keep the native
+      // click and repaint in one task so toggle cannot run in between.
+      const beforeClick = node.open;
+      node.querySelector(':scope > summary').click();
+      const afterClick = node.open;
+      const trajectory = document.querySelector('#view-tabs [data-view="trajectory"]');
+      const conversation = document.querySelector('#view-tabs [data-view="chat"]');
+      trajectory.click();
+      const visitedTrajectory = trajectory.getAttribute('aria-selected') === 'true';
+      conversation.click();
+      return { beforeClick, afterClick, visitedTrajectory, afterRepaint: node.open, connected: node.isConnected };
+    });
+    assert.deepEqual(opened, { beforeClick: false, afterClick: true, visitedTrajectory: true, afterRepaint: true, connected: true });
+  } else {
+    await summary.click();
+  }
   const items = group.locator(':scope > .execution-body > .tool-row');
   await items.first().waitFor();
   const members = await items.evaluateAll(rows => rows.map(row => row.dataset.toolId));
@@ -102,7 +119,7 @@ async function assertPresentation(id, name) {
   for (const marker of ['gpt-5.6', 'gpt-6']) assert.ok(patch.join('').includes(marker), marker);
   const receipts = [
     await assertReceipt('.execution-group.execution-exploration', '读取 2 次', ['c1', 'c2']),
-    await assertReceipt('.execution-group.execution-tools[data-group-id="c3"]', '执行了命令', ['c3', 'c4']),
+    await assertReceipt('.execution-group.execution-tools[data-group-id="c3"]', '执行了命令', ['c3', 'c4'], name === 'after-actual-compact-history-replay'),
   ];
   assert.equal((await snapshot(id)).collaboration, 'chat');
   await page.screenshot({ path: path.join(out, name + '.png'), fullPage: true });
