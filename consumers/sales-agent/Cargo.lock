@@ -1070,7 +1070,8 @@ dependencies = [
  "leveler-core",
  "leveler-lifecycle",
  "leveler-model",
- "leveler-storage",
+ "leveler-runtime-storage",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -1135,7 +1136,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "leveler-storage"
+name = "leveler-runtime-storage"
 version = "1.0.30"
 dependencies = [
  "async-trait",
@@ -1824,6 +1825,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

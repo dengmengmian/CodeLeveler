@@ -21,6 +21,7 @@ impl TurnInteraction for Question {
 #[tokio::test]
 async fn questions_bind_to_the_live_turn_and_stop_on_cancel() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let turn = engine

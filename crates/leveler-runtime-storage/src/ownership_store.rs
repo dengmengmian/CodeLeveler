@@ -102,13 +102,13 @@ pub trait OwnershipStore: Send + Sync {
 /// (migration 0017). The CAS is one conditional UPDATE — atomic by
 /// construction, no check-then-write window.
 #[async_trait]
-impl OwnershipStore for Database {
+impl<T: AsRef<Database> + Send + Sync> OwnershipStore for T {
     async fn current(&self, task_id: &TaskId) -> Result<Option<TaskOwner>, StorageError> {
         let row: Option<(Option<String>, Option<String>, i64)> = sqlx::query_as(
             "SELECT owner_runtime_id, owner_boot_id, owner_epoch FROM tasks WHERE id = ?1",
         )
         .bind(task_id.as_str())
-        .fetch_optional(self.pool())
+        .fetch_optional(self.as_ref().pool())
         .await?;
         Ok(row.map(|(runtime, boot, epoch)| TaskOwner {
             runtime: runtime.map(RuntimeId::new),
@@ -138,7 +138,7 @@ impl OwnershipStore for Database {
         .bind(next.get() as i64)
         .bind(expected_epoch.get() as i64)
         .bind(boot.as_str())
-        .execute(self.pool())
+        .execute(self.as_ref().pool())
         .await
         .map_err(StorageError::from)?;
         if updated.rows_affected() == 1 {
@@ -149,7 +149,7 @@ impl OwnershipStore for Database {
                 owner_epoch: next,
             });
         }
-        match self.current(task_id).await? {
+        match self.as_ref().current(task_id).await? {
             Some(actual) => Err(OwnershipError::Stale {
                 task_id: task_id.clone(),
                 expected_epoch,
@@ -163,12 +163,17 @@ impl OwnershipStore for Database {
     }
 
     async fn release(&self, token: &OwnershipToken) -> Result<(), OwnershipError> {
-        let mut conn = self.pool().acquire().await.map_err(StorageError::from)?;
+        let mut conn = self
+            .as_ref()
+            .pool()
+            .acquire()
+            .await
+            .map_err(StorageError::from)?;
         if release_owner(&mut conn, token).await? {
             return Ok(());
         }
         drop(conn);
-        Err(sqlite_stale_error(self, token).await)
+        Err(sqlite_stale_error(self.as_ref(), token).await)
     }
 }
 
@@ -257,8 +262,8 @@ impl MemoryOwnershipState {
     /// keeping its epoch. Once released, the same generation may run `commit`
     /// again only when its terminal is `recorded` — a replay, never a second
     /// terminal; any later generation makes the token stale.
-    #[cfg(feature = "coding")]
-    pub(crate) fn finish_task(
+    #[doc(hidden)]
+    pub fn finish_task(
         &self,
         token: &OwnershipToken,
         recorded: impl FnOnce() -> bool,
@@ -315,7 +320,9 @@ impl MemoryOwnershipState {
 
 /// SQLite-side helper: build the typed stale error for a fenced write that
 /// matched zero rows, reading the task's actual owner state.
-pub(crate) async fn sqlite_stale_error(db: &Database, token: &OwnershipToken) -> OwnershipError {
+/// Construct a stale-ownership error from the shared runtime state.
+#[doc(hidden)]
+pub async fn sqlite_stale_error(db: &Database, token: &OwnershipToken) -> OwnershipError {
     match OwnershipStore::current(db, &token.task_id).await {
         Ok(Some(actual)) => OwnershipError::Stale {
             task_id: token.task_id.clone(),
@@ -409,7 +416,7 @@ impl OwnershipStore for MemoryOwnershipStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionRecord, SessionRepository, TaskStore};
+    use crate::TaskStore;
     use std::sync::Arc;
 
     /// Shared contract (Scenarios A/B/C/L + exhaustion) against both
@@ -540,9 +547,7 @@ mod tests {
 
     async fn sqlite_with_task() -> (Database, TaskId) {
         let db = Database::connect_in_memory().await.unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let session = leveler_core::SessionId::new(record.id);
+        let session = db.test_session().await;
         let task = TaskStore::ensure_for_session(&db, &session, leveler_core::now())
             .await
             .unwrap();

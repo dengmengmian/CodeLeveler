@@ -152,7 +152,7 @@ pub trait SessionInputStore: Send + Sync {
 }
 
 #[async_trait::async_trait]
-impl SessionInputStore for Database {
+impl<T: AsRef<Database> + Send + Sync> SessionInputStore for T {
     async fn delivered_inputs_for_turns(
         &self,
         session_id: &SessionId,
@@ -161,7 +161,9 @@ impl SessionInputStore for Database {
         if turn_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = SessionInputRepository::new(self).all(session_id).await?;
+        let rows = SessionInputRepository::new(self.as_ref())
+            .all(session_id)
+            .await?;
         Ok(rows
             .into_iter()
             .filter(|row| row.state == SessionInputState::Consumed)
@@ -724,12 +726,9 @@ impl<'a> SessionInputRepository<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_repo::{SessionRecord, SessionRepository};
 
     async fn session(db: &Database) -> SessionId {
-        let record = SessionRecord::new("/r", "g", "m", leveler_core::now());
-        SessionRepository::new(db).create(&record).await.unwrap();
-        SessionId::new(record.id)
+        db.test_session().await
     }
 
     /// The ACK boundary is this row: a process death after it must leave the
@@ -936,7 +935,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("promotion.db");
         let session_id = {
-            let db = Database::connect(&path).await.unwrap();
+            let db = Database::connect_runtime(&path).await.unwrap();
             let session_id = session(&db).await;
             let repo = SessionInputRepository::new(&db);
             let now = leveler_core::now();
@@ -954,7 +953,7 @@ mod tests {
             session_id
         };
 
-        let db = Database::connect(&path).await.unwrap();
+        let db = Database::connect_runtime(&path).await.unwrap();
         let repo = SessionInputRepository::new(&db);
         let recovered = repo.promoted(&session_id).await.unwrap();
         assert_eq!(
@@ -1392,67 +1391,6 @@ mod tests {
                 assert!(withdraw.is_some(), "attempt {attempt}");
             }
         }
-    }
-
-    /// A database that stopped at the original input journal still opens.
-    /// Pending rows gain a zero revision and keep their admitting turn.
-    #[tokio::test]
-    async fn a_pre_management_pending_row_survives_the_steer_columns() {
-        let db = Database::connect_in_memory().await.unwrap();
-        let session_id = session(&db).await;
-        let now = leveler_core::now();
-        sqlx::query("DROP TABLE session_inputs")
-            .execute(db.pool())
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!("../migrations/0050_session_inputs.sql"))
-            .execute(db.pool())
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO session_inputs \
-             (id, session_id, turn_id, content, state, reason, created_at) \
-             VALUES ('old-pending', ?1, 'turn-old', '历史追加', 'pending', '', ?2), \
-                    ('old-consumed', ?1, 'turn-old', '已经交付', 'consumed', '', ?2)",
-        )
-        .bind(session_id.as_str())
-        .bind(now.to_rfc3339())
-        .execute(db.pool())
-        .await
-        .unwrap();
-        sqlx::raw_sql(include_str!("../migrations/0058_steer_management.sql"))
-            .execute(db.pool())
-            .await
-            .unwrap();
-        sqlx::raw_sql(include_str!(
-            "../migrations/0067_session_input_attachments.sql"
-        ))
-        .execute(db.pool())
-        .await
-        .unwrap();
-
-        let repo = SessionInputRepository::new(&db);
-        let pending = repo
-            .load(&session_id, "old-pending")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(pending.content, "历史追加");
-        assert_eq!(pending.state, SessionInputState::Pending);
-        assert_eq!(pending.revision, 0);
-        assert!(!pending.priority);
-        assert_eq!(
-            pending.origin_turn_id.as_ref().map(TurnId::as_str),
-            Some("turn-old")
-        );
-        let consumed = repo
-            .load(&session_id, "old-consumed")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(consumed.state, SessionInputState::Consumed);
-        assert_eq!(consumed.origin_turn_id, None);
-        assert_eq!(consumed.revision, 0);
     }
 
     /// Only text a model actually received is delivered authority, and only

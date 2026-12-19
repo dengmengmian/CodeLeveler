@@ -2245,7 +2245,7 @@ async fn settle_dispatch(
     result: &Result<leveler_tools::tool::ToolOutput, ToolError>,
 ) -> Result<(), AgentError> {
     use leveler_execution::ToolExecutionStatus;
-    use leveler_tools::tools::{CommandTool, EditTool, WriteTool};
+    use leveler_tools::tools::{CommandTool, EditTool, ReadTool, WriteTool};
     use std::any::TypeId;
     // Extensions can return the same JSON as a built-in. Only the concrete
     // authority can attest to its process or workspace effects.
@@ -2278,6 +2278,7 @@ async fn settle_dispatch(
                 permit.executed("tool.returned").await
             }
         }
+        (None, _) if tool == TypeId::of::<ReadTool>() => permit.no_effect("read.failed").await,
         _ => permit.unknown().await,
     }
     .map_err(operation_error("tool operation settlement"))

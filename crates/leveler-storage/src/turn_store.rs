@@ -6,13 +6,11 @@
 //! The other [`crate::TurnRepository`] methods (`list`, bulk interrupts) are
 //! app/test conveniences and stay concrete.
 
-use std::sync::Mutex;
-
 use async_trait::async_trait;
 
 use leveler_core::{SessionId, Timestamp, TurnId};
 
-use crate::{Database, StorageError, TurnRecord, TurnRepository};
+use crate::{Database, StorageError, TurnRecord};
 
 /// The engine-facing turn persistence contract.
 #[async_trait]
@@ -69,7 +67,6 @@ pub trait TurnStore: Send + Sync {
     /// would let a later, unrelated turn adopt it. Compare-and-swap on the
     /// exact text, so a newer declaration written in between survives for
     /// the turn that should own it.
-    #[cfg(feature = "coding")]
     async fn start_owned_consuming_declaration(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -88,7 +85,6 @@ pub trait TurnStore: Send + Sync {
     /// later resume — or a retry after `blocked` — return to THAT goal instead
     /// of inferring one from the text. Fenced: the turn must still be running
     /// and the caller must still own the task.
-    #[cfg(feature = "coding")]
     async fn bind_goal(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -97,7 +93,8 @@ pub trait TurnStore: Send + Sync {
     ) -> Result<(), crate::OwnershipError>;
 }
 
-/// The production SQLite adapter: delegates to [`TurnRepository`].
+pub use leveler_runtime_storage::MemoryTurnStore;
+
 #[async_trait]
 impl TurnStore for Database {
     async fn start(
@@ -107,44 +104,42 @@ impl TurnStore for Database {
         payload: Option<&str>,
         now: Timestamp,
     ) -> Result<TurnRecord, StorageError> {
-        TurnRepository::new(self)
-            .start(session_id, kind, payload, now)
-            .await
+        leveler_runtime_storage::TurnStore::start(self, session_id, kind, payload, now).await
     }
 
     async fn list_running(
         &self,
         session_id: Option<&SessionId>,
     ) -> Result<Vec<TurnRecord>, StorageError> {
-        TurnRepository::new(self).list_running(session_id).await
+        leveler_runtime_storage::TurnStore::list_running(self, session_id).await
     }
 
     async fn list_recovery_candidates(
         &self,
         session_id: Option<&SessionId>,
     ) -> Result<Vec<TurnRecord>, StorageError> {
-        Ok(sqlx::query_as::<_, TurnRecord>(
-            "SELECT t.* FROM turns t WHERE (?1 IS NULL OR t.session_id = ?1) AND \
-             (t.status = 'running' OR (t.ordinal = (SELECT MAX(ordinal) FROM turns \
-             WHERE session_id = t.session_id) AND EXISTS(SELECT 1 FROM events e \
-             WHERE e.session_id = t.session_id AND e.turn_id = t.id \
-             AND e.type = 'task_cancel_requested' AND NOT EXISTS(SELECT 1 FROM events terminal \
-             WHERE terminal.session_id = e.session_id AND terminal.type = 'task_finished' \
-             AND terminal.sequence > e.sequence)))) ORDER BY t.session_id, t.ordinal",
-        )
-        .bind(session_id.map(SessionId::as_str))
-        .fetch_all(self.pool())
-        .await?)
+        leveler_runtime_storage::TurnStore::list_recovery_candidates(self, session_id).await
     }
 
     async fn list_for_session(
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<TurnRecord>, StorageError> {
-        TurnRepository::new(self).list(session_id).await
+        leveler_runtime_storage::TurnStore::list_for_session(self, session_id).await
     }
 
-    #[cfg(feature = "coding")]
+    async fn start_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        kind: &str,
+        payload: Option<&str>,
+        now: Timestamp,
+    ) -> Result<TurnRecord, crate::OwnershipError> {
+        leveler_runtime_storage::TurnStore::start_owned(self, token, session_id, kind, payload, now)
+            .await
+    }
+
     async fn bind_goal(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -170,60 +165,11 @@ impl TurnStore for Database {
         .await
         .map_err(StorageError::from)?;
         if updated.rows_affected() != 1 {
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
+            return Err(leveler_runtime_storage::sqlite_stale_error(self, token).await);
         }
         Ok(())
     }
 
-    async fn start_owned(
-        &self,
-        token: &leveler_core::OwnershipToken,
-        session_id: &SessionId,
-        kind: &str,
-        payload: Option<&str>,
-        now: Timestamp,
-    ) -> Result<TurnRecord, crate::OwnershipError> {
-        let id = TurnId::generate().into_inner();
-        let payload = payload
-            .map(|p| crate::redact_json_payload_for_session("turn", p, Some(session_id.as_str())))
-            .transpose()
-            .map_err(crate::OwnershipError::Storage)?;
-        // Ordinal assignment AND ownership guard inside one INSERT.
-        let inserted = sqlx::query(
-            "INSERT INTO turns (id, session_id, ordinal, kind, payload, status, created_at, \
-                                owner_boot_id) \
-             SELECT ?1, ?2, \
-                    (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM turns WHERE session_id = ?2), \
-                    ?3, ?4, 'running', ?5, ?9 \
-             WHERE EXISTS (SELECT 1 FROM tasks WHERE session_id = ?2 \
-                           AND id = ?6 AND owner_runtime_id = ?7 AND owner_epoch = ?8)",
-        )
-        .bind(&id)
-        .bind(session_id.as_str())
-        .bind(kind)
-        .bind(payload.as_deref())
-        .bind(now.to_rfc3339())
-        .bind(token.task_id.as_str())
-        .bind(token.runtime_id.as_str())
-        .bind(token.owner_epoch.get() as i64)
-        .bind(token.boot_id.as_str())
-        .execute(self.pool())
-        .await
-        .map_err(StorageError::from)?;
-        if inserted.rows_affected() != 1 {
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
-        }
-        Ok(sqlx::query_as::<_, TurnRecord>(
-            "SELECT id, session_id, ordinal, kind, payload, status, created_at, finished_at, owner_boot_id \
-             FROM turns WHERE id = ?1",
-        )
-        .bind(&id)
-        .fetch_one(self.pool())
-        .await
-        .map_err(StorageError::from)?)
-    }
-
-    #[cfg(feature = "coding")]
     async fn start_owned_consuming_declaration(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -233,41 +179,19 @@ impl TurnStore for Database {
         now: Timestamp,
         declaration: &str,
     ) -> Result<TurnRecord, crate::OwnershipError> {
-        let id = TurnId::generate().into_inner();
-        let payload = payload
-            .map(|p| crate::redact_json_payload_for_session("turn", p, Some(session_id.as_str())))
-            .transpose()
-            .map_err(crate::OwnershipError::Storage)?;
         let mut tx = self
             .pool()
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(StorageError::from)?;
-        let inserted = sqlx::query(
-            "INSERT INTO turns (id, session_id, ordinal, kind, payload, status, created_at, \
-                                owner_boot_id) \
-             SELECT ?1, ?2, \
-                    (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM turns WHERE session_id = ?2), \
-                    ?3, ?4, 'running', ?5, ?9 \
-             WHERE EXISTS (SELECT 1 FROM tasks WHERE session_id = ?2 \
-                           AND id = ?6 AND owner_runtime_id = ?7 AND owner_epoch = ?8)",
+        let Some(turn) = leveler_runtime_storage::insert_owned_turn(
+            &mut *tx, token, session_id, kind, payload, now,
         )
-        .bind(&id)
-        .bind(session_id.as_str())
-        .bind(kind)
-        .bind(payload.as_deref())
-        .bind(now.to_rfc3339())
-        .bind(token.task_id.as_str())
-        .bind(token.runtime_id.as_str())
-        .bind(token.owner_epoch.get() as i64)
-        .bind(token.boot_id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(StorageError::from)?;
-        if inserted.rows_affected() != 1 {
+        .await?
+        else {
             tx.rollback().await.map_err(StorageError::from)?;
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
-        }
+            return Err(leveler_runtime_storage::sqlite_stale_error(self, token).await);
+        };
         // The declaration was stored through the projected metadata writer;
         // apply the same projection to the compare text.
         let (declaration, found) = leveler_core::sanitize_model_visible(declaration);
@@ -281,58 +205,7 @@ impl TurnStore for Database {
             .await
             .map_err(StorageError::from)?;
         tx.commit().await.map_err(StorageError::from)?;
-        Ok(sqlx::query_as::<_, TurnRecord>(
-            "SELECT id, session_id, ordinal, kind, payload, status, created_at, finished_at, owner_boot_id \
-             FROM turns WHERE id = ?1",
-        )
-        .bind(&id)
-        .fetch_one(self.pool())
-        .await
-        .map_err(StorageError::from)?)
-    }
-}
-
-/// An in-memory [`TurnStore`] honoring the same contract (per-session
-/// ordinals, `running` status on start, recovery filtering).
-#[derive(Default)]
-pub struct MemoryTurnStore {
-    pub(crate) rows: Mutex<Vec<TurnRecord>>,
-    ownership: std::sync::OnceLock<std::sync::Arc<crate::MemoryOwnershipState>>,
-    events: std::sync::OnceLock<std::sync::Arc<crate::MemoryEventStore>>,
-}
-
-impl MemoryTurnStore {
-    /// An empty store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Couple to the shared ownership authority for `start_owned`.
-    pub fn with_ownership(self, state: std::sync::Arc<crate::MemoryOwnershipState>) -> Self {
-        let _ = self.ownership.set(state);
-        self
-    }
-
-    /// Couple to the canonical event log for durable cancellation recovery.
-    pub fn with_events(self, events: std::sync::Arc<crate::MemoryEventStore>) -> Self {
-        let _ = self.events.set(events);
-        self
-    }
-
-    #[cfg(feature = "coding")]
-    pub(crate) fn connect_events(&self, events: std::sync::Arc<crate::MemoryEventStore>) {
-        let _ = self.events.set(events);
-    }
-
-    /// Test hook: the status of one turn (the port itself has no per-turn
-    /// read; the engine never needs one).
-    pub fn status(&self, id: &TurnId) -> Option<String> {
-        self.rows
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|t| t.id == id.as_str())
-            .map(|t| t.status.clone())
+        Ok(turn)
     }
 }
 
@@ -345,112 +218,28 @@ impl TurnStore for MemoryTurnStore {
         payload: Option<&str>,
         now: Timestamp,
     ) -> Result<TurnRecord, StorageError> {
-        let payload = payload
-            .map(|p| crate::redact_json_payload_for_session("turn", p, Some(session_id.as_str())))
-            .transpose()?;
-        let mut rows = self.rows.lock().unwrap();
-        let ordinal = rows
-            .iter()
-            .filter(|t| t.session_id == session_id.as_str())
-            .map(|t| t.ordinal)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let record = TurnRecord {
-            id: TurnId::generate().into_inner(),
-            session_id: session_id.as_str().to_string(),
-            ordinal,
-            kind: kind.to_string(),
-            payload,
-            status: "running".to_string(),
-            created_at: now.to_rfc3339(),
-            finished_at: None,
-            owner_boot_id: None,
-        };
-        rows.push(record.clone());
-        Ok(record)
+        leveler_runtime_storage::TurnStore::start(self, session_id, kind, payload, now).await
     }
 
     async fn list_running(
         &self,
         session_id: Option<&SessionId>,
     ) -> Result<Vec<TurnRecord>, StorageError> {
-        let rows = self.rows.lock().unwrap();
-        let mut out: Vec<TurnRecord> = rows
-            .iter()
-            .filter(|t| {
-                t.status == "running"
-                    && t.finished_at.is_none()
-                    && session_id.is_none_or(|s| t.session_id == s.as_str())
-            })
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| {
-            a.session_id
-                .cmp(&b.session_id)
-                .then(a.ordinal.cmp(&b.ordinal))
-        });
-        Ok(out)
+        leveler_runtime_storage::TurnStore::list_running(self, session_id).await
     }
 
     async fn list_recovery_candidates(
         &self,
         session_id: Option<&SessionId>,
     ) -> Result<Vec<TurnRecord>, StorageError> {
-        let events = self
-            .events
-            .get()
-            .ok_or_else(|| {
-                StorageError::InvalidData(
-                    "memory recovery requires the canonical event store".to_string(),
-                )
-            })?
-            .recovery_events();
-        let rows = self.rows.lock().unwrap();
-        let mut candidates: Vec<_> = rows
-            .iter()
-            .filter(|turn| {
-                session_id.is_none_or(|session| turn.session_id == session.as_str())
-                    && (turn.status == "running"
-                        || (rows
-                            .iter()
-                            .filter(|row| row.session_id == turn.session_id)
-                            .all(|row| row.ordinal <= turn.ordinal)
-                            && events.iter().any(|event| {
-                                event.session_id == turn.session_id
-                                    && event.turn_id.as_deref() == Some(turn.id.as_str())
-                                    && event.event_type == "task_cancel_requested"
-                                    && !events.iter().any(|terminal| {
-                                        terminal.session_id == event.session_id
-                                            && terminal.event_type == "task_finished"
-                                            && terminal.sequence > event.sequence
-                                    })
-                            })))
-            })
-            .cloned()
-            .collect();
-        candidates.sort_by(|a, b| {
-            a.session_id
-                .cmp(&b.session_id)
-                .then(a.ordinal.cmp(&b.ordinal))
-        });
-        Ok(candidates)
+        leveler_runtime_storage::TurnStore::list_recovery_candidates(self, session_id).await
     }
 
     async fn list_for_session(
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<TurnRecord>, StorageError> {
-        let mut rows: Vec<_> = self
-            .rows
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|row| row.session_id == session_id.as_str())
-            .cloned()
-            .collect();
-        rows.sort_by_key(|row| row.ordinal);
-        Ok(rows)
+        leveler_runtime_storage::TurnStore::list_for_session(self, session_id).await
     }
 
     async fn start_owned(
@@ -461,41 +250,10 @@ impl TurnStore for MemoryTurnStore {
         payload: Option<&str>,
         now: Timestamp,
     ) -> Result<TurnRecord, crate::OwnershipError> {
-        let Some(ownership) = self.ownership.get() else {
-            return Err(crate::OwnershipError::Storage(StorageError::InvalidData(
-                "memory turn store has no ownership authority configured".to_string(),
-            )));
-        };
-        let payload = payload
-            .map(|p| crate::redact_json_payload_for_session("turn", p, Some(session_id.as_str())))
-            .transpose()
-            .map_err(crate::OwnershipError::Storage)?;
-        ownership.with_current(token, || {
-            let mut rows = self.rows.lock().unwrap();
-            let ordinal = rows
-                .iter()
-                .filter(|t| t.session_id == session_id.as_str())
-                .map(|t| t.ordinal)
-                .max()
-                .unwrap_or(0)
-                + 1;
-            let record = TurnRecord {
-                id: TurnId::generate().into_inner(),
-                session_id: session_id.as_str().to_string(),
-                ordinal,
-                kind: kind.to_string(),
-                payload: payload.clone(),
-                status: "running".to_string(),
-                created_at: now.to_rfc3339(),
-                finished_at: None,
-                owner_boot_id: Some(token.boot_id.as_str().to_string()),
-            };
-            rows.push(record.clone());
-            record
-        })
+        leveler_runtime_storage::TurnStore::start_owned(self, token, session_id, kind, payload, now)
+            .await
     }
 
-    #[cfg(feature = "coding")]
     async fn start_owned_consuming_declaration(
         &self,
         token: &leveler_core::OwnershipToken,
@@ -512,41 +270,63 @@ impl TurnStore for MemoryTurnStore {
             .await
     }
 
-    #[cfg(feature = "coding")]
     async fn bind_goal(
         &self,
         token: &leveler_core::OwnershipToken,
         turn_id: &TurnId,
         goal_id: &leveler_core::GoalId,
     ) -> Result<(), crate::OwnershipError> {
-        let Some(ownership) = self.ownership.get() else {
-            return Err(crate::OwnershipError::Storage(StorageError::InvalidData(
-                "memory turn store has no ownership authority configured".to_string(),
-            )));
-        };
-        let applied = ownership.with_current(token, || -> Result<(), StorageError> {
-            let mut rows = self.rows.lock().unwrap();
-            let row = rows
-                .iter_mut()
-                .find(|row| row.id == turn_id.as_str() && row.status == "running")
-                .ok_or_else(|| {
-                    StorageError::InvalidData(format!(
-                        "running turn {turn_id} not found for goal binding"
-                    ))
-                })?;
-            let Some(payload) = row.payload.as_deref() else {
-                return Err(StorageError::InvalidData(format!(
-                    "turn {turn_id} has no payload to bind a goal to"
-                )));
-            };
+        self.update_running_payload(token, turn_id, |payload| {
             let mut value: serde_json::Value = serde_json::from_str(payload)
                 .map_err(|error| StorageError::InvalidData(error.to_string()))?;
             value["goal_id"] = serde_json::Value::String(goal_id.as_str().to_string());
-            row.payload = Some(value.to_string());
-            Ok(())
-        });
-        applied??;
-        Ok(())
+            Ok(value.to_string())
+        })
+    }
+}
+
+#[async_trait]
+impl leveler_runtime_storage::TurnStore for dyn TurnStore + '_ {
+    async fn start(
+        &self,
+        session_id: &SessionId,
+        kind: &str,
+        payload: Option<&str>,
+        now: Timestamp,
+    ) -> Result<TurnRecord, StorageError> {
+        TurnStore::start(self, session_id, kind, payload, now).await
+    }
+
+    async fn list_running(
+        &self,
+        session_id: Option<&SessionId>,
+    ) -> Result<Vec<TurnRecord>, StorageError> {
+        TurnStore::list_running(self, session_id).await
+    }
+
+    async fn list_recovery_candidates(
+        &self,
+        session_id: Option<&SessionId>,
+    ) -> Result<Vec<TurnRecord>, StorageError> {
+        TurnStore::list_recovery_candidates(self, session_id).await
+    }
+
+    async fn list_for_session(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<Vec<TurnRecord>, StorageError> {
+        TurnStore::list_for_session(self, session_id).await
+    }
+
+    async fn start_owned(
+        &self,
+        token: &leveler_core::OwnershipToken,
+        session_id: &SessionId,
+        kind: &str,
+        payload: Option<&str>,
+        now: Timestamp,
+    ) -> Result<TurnRecord, crate::OwnershipError> {
+        TurnStore::start_owned(self, token, session_id, kind, payload, now).await
     }
 }
 
@@ -646,7 +426,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let ended = TurnRepository::new(&db).list(&session).await.unwrap();
+        let ended = crate::TurnRepository::new(&db)
+            .list(&session)
+            .await
+            .unwrap();
         assert_eq!(ended[0].status, "completed");
         assert_eq!(ended[0].owner_boot_id.as_deref(), Some("boot-1"));
     }

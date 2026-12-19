@@ -19,6 +19,7 @@ mod dream;
 mod status;
 mod transcript;
 mod ui;
+pub mod workspace;
 
 pub(crate) use batch::run as run_batch_dream;
 pub(crate) use dream::run_manual as run_manual_dream;
@@ -103,7 +104,7 @@ impl MemoryRuntime {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| home.no_workspace_state_dir());
         let root = home.memory_dir();
-        let storage = MemoryStorage::for_workspace(&workspace, &root);
+        let storage = crate::memory::workspace::for_workspace(&workspace, &root);
         Self {
             root,
             workspace,
@@ -597,7 +598,6 @@ fn build_prompt_index(storage: &MemoryStorage, config: MemoryConfig) -> Result<A
 #[cfg(test)]
 mod prompt_index_tests {
     use super::*;
-    use leveler_memory::MemoryStorage;
 
     /// The briefing tells the model to persist durable notes "with the
     /// ordinary file tools". Those tools write through the memory access
@@ -609,7 +609,7 @@ mod prompt_index_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
-        let storage = MemoryStorage::for_workspace(&repo, &dir.path().join("memory"));
+        let storage = crate::memory::workspace::for_workspace(&repo, &dir.path().join("memory"));
 
         let text = build_prompt_index(&storage, MemoryConfig::default()).expect("index");
 

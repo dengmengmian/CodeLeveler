@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/leveler-core",
+    "crates/leveler-product-core",
     "crates/leveler-lifecycle",
     "crates/leveler-coding-grants",
     "crates/leveler-coding-workflow",
@@ -10,6 +11,7 @@ members = [
     "crates/leveler-provider",
     "crates/leveler-model-catalog",
     "crates/leveler-storage",
+    "crates/leveler-runtime-storage",
     "crates/leveler-project",
     "crates/leveler-execution",
     "crates/leveler-win-confine",
@@ -21,6 +23,7 @@ members = [
     "crates/leveler-context",
     "crates/leveler-coding-context",
     "crates/leveler-definition-trust",
+    "crates/leveler-extensions",
     "crates/leveler-vcs",
     "crates/leveler-lsp",
     "crates/leveler-skills",
@@ -39,6 +42,7 @@ members = [
     "crates/leveler-native",
     "crates/leveler-os-helper",
     "crates/leveler-schedule",
+    "crates/leveler-triggers",
     "crates/leveler-update",
     "crates/leveler-tui",
     "crates/leveler-cli",
@@ -65,6 +69,7 @@ leveler-protocol = { version = "1.0.30", path = "crates/leveler-protocol" }
 leveler-provider = { version = "1.0.30", path = "crates/leveler-provider" }
 leveler-model-catalog = { version = "1.0.30", path = "crates/leveler-model-catalog" }
 leveler-storage = { default-features = false, version = "1.0.30", path = "crates/leveler-storage" }
+leveler-runtime-storage = { version = "1.0.30", path = "crates/leveler-runtime-storage" }
 leveler-project = { version = "1.0.30", path = "crates/leveler-project" }
 leveler-execution = { version = "1.0.30", path = "crates/leveler-execution" }
 leveler-win-confine = { version = "1.0.30", path = "crates/leveler-win-confine" }
@@ -77,6 +82,7 @@ leveler-agent = { version = "1.0.30", path = "crates/leveler-agent" }
 leveler-context = { version = "1.0.30", path = "crates/leveler-context" }
 leveler-coding-context = { version = "1.0.30", path = "crates/leveler-coding-context" }
 leveler-definition-trust = { version = "1.0.30", path = "crates/leveler-definition-trust" }
+leveler-extensions = { version = "1.0.30", path = "crates/leveler-extensions" }
 leveler-vcs = { version = "1.0.30", path = "crates/leveler-vcs" }
 leveler-lsp = { version = "1.0.30", path = "crates/leveler-lsp" }
 leveler-skills = { version = "1.0.30", path = "crates/leveler-skills" }
@@ -94,6 +100,7 @@ leveler-cua = { version = "1.0.30", path = "crates/leveler-cua" }
 leveler-native = { version = "1.0.30", path = "crates/leveler-native" }
 leveler-os-helper = { version = "1.0.30", path = "crates/leveler-os-helper" }
 leveler-schedule = { version = "1.0.30", path = "crates/leveler-schedule" }
+leveler-triggers = { version = "1.0.30", path = "crates/leveler-triggers" }
 leveler-update = { version = "1.0.30", path = "crates/leveler-update" }
 leveler-tui = { version = "1.0.30", path = "crates/leveler-tui" }
 leveler-test-support = { version = "1.0.30", path = "crates/leveler-test-support" }

@@ -1,6 +1,6 @@
 //! Stamp build provenance into every binary that links the core crate.
 //!
-//! This lives in `leveler-core` rather than the CLI because the daemon
+//! This lives in `leveler-product-core` rather than the CLI because the daemon
 //! reports its own identity: a runtime that can only say `0.2.0-beta.1` is
 //! indistinguishable from a differently-built runtime of the same version,
 //! which is precisely how a stale daemon once served a session while the
@@ -22,7 +22,7 @@ fn main() {
     // Ask git for the real path instead of hardcoding `../../.git/<name>`. In a
     // linked worktree `.git` is a file pointing at the per-worktree gitdir, so
     // `../../.git/HEAD` never exists there: cargo treats a missing watch path as
-    // perpetually dirty and rebuilds leveler-core — and every local crate
+    // perpetually dirty and rebuilds leveler-product-core — and every local crate
     // downstream of it — on every invocation, even with no edits.
     for name in ["HEAD", "index"] {
         let path =

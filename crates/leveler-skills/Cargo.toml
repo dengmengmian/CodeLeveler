@@ -9,8 +9,9 @@ repository.workspace = true
 description = "Agent Skills: discover, resolve, load, and author SKILL.md procedural-knowledge packs."
 
 [dependencies]
+leveler-extensions.workspace = true
 leveler-definition-trust = { workspace = true }
-leveler-core = { workspace = true }
+leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../leveler-product-core" }
 serde = { workspace = true }
 serde_yaml = { workspace = true }
 toml = { workspace = true }

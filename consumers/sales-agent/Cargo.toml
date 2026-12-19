@@ -10,7 +10,9 @@ description = "Standalone non-Coding consumer fixture over the generic Agent Run
 
 [dependencies]
 leveler-agent-core = { path = "../../crates/leveler-agent-core" }
+leveler-context = { path = "../../crates/leveler-context" }
 leveler-core = { path = "../../crates/leveler-core" }
+leveler-engine-core = { path = "../../crates/leveler-engine-core" }
 leveler-model = { path = "../../crates/leveler-model" }
 leveler-lifecycle = { path = "../../crates/leveler-lifecycle" }
 leveler-provider = { path = "../../crates/leveler-provider" }
@@ -19,11 +21,10 @@ futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
+sha2 = "0.10"
+thiserror = "2"
 tokio = { version = "1.44", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
-leveler-engine-core = { path = "../../crates/leveler-engine-core" }
-leveler-context = { path = "../../crates/leveler-context" }
 tempfile = "3"
-thiserror = "2"

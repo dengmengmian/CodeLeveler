@@ -1,37 +1,10 @@
-use std::path::Path;
-
 use tempfile::TempDir;
 
 use crate::scope::{MAX_MANUAL_OBSERVATION_BYTES, MemoryScopeError};
 use crate::storage::MemoryStorage;
 
 fn make_memory_storage(temp: &TempDir) -> MemoryStorage {
-    MemoryStorage::for_workspace(Path::new("/home/user/project"), &temp.path().join("memory"))
-}
-
-#[test]
-fn scope_paths_live_under_the_configured_root() {
-    let temp = TempDir::new().unwrap();
-    let storage = make_memory_storage(&temp);
-
-    assert_eq!(
-        storage.global_dir(),
-        temp.path().join("memory").join("global")
-    );
-    assert!(
-        storage
-            .workspace_dir()
-            .starts_with(temp.path().join("memory").join("workspaces")),
-        "workspace memory must stay under the storage root"
-    );
-    assert!(
-        storage
-            .workspace_dir()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("project-")),
-        "workspace memory directory must be slugged from the project name"
-    );
+    MemoryStorage::for_namespace(&temp.path().join("memory"), "project")
 }
 
 #[test]

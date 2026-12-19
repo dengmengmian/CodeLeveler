@@ -66,6 +66,7 @@ fn add(n: u32) -> ToolCall {
 #[tokio::test]
 async fn only_the_bound_command_runs_and_metadata_never_grants_access() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let turn = engine
@@ -110,6 +111,7 @@ impl TurnInteraction for Reuse {
 #[tokio::test]
 async fn another_session_cannot_use_the_same_approval_and_expired_requests_stay_closed() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let authority = Counter::default();
     let approvals = Reuse::default();
@@ -157,6 +159,7 @@ async fn another_session_cannot_use_the_same_approval_and_expired_requests_stay_
 async fn one_concurrent_proposal_but_distinct_rounds_can_reuse_provider_ids() {
     use leveler_agent_core::ToolRuntime;
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let turn = engine

@@ -26,8 +26,8 @@
 
 use leveler_core::{SessionId, Timestamp};
 
+use crate::EVENT_SCHEMA_VERSION;
 use crate::database::{Database, StorageError};
-use crate::event_repo::EVENT_SCHEMA_VERSION;
 
 /// One epoch event to append inside the cut: `(event_type, payload_json)`,
 /// exactly the shape `EngineEvent::to_row` produces.

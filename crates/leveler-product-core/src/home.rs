@@ -386,7 +386,7 @@ mod tests {
     fn no_crate_rebuilds_home_paths_by_hand() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
-            .expect("crates/leveler-core has a parent");
+            .expect("crates/leveler-product-core has a parent");
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         // The path-resolution authority: these two files legitimately name the
         // raw resolver and the layout literals.

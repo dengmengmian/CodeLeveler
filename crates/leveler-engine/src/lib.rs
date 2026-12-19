@@ -48,4 +48,6 @@ pub use turn::{
     decode_turn_initiating_message_opt, storage_model_request,
 };
 
-pub use leveler_engine_core::{EngineBoot, EngineError, runtime_boot, runtime_identity};
+pub use leveler_engine_core::{
+    EngineBoot, EngineError, RuntimeBuilder, runtime_boot, runtime_identity,
+};

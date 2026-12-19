@@ -1,9 +1,4 @@
-//! Memory storage path resolution.
-//!
-//! Every workspace-scoped memory file lives under the CodeLeveler state root,
-//! never inside the user's repository. The workspace directory name combines a
-//! readable project slug with a short hash of the repository identity so two
-//! clones of the same remote share memory while unrelated directories do not.
+//! Explicit directory layout for shared and local memory.
 
 use std::path::{Path, PathBuf};
 
@@ -23,16 +18,22 @@ pub struct MemoryStorage {
 }
 
 impl MemoryStorage {
-    /// Resolve memory paths for `cwd` under an explicit memory root.
-    ///
-    /// The caller owns the root (normally `<LevelerHome>/memory`) so
-    /// this crate never invents a second notion of the application home.
-    pub fn for_workspace(cwd: &Path, root: &Path) -> Self {
+    /// Isolate both shared and local notes by a domain-supplied identity.
+    /// Identity bytes are never interpreted as a path or a Git checkout.
+    pub fn for_namespace(root: &Path, namespace: &str) -> Self {
+        let base = root
+            .join("namespaces")
+            .join(blake3::hash(namespace.as_bytes()).to_hex().as_str());
+        Self::scoped(&base, base.join("local"), &base, false)
+    }
+
+    /// Domain-selected local directory and retention policy under a shared root.
+    pub fn scoped(root: &Path, local_dir: PathBuf, source: &Path, ephemeral: bool) -> Self {
         Self {
             global_dir: root.join("global"),
-            workspace_dir: root.join("workspaces").join(workspace_dir_name(cwd)),
-            workspace_path: cwd.to_path_buf(),
-            ephemeral: is_ephemeral_cwd(cwd),
+            workspace_dir: local_dir,
+            workspace_path: source.to_path_buf(),
+            ephemeral,
         }
     }
 
@@ -157,197 +158,9 @@ pub fn normalize_memory_content(raw: &str) -> String {
     }
 }
 
-/// Human-friendly workspace directory name: `{slug}-{hash8}`.
-pub fn workspace_dir_name(cwd: &Path) -> String {
-    let (slug, hash_input) = match repo_identity(cwd) {
-        Some(repo_id) => {
-            let slug_source = repo_id.rsplit('/').next().unwrap_or(&repo_id);
-            (slugify(slug_source, 40), repo_id)
-        }
-        None => {
-            let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| {
-                tracing::warn!(
-                    path = %cwd.display(),
-                    "could not canonicalize workspace path for memory hash; using raw path"
-                );
-                cwd.to_path_buf()
-            });
-            let dir_name = canonical
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("workspace");
-            (
-                slugify(dir_name, 40),
-                canonical.to_string_lossy().into_owned(),
-            )
-        }
-    };
-    let slug = if slug.is_empty() { "workspace" } else { &slug };
-    let hash = blake3::hash(hash_input.as_bytes());
-    let hex = hash.to_hex();
-    let hash8 = hex.get(..8).unwrap_or(&*hex);
-    format!("{slug}-{hash8}")
-}
-
-/// Normalized `org/repo` identity of the git repository containing `cwd`.
-///
-/// Uses the `git` CLI rather than a linked libgit2: the workspace already owns
-/// a subprocess-based VCS layer, and a subdirectory must resolve to its
-/// repository so memory follows the project rather than the launch directory.
-fn repo_identity(cwd: &Path) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["config", "--get", "remote.origin.url"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let url = String::from_utf8(output.stdout).ok()?;
-    normalize_remote_url(url.trim())
-}
-
-/// Normalize a git remote URL to `org/repo` form.
-/// Strips protocol prefix, host, and trailing `.git`.
-fn normalize_remote_url(url: &str) -> Option<String> {
-    let path = if let Some(colon_pos) = url.find(':') {
-        // SSH format: git@github.com:org/repo.git
-        if url
-            .get(..colon_pos)
-            .is_some_and(|head| head.contains('@') && !head.contains('/'))
-        {
-            url.get(colon_pos + 1..)?
-        } else {
-            // HTTPS/SSH-with-scheme: https://github.com/org/repo.git
-            url.split("//")
-                .nth(1)
-                .and_then(|after_scheme| after_scheme.split_once('/'))
-                .map(|(_, path)| path)?
-        }
-    } else {
-        return None;
-    };
-
-    let cleaned = path
-        .trim_end_matches(".git")
-        .trim_end_matches('/')
-        .trim_start_matches('/');
-
-    if cleaned.is_empty() || !cleaned.contains('/') {
-        return None;
-    }
-    Some(cleaned.to_string())
-}
-
-/// URL-safe slug: lowercase, non-alphanumerics become `-`, consecutive dashes
-/// collapse, truncated to `max_len` characters and trimmed of edge dashes.
-pub fn slugify(input: &str, max_len: usize) -> String {
-    let slug: String = input
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let mut collapsed = String::with_capacity(slug.len());
-    let mut last_dash = false;
-    for c in slug.chars() {
-        if c == '-' {
-            if !last_dash {
-                collapsed.push(c);
-            }
-            last_dash = true;
-        } else {
-            collapsed.push(c);
-            last_dash = false;
-        }
-    }
-    collapsed
-        .trim_matches('-')
-        .chars()
-        .take(max_len)
-        .collect::<String>()
-        .trim_end_matches('-')
-        .to_string()
-}
-
-/// True when `cwd` resides under a system temp directory.
-fn is_ephemeral_cwd(cwd: &Path) -> bool {
-    let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let canonical_text = canonical.to_string_lossy();
-    let raw_text = cwd.to_string_lossy();
-
-    let temp = std::env::temp_dir();
-    let temp_canonical = dunce::canonicalize(&temp).unwrap_or(temp);
-
-    canonical.starts_with(&temp_canonical)
-        || raw_text.starts_with("/tmp/")
-        || raw_text.starts_with("/var/tmp/")
-        || (raw_text.contains("/var/folders/") && raw_text.contains("/T/"))
-        || canonical_text.starts_with("/private/tmp/")
-        || canonical_text.starts_with("/private/var/tmp/")
-        || (canonical_text.contains("/private/var/folders/") && canonical_text.contains("/T/"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn remote_urls_normalize_to_org_repo() {
-        for url in [
-            "git@github.com:org/repo.git",
-            "https://github.com/org/repo.git",
-            "ssh://git@github.com/org/repo.git",
-            "https://github.com/org/repo",
-        ] {
-            assert_eq!(
-                normalize_remote_url(url).as_deref(),
-                Some("org/repo"),
-                "{url}"
-            );
-        }
-        assert_eq!(normalize_remote_url("nonsense"), None);
-        assert_eq!(normalize_remote_url("https://github.com/only"), None);
-    }
-
-    #[test]
-    fn slugify_collapses_and_truncates() {
-        assert_eq!(slugify("Hello, World!", 40), "hello-world");
-        assert_eq!(slugify("a---b", 40), "a-b");
-        assert_eq!(slugify("abcdef", 3), "abc");
-        assert_eq!(slugify("---", 40), "");
-    }
-
-    #[test]
-    fn workspace_name_is_stable_for_the_same_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = workspace_dir_name(dir.path());
-        let second = workspace_dir_name(dir.path());
-        assert_eq!(first, second);
-        assert!(first.contains('-'));
-    }
-
-    /// An ephemeral workspace gets no workspace scope of its own, but both
-    /// scope roots are still handed to the access policy that guards global
-    /// reads and writes. A missing workspace directory must not make the
-    /// global scope unusable.
-    #[test]
-    fn an_ephemeral_workspace_still_roots_the_access_policy() {
-        let cwd = tempfile::tempdir().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let storage = MemoryStorage::for_workspace(cwd.path(), root.path());
-        assert!(storage.is_ephemeral());
-        storage.ensure_initialized().unwrap();
-        let policy = crate::access_policy::MemoryAccessPolicy::new(
-            storage.global_dir(),
-            storage.workspace_dir(),
-        )
-        .expect("an ephemeral workspace root is still a valid access-policy root");
-        assert!(policy.classify_path(&storage.global_memory_file()).is_ok());
-    }
-
     #[test]
     fn remember_notes_are_normalized_to_markdown() {
         assert_eq!(normalize_memory_content("  "), "");

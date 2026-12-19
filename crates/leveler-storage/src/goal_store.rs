@@ -389,7 +389,7 @@ impl GoalStore for Database {
         .map_err(StorageError::from)?;
         if inserted.rows_affected() != 1 {
             tx.rollback().await.map_err(StorageError::from)?;
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
+            return Err(leveler_runtime_storage::sqlite_stale_error(self, token).await);
         }
         for (offset, event) in initial.events.iter().enumerate() {
             insert_requirement_event(
@@ -918,7 +918,7 @@ async fn goal_write_miss(
     if !owner.as_ref().is_some_and(|owner| {
         owner.runtime.as_ref() == Some(&token.runtime_id) && owner.epoch == token.owner_epoch
     }) {
-        return Err(crate::ownership_store::sqlite_stale_error(db, token).await);
+        return Err(leveler_runtime_storage::sqlite_stale_error(db, token).await);
     }
 
     let goal: Option<(String, String)> =

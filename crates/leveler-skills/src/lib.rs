@@ -25,7 +25,7 @@
 mod audit;
 mod builtin;
 mod command;
-mod frontmatter;
+use leveler_extensions::frontmatter;
 mod name;
 mod preferences;
 mod registry;

@@ -43,7 +43,7 @@ pub trait TaskStore: Send + Sync {
 
 /// The production SQLite adapter over the `tasks` table (migration 0016).
 #[async_trait]
-impl TaskStore for Database {
+impl<T: AsRef<Database> + Send + Sync> TaskStore for T {
     async fn ensure_for_session(
         &self,
         session_id: &SessionId,
@@ -60,11 +60,11 @@ impl TaskStore for Database {
         )
         .bind(session_id.as_str())
         .bind(now.to_rfc3339())
-        .execute(self.pool())
+        .execute(self.as_ref().pool())
         .await?;
         let id: Option<String> = sqlx::query_scalar("SELECT id FROM tasks WHERE session_id = ?1")
             .bind(session_id.as_str())
-            .fetch_optional(self.pool())
+            .fetch_optional(self.as_ref().pool())
             .await?;
         id.map(TaskId::new).ok_or_else(|| {
             StorageError::InvalidData(format!(
@@ -80,7 +80,7 @@ impl TaskStore for Database {
     ) -> Result<Option<TaskId>, StorageError> {
         let id: Option<String> = sqlx::query_scalar("SELECT id FROM tasks WHERE session_id = ?1")
             .bind(session_id.as_str())
-            .fetch_optional(self.pool())
+            .fetch_optional(self.as_ref().pool())
             .await?;
         Ok(id.map(TaskId::new))
     }
@@ -88,7 +88,7 @@ impl TaskStore for Database {
     async fn session_for_task(&self, task_id: &TaskId) -> Result<Option<SessionId>, StorageError> {
         let id: Option<String> = sqlx::query_scalar("SELECT session_id FROM tasks WHERE id = ?1")
             .bind(task_id.as_str())
-            .fetch_optional(self.pool())
+            .fetch_optional(self.as_ref().pool())
             .await?;
         Ok(id.map(SessionId::new))
     }
@@ -150,7 +150,6 @@ impl TaskStore for MemoryTaskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionRecord, SessionRepository};
 
     /// One contract exercised against both implementations: ensure is
     /// idempotent and deterministic, and the association reads back in both
@@ -194,23 +193,25 @@ mod tests {
     #[tokio::test]
     async fn sqlite_store_honors_the_contract() {
         let db = Database::connect_in_memory().await.unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        assert_task_store_contract(&db, &SessionId::new(record.id)).await;
+        let session = db.test_session().await;
+        assert_task_store_contract(&db, &session).await;
     }
 
     #[tokio::test]
     async fn sqlite_task_rows_cascade_with_their_session() {
         let db = Database::connect_in_memory().await.unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let session = SessionId::new(record.id);
+        let session = db.test_session().await;
         let task = db
             .ensure_for_session(&session, leveler_core::now())
             .await
             .unwrap();
 
-        assert!(SessionRepository::new(&db).delete(&session).await.unwrap());
+        let deleted = sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(session.as_str())
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(deleted.rows_affected(), 1);
         assert_eq!(
             db.session_for_task(&task).await.unwrap(),
             None,

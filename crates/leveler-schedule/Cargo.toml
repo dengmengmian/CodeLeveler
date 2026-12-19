@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Global schedule definitions, occurrences, run history and a lightweight dispatcher."
 
 [dependencies]
-leveler-core = { workspace = true }
+leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../leveler-product-core" }
 leveler-client-protocol = { workspace = true }
 leveler-local-transport = { workspace = true }
 leveler-os-helper = { workspace = true }
@@ -24,8 +24,7 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 chrono-tz = "0.10"
-croner = "3"
-iana-time-zone = "0.1"
+leveler-triggers.workspace = true
 
 [dev-dependencies]
 async-trait = { workspace = true }

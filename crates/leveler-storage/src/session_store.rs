@@ -212,7 +212,7 @@ impl SessionStore for Database {
         .await
         .map_err(StorageError::from)?;
         if updated.rows_affected() != 1 {
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
+            return Err(leveler_runtime_storage::sqlite_stale_error(self, token).await);
         }
         Ok(())
     }
@@ -247,7 +247,7 @@ impl SessionStore for Database {
         .await
         .map_err(StorageError::from)?;
         if updated.rows_affected() != 1 {
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
+            return Err(leveler_runtime_storage::sqlite_stale_error(self, token).await);
         }
         Ok(())
     }

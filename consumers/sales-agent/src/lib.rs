@@ -8,6 +8,11 @@
 //! is checked by a deterministic oracle over the tool results; the model's own
 //! completion claim is never accepted as evidence.
 
+mod audit_context;
+pub mod audit_store;
+pub mod runtime_sales;
+pub mod sales_control;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

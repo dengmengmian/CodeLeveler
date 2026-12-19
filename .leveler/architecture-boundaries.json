@@ -94,14 +94,21 @@
         "leveler-execution",
         "leveler-skills",
         "leveler-win-confine",
-        "leveler-linux-confine"
+        "leveler-linux-confine",
+        "leveler-product-core",
+        "leveler-runtime-storage",
+        "leveler-extensions"
       ]
     },
     {
       "package": "leveler-storage",
       "allowed_internal": [
         "leveler-core",
-        "leveler-lifecycle"
+        "leveler-lifecycle",
+        "leveler-product-core",
+        "leveler-runtime-storage",
+        "leveler-coding-grants",
+        "leveler-coding-workflow"
       ]
     },
     {
@@ -124,15 +131,46 @@
         "leveler-core",
         "leveler-model",
         "leveler-lifecycle",
-        "leveler-storage"
+        "leveler-runtime-storage"
       ]
+    },
+    {
+      "package": "leveler-runtime-storage",
+      "allowed_internal": [
+        "leveler-core",
+        "leveler-lifecycle"
+      ]
+    },
+    {
+      "package": "leveler-product-core",
+      "allowed_internal": [
+        "leveler-core"
+      ]
+    },
+    {
+      "package": "leveler-memory",
+      "allowed_internal": []
+    },
+    {
+      "package": "leveler-triggers",
+      "allowed_internal": [
+        "leveler-core"
+      ]
+    },
+    {
+      "package": "leveler-extensions",
+      "allowed_internal": []
     }
   ],
   "forbidden_reach": [
     {
       "id": "core-no-coding-grants",
-      "sources": ["leveler-core"],
-      "targets": ["leveler-coding-grants"]
+      "sources": [
+        "leveler-core"
+      ],
+      "targets": [
+        "leveler-coding-grants"
+      ]
     },
     {
       "id": "mixed-no-product",
@@ -345,112 +383,6 @@
       "r1_id": "C-21/C-22",
       "reason": "Schedule dispatch speaks product client protocol; generic connector in P7+",
       "close_phase": "P7+"
-    },
-    {
-      "id": "R2-C06-core-home",
-      "kind": "forbidden_symbol",
-      "package": "leveler-core",
-      "file": "src/home.rs",
-      "symbols": [
-        "LevelerHome"
-      ],
-      "r1_id": "C-06",
-      "reason": "`.leveler` product home layout in core; injectable roots in P7",
-      "close_phase": "P7"
-    },
-    {
-      "id": "R2-C06-core-ids",
-      "kind": "forbidden_symbol",
-      "package": "leveler-core",
-      "file": "src/ids.rs",
-      "symbols": [
-        "GoalCheckpointId",
-        "GoalId"
-      ],
-      "r1_id": "C-06",
-      "reason": "Goal id types in shared ids; domain-owned ids in P7",
-      "close_phase": "P7"
-    },
-    {
-      "id": "R2-C06-core-exports",
-      "kind": "forbidden_symbol",
-      "package": "leveler-core",
-      "file": "src/lib.rs",
-      "symbols": [
-        "GoalCheckpointId",
-        "GoalId",
-        "LevelerHome"
-      ],
-      "r1_id": "C-06",
-      "reason": "Public re-export of above mixed core types; removed when P7 closes",
-      "close_phase": "P7"
-    },
-    {
-      "id": "R5-C05-storage-coding-grants",
-      "kind": "dependency",
-      "package": "leveler-storage",
-      "target": "leveler-coding-grants",
-      "chain": ["leveler-storage", "leveler-coding-grants"],
-      "r1_id": "C-05",
-      "reason": "The legacy Coding SQLite adapter still reads and writes the existing resource grant JSON.",
-      "close_phase": "R6"
-    },
-    {
-      "id": "R5-C05-storage-coding-grants-feature",
-      "kind": "feature",
-      "package": "leveler-storage",
-      "target": "leveler-coding-grants",
-      "feature": "coding",
-      "r1_id": "C-05",
-      "reason": "Coding alone opts into the legacy grant adapter.",
-      "close_phase": "R6"
-    },
-    {
-      "id": "R5-C05-unified-coding-grants",
-      "kind": "dependency",
-      "package": "leveler-engine-core",
-      "target": "leveler-coding-grants",
-      "chain": ["leveler-engine-core", "leveler-storage", "leveler-coding-grants"],
-      "r1_id": "C-05",
-      "reason": "Workspace-wide Cargo feature unification for the Coding SQLite adapter. Standalone isolation is checked independently.",
-      "close_phase": "R6"
-    },
-    {
-      "id": "R2-C03-storage-coding-workflow",
-      "kind": "dependency",
-      "package": "leveler-storage",
-      "target": "leveler-coding-workflow",
-      "chain": [
-        "leveler-storage",
-        "leveler-coding-workflow"
-      ],
-      "r1_id": "C-01/C-03",
-      "reason": "Storage sessions/terminal rows persist Coding AgentState/verification; separate schema in P7",
-      "close_phase": "P7"
-    },
-    {
-      "id": "R4-C03-storage-adapter",
-      "kind": "feature",
-      "package": "leveler-storage",
-      "target": "leveler-coding-workflow",
-      "feature": "coding",
-      "r1_id": "C-03",
-      "reason": "Optional legacy CodeLeveler session and goal adapters. Not enabled by the standalone engine.",
-      "close_phase": "R6"
-    },
-    {
-      "id": "R4-C03-unified-storage",
-      "kind": "dependency",
-      "package": "leveler-engine-core",
-      "target": "leveler-coding-workflow",
-      "chain": [
-        "leveler-engine-core",
-        "leveler-storage",
-        "leveler-coding-workflow"
-      ],
-      "r1_id": "C-03",
-      "reason": "Workspace-wide Cargo feature unification for legacy SQLite. Standalone dependency closure is checked independently.",
-      "close_phase": "R6"
     }
   ],
   "closed_exceptions": [
@@ -459,7 +391,10 @@
       "kind": "forbidden_symbol",
       "package": "leveler-core",
       "file": "src/resource_grant.rs",
-      "symbols": ["ConfiguredRemote", "RepositoryRead"],
+      "symbols": [
+        "ConfiguredRemote",
+        "RepositoryRead"
+      ],
       "r1_id": "C-05",
       "reason": "Coding grant wire types are owned by leveler-coding-grants.",
       "closed_in": "R5"
@@ -702,6 +637,119 @@
       "reason": "Request projection embeds Coding PromptAuthority variant; extension/alias migration in P4/R3",
       "close_phase": "P4",
       "closed_in": "R4"
+    },
+    {
+      "id": "R2-C06-core-home",
+      "kind": "forbidden_symbol",
+      "package": "leveler-core",
+      "file": "src/home.rs",
+      "symbols": [
+        "LevelerHome"
+      ],
+      "r1_id": "C-06",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R2-C06-core-ids",
+      "kind": "forbidden_symbol",
+      "package": "leveler-core",
+      "file": "src/ids.rs",
+      "symbols": [
+        "GoalCheckpointId",
+        "GoalId"
+      ],
+      "r1_id": "C-06",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R2-C06-core-exports",
+      "kind": "forbidden_symbol",
+      "package": "leveler-core",
+      "file": "src/lib.rs",
+      "symbols": [
+        "GoalCheckpointId",
+        "GoalId",
+        "LevelerHome"
+      ],
+      "r1_id": "C-06",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R5-C05-storage-coding-grants",
+      "kind": "dependency",
+      "package": "leveler-storage",
+      "target": "leveler-coding-grants",
+      "chain": [
+        "leveler-storage",
+        "leveler-coding-grants"
+      ],
+      "r1_id": "C-05",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R5-C05-storage-coding-grants-feature",
+      "kind": "feature",
+      "package": "leveler-storage",
+      "target": "leveler-coding-grants",
+      "feature": "coding",
+      "r1_id": "C-05",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R5-C05-unified-coding-grants",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-coding-grants",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-storage",
+        "leveler-coding-grants"
+      ],
+      "r1_id": "C-05",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R2-C03-storage-coding-workflow",
+      "kind": "dependency",
+      "package": "leveler-storage",
+      "target": "leveler-coding-workflow",
+      "chain": [
+        "leveler-storage",
+        "leveler-coding-workflow"
+      ],
+      "r1_id": "C-01/C-03",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R4-C03-storage-adapter",
+      "kind": "feature",
+      "package": "leveler-storage",
+      "target": "leveler-coding-workflow",
+      "feature": "coding",
+      "r1_id": "C-03",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
+    },
+    {
+      "id": "R4-C03-unified-storage",
+      "kind": "dependency",
+      "package": "leveler-engine-core",
+      "target": "leveler-coding-workflow",
+      "chain": [
+        "leveler-engine-core",
+        "leveler-storage",
+        "leveler-coding-workflow"
+      ],
+      "r1_id": "C-03",
+      "reason": "Product-only identities and adapters live outside the generic foundation and runtime storage closure.",
+      "closed_in": "R6"
     }
   ],
   "consumer_allowlists": [

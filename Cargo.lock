@@ -2034,13 +2034,13 @@ dependencies = [
  "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
- "leveler-core",
  "leveler-definition-trust",
  "leveler-engine-core",
  "leveler-execution",
  "leveler-lifecycle",
  "leveler-media",
  "leveler-model",
+ "leveler-product-core",
  "leveler-project",
  "leveler-provider",
  "leveler-skills",
@@ -2082,7 +2082,9 @@ dependencies = [
  "arboard",
  "async-trait",
  "base64 0.22.1",
+ "blake3",
  "chrono",
+ "dunce",
  "fs2",
  "futures",
  "leveler-agent",
@@ -2093,7 +2095,6 @@ dependencies = [
  "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
- "leveler-core",
  "leveler-cua",
  "leveler-definition-trust",
  "leveler-execution",
@@ -2105,6 +2106,7 @@ dependencies = [
  "leveler-model",
  "leveler-model-catalog",
  "leveler-native",
+ "leveler-product-core",
  "leveler-project",
  "leveler-provider",
  "leveler-schedule",
@@ -2165,7 +2167,6 @@ dependencies = [
  "leveler-coding-engine",
  "leveler-coding-grants",
  "leveler-coding-workflow",
- "leveler-core",
  "leveler-definition-trust",
  "leveler-eval",
  "leveler-execution",
@@ -2175,6 +2176,7 @@ dependencies = [
  "leveler-model",
  "leveler-model-catalog",
  "leveler-native",
+ "leveler-product-core",
  "leveler-project",
  "leveler-provider",
  "leveler-runtime-host",
@@ -2207,8 +2209,8 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "leveler-coding-grants",
- "leveler-core",
  "leveler-model",
+ "leveler-product-core",
  "schemars",
  "serde",
  "serde_json",
@@ -2241,11 +2243,11 @@ dependencies = [
  "leveler-coding-grants",
  "leveler-coding-workflow",
  "leveler-context",
- "leveler-core",
  "leveler-engine-core",
  "leveler-execution",
  "leveler-lifecycle",
  "leveler-model",
+ "leveler-product-core",
  "leveler-provider",
  "leveler-skills",
  "leveler-storage",
@@ -2318,10 +2320,10 @@ version = "1.0.30"
 dependencies = [
  "chrono",
  "fs2",
- "leveler-core",
+ "leveler-extensions",
+ "leveler-product-core",
  "serde",
  "serde_yaml_ng",
- "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
 ]
@@ -2337,7 +2339,8 @@ dependencies = [
  "leveler-core",
  "leveler-lifecycle",
  "leveler-model",
- "leveler-storage",
+ "leveler-runtime-storage",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2369,9 +2372,9 @@ dependencies = [
  "getrandom 0.2.17",
  "leveler-coding-context",
  "leveler-coding-grants",
- "leveler-core",
  "leveler-definition-trust",
  "leveler-linux-confine",
+ "leveler-product-core",
  "leveler-test-support",
  "leveler-win-confine",
  "libc",
@@ -2392,6 +2395,16 @@ dependencies = [
  "url",
  "windows-sys 0.59.0",
  "zeroize",
+]
+
+[[package]]
+name = "leveler-extensions"
+version = "1.0.30"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -2546,11 +2559,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-product-core"
+version = "1.0.30"
+dependencies = [
+ "leveler-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "leveler-project"
 version = "1.0.30"
 dependencies = [
  "fs2",
- "leveler-core",
+ "leveler-product-core",
  "serde",
  "serde_yaml_ng",
  "sha2 0.10.9",
@@ -2603,12 +2627,29 @@ dependencies = [
  "leveler-app",
  "leveler-client-protocol",
  "leveler-coding-engine",
- "leveler-core",
  "leveler-local-transport",
+ "leveler-product-core",
  "leveler-project",
  "nix 0.29.0",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "leveler-runtime-storage"
+version = "1.0.30"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "leveler-core",
+ "leveler-lifecycle",
+ "serde",
+ "serde_json",
+ "sqlx",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2622,18 +2663,17 @@ dependencies = [
  "async-trait",
  "chrono",
  "chrono-tz",
- "croner",
  "futures",
- "iana-time-zone",
  "leveler-app",
  "leveler-client-protocol",
- "leveler-core",
  "leveler-execution",
  "leveler-local-transport",
  "leveler-os-helper",
+ "leveler-product-core",
  "leveler-project",
  "leveler-storage",
  "leveler-test-support",
+ "leveler-triggers",
  "serde",
  "serde_json",
  "sqlx",
@@ -2648,8 +2688,9 @@ dependencies = [
 name = "leveler-skills"
 version = "1.0.30"
 dependencies = [
- "leveler-core",
  "leveler-definition-trust",
+ "leveler-extensions",
+ "leveler-product-core",
  "serde",
  "serde_yaml_ng",
  "tempfile",
@@ -2664,8 +2705,9 @@ dependencies = [
  "chrono",
  "leveler-coding-grants",
  "leveler-coding-workflow",
- "leveler-core",
  "leveler-lifecycle",
+ "leveler-product-core",
+ "leveler-runtime-storage",
  "serde",
  "serde_json",
  "sqlx",
@@ -2703,7 +2745,6 @@ dependencies = [
  "leveler-browser",
  "leveler-coding-context",
  "leveler-coding-grants",
- "leveler-core",
  "leveler-cua",
  "leveler-definition-trust",
  "leveler-execution",
@@ -2713,6 +2754,7 @@ dependencies = [
  "leveler-memory",
  "leveler-model",
  "leveler-native",
+ "leveler-product-core",
  "leveler-project",
  "leveler-skills",
  "leveler-test-support",
@@ -2735,6 +2777,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "leveler-triggers"
+version = "1.0.30"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "iana-time-zone",
+ "leveler-core",
+ "serde",
+ "sqlx",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "leveler-tui"
 version = "1.0.30"
 dependencies = [
@@ -2747,10 +2804,10 @@ dependencies = [
  "image",
  "leveler-client-protocol",
  "leveler-coding-grants",
- "leveler-core",
  "leveler-definition-trust",
  "leveler-lifecycle",
  "leveler-model",
+ "leveler-product-core",
  "leveler-skills",
  "leveler-tools",
  "leveler-update",
@@ -2778,7 +2835,7 @@ version = "1.0.30"
 dependencies = [
  "async-trait",
  "futures-util",
- "leveler-core",
+ "leveler-product-core",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

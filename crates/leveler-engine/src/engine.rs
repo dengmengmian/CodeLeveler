@@ -222,6 +222,16 @@ pub struct TaskTerminal {
     pub verification: Option<VerificationReport>,
 }
 
+impl From<leveler_engine_core::EngineBinding<'_, leveler_storage::Database>> for TaskEngine {
+    fn from(engine: leveler_engine_core::EngineBinding<'_, leveler_storage::Database>) -> Self {
+        Self {
+            stores: EngineStores::from_database(engine.database),
+            runtime_id: engine.runtime_id,
+            boot: engine.boot,
+        }
+    }
+}
+
 impl TaskEngine {
     /// Commit the canonical terminal event and every session lifecycle column
     /// (outcome + status + state) atomically, then forward the event. The same

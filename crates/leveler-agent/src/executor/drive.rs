@@ -9730,7 +9730,7 @@ impl AgentHarness for Drive<'_> {
                 Some((
                     format!("the {cap}-command budget is exhausted"),
                     BudgetExhaustion::new(
-                        BudgetDimension::Commands,
+                        BudgetDimension::Domain("commands"),
                         u64::from(self.commands_run),
                         cap,
                     ),
@@ -9748,7 +9748,7 @@ impl AgentHarness for Drive<'_> {
                     (
                         which,
                         BudgetExhaustion::new(
-                            BudgetDimension::ModifiedFiles,
+                            BudgetDimension::Domain("modified_files"),
                             epoch_file_count as u64,
                             cap,
                         ),

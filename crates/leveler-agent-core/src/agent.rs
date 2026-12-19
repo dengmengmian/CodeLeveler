@@ -21,6 +21,7 @@ use crate::usage::estimate_tokens;
 /// A model, the request shape every model step uses, and the mechanical limits
 /// the loop enforces. Everything else about a run comes from the
 /// [`AgentHarness`] handed to [`Agent::run`].
+#[derive(Clone)]
 pub struct Agent {
     runtime: Arc<dyn ModelRuntime>,
     model: ModelRef,
@@ -70,6 +71,13 @@ pub struct Agent {
 }
 
 impl Agent {
+    /// Reuse provider configuration for an independent turn.
+    pub fn for_turn(&self) -> Self {
+        self.clone()
+            .with_context_usage_anchor(Default::default())
+            .with_compaction_record(Default::default())
+    }
+
     pub fn new(runtime: Arc<dyn ModelRuntime>, model: ModelRef) -> Self {
         Self {
             runtime,
@@ -863,6 +871,21 @@ mod tests {
                 call.arguments["text"].as_str().unwrap_or("").to_string(),
             ))
         }
+    }
+
+    #[test]
+    fn concurrent_turns_never_share_accounting_handles() {
+        let (template, _) = agent(Scripted::new(vec![]));
+        let first = template.for_turn();
+        let second = template.for_turn();
+        assert!(!Arc::ptr_eq(
+            &first.context_usage_anchor(),
+            &second.context_usage_anchor()
+        ));
+        assert!(!Arc::ptr_eq(
+            &first.compaction_record(),
+            &second.compaction_record()
+        ));
     }
 
     fn agent(model: Scripted) -> (Agent, Arc<Scripted>) {

@@ -123,8 +123,8 @@ impl<'a> SessionRecapRepository<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TurnRepository;
     use crate::session_repo::{SessionRecord, SessionRepository};
-    use crate::turn_repo::TurnRepository;
 
     async fn db_with_turn() -> (Database, SessionId, String) {
         let db = Database::connect_in_memory().await.unwrap();

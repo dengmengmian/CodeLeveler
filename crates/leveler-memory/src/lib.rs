@@ -1,12 +1,11 @@
-//! Cross-session memory for CodeLeveler.
+//! Cross-session memory under explicit consumer-owned roots.
 //!
 //! The pipeline is isolated from the model's conversation: an observation
 //! inbox receives durable facts extracted after each turn, Dream consolidates
 //! those observations into Markdown topics, and a generated `MEMORY.md`
 //! manifest gives the agent a compact index it can read on demand.
 //!
-//! Data lives under the CodeLeveler home (`<LevelerHome>/memory/`) and is
-//! never written into the user's repository.
+//! Consumers choose scope, extraction policy, prompts and retention.
 
 #![deny(clippy::indexing_slicing)]
 

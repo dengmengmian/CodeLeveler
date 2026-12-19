@@ -22,7 +22,7 @@ impl EngineBoot {
         &self,
         runtime_id: &leveler_core::RuntimeId,
         tasks: &dyn leveler_storage::TaskStore,
-        turns: &dyn leveler_storage::TurnStore,
+        turns: &(impl leveler_storage::TurnStore + ?Sized),
         ownership: &dyn leveler_storage::OwnershipStore,
         session_id: &SessionId,
     ) -> Result<leveler_core::OwnershipToken, EngineError> {
@@ -42,7 +42,7 @@ impl EngineBoot {
         &self,
         runtime_id: &leveler_core::RuntimeId,
         tasks: &dyn leveler_storage::TaskStore,
-        turns: &dyn leveler_storage::TurnStore,
+        turns: &(impl leveler_storage::TurnStore + ?Sized),
         ownership: &dyn leveler_storage::OwnershipStore,
         session_id: &SessionId,
         admit: impl future::Future<Output = Result<T, EngineError>>,

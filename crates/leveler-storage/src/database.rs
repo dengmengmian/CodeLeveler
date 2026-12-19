@@ -1,9 +1,10 @@
 //! Database connection and migration.
 
 use std::path::Path;
-use std::str::FromStr;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+#[cfg(feature = "coding")]
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+#[cfg(feature = "coding")]
 use sqlx::{Pool, Sqlite};
 
 /// Embedded migrations, applied at startup.
@@ -67,150 +68,43 @@ async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Storage-layer errors.
-#[derive(Debug, thiserror::Error)]
-pub enum StorageError {
-    /// The query itself failed — connection, constraint, or syntax.
-    #[error("database error: {0}")]
-    Sqlx(#[from] sqlx::Error),
-    /// The same failure, named with the durable operation that was running.
-    /// A turn can fail minutes into tool execution; without this context the
-    /// surviving evidence says only that "the database failed", not which
-    /// write was interrupted.
-    #[error("database error during {operation}: {source}")]
-    During {
-        /// The durable operation that was running (for example `append event`).
-        operation: &'static str,
-        /// The SQLx failure itself, preserved for classification.
-        #[source]
-        source: sqlx::Error,
-    },
-    /// A migration could not be applied at startup.
-    #[error("migration error: {0}")]
-    Migrate(#[from] sqlx::migrate::MigrateError),
-    /// A row was read but could not be decoded: an unknown enum string, an
-    /// unparseable timestamp, or a payload version newer than this build
-    /// understands. Signals corruption or a downgrade, never a transient fault,
-    /// so retrying will not help.
-    #[error("invalid persisted data: {0}")]
-    InvalidData(String),
-    /// A durable file could not be secured or opened.
-    #[error("storage I/O error: {0}")]
-    Io(#[from] std::io::Error),
-}
+pub use leveler_runtime_storage::StorageError;
 
-impl StorageError {
-    /// Name the durable operation a query failed in.
-    pub(crate) fn during(operation: &'static str, source: sqlx::Error) -> Self {
-        Self::During { operation, source }
-    }
-
-    /// Attach an operation name to a failure that came from raw SQLx.
-    pub(crate) fn with_operation(self, operation: &'static str) -> Self {
-        match self {
-            Self::Sqlx(source) => Self::during(operation, source),
-            other => other,
-        }
-    }
-
-    /// Whether the failure is an environment/resource condition a later attempt
-    /// may survive, rather than a durable data or contract error.
-    ///
-    /// Diagnostic only: no writer is retried automatically. A write whose
-    /// outcome is unknown must not be replayed; the recovery gate owns that
-    /// decision. Read-only callers may use this to choose a bounded retry.
-    pub fn is_transient_environment(&self) -> bool {
-        let error = match self {
-            Self::Sqlx(error) | Self::During { source: error, .. } => error,
-            _ => return false,
-        };
-        match error {
-            sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => true,
-            sqlx::Error::Database(database) => matches!(
-                database.code().as_deref(),
-                // SQLITE_BUSY, SQLITE_IOERR, SQLITE_FULL, SQLITE_CANTOPEN,
-                // SQLITE_PROTOCOL, SQLITE_LOCKED.
-                Some("5" | "10" | "13" | "14" | "15" | "6")
-            ),
-            _ => false,
-        }
-    }
-}
-
-/// A handle to the SQLite database (WAL mode, foreign keys on).
+/// The CodeLeveler database and its domain schema, over the shared runtime pool.
 #[derive(Debug, Clone)]
-pub struct Database {
-    pub(crate) pool: Pool<Sqlite>,
-}
+pub struct Database(leveler_runtime_storage::Database);
 
 impl Database {
-    /// Open (creating if needed) a database at `path` and run migrations.
+    /// Open the product database with its historical migration catalog.
     #[cfg(feature = "coding")]
     pub async fn connect(path: &Path) -> Result<Self, StorageError> {
-        Self::open(path, run_migrations).await
+        Ok(Self(
+            leveler_runtime_storage::Database::open(path, run_migrations).await?,
+        ))
     }
 
-    /// Open an independent runtime database with no product tables.
+    /// Open the standalone schema. Prefer the runtime crate for independent hosts.
     pub async fn connect_runtime(path: &Path) -> Result<Self, StorageError> {
-        static RUNTIME: sqlx::migrate::Migrator = sqlx::migrate!("./runtime_migrations");
-        Self::open(path, async |pool| {
-            RUNTIME.run(pool).await?;
-            Ok(())
-        })
-        .await
+        Ok(Self(
+            leveler_runtime_storage::Database::connect_runtime(path).await?,
+        ))
     }
 
-    async fn open(
-        path: &Path,
-        migrate: impl AsyncFnOnce(&Pool<Sqlite>) -> Result<(), StorageError>,
-    ) -> Result<Self, StorageError> {
-        let options = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))
-            .unwrap_or_else(|_| SqliteConnectOptions::new().filename(path))
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .foreign_keys(true);
-
-        // SQLite cannot change FK enforcement inside SQLx's migration transaction.
-        // Keep migrations on a private connection so rebuilding the parent table
-        // cannot cascade-delete child history. Never expose this pool to callers.
-        let migration_pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options.clone().foreign_keys(false))
-            .await?;
-        let result = async {
-            migrate(&migration_pool).await?;
-            if !sqlx::query("PRAGMA foreign_key_check")
-                .fetch_all(&migration_pool)
-                .await?
-                .is_empty()
-            {
-                return Err(StorageError::InvalidData(
-                    "migration left broken foreign keys".into(),
-                ));
-            }
-            Ok::<_, StorageError>(())
-        }
-        .await;
-        migration_pool.close().await;
-        result?;
-        // Session history contains the user's conversation and tool
-        // arguments/results. SQLite's default mode follows the umask, so an
-        // existing or freshly created database and its sidecars are made
-        // owner-only before any pool is exposed to callers.
-        leveler_core::private_fs::restrict_sqlite(path)?;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(options)
-            .await?;
-        Ok(Self { pool })
+    #[cfg(feature = "coding")]
+    pub(crate) fn from_pool(pool: Pool<Sqlite>) -> Self {
+        Self(leveler_runtime_storage::Database::from_pool(pool))
     }
 
-    /// Open an in-memory database (used by tests) and run migrations.
+    /// The shared runtime backend for this product database.
+    pub fn runtime(&self) -> &leveler_runtime_storage::Database {
+        &self.0
+    }
+
+    /// Open an in-memory product database for tests.
     #[cfg(feature = "coding")]
     pub async fn connect_in_memory() -> Result<Self, StorageError> {
-        let options = SqliteConnectOptions::from_str("sqlite::memory:")
-            .unwrap()
+        let options = SqliteConnectOptions::new()
+            .in_memory(true)
             .foreign_keys(false);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -218,34 +112,28 @@ impl Database {
             .await?;
         run_migrations(&pool).await?;
         sqlx::query("PRAGMA foreign_keys=ON").execute(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self(leveler_runtime_storage::Database::from_pool(pool)))
     }
+}
 
-    /// Insert the initial session and task association in one transaction.
-    pub async fn create_runtime_session(&self) -> Result<leveler_core::SessionId, StorageError> {
-        let session = leveler_core::SessionId::generate();
-        let now = leveler_core::now().to_rfc3339();
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO sessions(id,status,state,created_at,updated_at) VALUES(?1,'created','created',?2,?2)")
-            .bind(session.as_str()).bind(&now).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO tasks(id,session_id,created_at) VALUES(?1,?1,?2)")
-            .bind(session.as_str())
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(session)
+impl AsRef<leveler_runtime_storage::Database> for Database {
+    fn as_ref(&self) -> &leveler_runtime_storage::Database {
+        self.runtime()
     }
+}
 
-    pub(crate) fn pool(&self) -> &Pool<Sqlite> {
-        &self.pool
+impl std::ops::Deref for Database {
+    type Target = leveler_runtime_storage::Database;
+
+    fn deref(&self) -> &Self::Target {
+        self.runtime()
     }
 }
 
 /// Build a genuine pre-`before` database: apply only the migrations an older
 /// binary would have recorded. Test-only; production code never creates a
 /// legacy store.
-#[cfg(test)]
+#[cfg(all(test, feature = "coding"))]
 pub(crate) async fn create_legacy_database(path: &Path, before: i64) -> sqlx::SqliteConnection {
     use sqlx::ConnectOptions;
     use sqlx::migrate::Migrate;
@@ -292,9 +180,97 @@ pub async fn peek_repository(db_path: &Path) -> Option<String> {
     repository.filter(|r| !r.trim().is_empty())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "coding"))]
 mod tests {
     use super::*;
+
+    use crate::{SessionInputRepository, SessionInputState, SessionRecord, SessionRepository};
+    use leveler_core::{SessionId, TurnId};
+
+    /// Legacy-shaped rows (pre-0003 columns omitted) must read the migration
+    /// defaults — this is what an existing database sees after upgrading.
+    #[tokio::test]
+    async fn legacy_rows_read_migration_defaults() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
+        SessionRepository::new(&db).create(&record).await.unwrap();
+        let session = SessionId::new(record.id);
+        // A pre-0003 sessions row never wrote mode/sandbox/kind/outcome.
+        let (mode, sandbox, kind, outcome): (String, i64, String, Option<String>) =
+            sqlx::query_as("SELECT mode, sandbox, kind, outcome FROM sessions WHERE id = ?1")
+                .bind(session.as_str())
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        // 0003 default was workspace_write; 0012/0013 remap to assisted profiles.
+        assert_eq!(mode, "assisted");
+        assert_eq!(sandbox, 0);
+        assert_eq!(kind, "direct");
+        assert_eq!(outcome, None);
+    }
+
+    /// A database that stopped at the original input journal still opens.
+    /// Pending rows gain a zero revision and keep their admitting turn.
+    #[tokio::test]
+    async fn a_pre_management_pending_row_survives_the_steer_columns() {
+        let db = Database::connect_in_memory().await.unwrap();
+        let record = SessionRecord::new("/r", "g", "m", leveler_core::now());
+        SessionRepository::new(&db).create(&record).await.unwrap();
+        let session_id = SessionId::new(record.id);
+        let now = leveler_core::now();
+        sqlx::query("DROP TABLE session_inputs")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0050_session_inputs.sql"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_inputs \
+             (id, session_id, turn_id, content, state, reason, created_at) \
+             VALUES ('old-pending', ?1, 'turn-old', '历史追加', 'pending', '', ?2), \
+                    ('old-consumed', ?1, 'turn-old', '已经交付', 'consumed', '', ?2)",
+        )
+        .bind(session_id.as_str())
+        .bind(now.to_rfc3339())
+        .execute(db.pool())
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0058_steer_management.sql"))
+            .execute(db.pool())
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../migrations/0067_session_input_attachments.sql"
+        ))
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+        let repo = SessionInputRepository::new(&db);
+        let pending = repo
+            .load(&session_id, "old-pending")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.content, "历史追加");
+        assert_eq!(pending.state, SessionInputState::Pending);
+        assert_eq!(pending.revision, 0);
+        assert!(!pending.priority);
+        assert_eq!(
+            pending.origin_turn_id.as_ref().map(TurnId::as_str),
+            Some("turn-old")
+        );
+        let consumed = repo
+            .load(&session_id, "old-consumed")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(consumed.state, SessionInputState::Consumed);
+        assert_eq!(consumed.origin_turn_id, None);
+        assert_eq!(consumed.revision, 0);
+    }
 
     /// A mid-turn failure must name the durable operation, and an environment
     /// condition must be distinguishable from a data/contract error. No writer
@@ -726,9 +702,9 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(messages, 1);
-        db.pool.close().await;
+        db.pool().close().await;
         // Every later startup must accept the same immutable legacy record.
-        Database::connect(&path).await.unwrap().pool.close().await;
+        Database::connect(&path).await.unwrap().pool().close().await;
     }
 
     #[tokio::test]

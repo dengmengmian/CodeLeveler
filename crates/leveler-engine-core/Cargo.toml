@@ -15,7 +15,7 @@ jsonschema = { version = "0.26", default-features = false }
 leveler-core.workspace = true
 leveler-lifecycle.workspace = true
 leveler-model.workspace = true
-leveler-storage.workspace = true
+leveler-storage = { package = "leveler-runtime-storage", path = "../leveler-runtime-storage", version = "1.0.30" }
 async-trait.workspace = true
 fs2.workspace = true
 serde.workspace = true
@@ -27,3 +27,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }

@@ -505,14 +505,11 @@ impl<'a> EventRepository<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_repo::{SessionRecord, SessionRepository};
     use crate::turn_repo::TurnRepository;
 
     async fn db_with_session() -> (Database, SessionId) {
         let db = Database::connect_in_memory().await.unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let id = SessionId::new(record.id);
+        let id = db.test_session().await;
         (db, id)
     }
 
@@ -723,9 +720,7 @@ mod tests {
     #[tokio::test]
     async fn sequences_are_scoped_per_session() {
         let (db, a) = db_with_session().await;
-        let record = SessionRecord::new("/repo", "other", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let b = SessionId::new(record.id);
+        let b = db.test_session().await;
 
         let repo = EventRepository::new(&db);
         repo.append(&a, None, "x", "{}", leveler_core::now())
@@ -885,25 +880,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rec.turn_id.as_deref(), Some(turn.id.as_str()));
-    }
-
-    /// Legacy-shaped rows (pre-0003 columns omitted) must read the migration
-    /// defaults — this is what an existing database sees after upgrading.
-    #[tokio::test]
-    async fn legacy_rows_read_migration_defaults() {
-        let (db, session) = db_with_session().await;
-        // A pre-0003 sessions row never wrote mode/sandbox/kind/outcome.
-        let (mode, sandbox, kind, outcome): (String, i64, String, Option<String>) =
-            sqlx::query_as("SELECT mode, sandbox, kind, outcome FROM sessions WHERE id = ?1")
-                .bind(session.as_str())
-                .fetch_one(db.pool())
-                .await
-                .unwrap();
-        // 0003 default was workspace_write; 0012/0013 remap to assisted profiles.
-        assert_eq!(mode, "assisted");
-        assert_eq!(sandbox, 0);
-        assert_eq!(kind, "direct");
-        assert_eq!(outcome, None);
     }
 
     /// R007 F2 accident regression: an assistant narration containing
@@ -1079,9 +1055,7 @@ mod tests {
     #[tokio::test]
     async fn registered_secrets_do_not_cross_sessions() {
         let (db, session_a) = db_with_session().await;
-        let record = SessionRecord::new("/repo", "other", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let session_b = SessionId::new(record.id);
+        let session_b = db.test_session().await;
 
         let secret = "alpha-cross-session-value";
         leveler_core::clear_session_secrets(session_a.as_str());

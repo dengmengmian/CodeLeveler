@@ -93,7 +93,7 @@ pub async fn dispatch_calls(
     dispatch_calls_at_step(tools, calls, None, cancellation, on_event).await
 }
 
-pub(crate) async fn dispatch_calls_at_step(
+pub async fn dispatch_calls_at_step(
     tools: &dyn ToolRuntime,
     calls: Vec<ToolCall>,
     step: Option<u32>,

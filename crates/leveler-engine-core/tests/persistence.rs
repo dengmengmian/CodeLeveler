@@ -14,6 +14,7 @@ async fn task_owner(db: &Database, session: &leveler_core::SessionId) -> TaskOwn
 #[tokio::test]
 async fn durable_input_survives_an_abandoned_turn_and_live_owners_exclude_siblings() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let first = PersistentEngine::open(dir.path()).await.unwrap();
     let session = first.create().await.unwrap();
     let user = |s: &str| Message::text(Role::User, s);
@@ -79,6 +80,7 @@ async fn durable_input_survives_an_abandoned_turn_and_live_owners_exclude_siblin
 #[tokio::test]
 async fn committed_cancellation_propagates_after_the_request_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let turn = engine
@@ -106,6 +108,7 @@ async fn committed_cancellation_propagates_after_the_request_is_dropped() {
 #[tokio::test]
 async fn invalid_resume_leaves_the_task_unclaimed() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let db = Database::connect_runtime(&dir.path().join("runtime.sqlite"))
@@ -122,6 +125,7 @@ async fn invalid_resume_leaves_the_task_unclaimed() {
 #[tokio::test]
 async fn concurrent_starts_advance_the_epoch_only_for_the_live_owner() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let first = PersistentEngine::open(dir.path()).await.unwrap();
     let second = PersistentEngine::open(dir.path()).await.unwrap();
     let session = first.create().await.unwrap();
@@ -147,6 +151,7 @@ async fn concurrent_starts_advance_the_epoch_only_for_the_live_owner() {
 #[tokio::test]
 async fn cancellation_is_durable_and_cannot_be_overridden_by_success() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let turn = engine
@@ -182,6 +187,7 @@ async fn cancellation_is_durable_and_cannot_be_overridden_by_success() {
 #[tokio::test]
 async fn resume_does_not_repeat_the_seed_or_reopen_a_cancelled_task() {
     let dir = tempfile::tempdir().unwrap();
+    leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
     let engine = PersistentEngine::open(dir.path()).await.unwrap();
     let session = engine.create().await.unwrap();
     let user = Message::text(Role::User, "initial");
@@ -217,4 +223,14 @@ async fn resume_does_not_repeat_the_seed_or_reopen_a_cancelled_task() {
     ));
     assert_eq!(task_owner(&db, &session).await, before);
     assert_eq!(engine.events(&session).await.unwrap().len(), 7);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_shared_root_is_refused_before_creating_user_data() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(PersistentEngine::open(root.path()).await.is_err());
+    assert!(root.path().read_dir().unwrap().next().is_none());
 }

@@ -442,7 +442,6 @@ async fn real_sales_audit_reopens_in_a_second_process() {
 
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("home")).unwrap();
-    std::fs::create_dir(root.path().join("runtime")).unwrap();
     let reference = format!("REVIEW-{}", EventId::generate());
     let first = child(root.path(), "initial", (REFERENCE, &reference)).await;
     let second = child(root.path(), "resumed", (SESSION, first.session.as_str())).await;

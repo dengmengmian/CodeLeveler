@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Self-update for CodeLeveler: resolve a GitHub release, verify it, install it, restart."
 
 [dependencies]
-leveler-core = { workspace = true }
+leveler-core = { package = "leveler-product-core", version = "1.0.30", path = "../leveler-product-core" }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true }

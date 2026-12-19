@@ -29,7 +29,7 @@ mod dispatch;
 mod manage;
 mod notify;
 mod notify_host;
-mod rule;
+
 mod store;
 
 use std::path::PathBuf;
@@ -43,6 +43,11 @@ pub use dispatch::{
     DispatchSummary, Dispatcher, NativeActionClass, NativeActionExecutor, NativeExecutionReport,
     NativeExecutionRequest, NativeRunStatus, RuntimeConnector, UsageReader,
 };
+use leveler_triggers::timestamp;
+pub use leveler_triggers::{
+    LocalTime, OccurrenceId, RunId, ScheduleError, ScheduleId, ScheduleTrigger, WeekdaySet,
+    host_timezone, parse_cron, parse_timezone,
+};
 pub use manage::{ScheduleManager, doctor_checks};
 pub use notify::{
     NotificationDelivery, NotificationGateway, NotificationPermission, NotificationPlan,
@@ -50,7 +55,6 @@ pub use notify::{
     notification_identifier, plan_owns_occurrence, simple_display_notification, sync_notification,
 };
 pub use notify_host::platform_gateway;
-pub use rule::{LocalTime, ScheduleTrigger, WeekdaySet, host_timezone, parse_cron, parse_timezone};
 pub use store::{Claim, HandedOffRun, Recovered, RunFacts, RunOutcome, ScheduleStore};
 pub use wakeup::{WakeupError, WakeupRegistration, WakeupSpec, WakeupStatus};
 
@@ -852,62 +856,6 @@ impl UnattendedGrant {
     }
 }
 
-macro_rules! schedule_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        pub struct $name(String);
-
-        impl $name {
-            /// Wrap an existing identifier.
-            pub fn new(value: impl Into<String>) -> Self {
-                Self(value.into())
-            }
-
-            /// Generate a fresh identifier.
-            pub fn generate() -> Self {
-                Self(leveler_core::new_uuid_string())
-            }
-
-            /// Borrow the underlying string.
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl std::fmt::Display for $name {
-            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str(&self.0)
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(value: String) -> Self {
-                Self(value)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(value: &str) -> Self {
-                Self(value.to_owned())
-            }
-        }
-    };
-}
-
-schedule_id!(
-    /// Identifies one schedule definition.
-    ScheduleId
-);
-schedule_id!(
-    /// Identifies one scheduled slot for a definition.
-    OccurrenceId
-);
-schedule_id!(
-    /// Identifies one execution attempt of an occurrence.
-    RunId
-);
-
 /// What to do with a pending slot whose time passed while no dispatcher was
 /// available.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1487,36 +1435,6 @@ pub struct ScheduleRun {
     pub deadline_at: Option<DateTime<Utc>>,
     pub cancel_requested_at: Option<DateTime<Utc>>,
     pub cancel_issued_at: Option<DateTime<Utc>>,
-}
-
-/// Schedule-domain failures. Runtime/action failures are recorded on the run,
-/// not returned as one of these.
-#[derive(Debug, thiserror::Error)]
-pub enum ScheduleError {
-    #[error("schedule database error: {0}")]
-    Database(#[from] sqlx::Error),
-    #[error("schedule migration error: {0}")]
-    Migration(#[from] sqlx::migrate::MigrateError),
-    #[error("schedule I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("invalid schedule: {0}")]
-    Invalid(String),
-    #[error("schedule not found: {0}")]
-    NotFound(ScheduleId),
-    /// The definition changed after the client read it. Refusing is the only
-    /// safe answer: applying the stale view would silently overwrite a newer
-    /// definition the user has not seen.
-    #[error("schedule {0} changed since it was read; refresh and retry")]
-    Conflict(ScheduleId),
-    #[error("scheduled session mismatch: {0}")]
-    SessionMismatch(String),
-    #[error("runtime connection failed: {0}")]
-    Runtime(String),
-}
-
-/// Stable RFC3339 text for lexicographic comparison and human display.
-pub(crate) fn timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 pub(crate) fn parse_timestamp(raw: &str) -> Result<DateTime<Utc>, ScheduleError> {

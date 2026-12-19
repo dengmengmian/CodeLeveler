@@ -1658,6 +1658,11 @@ async fn an_extension_error_after_invocation_is_not_a_registry_refusal() {
     let mut fx = fixture(vec![
         tool_call("bad", "probe", serde_json::json!({})),
         tool_call("ran", "probe", serde_json::json!({"n":1})),
+        tool_call(
+            "missing",
+            "read",
+            serde_json::json!({"path":"not-present.txt"}),
+        ),
         declared_answer(),
     ])
     .await;
@@ -1683,14 +1688,14 @@ async fn an_extension_error_after_invocation_is_not_a_registry_refusal() {
         .find(|r| r.turn_id.is_some())
         .unwrap();
     let turn = TurnId::new(row.turn_id.unwrap());
-    for (step, call) in [(1, "bad"), (2, "ran")] {
+    for (step, call) in [(1, "bad"), (2, "ran"), (3, "missing")] {
         let command = OperationScope::command_id(&turn, "main", step, call);
         let id = OperationScope::operation_id(&fx.session, &command);
         let op = OperationStore::get(&fx.db, &fx.session, &id)
             .await
             .unwrap()
             .unwrap();
-        if step == 1 {
+        if call != "ran" {
             assert!(matches!(
                 op.state,
                 OperationState::Settled(OperationResult {

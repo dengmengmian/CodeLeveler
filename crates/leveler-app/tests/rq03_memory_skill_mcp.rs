@@ -138,7 +138,7 @@ domains:
 }
 
 fn copy_memory(repo: &Path) {
-    let workspace = leveler_memory::storage::workspace_dir_name(repo);
+    let workspace = leveler_app::memory::workspace::workspace_dir_name(repo);
     let source = home_dir()
         .join(".leveler/memory/workspaces")
         .join(&workspace);

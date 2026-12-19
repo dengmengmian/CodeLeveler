@@ -774,7 +774,7 @@ async fn a_reviewer_reads_memory_through_the_bounded_tool() {
     .await;
 
     let storage =
-        leveler_memory::MemoryStorage::for_workspace(tmp.path(), &tmp.path().join("memory"));
+        leveler_app::memory::workspace::for_workspace(tmp.path(), &tmp.path().join("memory"));
     storage.ensure_initialized().unwrap();
     let topic = storage.workspace_dir().join("topics/order-settlement.md");
     std::fs::create_dir_all(topic.parent().unwrap()).unwrap();
@@ -834,7 +834,7 @@ async fn a_reviewer_reads_memory_through_the_bounded_tool() {
 async fn a_paused_memory_setting_removes_review_recall() {
     let (tmp, server, app, client, session) = harness(vec![final_response("审查完成。")]).await;
     let storage =
-        leveler_memory::MemoryStorage::for_workspace(tmp.path(), &tmp.path().join("memory"));
+        leveler_app::memory::workspace::for_workspace(tmp.path(), &tmp.path().join("memory"));
     storage.ensure_initialized().unwrap();
     let topic = storage.workspace_dir().join("topics/order-settlement.md");
     std::fs::create_dir_all(topic.parent().unwrap()).unwrap();

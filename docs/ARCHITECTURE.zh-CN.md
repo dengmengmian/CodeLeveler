@@ -7,8 +7,7 @@
 ## 状态与范围
 
 - **决策：** ADR-0001 — CodeLeveler 是基于通用、领域无关 Agent Runtime 建设的生产级 Coding Agent；CodeLeveler 是消费者，不是 Runtime 的领域边界。
-- **当前状态：** Runtime 边界按阶段强制。本文档同时描述当前已强制内容与有意延期的内容，不宣称完整 Runtime 已抽取完成。
-- **当前硬边界：** 内核（`leveler-agent-core`）、模型词汇（`leveler-model`）、协议适配（`leveler-protocol`）、Provider Runtime（`leveler-provider`）、通用生命周期（`leveler-lifecycle`）与可选共享目录（`leveler-model-catalog`）已做依赖边界检查。`leveler-storage`、`leveler-tools`、`leveler-execution` 与 Coding Harness 仍带有登记在精确 ratchet 中的耦合。
+- 生产依赖规则见 [架构门禁](../.leveler/architecture-boundaries.json)。独立消费必须同时验证最小源码构建和运行时行为。
 
 - `leveler-context` 接收领域提供的摘要指令。默认折叠不解释工具参数中的路径。CodeLeveler 用 `leveler-coding-context` 选择首次或增量摘要指令，并通过 `ContextSummarizer::references` 提供会话恢复时的文件引用。无摘要时仍按原有窗口与失败契约处理。
 
@@ -45,7 +44,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 - Optional Capability（如共享 Model Catalog）可以依赖通用 Runtime/Infrastructure crate，**不得**依赖 Product Host 或 Domain crate。
 - Domain crate 可以依赖通用契约和其他 Domain crate，但不得被通用 crate 引入。
 - Product Host 可以组合 Runtime、Optional Capability 与 Domain crate；下层绝不得反向依赖。
-- 暂未解耦的 Mixed crate（`leveler-storage`、`leveler-tools`、`leveler-execution`、`leveler-memory`、`leveler-skills`、`leveler-schedule`、`leveler-local-transport`、`leveler-core` 内部、`leveler-model` 内部）只能通过 `.leveler/architecture-boundaries.json` 中的精确 ratchet 条目保留现有边。条目必须写明源、目标/实际依赖路径或符号/文件、R1 耦合 ID、现存原因与计划关闭阶段。禁止 wildcard 和自动刷新；已关闭条目列入 `closed_exceptions`，不得重新出现。
+- 三条存量例外限定在产品宿主、调度和客户端传输。已关闭的通用依赖禁止重新引入。
 
 ### Authority 与机制分离
 
@@ -58,7 +57,15 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 独立消费者通过 `leveler-engine-core::PersistentEngine::open` 使用自己的状态目录和 `runtime.sqlite`。不需要工作区、产品配置或 Goal 表。每次执行持有 OS 文件锁，恢复使用同一目录的运行时身份、boot 存活证明和单调 epoch。重启后调用 `recover` 结算中断，读取 `history` 和 `events` 后由领域决定下一步。恢复不会自动重放模型或工具调用。
 
-`leveler-coding-engine` 保留 `leveler_engine` 库名、既有客户端事件和 `sessions.db`。它与独立运行时共用输入 WAL、所有权、请求计量、终态事务和恢复判定。通用事件沿用持久行的 ID 与序号，机械事件严格解码，领域数据按命名空间和版本保留。独立构建关闭 Storage 的 `coding` 功能。整个工作区编译时 Cargo 会合并该功能，因此还须单独检查消费者依赖闭包。
+`leveler-coding-engine` 保留 `leveler_engine` 库名、既有客户端事件和 `sessions.db`。它与独立运行时共用输入 WAL、所有权、请求计量、终态事务和恢复判定。通用事件沿用持久行的 ID 与序号，机械事件严格解码，领域数据按命名空间和版本保留。共享写入器位于 `leveler-runtime-storage`。产品库在原连接上应用独立的迁移目录，保留历史表。升级前停写并备份数据库和 WAL，回退时还原同一份一致快照。旧二进制可能拒绝新迁移。
+
+### 组装与宿主
+
+在 [独立消费者](../consumers/sales-agent/README.md) 中，`RuntimeBuilder::new(state_dir).build(agent, mode)` 接收带有 Provider 配置的 Agent。凭据由消费者提供，工具由 `RuntimeDomain` 解析，完成策略读取实际执行证据。各产品使用独立的私有目录、凭据与资源授权。CodeLeveler 通过同一 Builder 持有进程身份和启动租约，Coding 适配器保留产品的事件、上下文和完成判断。
+
+`RuntimeHost` 既可在进程内使用，也可通过 Unix 本地 IPC 访问。协议 v1 校验 UID、产品凭据及版本，支持带序号的事件重连。控制命令绑定 ID 和指纹，响应丢失只允许按原 ID 查询或重投。未知副作用或已确认但缺失对话结果的动作都需要先核对。独立库把结果行与操作记录的关联放在同一事务中。单次审批不产生常设授权。产品原有的本地传输协议继续独立演进。
+
+按需使用 `MemoryStorage::for_namespace`、`leveler_extensions::load_approved` 和 `leveler_triggers::claim_due`。前者按业务身份隔离全局和局部记忆。过程包按引用文件一同校验，工具权限单独授予。触发器由消费者提供 SQLite 表和动作结算，过期租约收敛为未知且不重试，最小表契约见该包测试。
 
 ### 工具准入与执行证据
 
@@ -68,40 +75,17 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 
 ## 目录归属与迁移表
 
-参考目标布局为 `runtime/crates/`、`capabilities/`、`domains/coding/`、`products/codeleveler/`、`apps/`、`tools/`、`configs/`、`docs/`。当前仓库在边界建设期仍将所有 Rust workspace 成员放在 `crates/`。在没有完成依赖/语义隔离前仅移动目录只会增加路径风险，因此迁移分期进行：
+包名省略 `leveler-` 前缀，目录列为下一阶段目标。当前包在 `crates/`，开发入口 `xtask` 位于仓库根目录。
 
-| 当前位置 | 逻辑归属 | 目标位置 | 当前可否独立使用 | 允许生产依赖 | 迁移前置条件 / 风险 | 计划阶段 / 状态 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `crates/leveler-agent-core` | Generic Runtime | `runtime/crates/leveler-agent-core` | 是（kernel 边界已验证） | `leveler-model`（传递 `leveler-core`） | 仅在共享 runtime/ workspace 拆分决策后移动目录 | 目标路径延期；边界门禁已生效 |
-| `crates/leveler-model` | 通用运行时契约 | `runtime/crates/leveler-model` | 是 | `leveler-core` | C-07 | 领域通知和修复使用命名空间，历史消息保留原有序列化标签。通知仅供参考，协议修复只能由可信 Harness 发出。 |
-| `crates/leveler-protocol` | Pluggable Infrastructure | `capabilities/protocol` 或 `runtime/crates` | 是 | `leveler-core`、`leveler-model` | 仅目录移动；只声明已实现协议 | 目标路径延期；边界门禁已生效 |
-| `crates/leveler-provider` | Generic Runtime（可插拔 Provider Runtime） | `runtime/crates/leveler-provider` | P1 资产/目录移出后：是 | `leveler-core`、`leveler-model`、`leveler-protocol` | R1 C-15：catalog/presets/official_facts 与仓库相对资产必须移出 | **P1 已移出**（资产进入 `leveler-model-catalog`）；R2 保持目录位置 |
-| `crates/leveler-model-catalog` | Optional Capability | `capabilities/model-catalog` | 是（自包含 crate 与资产） | `leveler-provider`（配置类型）、`leveler-model`、`leveler-core`、`leveler-protocol` | R2 创建为共享模型/Provider 目录数据与资产的单一来源；同步 CLI/xtask/CI 路径 | **R2 已在 `crates/` 完成**；目标目录移动延期 |
-| `crates/leveler-lifecycle` | Generic Runtime contracts | `runtime/crates/leveler-lifecycle` | P2 拆分后：是（无内部依赖） | 无内部依赖；`serde`、`thiserror` | R1 C-04：Coding workflow 类型迁入 `leveler-coding-workflow`；wire 字符串不变 | **P2 拆分完成**；目标目录移动延期 |
-| `crates/leveler-coding-workflow` | Coding Domain | `domains/coding/leveler-coding-workflow` | 仅 Domain | `leveler-lifecycle` | R2 创建以物理分离 AgentState/Plan/Requirement/Verification/Review/Checkpoint/ChildSpawnSpec；Engine/Storage 仍耦合 | **R2 已在 `crates/` 完成**；目标目录移动延期 |
-| `crates/leveler-core` | Foundation | `runtime/crates/leveler-core` | ID / epoch | — | C-06 | Home |
-| `crates/leveler-coding-grants` | Coding | `domains/coding/grants` | Coding only | serde | C-05 | Permission V2 |
-| `crates/leveler-engine-core` | 通用运行时 | `runtime/crates/leveler-engine-core` | 无工作区持久会话 | Core、Lifecycle、Model、Storage | C-01/C-02/C-26 | 独立消费检查 |
-| `crates/leveler-engine` | Coding 适配器 | `domains/coding/leveler-coding-engine` | CodeLeveler 专用 | 通用引擎、Coding 策略及执行端口 | 旧 wire、Goal 和投影 | 保留产品兼容性 |
-| `crates/leveler-storage` | Generic Runtime（混合） | `runtime/crates/leveler-storage` | 部分：SQLite store 可复用，schema 混合 | `leveler-core`、`leveler-lifecycle`、`leveler-coding-workflow` 已 ratchet | R1 C-03/C-27：共享 sessions.db 与 69 个迁移；需 P7 增量拆分 | 延期；精确 ratchet；P7 关闭 |
-| `crates/leveler-context` | Generic Runtime | `runtime/crates/leveler-context` | 是 | `leveler-model` | 窗口预算、消息配对、折叠、附件身份和历史标记 | R3 已拆分 |
-| `crates/leveler-coding-context` | Coding Domain | `domains/coding/leveler-coding-context` | 仅领域 | `leveler-context`、`leveler-definition-trust`、`leveler-model`、`leveler-core` | 编程摘要、工作集、仓库、规则与文件状态 | 规则审计事件由 Coding 适配层持有 |
-| `crates/leveler-tools` | Generic Runtime / Coding tools（混合） | `runtime/crates/leveler-tools` + domain tools | 部分：MCP/registry 核心混合 Coding 工具上下文 | 多个 domain crate 已 ratchet | R1 C-10/C-11：ToolHost 准入 + 通用 ToolContext + effect 声明；P5 | 延期；精确 ratchet；P5 关闭 |
-| `crates/leveler-execution` | Pluggable Infrastructure / Coding Authority（混合） | `capabilities/execution` + `domains/coding/authority` | 部分：process/PTY/OS sandbox 可复用；Git/shell/workspace 规则混合 | `leveler-core`、confine crates | R1 C-13/C-14：拆分通用 OS Authority 与 Coding Authority；P5/P6 | 延期；精确 ratchet；P5/P6 关闭 |
-| `crates/leveler-memory` | Optional Capability（混合） | `capabilities/memory` | 部分：机制混合 workspace/git scope | 无内部依赖 | R1 C-19：scope/policy 注入；其他产品需非 Coding memory | 延期；P7+ 候选 |
-| `crates/leveler-skills` | Optional Capability（混合） | `capabilities/skills` | 部分：解析/索引机制；Coding roots/trust | `leveler-core`、`leveler-definition-trust` 已 ratchet | R1 C-20：可注入 roots/trust 策略 | 延期；P7+ 候选 |
-| `crates/leveler-schedule` | Optional Capability（混合） | `capabilities/schedule` | 部分：trigger/occurrence 引擎；产品动作/workspace | `client-protocol`、`local-transport`、`os-helper` 已 ratchet | R1 C-21：动作/workspace/runtime 协议抽取 | 延期；P7+ 候选 |
-| `crates/leveler-local-transport` | Infrastructure（混合） | `capabilities/local-transport` | 部分：握手/帧；产品协议 body | `client-protocol`、`lifecycle`、`win-local-ipc` 已 ratchet | R1 C-22：通用 envelope body + 产品适配器 | 延期；P7+ 候选 |
-| `crates/leveler-browser`、`-cua`、`-media`、`-win-confine`、`-linux-confine`、`-win-local-ipc`、`-os-helper` | Optional Capabilities / Infrastructure | `capabilities/*` | 是（平台 caveat；os-helper 产品身份） | `leveler-core`（如适用） | 仅目录移动；os-helper 身份参数化后续（R1 C-23） | 目标路径延期；边界门禁已生效 |
-| `crates/leveler-native` | Optional Domain Capability（mail） | `capabilities/native` 或垂直领域 | 仅 Domain capability | `leveler-execution`、`leveler-os-helper` | R1 C-23：保持在核心外；mail 动作不进 runtime | 延期；不作为 runtime 依赖 |
-| `crates/leveler-agent` | Coding Domain Harness | `domains/coding/agent` | 否（按设计属 Coding 领域） | Domain + 通用契约（允许范围内） | R1 C-11/C-22：ToolHost 准入抽取在 P5；Coding 提示词留此 | 延期；边界门禁生效 |
-| `crates/leveler-definition-trust`、`-foreign-session`、`-lsp`、`-project`、`-vcs` | Coding Domain | `domains/coding/*` | 仅 Domain | `leveler-core` 等 | 仅目录移动；Coding 路径/trust 策略 | 目标路径延期 |
-| `crates/leveler-app` | Product Host / Composition Root | `products/codeleveler/app` | 仅产品 | 组合全部 | R1 C-17：通用 RuntimeBuilder 延至 P7 | 延期 |
-| `crates/leveler-cli`、`-tui`、`-runtime-host`、`-update`、`-client-protocol` | Product Host / Client | `products/codeleveler/*` | 仅产品 | 产品组合 | R1 C-16/C-17；`runtime-host -> app` 已 ratchet | 延期；精确 ratchet |
-| `apps/leveler-desktop` | Product Client | `apps/leveler-desktop` | 仅产品 | CLI bridge/desktop protocol | 保持既有产品构建路径 | 不变 |
-| `crates/leveler-eval`、`-test-support`、`xtask` | Development / Evaluation | `tools/*` | 仅开发 | dev 工具 | 不作为 Runtime 生产依赖 | 目标路径延期 |
-| `consumers/sales-agent` | 永久独立 Consumer fixture | `consumers/sales-agent` | 是（workspace 外；源码/路径消费者） | 仅批准的通用 crate | 真实非 Coding 验证；asset-free 拷贝消费者；不得依赖 CodeLeveler app/CLI/TUI | **R2 创建** |
-| `consumers/generic-lifecycle` | 永久 Generic Lifecycle Consumer fixture | `consumers/generic-lifecycle` | 是（仅通用 lifecycle） | `leveler-lifecycle` | 证明 lifecycle 消费者生产闭包不含 Coding workflow/agent/product；wire 兼容回归 | **R2 创建** |
+| 目标目录 | 包 | 职责 |
+| --- | --- | --- |
+| `runtime/crates/` | core, lifecycle, model, agent-core, engine-core, context, runtime-storage, protocol, provider | 通用执行、模型适配、存储和宿主协议 |
+| `capabilities/` | extensions, triggers, memory, model-catalog, browser, cua, media, win-confine, linux-confine, win-local-ipc | 可选能力和平台设施 |
+| `domains/coding/` | coding-context, coding-workflow, coding-grants, agent, engine, tools, execution, project, definition-trust, skills, lsp, vcs, foreign-session, storage, product-core, native, os-helper | Coding 适配、权限、产品数据兼容及专用宿主能力 |
+| `products/codeleveler/` | app, cli, client-protocol, runtime-host, tui, update, schedule, local-transport | 产品组合、客户端协议、调度和本地传输 |
+| `tools/` | test-support, eval, xtask | 开发、评估与测试 |
+| `apps/` | leveler-desktop | Desktop |
+| `consumers/` | sales-agent, generic-lifecycle | 独立消费验证 |
 
 `configs/` 继续作为仓库本地配置包位置（开发者按仓库覆盖 `configs/{providers,models}`）。随产品发布的正式模型/Provider 预设现在与其所有者一起位于 `crates/leveler-model-catalog/assets/{models,providers}` 并从那里内嵌。`configs/example.yaml` 保留为参考文档。
 
@@ -112,7 +96,7 @@ Optional Capabilities：由产品或领域通过公开契约按需注册，不�
 1. **源码组织：** 继续同一 Rust workspace，建立硬依赖边界与真实独立消费者。在出现真实第二消费者、公共契约稳定、独立 CI 与版本策略之前，不拆仓库、不发布公共 crate。共享源码保持单一事实来源，不为产品集成复制或 Fork Runtime 代码。
 2. **依赖分发：** 长期在同一实现下支持两种复用形态：
    - **Rust Library：** 消费者通过 Cargo 依赖版本化 Runtime crate 并编译/链接；产品构建可按需复用兼容 Cargo 缓存。更新静态链接 Runtime 后相应产品必须重新构建发布。最终用户无需安装 Rust 或 CodeLeveler。公开契约与内部实现分开，逐步建立兼容与版本策略。
-   - **Runtime Host：** 由同一 Runtime 库构建的独立进程及类型化协议。产品可随安装包分发 Host；兼容协议下 UI/Host 可分别升级。不得成为第二份 Runtime 实现，产品默认不共享同一进程或数据库。R2 只确立原则，不实现完整通用 Host。
+   - **Runtime Host：** 由同一 Runtime 库构建的独立进程及类型化协议。产品可随安装包分发 Host；兼容协议下 UI/Host 可分别升级。不得成为第二份 Runtime 实现，产品默认不共享同一进程或数据库。
 3. **部署：** CodeLeveler 保持独立构建、安装与发布。其 Product Host 继续组装 Coding Domain 与 Runtime；用户安装方式在本轮不变。不引入稳定动态 ABI、共享系统服务或跨仓发布流程来替代正常 Cargo 编译。
 
 ### 嵌入与 Host 支持

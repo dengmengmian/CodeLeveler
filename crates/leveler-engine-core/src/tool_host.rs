@@ -46,6 +46,7 @@ pub trait ToolAuthority: Send + Sync {
 }
 
 pub enum ToolExecution {
+    Executed { content: String, evidence: String },
     Applied { content: String, evidence: String },
     NoEffect { content: String },
     Unknown,
@@ -56,9 +57,19 @@ pub struct AdmittedCall<'a> {
     call: &'a ToolCall,
     resource: &'a ResourceAction,
     operation_id: &'a str,
+    turn: &'a ActiveTurn<'a>,
 }
 
 impl AdmittedCall<'_> {
+    pub fn session_id(&self) -> &SessionId {
+        self.turn.session_id()
+    }
+    pub fn turn_id(&self) -> &TurnId {
+        self.turn.id()
+    }
+    pub fn generation(&self) -> u64 {
+        self.turn.generation()
+    }
     pub fn call(&self) -> &ToolCall {
         self.call
     }
@@ -292,6 +303,10 @@ impl<'a> SecureToolHost<'a> {
         }
     }
 
+    pub(crate) fn command_id(&self, step: u32, call: &ToolCall) -> String {
+        OperationScope::command_id(self.turn.id(), "main", step, call.id.as_str())
+    }
+
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -406,6 +421,7 @@ impl<'a> SecureToolHost<'a> {
             call: &call,
             resource: &resource,
             operation_id: permit.id(),
+            turn: self.turn,
         };
         let child = signal.child_token();
         let _guard = child.clone().drop_guard();
@@ -416,6 +432,10 @@ impl<'a> SecureToolHost<'a> {
             result = tokio::time::timeout(self.timeout, self.authority.invoke(admitted, child)) => result.unwrap_or(ToolExecution::Unknown),
         };
         let outcome = match result {
+            ToolExecution::Executed { content, evidence } => {
+                permit.executed(&evidence).await.map_err(operation_fault)?;
+                ToolOutcome::ok(content)
+            }
             ToolExecution::Applied { content, evidence } => {
                 permit.applied(&evidence).await.map_err(operation_fault)?;
                 ToolOutcome::ok(content)
@@ -460,7 +480,18 @@ impl ToolRuntime for SecureToolHost<'_> {
         step: u32,
         cancellation: CancellationToken,
     ) -> Result<ToolOutcome, ToolRuntimeError> {
-        let command_id = OperationScope::command_id(self.turn.id(), "main", step, call.id.as_str());
-        self.dispatch(&command_id, call, cancellation).await
+        let command_id = self.command_id(step, &call);
+        let mut facts = serde_json::json!({"step":step,"call_id":call.id,"tool":call.name,"command_id":command_id});
+        self.turn
+            .runtime_event("tool_started", facts.clone())
+            .await
+            .map_err(fault)?;
+        let result = self.dispatch(&command_id, call, cancellation).await;
+        facts["is_error"] = serde_json::json!(!result.as_ref().is_ok_and(|out| !out.is_error));
+        self.turn
+            .runtime_event("tool_finished", facts)
+            .await
+            .map_err(fault)?;
+        result
     }
 }

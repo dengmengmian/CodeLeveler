@@ -434,14 +434,14 @@ async fn owned_operation(
 }
 
 #[async_trait]
-impl OperationStore for Database {
+impl<T: AsRef<Database> + Send + Sync> OperationStore for T {
     async fn prepare(
         &self,
         token: &OwnershipToken,
         key: &OperationKey,
     ) -> Result<Operation, OperationError> {
         let generation = key.validate()?;
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.as_ref().pool().begin_with("BEGIN IMMEDIATE").await?;
         ensure_turn(&mut tx, token, key).await?;
         check_cancellation(&mut tx, key).await?;
         let now = leveler_core::now();
@@ -499,7 +499,7 @@ impl OperationStore for Database {
         token: &OwnershipToken,
         key: &OperationKey,
     ) -> Result<DispatchClaim, OperationError> {
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.as_ref().pool().begin_with("BEGIN IMMEDIATE").await?;
         let operation = owned_operation(&mut tx, token, key).await?;
         if operation.state != OperationState::Prepared {
             tx.commit().await?;
@@ -546,7 +546,7 @@ impl OperationStore for Database {
                 StorageError::InvalidData("invalid redacted operation evidence".into())
             })?,
         };
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.as_ref().pool().begin_with("BEGIN IMMEDIATE").await?;
         let operation = owned_operation(&mut tx, token, key).await?;
         let from = match (&operation.state, result.outcome) {
             (OperationState::Settled(existing), _) if *existing == result => {
@@ -585,7 +585,7 @@ impl OperationStore for Database {
         token: &OwnershipToken,
         key: &OperationKey,
     ) -> Result<Operation, OperationError> {
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.as_ref().pool().begin_with("BEGIN IMMEDIATE").await?;
         let operation = owned_operation(&mut tx, token, key).await?;
         if operation.state == OperationState::Unresolved {
             tx.commit().await?;
@@ -614,7 +614,7 @@ impl OperationStore for Database {
             sqlx::query_as("SELECT * FROM operations WHERE session_id=?1 AND id=?2")
                 .bind(session_id.as_str())
                 .bind(id)
-                .fetch_optional(self.pool())
+                .fetch_optional(self.as_ref().pool())
                 .await?;
         Ok(row.map(Operation::try_from).transpose()?)
     }
@@ -624,7 +624,7 @@ impl OperationStore for Database {
         token: &OwnershipToken,
         session_id: &SessionId,
     ) -> Result<Vec<Operation>, OperationError> {
-        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.as_ref().pool().begin_with("BEGIN IMMEDIATE").await?;
         ensure_owner(&mut tx, token, session_id).await?;
         let rows: Vec<Row> = sqlx::query_as(
             "UPDATE operations SET state='unresolved', updated_at=?5

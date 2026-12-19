@@ -1,0 +1,22 @@
+[package]
+name = "leveler-triggers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Time rules and transactional occurrence leases for SQLite schedulers."
+
+[dependencies]
+leveler-core.workspace = true
+chrono.workspace = true
+serde.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+chrono-tz = "0.10"
+croner = "3"
+iana-time-zone = "0.1"
+
+[dev-dependencies]
+tokio.workspace = true

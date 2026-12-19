@@ -729,10 +729,7 @@ mod tests {
 
     async fn seeded() -> (Database, SessionId) {
         let db = Database::connect_in_memory().await.unwrap();
-        let session =
-            SessionRecord::new("/r", "g", "deepseek/deepseek-v4-flash", leveler_core::now());
-        SessionRepository::new(&db).create(&session).await.unwrap();
-        let id = SessionId::new(session.id);
+        let id = db.test_session().await;
         (db, id)
     }
 
@@ -1018,15 +1015,8 @@ mod tests {
         let path = dir.path().join("sessions.db");
 
         let session_id = {
-            let db = Database::connect(&path).await.unwrap();
-            let session = SessionRecord::new(
-                "/repo",
-                "goal",
-                "deepseek/deepseek-v4-flash",
-                leveler_core::now(),
-            );
-            SessionRepository::new(&db).create(&session).await.unwrap();
-            let id = SessionId::new(session.id);
+            let db = Database::connect_runtime(&path).await.unwrap();
+            let id = db.test_session().await;
             sqlx::query(
                 "INSERT INTO model_requests \
                  (id, session_id, provider, model, input_tokens, output_tokens, \
@@ -1043,7 +1033,7 @@ mod tests {
         };
 
         // Reopen the same file: the ordinary "upgrade and start again" path.
-        let db = Database::connect(&path).await.unwrap();
+        let db = Database::connect_runtime(&path).await.unwrap();
         let repo = ModelRequestRepository::new(&db);
         let rows = repo.load_for_session(&session_id).await.unwrap();
         assert_eq!(rows.len(), 1, "the old row is still readable");
@@ -1109,14 +1099,10 @@ mod tests {
         );
     }
 
-    use crate::{SessionRecord, SessionRepository};
-
     #[tokio::test]
     async fn finish_reason_and_usage_are_persisted() {
         let db = Database::connect_in_memory().await.unwrap();
-        let session = SessionRecord::new("/r", "g", "provider/model", leveler_core::now());
-        SessionRepository::new(&db).create(&session).await.unwrap();
-        let session_id = SessionId::new(session.id);
+        let session_id = db.test_session().await;
         let record = ModelRequestRecord {
             budget_scope: None,
             estimated_tokens: None,
@@ -1173,9 +1159,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_aggregate_call_kinds_and_retry_counts_round_trip() {
         let db = Database::connect_in_memory().await.unwrap();
-        let session = SessionRecord::new("/r", "g", "provider/model", leveler_core::now());
-        SessionRepository::new(&db).create(&session).await.unwrap();
-        let session_id = SessionId::new(session.id);
+        let session_id = db.test_session().await;
         let repo = ModelRequestRepository::new(&db);
         for (id, kind, retries) in [
             ("r-1", ModelCallKind::Round, 2u32),
@@ -1236,9 +1220,7 @@ mod tests {
     #[tokio::test]
     async fn a_repeated_provider_request_id_is_two_rows_not_a_failure() {
         let db = Database::connect_in_memory().await.unwrap();
-        let session = SessionRecord::new("/r", "g", "provider/model", leveler_core::now());
-        SessionRepository::new(&db).create(&session).await.unwrap();
-        let session_id = SessionId::new(session.id);
+        let session_id = db.test_session().await;
         let repo = ModelRequestRepository::new(&db);
         for row in ["row-1", "row-2"] {
             repo.insert(&ModelRequestRecord {
@@ -1291,12 +1273,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_is_half_open_and_spans_sessions() {
         let db = Database::connect_in_memory().await.unwrap();
-        let mut sessions = Vec::new();
-        for goal in ["a", "b"] {
-            let session = SessionRecord::new("/r", goal, "provider/model", leveler_core::now());
-            SessionRepository::new(&db).create(&session).await.unwrap();
-            sessions.push(SessionId::new(session.id));
-        }
+        let sessions = [db.test_session().await, db.test_session().await];
         let repo = ModelRequestRepository::new(&db);
         let base = chrono::DateTime::parse_from_rfc3339("2026-03-05T00:00:00Z")
             .unwrap()
@@ -1383,9 +1360,7 @@ mod tests {
     #[tokio::test]
     async fn a_pre_migration_row_reads_as_a_round() {
         let db = Database::connect_in_memory().await.unwrap();
-        let session = SessionRecord::new("/r", "g", "provider/model", leveler_core::now());
-        SessionRepository::new(&db).create(&session).await.unwrap();
-        let session_id = SessionId::new(session.id);
+        let session_id = db.test_session().await;
         sqlx::query(
             "INSERT INTO model_requests \
              (id, session_id, provider, model, input_tokens, output_tokens, created_at) \

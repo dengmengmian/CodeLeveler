@@ -100,7 +100,7 @@ impl ResourceGrantStore for Database {
         validate(project, session, bindings)?;
         let rows: Vec<(i64, String)> = sqlx::query_as(
             "SELECT schema_version, binding_json FROM resource_grants WHERE project_identity = ? AND ((scope = 'session' AND session_identity = ?) OR (scope = 'project' AND session_identity = ''))"
-        ).bind(project).bind(session).fetch_all(&self.pool).await?;
+        ).bind(project).bind(session).fetch_all(self.pool()).await?;
         let stored = rows
             .into_iter()
             .map(|(v, p)| decode(v, &p))
@@ -134,7 +134,7 @@ impl ResourceGrantStore for Database {
                     .map_err(|_| StorageError::InvalidData("invalid resource grant binding".into()))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool().begin().await?;
         for payload in payloads {
             sqlx::query("INSERT INTO resource_grants(project_identity, session_identity, scope, grant_id, schema_version, binding_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
                 .bind(project)
@@ -164,7 +164,7 @@ impl ResourceGrantStore for Database {
         )
         .bind(project)
         .bind(session)
-        .fetch_all(&self.pool)
+        .fetch_all(self.pool())
         .await?;
         rows.into_iter()
             .map(|(id, session_identity, scope, version, payload)| {
@@ -198,7 +198,7 @@ impl ResourceGrantStore for Database {
         )
         .bind(project)
         .bind(id)
-        .execute(&self.pool)
+        .execute(self.pool())
         .await?;
         Ok(deleted.rows_affected() > 0)
     }
@@ -335,7 +335,7 @@ mod tests {
             .await
             .unwrap();
         assert!(db.covers("p", "s", &bindings).await.unwrap());
-        db.pool.close().await;
+        db.pool().close().await;
         let db = Database::connect(&path).await.unwrap();
         assert!(db.covers("p", "s", &bindings).await.unwrap());
         assert!(!db.covers("p", "new", &bindings).await.unwrap());
@@ -386,7 +386,7 @@ mod tests {
             assert!(!db.covers("p", "s", &[changed]).await.unwrap(), "{field}");
         }
         sqlx::query("UPDATE resource_grants SET schema_version = 2")
-            .execute(&db.pool)
+            .execute(db.pool())
             .await
             .unwrap();
         assert!(matches!(
@@ -395,7 +395,7 @@ mod tests {
         ));
         sqlx::query("UPDATE resource_grants SET schema_version = 1, binding_json = ?")
             .bind(r#"{"capability":"future_capability","resource":{"kind":"repository","identity":"x"}}"#)
-            .execute(&db.pool).await.unwrap();
+            .execute(db.pool()).await.unwrap();
         assert!(matches!(
             db.covers("p", "s", &[read]).await,
             Err(StorageError::InvalidData(_))
@@ -469,7 +469,7 @@ mod tests {
     async fn database_failure_rolls_back_entire_binding_set() {
         let db = Database::connect_in_memory().await.unwrap();
         sqlx::query(r#"CREATE TRIGGER reject_other BEFORE INSERT ON resource_grants WHEN NEW.binding_json LIKE '%"remote_name":"other"%' BEGIN SELECT RAISE(ABORT, 'test write failure'); END"#)
-            .execute(&db.pool).await.unwrap();
+            .execute(db.pool()).await.unwrap();
         assert!(matches!(
             db.grant(
                 "p",

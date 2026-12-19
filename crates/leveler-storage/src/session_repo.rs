@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use leveler_coding_workflow::AgentState;
 use leveler_core::{SessionId, Timestamp};
-use leveler_lifecycle::{SessionStatus, TaskOutcome, UnknownVariant};
+use leveler_lifecycle::{SessionStatus, TaskOutcome};
 
 use crate::database::{Database, StorageError};
 
@@ -74,12 +74,6 @@ pub struct SessionSettingsSnapshot {
     pub model_pinned: bool,
     /// Latest event sequence in the same read transaction.
     pub sequence: Option<i64>,
-}
-
-impl From<UnknownVariant> for StorageError {
-    fn from(err: UnknownVariant) -> Self {
-        StorageError::InvalidData(err.to_string())
-    }
 }
 
 /// A persisted session row. Status/state/outcome are typed lifecycle vocabulary,
@@ -567,7 +561,7 @@ impl<'a> SessionRepository<'a> {
         .to_string();
         sqlx::query("INSERT INTO events (id, session_id, sequence, type, payload, created_at, schema_version) VALUES (?1, ?2, ?3, 'session_metadata_changed', ?4, ?5, ?6)")
             .bind(leveler_core::EventId::generate().as_str()).bind(id.as_str()).bind(sequence + 1)
-            .bind(payload).bind(now.to_rfc3339()).bind(crate::event_repo::EVENT_SCHEMA_VERSION)
+            .bind(payload).bind(now.to_rfc3339()).bind(crate::EVENT_SCHEMA_VERSION)
             .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(SessionEditResult::Applied(sequence + 1))

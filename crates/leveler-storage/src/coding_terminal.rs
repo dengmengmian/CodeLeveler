@@ -378,9 +378,7 @@ impl MemoryTerminalStore {
     ) -> Result<TurnTerminalCommit, StorageError> {
         if !self
             .turns
-            .rows
-            .lock()
-            .unwrap()
+            .rows_for_terminal()
             .iter()
             .any(|t| t.id == turn_id.as_str() && t.session_id == session_id.as_str())
         {
@@ -427,7 +425,7 @@ impl MemoryTerminalStore {
             now,
         )?;
         {
-            let mut rows = self.turns.rows.lock().unwrap();
+            let mut rows = self.turns.rows_for_terminal();
             if let Some(turn) = rows
                 .iter_mut()
                 .find(|t| t.id == turn_id.as_str() && t.session_id == session_id.as_str())
@@ -605,9 +603,7 @@ impl TerminalStore for MemoryTerminalStore {
                 }
                 let latest = self
                     .turns
-                    .rows
-                    .lock()
-                    .unwrap()
+                    .rows_for_terminal()
                     .iter()
                     .filter(|turn| turn.session_id == session_id.as_str())
                     .max_by_key(|turn| turn.ordinal)

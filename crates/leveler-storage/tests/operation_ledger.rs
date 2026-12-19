@@ -30,15 +30,18 @@ async fn runtime_opens_with_an_operation_ledger() {
 
 #[cfg(feature = "coding")]
 #[tokio::test]
-async fn coding_and_runtime_use_the_same_operation_schema() {
+async fn coding_and_runtime_share_the_operation_ledger_with_a_standalone_result_binding() {
     let dir = tempfile::tempdir().unwrap();
     let coding = dir.path().join("coding.sqlite");
     let runtime = dir.path().join("runtime.sqlite");
     let db = Database::connect(&coding).await.unwrap();
     Database::connect_runtime(&runtime).await.unwrap();
+    let runtime_schema = operation_schema(&runtime).await;
+    let result_binding = ", transcript_ordinal INTEGER\n    CHECK (transcript_ordinal IS NULL OR transcript_ordinal >= 0)";
+    assert!(runtime_schema.contains(result_binding));
     assert_eq!(
         operation_schema(&coding).await,
-        operation_schema(&runtime).await
+        runtime_schema.replacen(result_binding, "", 1)
     );
     let record = leveler_storage::SessionRecord::new("/fixture", "goal", "fixture/model", now());
     leveler_storage::SessionRepository::new(&db)

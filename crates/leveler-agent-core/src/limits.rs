@@ -55,8 +55,8 @@ pub enum BudgetDimension {
     ModelTokens,
     Cost,
     Duration,
-    Commands,
-    ModifiedFiles,
+    /// Stable domain-owned dimension, with units defined by its harness.
+    Domain(&'static str),
 }
 
 impl BudgetDimension {
@@ -65,8 +65,7 @@ impl BudgetDimension {
             Self::ModelTokens => "model_tokens",
             Self::Cost => "cost",
             Self::Duration => "duration",
-            Self::Commands => "commands",
-            Self::ModifiedFiles => "modified_files",
+            Self::Domain(name) => name,
         }
     }
 }
@@ -77,7 +76,7 @@ impl BudgetDimension {
 /// - model tokens: total provider (or estimated) tokens
 /// - cost: micro-USD
 /// - duration: milliseconds of wall clock
-/// - commands / modified files: counts
+/// - domain-specific dimensions: defined by the harness
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetExhaustion {
     pub dimension: BudgetDimension,
@@ -286,10 +285,10 @@ mod tests {
 
     #[test]
     fn stop_detail_is_parseable() {
-        let e = BudgetExhaustion::new(BudgetDimension::Commands, 10, 10);
+        let e = BudgetExhaustion::new(BudgetDimension::Domain("records"), 10, 10);
         assert_eq!(
             e.stop_detail(),
-            "budget_exhausted dimension=commands spent=10 cap=10"
+            "budget_exhausted dimension=records spent=10 cap=10"
         );
     }
 

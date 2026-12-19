@@ -996,63 +996,10 @@ impl ScheduleStore {
         lease: Duration,
         limit: usize,
     ) -> Result<Vec<Claim>, ScheduleError> {
-        let candidates: Vec<(String, String)> = sqlx::query_as(
-            "SELECT o.id, o.definition_id FROM schedule_occurrences o \
-             JOIN schedule_definitions d ON d.id = o.definition_id \
-             WHERE o.state = 'pending' AND o.scheduled_for <= ? \
-               AND (d.enabled = 1 OR o.run_now = 1) \
-               AND (d.overlap_policy = 'allow-concurrent' OR NOT EXISTS ( \
-                     SELECT 1 FROM schedule_runs active \
-                     WHERE active.definition_id = d.id \
-                       AND active.state IN ('dispatching', 'running'))) \
-             ORDER BY o.scheduled_for, o.id LIMIT ?",
-        )
-        .bind(timestamp(now))
-        .bind(limit as i64)
-        .fetch_all(&self.pool)
-        .await?;
-
         let mut claims = Vec::new();
-        for (occurrence_id, definition_id) in candidates {
-            let mut tx = self.pool.begin().await?;
-            // The overlap predicate is part of the write, not only the read
-            // above: a pass that sees two due slots of one definition must not
-            // claim both. SQLite serializes writers, so the second claim sees
-            // the first claim's active run and leaves its slot pending.
-            let updated = sqlx::query(
-                "UPDATE schedule_occurrences SET state = 'claimed', claimed_at = ?, \
-                 lease_expires_at = ? \
-                 WHERE id = ? AND state = 'pending' \
-                   AND EXISTS (SELECT 1 FROM schedule_definitions d WHERE d.id = ? \
-                               AND (d.overlap_policy = 'allow-concurrent' OR NOT EXISTS ( \
-                                     SELECT 1 FROM schedule_runs active \
-                                     WHERE active.definition_id = d.id \
-                                       AND active.state IN ('dispatching', 'running'))))",
-            )
-            .bind(timestamp(now))
-            .bind(timestamp(lease_until(now, lease)))
-            .bind(&occurrence_id)
-            .bind(&definition_id)
-            .execute(&mut *tx)
-            .await?;
-            if updated.rows_affected() != 1 {
-                tx.rollback().await?;
-                continue;
-            }
-            let run_id = RunId::generate();
-            sqlx::query(
-                "INSERT INTO schedule_runs \
-                 (id, occurrence_id, definition_id, state, started_at) \
-                 VALUES (?, ?, ?, 'dispatching', ?)",
-            )
-            .bind(run_id.as_str())
-            .bind(&occurrence_id)
-            .bind(&definition_id)
-            .bind(timestamp(now))
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-
+        for (occurrence_id, definition_id, run_id) in
+            leveler_triggers::claim_due(&self.pool, now, lease, limit).await?
+        {
             let Some(occurrence) = self.occurrence(&OccurrenceId::from(occurrence_id)).await?
             else {
                 continue;
@@ -1082,60 +1029,11 @@ impl ScheduleStore {
         now: DateTime<Utc>,
         lease: Duration,
     ) -> Result<Option<Claim>, ScheduleError> {
-        let candidate: Option<(String, String)> = sqlx::query_as(
-            "SELECT o.id, o.definition_id FROM schedule_occurrences o \
-             JOIN schedule_definitions d ON d.id = o.definition_id \
-             WHERE o.id = ? AND o.state = 'pending' AND o.run_now = 1 \
-               AND (d.overlap_policy = 'allow-concurrent' OR NOT EXISTS ( \
-                     SELECT 1 FROM schedule_runs active \
-                     WHERE active.definition_id = d.id \
-                       AND active.state IN ('dispatching', 'running')))",
-        )
-        .bind(occurrence_id.as_str())
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((occurrence_id, definition_id)) = candidate else {
+        let Some((occurrence_id, definition_id, run_id)) =
+            leveler_triggers::claim_run_now(&self.pool, occurrence_id, now, lease).await?
+        else {
             return Ok(None);
         };
-
-        let mut tx = self.pool.begin().await?;
-        // Re-check the overlap predicate inside the write. The read above can
-        // race another dispatcher claiming a different slot of the same
-        // definition; the write serialization is what makes it exclusive.
-        let updated = sqlx::query(
-            "UPDATE schedule_occurrences SET state = 'claimed', claimed_at = ?, \
-             lease_expires_at = ? \
-             WHERE id = ? AND state = 'pending' \
-               AND EXISTS (SELECT 1 FROM schedule_definitions d WHERE d.id = ? \
-                           AND (d.overlap_policy = 'allow-concurrent' OR NOT EXISTS ( \
-                                 SELECT 1 FROM schedule_runs active \
-                                 WHERE active.definition_id = d.id \
-                                   AND active.state IN ('dispatching', 'running'))))",
-        )
-        .bind(timestamp(now))
-        .bind(timestamp(lease_until(now, lease)))
-        .bind(&occurrence_id)
-        .bind(&definition_id)
-        .execute(&mut *tx)
-        .await?;
-        if updated.rows_affected() != 1 {
-            tx.rollback().await?;
-            return Ok(None);
-        }
-        let run_id = RunId::generate();
-        sqlx::query(
-            "INSERT INTO schedule_runs \
-             (id, occurrence_id, definition_id, state, started_at) \
-             VALUES (?, ?, ?, 'dispatching', ?)",
-        )
-        .bind(run_id.as_str())
-        .bind(&occurrence_id)
-        .bind(&definition_id)
-        .bind(timestamp(now))
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-
         let Some(occurrence) = self.occurrence(&OccurrenceId::from(occurrence_id)).await? else {
             return Ok(None);
         };
@@ -1156,59 +1054,10 @@ impl ScheduleStore {
         &self,
         now: DateTime<Utc>,
     ) -> Result<Vec<Recovered>, ScheduleError> {
-        let candidates: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, definition_id FROM schedule_occurrences \
-             WHERE state = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
-        )
-        .bind(timestamp(now))
-        .fetch_all(&self.pool)
-        .await?;
-
         let mut recovered = Vec::new();
-        for (occurrence_id, definition_id) in candidates {
-            let mut tx = self.pool.begin().await?;
-            let interrupted = sqlx::query(
-                "UPDATE schedule_occurrences SET state = 'interrupted' \
-                 WHERE id = ? AND state = 'claimed'",
-            )
-            .bind(&occurrence_id)
-            .execute(&mut *tx)
-            .await?;
-            if interrupted.rows_affected() != 1 {
-                tx.rollback().await?;
-                continue;
-            }
-            // Say which fact was lost: a claim whose delivery was never
-            // acknowledged is a different risk from an execution the runtime
-            // had already started. Both remain unknown; neither is retried.
-            let facts: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT delivered_at, execution_id FROM schedule_runs \
-                 WHERE occurrence_id = ? AND state IN ('dispatching', 'running')",
-            )
-            .bind(&occurrence_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let lost = match facts {
-                Some((_, Some(_))) => "the runtime had already started this action",
-                Some((Some(_), None)) => {
-                    "the runtime acknowledged delivery but never reported the execution"
-                }
-                _ => "delivery was never acknowledged",
-            };
-            sqlx::query(
-                "UPDATE schedule_runs SET state = 'unknown', error = ?, finished_at = ? \
-                 WHERE occurrence_id = ? AND state IN ('dispatching', 'running')",
-            )
-            .bind(format!(
-                "the dispatcher's lease expired before the run reported a terminal state; \
-                 {lost}; the action's effect is unknown and it was not retried"
-            ))
-            .bind(timestamp(now))
-            .bind(&occurrence_id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-
+        for (occurrence_id, definition_id) in
+            leveler_triggers::recover_expired(&self.pool, now).await?
+        {
             let definition = self
                 .definition(&ScheduleId::from(definition_id.clone()))
                 .await?;
@@ -1473,15 +1322,7 @@ impl ScheduleStore {
         now: DateTime<Utc>,
         lease: Duration,
     ) -> Result<bool, ScheduleError> {
-        let result = sqlx::query(
-            "UPDATE schedule_occurrences SET lease_expires_at = ? \
-             WHERE id = ? AND state = 'claimed'",
-        )
-        .bind(timestamp(lease_until(now, lease)))
-        .bind(occurrence_id.as_str())
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
+        leveler_triggers::renew_lease(&self.pool, occurrence_id, now, lease).await
     }
 
     /// Record that this dispatcher handed an agent run to the runtime.
@@ -2525,10 +2366,6 @@ fn optional_timestamp(
 fn usize_of(row: &sqlx::sqlite::SqliteRow, column: &str) -> Result<usize, ScheduleError> {
     let value: i64 = row.try_get(column)?;
     Ok(value.max(0) as usize)
-}
-
-fn lease_until(now: DateTime<Utc>, lease: Duration) -> DateTime<Utc> {
-    now + chrono::Duration::seconds(lease.as_secs().min(i64::MAX as u64) as i64)
 }
 
 #[cfg(test)]

@@ -45,5 +45,7 @@ pub use limits::{
 };
 pub use model_round::{ModelRound, ModelRoundObserver, run_model_round, run_model_round_observed};
 pub use stop::{LoopStop, StopReason};
-pub use tool_runtime::{ToolOutcome, ToolRuntime, ToolRuntimeError, dispatch_calls};
+pub use tool_runtime::{
+    ToolOutcome, ToolRuntime, ToolRuntimeError, dispatch_calls, dispatch_calls_at_step,
+};
 pub use usage::{UsageProjection, estimate_tokens};

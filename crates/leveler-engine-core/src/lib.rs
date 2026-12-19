@@ -1,6 +1,9 @@
 //! Domain-independent persistent execution mechanics.
 #![forbid(unsafe_code)]
 
+pub mod host;
+mod runtime;
+pub use runtime::{EngineBinding, Runtime, RuntimeBuilder, RuntimeDomain};
 mod initiation;
 mod interaction;
 pub mod model_request;

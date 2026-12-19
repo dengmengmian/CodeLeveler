@@ -5450,7 +5450,7 @@ async fn command_budget_is_enforced_before_the_call() {
         .expect("command budget exhaust must carry structured dimension");
     assert_eq!(
         exhaustion.dimension,
-        leveler_agent::BudgetDimension::Commands
+        leveler_agent::BudgetDimension::Domain("commands")
     );
     assert_eq!(exhaustion.cap, 1);
     assert!(exhaustion.spent >= 1);
@@ -5531,7 +5531,7 @@ async fn modified_files_budget_blocks_further_edits() {
         .expect("file budget exhaust must carry structured dimension");
     assert_eq!(
         exhaustion.dimension,
-        leveler_agent::BudgetDimension::ModifiedFiles
+        leveler_agent::BudgetDimension::Domain("modified_files")
     );
     assert_eq!(exhaustion.cap, 1);
     let b = std::fs::read_to_string(dir.join("src/b.rs")).unwrap();

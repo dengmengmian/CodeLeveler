@@ -16,20 +16,14 @@ mod context_epoch_repo;
 mod database;
 #[cfg(feature = "coding")]
 mod engine_stores;
-pub mod envelope;
-mod event_repo;
-mod event_store;
 #[cfg(feature = "coding")]
 mod foreign_session_repo;
 #[cfg(feature = "coding")]
 mod goal_checkpoint_store;
 #[cfg(feature = "coding")]
 mod goal_store;
+#[cfg(feature = "coding")]
 mod message_repo;
-mod message_store;
-mod model_request_repo;
-pub mod operation;
-mod ownership_store;
 #[cfg(feature = "coding")]
 mod resource_grant_store;
 #[cfg(feature = "coding")]
@@ -38,7 +32,6 @@ mod review_facts;
 mod review_repo;
 #[cfg(feature = "coding")]
 mod session_facts;
-mod session_input_repo;
 #[cfg(feature = "coding")]
 mod session_media_repo;
 #[cfg(feature = "coding")]
@@ -49,10 +42,13 @@ mod session_repo;
 mod session_store;
 #[cfg(feature = "coding")]
 mod task_creation_store;
-mod task_store;
+#[cfg(feature = "coding")]
 mod terminal_repo;
+#[cfg(feature = "coding")]
 mod terminal_store;
+#[cfg(feature = "coding")]
 mod turn_repo;
+#[cfg(feature = "coding")]
 mod turn_store;
 
 #[cfg(feature = "coding")]
@@ -66,8 +62,6 @@ pub use database::peek_repository;
 pub use database::{Database, StorageError};
 #[cfg(feature = "coding")]
 pub use engine_stores::EngineStores;
-pub use event_repo::{EVENT_SCHEMA_VERSION, EventHeader, EventRecord, EventRepository};
-pub use event_store::{EventStore, MemoryEventStore};
 #[cfg(feature = "coding")]
 pub use foreign_session_repo::{ForeignSessionOriginRecord, ForeignSessionOriginRepository};
 #[cfg(feature = "coding")]
@@ -79,17 +73,35 @@ pub use goal_store::{
     GoalIntentRecord, GoalRecord, GoalRequirementRecord, GoalState, GoalStore, MemoryGoalStore,
     ScopeWriteError,
 };
-pub use message_repo::{MessageRepository, TimedMessage};
-pub use message_store::{
+pub use leveler_runtime_storage::TimedMessage;
+pub use leveler_runtime_storage::TurnRecord;
+pub use leveler_runtime_storage::{
+    EVENT_SCHEMA_VERSION, EventHeader, EventRecord, EventRepository,
+};
+pub use leveler_runtime_storage::{EventStore, MemoryEventStore};
+pub use leveler_runtime_storage::{
     MemoryMessageStore, MemoryModelRequestStore, MessageStore, ModelRequestStore,
 };
-pub use model_request_repo::{
+pub use leveler_runtime_storage::{
+    MemoryOwnershipState, MemoryOwnershipStore, OwnershipError, OwnershipStore, TaskOwner,
+};
+pub use leveler_runtime_storage::{MemoryTaskStore, TaskStore};
+#[cfg(not(feature = "coding"))]
+pub use leveler_runtime_storage::{
+    MemoryTurnStore, MessageRepository, TaskTerminalCommit, TerminalRepository, TurnRepository,
+    TurnStore, TurnTerminalCommit,
+};
+pub use leveler_runtime_storage::{
     ModelCallKind, ModelRequestRecord, ModelRequestRepository, ScopedModelRequest,
     SessionUsageReconciliation, SessionUsageTotals,
 };
-pub use ownership_store::{
-    MemoryOwnershipState, MemoryOwnershipStore, OwnershipError, OwnershipStore, TaskOwner,
+pub use leveler_runtime_storage::{
+    SessionInputMutation, SessionInputRecord, SessionInputRepository, SessionInputState,
+    SessionInputStore,
 };
+pub use leveler_runtime_storage::{envelope, operation};
+#[cfg(feature = "coding")]
+pub use message_repo::MessageRepository;
 #[cfg(feature = "coding")]
 pub use review_facts::{
     ReviewCheckpointFact, ReviewGoalFact, ReviewRequirementFact, ReviewSessionCounts,
@@ -98,10 +110,6 @@ pub use review_facts::{
 pub use review_repo::{NewReview, ReviewFinish, ReviewRecord, ReviewRepository};
 #[cfg(feature = "coding")]
 pub use session_facts::SessionFacts;
-pub use session_input_repo::{
-    SessionInputMutation, SessionInputRecord, SessionInputRepository, SessionInputState,
-    SessionInputStore,
-};
 #[cfg(feature = "coding")]
 pub use session_media_repo::SessionMediaRepository;
 #[cfg(feature = "coding")]
@@ -114,31 +122,17 @@ pub use session_repo::{
 pub use session_store::{MemorySessionStore, SessionStore};
 #[cfg(feature = "coding")]
 pub use task_creation_store::TaskCreationStore;
-pub use task_store::{MemoryTaskStore, TaskStore};
+#[cfg(feature = "coding")]
 pub use terminal_repo::TerminalRepository;
+#[cfg(feature = "coding")]
 pub use terminal_store::{TaskTerminalCommit, TurnTerminalCommit};
-pub use turn_repo::{MemoryCaptureDisposition, TurnRecord, TurnRepository};
+#[cfg(feature = "coding")]
+pub use turn_repo::{MemoryCaptureDisposition, TurnRepository};
+#[cfg(feature = "coding")]
 pub use turn_store::{MemoryTurnStore, TurnStore};
 
-/// Redact secrets in a durable JSON payload without touching its structure,
-/// refusing loudly when the input is not valid JSON (R007 F2), and scrub any
-/// concrete secret value already identified for this session (R007 F6).
-///
-/// Every writer of a JSON-contract column (events, session messages, turn
-/// payloads) must go through this boundary: the serialized-text scrubber used
-/// to swallow JSON structural bytes and persist unreplayable rows. `context`
-/// names the plane for the error message and must never contain payload bytes.
-pub(crate) fn redact_json_payload_for_session(
-    context: &str,
-    payload: &str,
-    session: Option<&str>,
-) -> Result<String, StorageError> {
-    leveler_core::redact_secrets_json_for_session(payload, session).map_err(|e| {
-        StorageError::InvalidData(format!(
-            "refusing to persist non-JSON {context} payload: {e}"
-        ))
-    })
-}
+#[cfg(feature = "coding")]
+pub(crate) use leveler_runtime_storage::redact_json_payload_for_session;
 
 #[cfg(feature = "coding")]
 pub use resource_grant_store::{MemoryResourceGrantStore, ResourceGrantStore, StoredResourceGrant};

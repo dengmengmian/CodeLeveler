@@ -331,7 +331,7 @@ impl Database {
 }
 
 #[async_trait]
-impl EventStore for Database {
+impl<T: AsRef<Database> + Send + Sync> EventStore for T {
     async fn append(
         &self,
         session_id: &SessionId,
@@ -340,7 +340,7 @@ impl EventStore for Database {
         payload: &str,
         now: Timestamp,
     ) -> Result<EventRecord, StorageError> {
-        EventRepository::new(self)
+        EventRepository::new(self.as_ref())
             .append(session_id, turn_id, event_type, payload, now)
             .await
     }
@@ -355,13 +355,13 @@ impl EventStore for Database {
         events: &[(&str, &str)],
         now: Timestamp,
     ) -> Result<Vec<EventRecord>, StorageError> {
-        EventRepository::new(self)
+        EventRepository::new(self.as_ref())
             .append_batch(session_id, turn_id, events, now)
             .await
     }
 
     async fn load(&self, session_id: &SessionId) -> Result<Vec<EventRecord>, StorageError> {
-        EventRepository::new(self).load(session_id).await
+        EventRepository::new(self.as_ref()).load(session_id).await
     }
 
     async fn load_after(
@@ -369,7 +369,7 @@ impl EventStore for Database {
         session_id: &SessionId,
         after: i64,
     ) -> Result<Vec<EventRecord>, StorageError> {
-        EventRepository::new(self)
+        EventRepository::new(self.as_ref())
             .load_after(session_id, after)
             .await
     }
@@ -380,7 +380,7 @@ impl EventStore for Database {
         event_type: &str,
         turn_id: Option<&TurnId>,
     ) -> Result<Option<EventRecord>, StorageError> {
-        EventRepository::new(self)
+        EventRepository::new(self.as_ref())
             .load_last_by_type(session_id, event_type, turn_id)
             .await
     }
@@ -391,20 +391,24 @@ impl EventStore for Database {
         from_seq: i64,
         to_seq: i64,
     ) -> Result<Vec<EventRecord>, StorageError> {
-        EventRepository::new(self)
+        EventRepository::new(self.as_ref())
             .load_window(session_id, from_seq, to_seq)
             .await
     }
 
     async fn latest_sequence(&self, session_id: &SessionId) -> Result<Option<i64>, StorageError> {
-        EventRepository::new(self).latest_sequence(session_id).await
+        EventRepository::new(self.as_ref())
+            .latest_sequence(session_id)
+            .await
     }
 
     async fn count_by_type(
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<(String, i64)>, StorageError> {
-        EventRepository::new(self).count_by_type(session_id).await
+        EventRepository::new(self.as_ref())
+            .count_by_type(session_id)
+            .await
     }
 
     async fn load_by_types(
@@ -412,7 +416,7 @@ impl EventStore for Database {
         session_id: &SessionId,
         types: &[&str],
     ) -> Result<Vec<EventRecord>, StorageError> {
-        EventRepository::new(self)
+        EventRepository::new(self.as_ref())
             .load_by_types(session_id, types)
             .await
     }
@@ -456,12 +460,12 @@ impl EventStore for Database {
         .bind(token.task_id.as_str())
         .bind(token.runtime_id.as_str())
         .bind(token.owner_epoch.get() as i64)
-        .fetch_optional(self.pool())
+        .fetch_optional(self.as_ref().pool())
         .await
         .map_err(StorageError::from)?;
         match inserted {
             Some(record) => Ok(record),
-            None => Err(crate::ownership_store::sqlite_stale_error(self, token).await),
+            None => Err(crate::ownership_store::sqlite_stale_error(self.as_ref(), token).await),
         }
     }
 
@@ -494,6 +498,7 @@ impl EventStore for Database {
         let created_at = now.to_rfc3339();
         let turn = turn_id.map(|t| t.as_str().to_string());
         let mut tx = self
+            .as_ref()
             .pool()
             .begin()
             .await
@@ -537,7 +542,7 @@ impl EventStore for Database {
         .map_err(|error| StorageError::during("append the event batch", error))?;
         if inserted.rows_affected() != 1 {
             drop(tx);
-            return Err(crate::ownership_store::sqlite_stale_error(self, token).await);
+            return Err(crate::ownership_store::sqlite_stale_error(self.as_ref(), token).await);
         }
         // Safe to read now: this transaction already holds the write lock.
         let (base,): (i64,) =
@@ -612,13 +617,14 @@ impl MemoryEventStore {
         Self::default()
     }
 
-    pub(crate) fn recovery_events(&self) -> Vec<EventRecord> {
+    #[doc(hidden)]
+    pub fn recovery_events(&self) -> Vec<EventRecord> {
         self.events.lock().unwrap().clone()
     }
 
     /// Canonical terminal event already committed for an ownership epoch.
-    #[cfg(feature = "coding")]
-    pub(crate) fn task_terminal_for_epoch(
+    #[doc(hidden)]
+    pub fn task_terminal_for_epoch(
         &self,
         session_id: &SessionId,
         token: &leveler_core::OwnershipToken,
@@ -664,8 +670,8 @@ impl MemoryEventStore {
     /// Crate-internal synchronous append for the memory terminal store,
     /// whose commit body must run under the ownership lock. Redacts and
     /// validates the payload up front; a refused payload never reaches the log.
-    #[cfg(feature = "coding")]
-    pub(crate) fn append_record_for_terminal_validated(
+    #[doc(hidden)]
+    pub fn append_record_for_terminal_validated(
         &self,
         session_id: &SessionId,
         turn_id: Option<&TurnId>,
@@ -865,7 +871,6 @@ impl EventStore for MemoryEventStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionRecord, SessionRepository};
 
     /// One contract exercised against both implementations: append returns
     /// gapless per-session sequences and load reads them back in order.
@@ -954,9 +959,8 @@ mod tests {
     #[tokio::test]
     async fn sqlite_store_honors_the_contract() {
         let db = Database::connect_in_memory().await.unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        assert_gapless_and_ordered(&db, &SessionId::new(record.id)).await;
+        let session = db.test_session().await;
+        assert_gapless_and_ordered(&db, &session).await;
     }
 
     #[tokio::test]
@@ -969,9 +973,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_store_last_by_type() {
         let db = Database::connect_in_memory().await.unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let session = SessionId::new(record.id);
+        let session = db.test_session().await;
         // events.turn_id has a foreign key: use a real persisted turn.
         let turn = crate::TurnRepository::new(&db)
             .start(&session, "node", None, leveler_core::now())
@@ -999,12 +1001,10 @@ mod tests {
     #[tokio::test]
     async fn concurrent_terminal_facts_keep_a_gapless_log_and_do_not_duplicate() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::connect(&dir.path().join("state.db"))
+        let db = Database::connect_runtime(&dir.path().join("state.db"))
             .await
             .unwrap();
-        let record = SessionRecord::new("/repo", "goal", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&record).await.unwrap();
-        let session = SessionId::new(record.id);
+        let session = db.test_session().await;
         sqlx::query("INSERT INTO tasks (id, session_id, created_at) VALUES (?1, ?1, ?2)")
             .bind(session.as_str())
             .bind(leveler_core::now().to_rfc3339())

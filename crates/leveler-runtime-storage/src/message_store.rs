@@ -203,9 +203,11 @@ pub trait ModelRequestStore: Send + Sync {
 
 /// The production SQLite adapters.
 #[async_trait]
-impl MessageStore for Database {
+impl<T: AsRef<Database> + Send + Sync> MessageStore for T {
     async fn count(&self, session_id: &SessionId) -> Result<u64, StorageError> {
-        MessageRepository::new(self).count(session_id).await
+        MessageRepository::new(self.as_ref())
+            .count(session_id)
+            .await
     }
 
     async fn append_in_turn(
@@ -215,13 +217,13 @@ impl MessageStore for Database {
         payloads: &[String],
         now: Timestamp,
     ) -> Result<(), StorageError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .append_in_turn(session_id, turn_id, payloads, now)
             .await
     }
 
     async fn load(&self, session_id: &SessionId) -> Result<Vec<String>, StorageError> {
-        MessageRepository::new(self).load(session_id).await
+        MessageRepository::new(self.as_ref()).load(session_id).await
     }
 
     async fn load_from(
@@ -229,7 +231,7 @@ impl MessageStore for Database {
         session_id: &SessionId,
         from: u64,
     ) -> Result<Vec<String>, StorageError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .load_from(session_id, from)
             .await
     }
@@ -239,13 +241,15 @@ impl MessageStore for Database {
         session_id: &SessionId,
         turn_id: &TurnId,
     ) -> Result<Vec<String>, StorageError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .load_for_turn(session_id, turn_id)
             .await
     }
 
     async fn total_bytes(&self, session_id: &SessionId) -> Result<u64, StorageError> {
-        MessageRepository::new(self).total_bytes(session_id).await
+        MessageRepository::new(self.as_ref())
+            .total_bytes(session_id)
+            .await
     }
 
     async fn append_in_turn_owned(
@@ -256,7 +260,7 @@ impl MessageStore for Database {
         payloads: &[String],
         now: Timestamp,
     ) -> Result<(), crate::OwnershipError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .append_in_turn_owned(token, session_id, turn_id, payloads, now)
             .await
     }
@@ -269,7 +273,7 @@ impl MessageStore for Database {
         payload: &str,
         now: Timestamp,
     ) -> Result<bool, crate::OwnershipError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .ensure_initiating_message_owned(token, session_id, turn_id, payload, now)
             .await
     }
@@ -283,7 +287,7 @@ impl MessageStore for Database {
         payload: &str,
         now: Timestamp,
     ) -> Result<Option<u64>, crate::OwnershipError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .append_input_in_turn_owned(token, session_id, turn_id, input_id, payload, now)
             .await
     }
@@ -297,16 +301,16 @@ impl MessageStore for Database {
         payload: &str,
         now: Timestamp,
     ) -> Result<Option<u64>, crate::OwnershipError> {
-        MessageRepository::new(self)
+        MessageRepository::new(self.as_ref())
             .append_seed_input_in_turn_owned(token, session_id, turn_id, input_id, payload, now)
             .await
     }
 }
 
 #[async_trait]
-impl ModelRequestStore for Database {
+impl<T: AsRef<Database> + Send + Sync> ModelRequestStore for T {
     async fn insert(&self, record: &ModelRequestRecord) -> Result<(), StorageError> {
-        crate::ModelRequestRepository::new(self)
+        crate::ModelRequestRepository::new(self.as_ref())
             .insert(record)
             .await
     }
@@ -315,7 +319,7 @@ impl ModelRequestStore for Database {
         &self,
         session_id: &SessionId,
     ) -> Result<Vec<ModelRequestRecord>, StorageError> {
-        crate::ModelRequestRepository::new(self)
+        crate::ModelRequestRepository::new(self.as_ref())
             .load_for_session(session_id)
             .await
     }
@@ -326,7 +330,7 @@ impl ModelRequestStore for Database {
         from: &str,
         to: &str,
     ) -> Result<u64, StorageError> {
-        crate::ModelRequestRepository::new(self)
+        crate::ModelRequestRepository::new(self.as_ref())
             .reassign_budget_scope(session_id, from, to)
             .await
     }
@@ -607,7 +611,7 @@ impl ModelRequestStore for MemoryModelRequestStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionRecord, SessionRepository, TurnRepository};
+    use crate::TurnRepository;
 
     /// One contract against both implementations: append order is load order,
     /// sessions are isolated, and secrets never come back out.
@@ -663,12 +667,8 @@ mod tests {
     #[tokio::test]
     async fn sqlite_store_honors_the_contract() {
         let db = Database::connect_in_memory().await.unwrap();
-        let a = SessionRecord::new("/repo", "a", "mock/m", leveler_core::now());
-        let b = SessionRecord::new("/repo", "b", "mock/m", leveler_core::now());
-        SessionRepository::new(&db).create(&a).await.unwrap();
-        SessionRepository::new(&db).create(&b).await.unwrap();
-        let session_a = SessionId::new(a.id);
-        let session_b = SessionId::new(b.id);
+        let session_a = db.test_session().await;
+        let session_b = db.test_session().await;
         let turn_a = TurnRepository::new(&db)
             .start(&session_a, "user", None, leveler_core::now())
             .await

@@ -82,7 +82,7 @@ pub use session::engine_event_to_agent;
 pub use session::forward_engine_event;
 pub use vcs::ShipOptions;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use leveler_agent::CollaborationMode;
 use leveler_coding_context::FileStateTracker;
@@ -1061,17 +1061,11 @@ pub struct Application {
     /// every call re-probes the machine, and each action runs through the
     /// host execution authority.
     native: Arc<leveler_native::NativeActions>,
-    /// Durable runtime identity, loaded (and minted on first use) lazily from
-    /// the state directory. Cached: the id cannot change within one process.
-    runtime_id: OnceLock<leveler_core::RuntimeId>,
+    runtime: leveler_engine::RuntimeBuilder,
     /// The user-global scheduled-automation manager, opened lazily on the
     /// first schedule request. It owns no scheduler: definitions, runs and
     /// grants live in the same store the CLI and the OS wakeup driver use.
     schedule: tokio::sync::Mutex<Option<Arc<leveler_schedule::ScheduleManager>>>,
-    /// This process's boot: started before the first ownership-sensitive
-    /// write, held until the application is dropped. Command receipts, task
-    /// ownership and running turns all carry its one id.
-    boot: std::sync::Mutex<Option<runtime_boot::RuntimeBootLease>>,
     /// Commands this boot is handling — see
     /// [`interactive::InProcessRuntimeClient`]. Kept beside the boot because
     /// "a receipt of this boot that is not in flight" is a fact about the
@@ -1550,6 +1544,7 @@ impl Application {
         let has_workspace = layout.primary_workspace().is_some();
         let memory = memory::MemoryRuntime::new(&layout, config.clone());
         Ok(Self {
+            runtime: leveler_engine::RuntimeBuilder::new(&layout.state_dir),
             layout,
             config,
             mcp_tools: Arc::new(McpToolSource::new((*environment).clone(), has_workspace)),
@@ -1567,9 +1562,7 @@ impl Application {
             browser,
             computer,
             native,
-            runtime_id: OnceLock::new(),
             schedule: tokio::sync::Mutex::new(None),
-            boot: std::sync::Mutex::new(None),
             in_flight_commands: Default::default(),
             review_live: Default::default(),
             memory,
@@ -1814,11 +1807,7 @@ impl Application {
     /// and persisted on first use, stable across process restarts. Fails on a
     /// corrupt identity file rather than silently minting a new identity.
     pub fn runtime_id(&self) -> Result<leveler_core::RuntimeId, AppError> {
-        if let Some(id) = self.runtime_id.get() {
-            return Ok(id.clone());
-        }
-        let id = runtime_identity::load_or_create_runtime_id(&self.layout.state_dir)?;
-        Ok(self.runtime_id.get_or_init(|| id).clone())
+        Ok(self.runtime.identity()?)
     }
 
     /// The scheduled-automation manager for this process, opened on first use.
@@ -1866,30 +1855,17 @@ impl Application {
     /// This process's boot id, starting the boot on first use. Concurrent
     /// first callers get the same boot: there is one per application.
     pub fn boot_id(&self) -> Result<leveler_core::BootId, AppError> {
-        let mut boot = self
-            .boot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(lease) = boot.as_ref() {
-            return Ok(lease.id().clone());
-        }
-        let lease =
-            runtime_boot::RuntimeBootLease::acquire(&self.layout.state_dir).map_err(|source| {
-                AppError::Io {
-                    path: self.layout.state_dir.join("boots").display().to_string(),
-                    source,
-                }
-            })?;
-        Ok(boot.insert(lease).id().clone())
+        self.runtime
+            .process_boot_id()
+            .map_err(|source| AppError::Io {
+                path: self.layout.state_dir.join("boots").display().to_string(),
+                source,
+            })
     }
 
     /// The boot, if it has started. Reading it never starts one.
     pub(crate) fn started_boot_id(&self) -> Option<leveler_core::BootId> {
-        self.boot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map(|lease| lease.id().clone())
+        self.runtime.started_boot_id()
     }
 
     pub(crate) fn in_flight_commands(&self) -> interactive::InFlightCommands {
@@ -1902,16 +1878,7 @@ impl Application {
         &self,
         db: &leveler_storage::Database,
     ) -> Result<leveler_engine::TaskEngine, AppError> {
-        Ok(leveler_engine::TaskEngine {
-            stores: leveler_storage::EngineStores::from_database(db),
-            runtime_id: self.runtime_id()?,
-            boot: leveler_engine::EngineBoot {
-                id: self.boot_id()?,
-                liveness: Arc::new(runtime_boot::StateDirBootLiveness::new(
-                    &self.layout.state_dir,
-                )),
-            },
-        })
+        Ok(self.runtime.bind(db, self.boot_id()?)?.into())
     }
 
     /// Set collaboration mode for subsequent session creates.
@@ -2120,11 +2087,9 @@ impl Application {
     /// cheap; it belongs before clients are served, while host reconciliation
     /// does not.
     pub fn bind_runtime_boot(&self) -> Result<(), AppError> {
-        let boot = self.boot_id()?;
-        let probe: std::sync::Arc<dyn leveler_core::BootLivenessProbe> = std::sync::Arc::new(
-            runtime_boot::StateDirBootLiveness::new(&self.layout.state_dir),
-        );
-        self.background_tasks.bind_runtime_boot(boot, probe);
+        let boot = self.runtime.boot(self.boot_id()?);
+        self.background_tasks
+            .bind_runtime_boot(boot.id, boot.liveness);
         Ok(())
     }
 

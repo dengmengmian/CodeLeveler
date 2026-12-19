@@ -4,46 +4,44 @@
 //! where a `SessionId` is expected. All wrap a string (UUID today, but the
 //! representation is intentionally opaque so it can change later).
 
-use std::fmt;
-
-use serde::{Deserialize, Serialize};
-
 /// Generate a fresh random v4 UUID rendered as a lowercase hyphenated string.
 pub fn new_uuid_string() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Define a string identifier with the standard wire representation.
+#[macro_export]
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize)]
         #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
         pub struct $name(String);
 
         impl $name {
- /// Wrap an existing identifier string.
+            /// Wrap an existing identifier string.
             pub fn new(value: impl Into<String>) -> Self {
                 Self(value.into())
             }
 
- /// Generate a fresh random identifier.
+            /// Generate a fresh random identifier.
             pub fn generate() -> Self {
-                Self(new_uuid_string())
+                Self($crate::ids::new_uuid_string())
             }
 
- /// Borrow the underlying string.
+            /// Borrow the underlying string.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
 
- /// Consume into the underlying string.
+            /// Consume into the underlying string.
             pub fn into_inner(self) -> String {
                 self.0
             }
         }
 
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 f.write_str(&self.0)
             }
         }
@@ -63,106 +61,86 @@ macro_rules! string_id {
 }
 
 string_id!(
- /// Identifies a single agent session (one user goal end to end).
+    /// Identifies a single agent session (one user goal end to end).
     SessionId
 );
 string_id!(
- /// Identifies one turn within a session.
+    /// Identifies one turn within a session.
     TurnId
 );
 string_id!(
- /// Identifies a single model request.
+    /// Identifies a single model request.
     RequestId
 );
 string_id!(
- /// Identifies a tool call. Must be stable across streaming reassembly.
+    /// Identifies a tool call. Must be stable across streaming reassembly.
     ToolCallId
 );
 string_id!(
- /// Identifies one in-session delegated worker (`spawn_agent` child).
- /// Distinct from [`SessionId`]: this is a delegation identity, not a
- /// child session, and it is not a parent/child session tree key.
+    /// Identifies one in-session delegated worker (`spawn_agent` child).
+    /// Distinct from [`SessionId`]: this is a delegation identity, not a
+    /// child session, and it is not a parent/child session tree key.
     AgentId
 );
 string_id!(
- /// Identifies a stored artifact (large tool output, diff, report, ...).
+    /// Identifies a stored artifact (large tool output, diff, report, ...).
     ArtifactId
 );
 string_id!(
- /// Identifies a pending permission approval request.
+    /// Identifies a pending permission approval request.
     ApprovalId
 );
 string_id!(
- /// Identifies one mid-turn request to admit untrusted definition content.
- /// Distinct from [`ApprovalId`]: it resolves a trust decision, never a
- /// permission grant.
+    /// Identifies one mid-turn request to admit untrusted definition content.
+    /// Distinct from [`ApprovalId`]: it resolves a trust decision, never a
+    /// permission grant.
     DefinitionTrustRequestId
 );
 string_id!(
- /// Identifies a pending clarification (ask-user) request.
+    /// Identifies a pending clarification (ask-user) request.
     ClarificationId
 );
 string_id!(
- /// Identifies a conversation checkpoint (restore point).
+    /// Identifies a conversation checkpoint (restore point).
     CheckpointId
 );
 string_id!(
- /// Identifies one persisted engine event (append-only event log).
+    /// Identifies one persisted engine event (append-only event log).
     EventId
 );
 string_id!(
- /// Identifies a client command, used as an idempotency key: a command may be
- /// delivered more than once (at-least-once), so the same id must not run the
- /// action twice.
+    /// Identifies a client command, used as an idempotency key: a command may be
+    /// delivered more than once (at-least-once), so the same id must not run the
+    /// action twice.
     CommandId
 );
 string_id!(
- /// Identifies a durable runtime task — the unit of work the engine owns,
- /// independent of any client or conversation. Distinct from [`SessionId`]:
- /// a session is the conversation/UI attachment point; a task is the
- /// execution lifecycle aggregate. Today each task has exactly one primary
- /// session (the storage layer records the association); multi-session
- /// tasks are a future extension of the same identity.
+    /// Identifies a durable runtime task — the unit of work the engine owns,
+    /// independent of any client or conversation. Distinct from [`SessionId`]:
+    /// a session is the conversation/UI attachment point; a task is the
+    /// execution lifecycle aggregate. Today each task has exactly one primary
+    /// session (the storage layer records the association); multi-session
+    /// tasks are a future extension of the same identity.
     TaskId
 );
 string_id!(
- /// Identifies one long-running goal — a durable intent, distinct from the
- /// turn that executes it. A turn is one execution; a goal outlives it and
- /// may span several work windows and several processes. One task hosts many
- /// goals over its life, so a goal id is not a task id.
-    GoalId
-);
-string_id!(
- /// Identifies one durable goal checkpoint — a derived semantic projection
- /// of a goal's progress at an exact event-log boundary. Distinct from
- /// [`CheckpointId`], which names an in-memory conversation restore point.
-    GoalCheckpointId
-);
-string_id!(
- /// Identifies a single node within a task graph.
+    /// Identifies a single node within a task graph.
     TaskNodeId
 );
 string_id!(
- /// Identifies one user-originated shell execution (`!command`) — a
- /// session-scoped direct host execution. Deliberately NOT a [`ToolCallId`]:
- /// a user shell is not an agent tool call and never enters the model
- /// conversation.
-    UserShellId
-);
-string_id!(
- /// Identifies one CodeLeveler runtime — the durable execution host, not a
- /// process. For a local runtime the id is persisted in the repository's
- /// state directory, so a daemon restart keeps the same identity; it changes
- /// only when that state is explicitly re-initialized. Never derived from
- /// PID, hostname, or hardware, and never a connection/session/task id.
- /// Future cloud-worker and embedded runtimes carry the same identity type.
+    /// Identifies one runtime — the durable execution host, not a
+    /// process. For a local runtime the id is persisted in the repository's
+    /// state directory, so a daemon restart keeps the same identity; it changes
+    /// only when that state is explicitly re-initialized. Never derived from
+    /// PID, hostname, or hardware, and never a connection/session/task id.
+    /// Future cloud-worker and embedded runtimes carry the same identity type.
     RuntimeId
 );
 string_id!(
- /// Identifies one boot of a runtime: a single live execution incarnation.
- /// Where [`RuntimeId`] survives restarts, a `BootId` never does — every boot
- /// mints a fresh one and none is ever reused, so evidence that a boot has
- /// ended stays true forever.
+    /// Identifies one boot of a runtime: a single live execution incarnation.
+    /// Where [`RuntimeId`] survives restarts, a `BootId` never does — every boot
+    /// mints a fresh one and none is ever reused, so evidence that a boot has
+    /// ended stays true forever.
     BootId
 );
 

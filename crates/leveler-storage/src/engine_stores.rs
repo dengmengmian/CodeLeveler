@@ -51,20 +51,21 @@ impl EngineStores {
     /// The production wiring: every port backed by the same SQLite database
     /// (shared connection pool; the clones are pool handles, not new pools).
     pub fn from_database(db: &Database) -> Self {
+        let database = Arc::new(db.clone());
         Self {
-            task_creation: Arc::new(db.clone()),
-            events: Arc::new(db.clone()),
-            tasks: Arc::new(db.clone()),
-            sessions: Arc::new(db.clone()),
-            turns: Arc::new(db.clone()),
-            messages: Arc::new(db.clone()),
-            model_requests: Arc::new(db.clone()),
-            terminal: Arc::new(db.clone()),
-            ownership: Arc::new(db.clone()),
-            operations: Some(Arc::new(db.clone())),
-            goals: Arc::new(db.clone()),
-            goal_checkpoints: Arc::new(db.clone()),
-            inputs: Arc::new(db.clone()),
+            task_creation: database.clone(),
+            events: database.clone(),
+            tasks: database.clone(),
+            sessions: database.clone(),
+            turns: database.clone(),
+            messages: database.clone(),
+            model_requests: database.clone(),
+            terminal: database.clone(),
+            ownership: database.clone(),
+            operations: Some(database.clone()),
+            goals: database.clone(),
+            goal_checkpoints: database.clone(),
+            inputs: database,
         }
     }
 }

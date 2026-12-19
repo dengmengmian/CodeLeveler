@@ -1,11 +1,10 @@
 //! Standalone composition of the same ownership, WAL, transcript and terminal stores.
 use crate::{
-    EngineBoot, EngineError, TaskOutcome, TurnInitiationPayload, TurnOutcome,
+    EngineError, RuntimeBuilder, TaskOutcome, TurnInitiationPayload, TurnOutcome,
     envelope::{DomainEvent, EventEnvelope, EventPayload, MechanicalEvent},
-    runtime_boot::{RuntimeBootLease, StateDirBootLiveness},
-    runtime_identity::load_or_create_runtime_id,
+    runtime_boot::RuntimeBootLease,
 };
-use leveler_core::{EventId, OwnershipToken, RuntimeId, SessionId, TurnId, now};
+use leveler_core::{EventId, OwnershipToken, SessionId, TurnId, now};
 use leveler_model::Message;
 #[cfg(test)]
 use leveler_model::Role;
@@ -13,10 +12,7 @@ use leveler_storage::{
     Database, EventStore, MessageRepository, MessageStore, OwnershipError, SessionInputRecord,
     SessionInputRepository, StorageError, TerminalRepository, TurnRepository, TurnStore,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 use crate::model_request::{ModelRequestRecord, storage_model_request};
@@ -26,13 +22,12 @@ type Result<T> = std::result::Result<T, EngineError>;
 
 pub struct PersistentEngine {
     pub(crate) db: Database,
-    dir: PathBuf,
-    runtime: RuntimeId,
+    roots: RuntimeBuilder,
 }
 
 /// An execution owns its lease until settlement or abrupt abandonment.
 pub struct ActiveTurn<'a> {
-    engine: &'a PersistentEngine,
+    pub(crate) engine: &'a PersistentEngine,
     lease: Arc<RuntimeBootLease>,
     token: OwnershipToken,
     session: SessionId,
@@ -42,13 +37,42 @@ pub struct ActiveTurn<'a> {
 }
 
 impl PersistentEngine {
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.roots.dir
+    }
+
     pub async fn open(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir).map_err(StorageError::Io)?;
-        let dir = dir.canonicalize().map_err(StorageError::Io)?;
-        let runtime =
-            load_or_create_runtime_id(&dir).map_err(|e| EngineError::Config(e.to_string()))?;
-        let db = Database::connect_runtime(&dir.join("runtime.sqlite")).await?;
-        Ok(Self { db, dir, runtime })
+        Self::from_builder(RuntimeBuilder::new(dir)).await
+    }
+
+    pub(crate) async fn from_builder(mut roots: RuntimeBuilder) -> Result<Self> {
+        let dir = &roots.dir;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .recursive(true)
+            .create(dir)
+            .map_err(StorageError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let info = dir.symlink_metadata().map_err(StorageError::Io)?;
+            if !info.is_dir()
+                || info.uid() != rustix::process::geteuid().as_raw()
+                || info.mode() & 0o077 != 0
+            {
+                return Err(EngineError::Config(
+                    "runtime root must be private to its owner".into(),
+                ));
+            }
+        }
+        roots.dir = dir.canonicalize().map_err(StorageError::Io)?;
+        roots
+            .identity()
+            .map_err(|e| EngineError::Config(e.to_string()))?;
+        let db = Database::connect_runtime(&roots.dir.join("runtime.sqlite")).await?;
+        Ok(Self { db, roots })
     }
 
     pub async fn create(&self) -> Result<SessionId> {
@@ -93,18 +117,24 @@ impl PersistentEngine {
             .collect()
     }
 
-    fn boot(&self, lease: &RuntimeBootLease) -> EngineBoot {
-        EngineBoot {
-            id: lease.id().clone(),
-            liveness: Arc::new(StateDirBootLiveness::new(&self.dir)),
-        }
+    fn bind(&self, lease: &RuntimeBootLease) -> Result<crate::EngineBinding<'_, Database>> {
+        self.roots
+            .bind(&self.db, lease.id().clone())
+            .map_err(|e| EngineError::Config(e.to_string()))
     }
 
     async fn claim(&self, session: &SessionId) -> Result<(RuntimeBootLease, OwnershipToken)> {
-        let lease = RuntimeBootLease::acquire(&self.dir).map_err(StorageError::Io)?;
-        let boot = self.boot(&lease);
-        let token = boot
-            .acquire(&self.runtime, &self.db, &self.db, &self.db, session)
+        let lease = self.roots.lease().map_err(StorageError::Io)?;
+        let engine = self.bind(&lease)?;
+        let token = engine
+            .boot
+            .acquire(
+                &engine.runtime_id,
+                engine.database,
+                engine.database,
+                engine.database,
+                session,
+            )
             .await?;
         Ok((lease, token))
     }
@@ -127,14 +157,15 @@ impl PersistentEngine {
             .as_ref()
             .map(TurnInitiationPayload::encode)
             .transpose()?;
-        let lease = RuntimeBootLease::acquire(&self.dir).map_err(StorageError::Io)?;
-        let (token, kind) = self
-            .boot(&lease)
+        let lease = self.roots.lease().map_err(StorageError::Io)?;
+        let engine = self.bind(&lease)?;
+        let (token, kind) = engine
+            .boot
             .acquire_when(
-                &self.runtime,
-                &self.db,
-                &self.db,
-                &self.db,
+                &engine.runtime_id,
+                engine.database,
+                engine.database,
+                engine.database,
                 session,
                 self.turn_kind(session, user.is_some()),
             )
@@ -217,7 +248,7 @@ impl PersistentEngine {
             leveler_storage::OwnershipStore::release(&self.db, &token).await?;
             return Ok(false);
         };
-        let boot = self.boot(&lease);
+        let boot = self.roots.boot(lease.id().clone());
         if crate::ReapScope::EndedBoots.permits(&boot, &row) != Ok(true) {
             return Err(EngineError::OwnershipUnknown {
                 task_id: token.task_id,
@@ -298,6 +329,13 @@ impl PersistentEngine {
 }
 
 impl ActiveTurn<'_> {
+    pub fn session_id(&self) -> &SessionId {
+        &self.session
+    }
+    pub fn generation(&self) -> u64 {
+        self.token.owner_epoch.get()
+    }
+
     pub(crate) fn operations(&self) -> crate::tool_host::OperationScope {
         crate::tool_host::OperationScope::new(
             Arc::new(self.engine.db.clone()),
@@ -359,6 +397,29 @@ impl ActiveTurn<'_> {
         Ok(())
     }
 
+    pub(crate) async fn append_exchange(
+        &self,
+        assistant: &Message,
+        results: &Message,
+        commands: &[String],
+    ) -> Result<()> {
+        let payloads = [
+            serde_json::to_string(assistant)?,
+            serde_json::to_string(results)?,
+        ];
+        MessageRepository::new(&self.engine.db)
+            .append_runtime_exchange_owned(
+                &self.token,
+                &self.session,
+                &self.id,
+                &payloads,
+                now(),
+                commands,
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Admit a steer and return the durable receipt for this input identity.
     pub async fn steer(&self, id: &str, text: &str) -> Result<SessionInputRecord> {
         Ok(SessionInputRepository::new(&self.engine.db)
@@ -367,23 +428,34 @@ impl ActiveTurn<'_> {
     }
 
     pub async fn deliver_pending(&self) -> Result<()> {
+        self.take_pending().await.map(|_| ())
+    }
+
+    pub(crate) async fn take_pending(&self) -> Result<Vec<Message>> {
+        let mut delivered = Vec::new();
         let db = &self.engine.db;
         for input in SessionInputRepository::new(db)
             .pending(&self.session)
             .await?
         {
-            let payload = serde_json::to_string(&Message::user_input(input.content))?;
-            db.append_input_in_turn_owned(
-                &self.token,
-                &self.session,
-                &self.id,
-                &input.id,
-                &payload,
-                now(),
-            )
-            .await?;
+            let message = Message::user_input(input.content);
+            let payload = serde_json::to_string(&message)?;
+            if db
+                .append_input_in_turn_owned(
+                    &self.token,
+                    &self.session,
+                    &self.id,
+                    &input.id,
+                    &payload,
+                    now(),
+                )
+                .await?
+                .is_some()
+            {
+                delivered.push(message);
+            }
         }
-        Ok(())
+        Ok(delivered)
     }
 
     pub async fn cancel(&self) -> Result<bool> {
@@ -487,8 +559,26 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn concurrent_drains_project_a_steer_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = PersistentEngine::open(&dir.path().join("state"))
+            .await
+            .unwrap();
+        let session = engine.create().await.unwrap();
+        let turn = engine
+            .start(&session, Message::user_input("seed"))
+            .await
+            .unwrap();
+        turn.steer("steer-1", "changed").await.unwrap();
+        let (a, b) = tokio::try_join!(turn.take_pending(), turn.take_pending()).unwrap();
+        assert_eq!(engine.history(&session).await.unwrap().len(), 2);
+        assert_eq!(a.len() + b.len(), 1);
+    }
+
+    #[tokio::test]
     async fn interrupted_between_turn_and_task_commit_remains_recoverable() {
         let dir = tempfile::tempdir().unwrap();
+        leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
         let engine = PersistentEngine::open(dir.path()).await.unwrap();
         let session = engine.create().await.unwrap();
         let turn = engine
@@ -511,6 +601,7 @@ mod tests {
     #[tokio::test]
     async fn crash_after_wal_before_event_restores_a_single_start_and_seed() {
         let dir = tempfile::tempdir().unwrap();
+        leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
         let engine = PersistentEngine::open(dir.path()).await.unwrap();
         let session = engine.create().await.unwrap();
         let (lease, token) = engine.claim(&session).await.unwrap();
@@ -536,6 +627,7 @@ mod tests {
     #[tokio::test]
     async fn cancellation_survives_interruption_before_task_commit() {
         let dir = tempfile::tempdir().unwrap();
+        leveler_core::private_fs::restrict_dir(dir.path()).unwrap();
         let engine = PersistentEngine::open(dir.path()).await.unwrap();
         let session = engine.create().await.unwrap();
         let turn = engine

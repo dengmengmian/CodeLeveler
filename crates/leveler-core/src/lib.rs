@@ -8,9 +8,7 @@
 #![deny(missing_docs)]
 
 pub mod budget;
-pub mod build_identity;
 pub mod environment;
-pub mod home;
 pub mod ids;
 pub mod ownership;
 pub mod path;
@@ -21,16 +19,13 @@ pub mod text;
 pub mod time;
 
 pub use budget::ResourceBudget;
-pub use build_identity::BuildIdentity;
 pub use environment::{
-    EnvSnapshot, environment, git_diff_stdout, git_stdout, install_environment,
-    is_credential_env_name, leveler_home_dir, leveler_home_dir_from, scrubbed_environment,
+    EnvSnapshot, environment, install_environment, is_credential_env_name, scrubbed_environment,
 };
-pub use home::{LevelerHome, TOOL_CACHE_LAST_USED_FILE, TOOL_CACHE_LOCK_FILE};
 pub use ids::{
     AgentId, ApprovalId, ArtifactId, BootId, CheckpointId, ClarificationId, CommandId,
-    DefinitionTrustRequestId, EventId, GoalCheckpointId, GoalId, RequestId, RuntimeId, SessionId,
-    TaskId, TaskNodeId, ToolCallId, TurnId, UserShellId, new_uuid_string,
+    DefinitionTrustRequestId, EventId, RequestId, RuntimeId, SessionId, TaskId, TaskNodeId,
+    ToolCallId, TurnId, new_uuid_string,
 };
 pub use ownership::{BootLiveness, BootLivenessProbe, OwnerEpoch, OwnershipToken};
 pub use secret::{

@@ -308,7 +308,10 @@ impl Harness {
     }
 
     fn memory_storage(&self) -> MemoryStorage {
-        MemoryStorage::for_workspace(self.workspace(), &self.root.path().join("memory"))
+        leveler_app::memory::workspace::for_workspace(
+            self.workspace(),
+            &self.root.path().join("memory"),
+        )
     }
 
     fn workspace_memory(&self) -> PathBuf {
@@ -1329,7 +1332,8 @@ async fn a_restarted_runtime_resumes_the_capture_cursor_without_recapturing() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let memory = MemoryStorage::for_workspace(root.path(), &root.path().join("memory"));
+    let memory =
+        leveler_app::memory::workspace::for_workspace(root.path(), &root.path().join("memory"));
     let inbox = memory.workspace_dir().join("observations/_inbox");
     let mut notes: Vec<String> = std::fs::read_dir(&inbox)
         .unwrap()
@@ -1382,7 +1386,8 @@ async fn a_capture_interrupted_by_restart_is_recovered_from_its_durable_job() {
     stop_runtime(app, client).await;
     // Wait until the cancelled worker released its lease; otherwise the new
     // runtime sees a live lease and legitimately waits for it to expire.
-    let storage = MemoryStorage::for_workspace(root.path(), &root.path().join("memory"));
+    let storage =
+        leveler_app::memory::workspace::for_workspace(root.path(), &root.path().join("memory"));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let store = CaptureStore::open(storage.workspace_dir(), MemoryScope::Workspace).unwrap();
@@ -1786,7 +1791,10 @@ async fn parallel_sessions_capture_into_one_store_without_losing_each_other() {
 async fn a_temporary_workspace_keeps_the_automatic_pipeline_off() {
     let root = fixture_root();
     let workspace = tempfile::tempdir().unwrap();
-    let storage = MemoryStorage::for_workspace(workspace.path(), &root.path().join("memory"));
+    let storage = leveler_app::memory::workspace::for_workspace(
+        workspace.path(),
+        &root.path().join("memory"),
+    );
     assert!(
         storage.is_ephemeral(),
         "the fixture must exercise the ephemeral workspace path"
