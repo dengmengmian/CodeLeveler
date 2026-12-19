@@ -2162,26 +2162,46 @@ mod tests {
         let goal = store
             .open_scoped(
                 token,
-                "run the Rust tests",
+                "run the Rust tests and confirm Go tests actually ran",
                 &[],
-                &[RequirementSeed {
-                    kind: RequirementKind::Tests,
-                    text: "the Rust tests pass".into(),
-                    target: Some("cargo test --lib".into()),
-                    cwd: Some("src-tauri".into()),
-                    source_quote: "run the Rust tests".into(),
-                    check: None,
-                    verification: None,
-                }],
+                &[
+                    RequirementSeed {
+                        kind: RequirementKind::Tests,
+                        text: "the Rust tests pass".into(),
+                        target: Some("cargo test --lib".into()),
+                        cwd: Some("src-tauri".into()),
+                        source_quote: "run the Rust tests".into(),
+                        check: None,
+                        verification: None,
+                    },
+                    RequirementSeed {
+                        kind: RequirementKind::TestsExecuted,
+                        text: "confirm Go tests actually ran".into(),
+                        target: Some("go test -json -count=1 ./...".into()),
+                        cwd: Some("backend".into()),
+                        source_quote: "confirm Go tests actually ran".into(),
+                        check: None,
+                        verification: None,
+                    },
+                ],
                 leveler_core::now(),
             )
             .await
             .unwrap();
         let items = store.requirements(&goal).await.unwrap();
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].kind, RequirementKind::Tests);
+        assert_eq!(items[1].kind, RequirementKind::TestsExecuted);
+        assert_eq!(items[1].cwd.as_deref(), Some("backend"));
+        assert_eq!(
+            items[1].target.as_deref(),
+            Some("go test -json -count=1 ./...")
+        );
         assert_eq!(items[0].cwd.as_deref(), Some("src-tauri"));
         let log = store.requirement_log(&goal).await.unwrap();
-        assert_eq!(log.len(), 1);
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].event.kind, Some(RequirementKind::TestsExecuted));
+        assert_eq!(log[1].event.cwd.as_deref(), Some("backend"));
         assert_eq!(log[0].event.cwd.as_deref(), Some("src-tauri"));
     }
 

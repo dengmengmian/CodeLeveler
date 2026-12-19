@@ -10699,6 +10699,11 @@ impl AgentHarness for Drive<'_> {
                 }
             }
 
+            let executed_tests = if is_error {
+                None
+            } else {
+                command_facts.executed_tests
+            };
             // The execution window of a command call is a durable fact about
             // the workspace version it really observed. Sampled at dispatch,
             // not when the result was later collected: a background task that
@@ -10711,6 +10716,7 @@ impl AgentHarness for Drive<'_> {
                     call_id: call.id.as_str().to_string(),
                     started_mutation_ops,
                     returned_mutation_ops,
+                    executed_tests,
                 });
             }
 
@@ -10848,6 +10854,7 @@ impl AgentHarness for Drive<'_> {
                             cwd: identity.cwd,
                             ok: !is_error,
                             exit_code: command_facts.exit_code,
+                            executed_tests,
                             model_step: model_steps,
                             mutation_ops: self.ledger.total_mutation_ops,
                             started_mutation_ops: execution_versions.map(|(start, _)| start),
@@ -12865,7 +12872,7 @@ fn scope_declaration_refusal(error: &str) -> String {
     format!(
         "declare_scope is not a valid declaration: {error}. \
          Add requirements with `requirements`: each entry needs `kind` and `text`, and a \
-         mechanical kind (artifact, artifact_absent, command, effect, content, tests) also needs \
+         mechanical kind (artifact, artifact_absent, command, effect, content, tests, tests_executed) also needs \
          `target`. Change recorded requirements with `operations`: `op` is the change (amend, \
          replace, waive, restore); `kind` is the requirement kind, not the operation. replace \
          needs `kind` and `text`; amend, replace, waive and restore need `requirement_id`. Every \

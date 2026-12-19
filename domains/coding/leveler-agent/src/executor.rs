@@ -457,6 +457,8 @@ pub enum AgentEvent {
         call_id: String,
         started_mutation_ops: u64,
         returned_mutation_ops: u64,
+        /// Attested by this foreground execution. Legacy and background rows omit it.
+        executed_tests: Option<u64>,
     },
     /// Cross-round progress / closeout ledger (resume + engine continue).
     ProgressUpdated { ledger: ProgressLedger },

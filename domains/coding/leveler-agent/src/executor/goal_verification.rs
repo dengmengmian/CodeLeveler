@@ -60,6 +60,8 @@ pub struct VerificationRun {
     /// The exit status the tool reported, when it reported one. A killed or
     /// timed-out command may have none; `ok` stays the verdict.
     pub exit_code: Option<i32>,
+    /// Test cases witnessed by this execution. Zero is distinct from no evidence.
+    pub executed_tests: Option<u64>,
     /// Model step that ran it; ordering only.
     pub model_step: u32,
     /// Workspace version: `EvidenceLedger::total_mutation_ops` when it ran, so
@@ -605,6 +607,7 @@ pub(crate) fn record_background_result(
         cwd,
         ok: fact.ok && fact.evidence,
         exit_code: fact.exit_code,
+        executed_tests: None,
         model_step,
         // The terminal observation's version closes the execution window that
         // the pending start opened. The start version is never replaced by
@@ -2006,6 +2009,7 @@ mod tests {
             cwd: None,
             ok,
             exit_code: Some(if ok { 0 } else { 1 }),
+            executed_tests: None,
             model_step: step,
             mutation_ops,
             started_mutation_ops: Some(mutation_ops),

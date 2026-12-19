@@ -78,6 +78,8 @@ pub enum RequirementKind {
     Content,
     /// The user explicitly required a test run to pass.
     Tests,
+    /// A successful standalone test command must also prove a non-skipped test passed.
+    TestsExecuted,
     /// The user forbade something.
     Forbidden,
     /// What an earlier phase already shipped, stated as context.
@@ -90,7 +92,7 @@ pub enum RequirementKind {
 
 impl RequirementKind {
     /// Every requirement kind, in the order the model-facing schemas list it.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Artifact,
         Self::ArtifactAbsent,
         Self::Command,
@@ -98,6 +100,7 @@ impl RequirementKind {
         Self::Named,
         Self::Content,
         Self::Tests,
+        Self::TestsExecuted,
         Self::Forbidden,
         Self::Baseline,
         Self::Preparation,
@@ -122,6 +125,7 @@ impl RequirementKind {
             Self::Named => "deliverable",
             Self::Content => "content",
             Self::Tests => "tests",
+            Self::TestsExecuted => "tests_executed",
             Self::Forbidden => "forbidden",
             Self::Baseline => "baseline",
             Self::Preparation => "preparation",
@@ -139,6 +143,7 @@ impl RequirementKind {
             Self::Named => "named",
             Self::Content => "content",
             Self::Tests => "tests",
+            Self::TestsExecuted => "tests_executed",
             Self::Forbidden => "forbidden",
             Self::Baseline => "baseline",
             Self::Preparation => "preparation",
@@ -157,6 +162,7 @@ impl RequirementKind {
             "named" => Some(Self::Named),
             "content" => Some(Self::Content),
             "tests" => Some(Self::Tests),
+            "tests_executed" => Some(Self::TestsExecuted),
             "forbidden" => Some(Self::Forbidden),
             "baseline" => Some(Self::Baseline),
             "preparation" => Some(Self::Preparation),
@@ -181,6 +187,7 @@ impl RequirementKind {
             }
             Self::Content => Some("the file that must contain the literal `text`"),
             Self::Tests => Some("the exact test command line"),
+            Self::TestsExecuted => Some("the exact standalone test command line"),
             Self::Named
             | Self::Forbidden
             | Self::Baseline
@@ -209,7 +216,8 @@ impl RequirementKind {
             | Self::Command
             | Self::Effect
             | Self::Content
-            | Self::Tests => Some(EvidencePolicy::Mechanical),
+            | Self::Tests
+            | Self::TestsExecuted => Some(EvidencePolicy::Mechanical),
             Self::Named => Some(EvidencePolicy::ModelJudgment),
             Self::Forbidden | Self::Baseline | Self::Preparation | Self::Constraint => None,
         }
@@ -286,7 +294,7 @@ pub struct RequirementItem {
     /// The path for an artifact, the file a `content` literal belongs to, or
     /// the exact command a `command` requirement names.
     pub target: Option<String>,
-    /// The workspace-relative directory a `tests`/`command` target must run
+    /// The workspace-relative directory a `tests`/`tests_executed`/`command` target must run
     /// in. `None` is the workspace root. This is part of the command's
     /// execution identity: a run from `src-tauri` does not prove the same
     /// command from the workspace root.
@@ -320,7 +328,7 @@ pub struct AppliedRequirementEvent {
     pub text: Option<String>,
     pub target: Option<String>,
     /// The directory this operation sets for a command target. `None` on an
-    /// amend means "unchanged"; use [`normalized_cwd`] to spell the root.
+    /// amend means "unchanged"; `Some(".")` sets the workspace root.
     pub cwd: Option<String>,
     pub source_quote: String,
     pub check: Option<String>,
@@ -463,7 +471,7 @@ pub struct RequirementSeed {
     pub kind: RequirementKind,
     pub text: String,
     pub target: Option<String>,
-    /// Workspace-relative working directory for a `tests`/`command` target;
+    /// Workspace-relative working directory for a `tests`/`tests_executed`/`command` target;
     /// `None` is the workspace root.
     pub cwd: Option<String>,
     pub source_quote: String,
@@ -544,7 +552,7 @@ pub enum ScopeError {
     )]
     InvalidCwd { reason: String },
     #[error(
-        "`cwd` applies only to `tests` and `command` requirements; `{kind}` has no command \
+        "`cwd` applies only to `tests`, `tests_executed` and `command` requirements; `{kind}` has no command \
          whose working directory it could decide."
     )]
     CwdOnNonCommand { kind: &'static str },
@@ -771,8 +779,24 @@ pub fn normalized_cwd(cwd: Option<&str>) -> Result<Option<String>, ScopeError> {
 }
 
 fn validate_cwd(kind: RequirementKind, cwd: Option<&str>) -> Result<Option<String>, ScopeError> {
+    // The legacy execution identity trims whitespace. A counted check
+    // must never conflate distinct Unix directory names on replay.
+    if kind == RequirementKind::TestsExecuted
+        && cwd.is_some_and(|path| path.split('/').any(|part| part.trim() != part))
+    {
+        return Err(ScopeError::InvalidCwd {
+            reason:
+                "tests_executed cannot attest directory names with leading or trailing whitespace"
+                    .into(),
+        });
+    }
     let cwd = normalized_cwd(cwd)?;
-    if cwd.is_some() && !matches!(kind, RequirementKind::Tests | RequirementKind::Command) {
+    if cwd.is_some()
+        && !matches!(
+            kind,
+            RequirementKind::Tests | RequirementKind::TestsExecuted | RequirementKind::Command
+        )
+    {
         return Err(ScopeError::CwdOnNonCommand {
             kind: kind.as_str(),
         });
@@ -892,6 +916,9 @@ fn apply_operation(
         } => {
             let index = active_index(items, requirement_id)?;
             let next_kind = kind.unwrap_or(items[index].kind);
+            if target.is_some() {
+                validate_target(next_kind, target.as_deref())?;
+            }
             // What the host already observed for THIS requirement. `None` is
             // "unknown" and keeps the strict rule; an explicit list is the
             // host's evidence view, never the model's claim.
@@ -911,7 +938,11 @@ fn apply_operation(
                 .evidence_strength_with(items[index].verification.as_ref());
             let next_strength = next_kind.evidence_strength_with(next_verification);
             if let Some(next) = kind
-                && next_strength < current_strength
+                // An exit-only or registered check cannot replace the
+                // requirement for a positive test count under the same id.
+                && (next_strength < current_strength
+                    || (items[index].kind == RequirementKind::TestsExecuted
+                        && *next != RequirementKind::TestsExecuted))
             {
                 // A requirement the runtime can check cannot turn into model
                 // judgement in place. Retiring it through `replace` is an
@@ -975,6 +1006,9 @@ fn apply_operation(
             // directory must re-declare it, not silently re-point the same id.
             let next_cwd = match cwd {
                 Some(raw) => validate_cwd(next_kind, Some(raw))?,
+                None if next_kind == RequirementKind::TestsExecuted => {
+                    validate_cwd(next_kind, items[index].cwd.as_deref())?
+                }
                 None => {
                     if matches!(next_kind, RequirementKind::Tests | RequirementKind::Command) {
                         items[index].cwd.clone()
@@ -1035,7 +1069,8 @@ fn apply_operation(
                 kind: *kind,
                 text: text.as_ref().map(|text| text.trim().to_string()),
                 target: normalized(target),
-                cwd: next_cwd,
+                // An omitted directory leaves the previous value in force on replay.
+                cwd: next_cwd.or_else(|| cwd.as_ref().map(|_| ".".to_string())),
                 source_quote: source_quote.trim().to_string(),
                 check: normalized(check),
                 verification: verification.clone(),
@@ -1284,7 +1319,7 @@ pub fn fold_scope_events(
                     items[index].target = event.target.clone();
                 }
                 if event.cwd.is_some() {
-                    items[index].cwd = event.cwd.clone();
+                    items[index].cwd = normalized_cwd(event.cwd.as_deref())?;
                 }
                 if event.check.is_some() {
                     items[index].check = event.check.clone();
@@ -2441,6 +2476,96 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tests_executed_round_trips_and_cannot_be_amended_to_exit_only() {
+        let kind = RequirementKind::TestsExecuted;
+        assert_eq!(kind.evidence_policy(), Some(EvidencePolicy::Mechanical));
+        for variant in RequirementKind::ALL {
+            let json = serde_json::to_value(variant).unwrap();
+            assert_eq!(json, variant.as_str());
+            assert_eq!(
+                serde_json::from_value::<RequirementKind>(json).unwrap(),
+                variant
+            );
+        }
+        let target = "go test -json -count=1 ./...";
+        let add = |command: Option<&str>| {
+            declaration(vec![ScopeOperation::Add {
+                kind,
+                text: "execute tests".into(),
+                target: command.map(str::to_string),
+                cwd: Some("./module/".into()),
+                source_quote: "execute tests".into(),
+                check: None,
+                verification: None,
+                reason: None,
+            }])
+        };
+        assert!(matches!(
+            apply_scope_declaration(&[], &add(None)),
+            Err(ScopeError::TargetRequired { .. })
+        ));
+        let projected = apply_scope_declaration(&[], &add(Some(target))).unwrap();
+        assert_eq!(projected.items[0].cwd.as_deref(), Some("module"));
+        assert_eq!(
+            fold_scope_events(&projected.events).unwrap(),
+            projected.items
+        );
+        let edit = |target: Option<String>, cwd| {
+            let amendment = declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".into(),
+                kind: None,
+                target,
+                text: None,
+                cwd,
+                check: None,
+                reason: None,
+                source_quote: "execute tests".into(),
+                verification: None,
+            }]);
+            apply_scope_declaration_with_evidence(&projected.items, &amendment, Some(&[]))
+        };
+        assert!(matches!(
+            edit(Some(" ".into()), None),
+            Err(ScopeError::TargetRequired { .. })
+        ));
+        for cwd in [" ", "pkg ", "./ pkg", "pkg /"] {
+            assert!(matches!(
+                edit(None, Some(cwd.into())),
+                Err(ScopeError::InvalidCwd { .. })
+            ));
+        }
+        let root = edit(None, Some(".".into())).unwrap();
+        assert_eq!(root.items[0].cwd, None);
+        let mut events = projected.events.clone();
+        events.extend(root.events);
+        assert_eq!(fold_scope_events(&events).unwrap(), root.items);
+        for next in [
+            RequirementKind::Tests,
+            RequirementKind::Command,
+            RequirementKind::Named,
+        ] {
+            let amend = declaration(vec![ScopeOperation::Amend {
+                requirement_id: "R1".into(),
+                kind: Some(next),
+                target: Some(target.into()),
+                text: None,
+                cwd: None,
+                check: None,
+                reason: None,
+                source_quote: "execute tests".into(),
+                verification: (next == RequirementKind::Named).then(|| RequirementVerification {
+                    registered_by: "call".into(),
+                    fingerprint: "v1:abc".into(),
+                }),
+            }]);
+            assert!(matches!(
+                apply_scope_declaration_with_evidence(&projected.items, &amend, Some(&[])),
+                Err(ScopeError::EvidencePolicyDowngrade { .. })
+            ));
+        }
+    }
+
     /// The target contract is one set: changing it here changes the model
     /// schema and the completion gate together.
     #[test]
@@ -2458,7 +2583,8 @@ mod tests {
                 "command",
                 "effect",
                 "content",
-                "tests"
+                "tests",
+                "tests_executed"
             ]
         );
         for kind in RequirementKind::ALL {

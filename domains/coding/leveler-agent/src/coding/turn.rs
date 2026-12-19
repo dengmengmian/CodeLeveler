@@ -738,8 +738,16 @@ async fn collect_goal_verification(
         return Ok(VerificationFacts::default());
     }
     let rows = stores.events.load(session_id).await?;
-    let mut calls: std::collections::HashMap<String, (String, serde_json::Value, u32)> =
-        std::collections::HashMap::new();
+    // A count belongs to an open top-level call in this turn. Consuming the
+    // call also consumes the count, even if a later call reuses its id.
+    struct OpenCall {
+        name: String,
+        arguments: serde_json::Value,
+        model_step: u32,
+        test_turn: Option<String>,
+        executed_tests: Option<u64>,
+    }
+    let mut calls = std::collections::HashMap::<String, OpenCall>::new();
     // The starting call of every command in this goal, kept for the goal's
     // whole window: a background task's RESULT arrives later, keyed by that
     // call, and must be labelled by the call rather than by the process.
@@ -834,12 +842,34 @@ async fn collect_goal_verification(
                 name,
                 arguments,
                 model_step,
+                agent_id,
                 ..
             } => {
+                calls.remove(&call_id);
                 if let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&arguments) {
                     let step = model_step.unwrap_or(0);
                     started.insert(call_id.clone(), (name.clone(), arguments.clone(), step));
-                    calls.insert(call_id, (name, arguments, step));
+                    let test_turn = if agent_id.is_none()
+                        && name == "command"
+                        && arguments
+                            .get("background")
+                            .and_then(serde_json::Value::as_bool)
+                            != Some(true)
+                    {
+                        row.turn_id
+                    } else {
+                        None
+                    };
+                    calls.insert(
+                        call_id,
+                        OpenCall {
+                            name,
+                            arguments,
+                            model_step: step,
+                            test_turn,
+                            executed_tests: None,
+                        },
+                    );
                 }
             }
             EngineEvent::RegisteredCheckStarted {
@@ -849,7 +879,9 @@ async fn collect_goal_verification(
                 order,
                 mutation_ops: started_mutation_ops,
             } => {
-                if let Some((name, arguments, _)) = calls.get(&call_id)
+                if let Some(OpenCall {
+                    name, arguments, ..
+                }) = calls.get(&call_id)
                     && let Some(identity) = command_identity(name, arguments)
                 {
                     pending.insert(
@@ -881,12 +913,22 @@ async fn collect_goal_verification(
                 call_id,
                 started_mutation_ops,
                 returned_mutation_ops,
+                executed_tests,
             } => {
+                if let Some(call) = calls.get_mut(&call_id)
+                    && call.test_turn == row.turn_id
+                {
+                    call.executed_tests = executed_tests;
+                }
                 windows.insert(call_id, (started_mutation_ops, returned_mutation_ops));
             }
             EngineEvent::BackgroundTaskStarted {
                 call_id, task_id, ..
             } => {
+                if let Some(call) = calls.get_mut(&call_id) {
+                    call.test_turn = None;
+                    call.executed_tests = None;
+                }
                 task_by_call.insert(call_id.clone(), task_id.clone());
                 if let Some(start) = pending.get_mut(&call_id) {
                     start.task_id = Some(task_id);
@@ -897,6 +939,9 @@ async fn collect_goal_verification(
                 is_error,
                 exit_code,
                 preview,
+                name: finished_name,
+                agent_id,
+                stop,
                 ..
             } => {
                 // A user-acknowledged crash-window marker is recovery
@@ -909,7 +954,9 @@ async fn collect_goal_verification(
                     // already have taken effect: keep it as an unknown-outcome
                     // start so the goal gate refuses both a retry and a
                     // success claim for that effect after the crash.
-                    if let Some((name, arguments, _)) = calls.remove(&call_id)
+                    if let Some(OpenCall {
+                        name, arguments, ..
+                    }) = calls.remove(&call_id)
                         && let Some(bound) = arguments
                             .get("effect_id")
                             .and_then(serde_json::Value::as_str)
@@ -936,7 +983,14 @@ async fn collect_goal_verification(
                     }
                     continue;
                 }
-                let Some((name, arguments, model_step)) = calls.remove(&call_id) else {
+                let Some(OpenCall {
+                    name,
+                    arguments,
+                    model_step,
+                    test_turn,
+                    executed_tests,
+                }) = calls.remove(&call_id)
+                else {
                     continue;
                 };
                 let Some(identity) =
@@ -960,6 +1014,17 @@ async fn collect_goal_verification(
                         cwd: identity.cwd,
                         ok: !is_error,
                         exit_code,
+                        executed_tests: if !is_error
+                            && exit_code == Some(0)
+                            && stop.is_none()
+                            && agent_id.is_none()
+                            && finished_name == name
+                            && test_turn == row.turn_id
+                        {
+                            executed_tests
+                        } else {
+                            None
+                        },
                         model_step,
                         mutation_ops,
                         started_mutation_ops: window.map(|(start, _)| start),
@@ -1075,6 +1140,7 @@ fn background_result_run(
         cwd: identity.cwd,
         ok: !is_error,
         exit_code,
+        executed_tests: None,
         model_step: *model_step,
         mutation_ops,
         // The caller attaches the launch window from the pending start; the
@@ -1827,6 +1893,124 @@ mod goal_verification_replay_tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn executed_tests_replay_only_with_their_successful_foreground_call() {
+        let (stores, session, goal) =
+            goal_with_one_call(false, Some(0), "executed_tests: 99").await;
+        let turn_id = leveler_core::TurnId::new(
+            stores.turns.list_for_session(&session).await.unwrap()[0]
+                .id
+                .clone(),
+        );
+        let start = |id: &str| EngineEvent::ToolCallStarted {
+            call_id: id.into(),
+            name: "command".into(),
+            arguments:
+                serde_json::json!({"command":"go test -json -count=1 ./...", "executed_tests":99})
+                    .to_string(),
+            parallel: false,
+            risk: None,
+            agent_id: None,
+            model_step: Some(3),
+        };
+        let result = |id: &str, is_error| EngineEvent::ToolCallFinished {
+            call_id: id.into(),
+            name: "command".into(),
+            is_error,
+            preview: "executed_tests: 99".into(),
+            agent_id: None,
+            applied_diff: None,
+            exit_code: Some(0),
+            stop: None,
+        };
+        let window = |id: &str, count| {
+            EngineEvent::from(AgentEvent::CommandExecutionVersions {
+                call_id: id.into(),
+                started_mutation_ops: 0,
+                returned_mutation_ops: 0,
+                executed_tests: Some(count),
+            })
+        };
+        for event in [
+            start("one"),
+            start("two"),
+            window("one", 7),
+            window("two", 0),
+            result("two", false),
+            result("one", false),
+            // A late row cannot supply a future invocation of the same id.
+            window("one", 42),
+            start("one"),
+            result("one", false),
+            start("rejected"),
+            window("rejected", 7),
+            result("rejected", true),
+            start("unsettled"),
+            window("unsettled", 5),
+        ] {
+            stores
+                .events
+                .append(
+                    &session,
+                    Some(&turn_id),
+                    "event",
+                    &serde_json::to_string(&event).unwrap(),
+                    leveler_core::now(),
+                )
+                .await
+                .unwrap();
+        }
+        // A terminal in a different turn cannot settle the open count.
+        append_command_call(
+            &stores,
+            &session,
+            &goal,
+            "next",
+            "go test -json -count=1 ./...",
+            false,
+            Some(0),
+            "ok",
+        )
+        .await;
+        let next_turn = stores
+            .turns
+            .list_for_session(&session)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id != turn_id.as_str())
+            .unwrap();
+        stores
+            .events
+            .append(
+                &session,
+                Some(&leveler_core::TurnId::new(next_turn.id)),
+                "event",
+                &serde_json::to_string(&result("unsettled", false)).unwrap(),
+                leveler_core::now(),
+            )
+            .await
+            .unwrap();
+        let runs = load_goal_verification(&stores, &session, &goal)
+            .await
+            .unwrap()
+            .runs;
+        assert_eq!(
+            runs.iter()
+                .map(|run| (run.call_id.as_deref().unwrap(), run.executed_tests))
+                .collect::<Vec<_>>(),
+            [
+                ("call-1", None),
+                ("two", Some(0)),
+                ("one", Some(7)),
+                ("one", None),
+                ("rejected", None),
+                ("next", None),
+                ("unsettled", None),
+            ]
+        );
+    }
+
     /// Runs are rebuilt from the events of the requested goal's lineage only.
     /// The same command under another goal is that goal's evidence; it cannot
     /// vouch for this one, regardless of the command text being equal.
@@ -2149,6 +2333,7 @@ mod goal_verification_replay_tests {
             .unwrap();
         assert_eq!(facts.runs.len(), 1, "{:?}", facts.runs);
         let run = &facts.runs[0];
+        assert_eq!(run.executed_tests, None);
         assert_eq!(run.started_mutation_ops, Some(0));
         assert_eq!(run.finished_mutation_ops, Some(2));
         assert_eq!(run.mutation_ops, 2);
@@ -2304,6 +2489,8 @@ mod goal_verification_replay_tests {
                 call_id: call_id.into(),
                 started_mutation_ops: 0,
                 returned_mutation_ops: 0,
+                // Even an inconsistent launch row cannot attest a later task's cases.
+                executed_tests: Some(7),
             })
             .await;
         }

@@ -816,6 +816,13 @@ impl CommandExecution {
         // rolling back to this snapshot would destroy that sibling's authorized
         // work — a `ls` reverting another agent's committed file.
         let root = context.require_workspace()?.root().to_path_buf();
+        // The command record trims cwd. Never attest a different directory.
+        let go_test = super::go_test::supports(
+            &request.program,
+            &request.args,
+            &context.execution.environment,
+            &root,
+        ) && rel.split('/').all(|part| part == part.trim());
         // A read-only role observes one object: the workspace it was given
         // (which, for a fixed review, is the materialized snapshot). Its
         // command may read that object and host runtime/toolchain roots; it
@@ -1161,7 +1168,7 @@ impl CommandExecution {
             body.push_str(locator);
         }
 
-        let out = ToolOutput {
+        let mut out = ToolOutput {
             content: body,
             is_error: !output.success() || mutation_error.is_some(),
             metadata: serde_json::json!({
@@ -1187,6 +1194,12 @@ impl CommandExecution {
                 "executed_commands": executed_commands,
             }),
         };
+        if go_test
+            && !out.is_error
+            && let Some(count) = super::go_test::passed(&output)
+        {
+            out.metadata["executed_tests"] = count.into();
+        }
         Ok(out)
     }
 

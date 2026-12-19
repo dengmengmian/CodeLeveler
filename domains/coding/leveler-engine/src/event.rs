@@ -782,6 +782,9 @@ pub enum EngineEvent {
         call_id: String,
         started_mutation_ops: u64,
         returned_mutation_ops: u64,
+        /// Attested by this foreground execution. Legacy and background rows omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executed_tests: Option<u64>,
     },
     /// Cross-round progress / closeout ledger (engine continue reads last).
     ProgressUpdated {
@@ -1566,6 +1569,21 @@ pub enum DataClass {
 #[cfg(test)]
 mod contract_tests {
     use super::*;
+
+    #[test]
+    fn executed_tests_survive_command_window_serialization_including_zero() {
+        let mut row = serde_json::json!({
+            "type": "command_execution_versions",
+            "payload": {"call_id":"check", "started_mutation_ops":4, "returned_mutation_ops":4},
+        });
+        for count in [None, Some(0), Some(12)] {
+            if let Some(count) = count {
+                row["payload"]["executed_tests"] = serde_json::json!(count);
+            }
+            let event = EngineEvent::from_payload(&row.to_string()).unwrap();
+            assert_eq!(serde_json::to_value(event).unwrap(), row);
+        }
+    }
 
     #[test]
     fn legacy_turn_finished_without_outcome_defaults_to_completed() {

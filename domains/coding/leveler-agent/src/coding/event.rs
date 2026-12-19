@@ -222,10 +222,12 @@ impl From<AgentEvent> for EngineEvent {
                 call_id,
                 started_mutation_ops,
                 returned_mutation_ops,
+                executed_tests,
             } => EngineEvent::CommandExecutionVersions {
                 call_id,
                 started_mutation_ops,
                 returned_mutation_ops,
+                executed_tests,
             },
             A::ProgressUpdated { ledger } => EngineEvent::ProgressUpdated { ledger },
             A::ContextSnapshot {

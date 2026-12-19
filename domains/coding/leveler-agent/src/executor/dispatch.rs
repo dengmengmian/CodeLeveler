@@ -113,6 +113,7 @@ pub(crate) fn extract_applied_diff(metadata: &serde_json::Value) -> Option<Strin
 /// timeout signal; there is no separate boolean to disagree with it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CommandFacts {
+    pub executed_tests: Option<u64>,
     pub exit_code: Option<i32>,
     pub stop: Option<leveler_execution::CommandStop>,
     pub execution_status: Option<leveler_execution::ToolExecutionStatus>,
@@ -174,6 +175,34 @@ pub(crate) struct BackgroundResultFacts {
     /// The task reached this result: any exit but zero is a failure.
     pub ok: bool,
     pub exit_code: Option<i32>,
+}
+
+/// A tool name alone is not authority: a registry can replace a tool.
+/// Only the admitted built-in can attest to cases in its own foreground result.
+pub(crate) fn dispatched_command_facts(
+    metadata: &serde_json::Value,
+    tool: Option<std::any::TypeId>,
+    is_error: bool,
+) -> CommandFacts {
+    let mut facts = extract_command_facts(metadata);
+    if tool == Some(std::any::TypeId::of::<leveler_tools::tools::CommandTool>())
+        && !is_error
+        && facts.execution_status == Some(leveler_execution::ToolExecutionStatus::Completed)
+        && facts.exit_code == Some(0)
+        && facts.stop.is_none()
+        && facts.started_task.is_none()
+        && facts.background_result.is_none()
+        && facts.terminal_task_id.is_none()
+        && metadata
+            .get("background")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        facts.executed_tests = metadata
+            .get("executed_tests")
+            .and_then(serde_json::Value::as_u64);
+    }
+    facts
 }
 
 pub(crate) fn extract_command_facts(metadata: &serde_json::Value) -> CommandFacts {
@@ -262,6 +291,7 @@ pub(crate) fn extract_command_facts(metadata: &serde_json::Value) -> CommandFact
     })
     .flatten();
     CommandFacts {
+        executed_tests: None,
         exit_code,
         stop,
         execution_status,
@@ -1120,6 +1150,36 @@ mod output_lines_tests {
 #[cfg(test)]
 mod background_result_tests {
     use super::*;
+
+    #[test]
+    fn executed_tests_require_a_successful_builtin_command_result() {
+        use serde_json::json;
+        let command = Some(std::any::TypeId::of::<leveler_tools::tools::CommandTool>());
+        let ok = json!({"execution_status":"completed", "exit_code":0, "executed_tests":7});
+        let count = |metadata: &serde_json::Value, tool, error| {
+            dispatched_command_facts(metadata, tool, error).executed_tests
+        };
+        assert_eq!(count(&ok, command, false), Some(7));
+        assert_eq!(count(&ok, command, true), None);
+        assert_eq!(
+            count(&ok, Some(std::any::TypeId::of::<String>()), false),
+            None
+        );
+        for (key, value) in [
+            ("executed_tests", json!(-1)),
+            ("executed_tests", json!("7")),
+            ("executed_tests", json!(null)),
+            ("exit_code", json!(1)),
+            ("execution_status", json!("timed_out")),
+            ("execution_status", json!(null)),
+            ("background", json!(true)),
+            ("task_id", json!("bg-1")),
+        ] {
+            let mut changed = ok.clone();
+            changed[key] = value;
+            assert_eq!(count(&changed, command, false), None, "{changed}");
+        }
+    }
 
     /// The lifecycle tools attach a background task's terminal result as a
     /// structured fact. It must be readable without parsing their prose, and it

@@ -14,6 +14,7 @@ mod edit;
 mod find_references;
 mod find_symbol;
 mod foreign_session;
+mod go_test;
 mod native;
 mod read;
 mod read_symbol;

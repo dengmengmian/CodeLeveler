@@ -395,7 +395,7 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
             `unverifiable`. It names only ids this goal recorded; supplying it without a \
             recorded set is refused. `verification` is not used then. \
             A requirement with a path, literal or declared command is checked against the \
-            workspace or the execution record (a `tests` command needs a passing run). An \
+            workspace or the execution record (`tests` checks exit 0; `tests_executed` also needs a trusted positive test count). An \
             `effect` is one-time: its recorded successful execution is the evidence even after \
             later edits, so never rerun it; a stale execution you cannot re-establish is an \
             `unverifiable` boundary. A resident service is proven by a finite probe, never by \
@@ -525,7 +525,7 @@ pub(crate) fn update_goal_tool_definition() -> ToolDefinition {
                                                 `verification`: the raw tool-call id of that \
                                                 execution in this goal (for example `call_abc`), \
                                                 not the `call_id:` citation form. A mechanical \
-                                                kind (artifact, content, command, tests, effect) \
+                                                kind (artifact, content, command, tests, tests_executed, effect) \
                                                 is checked from its own target and the runtime's \
                                                 record; a redundant id there is ignored. An \
                                                 unknown id is refused where it is evidence."
@@ -622,7 +622,7 @@ pub(crate) fn get_goal_scope_tool_definition() -> ToolDefinition {
             change history. Every requirement carries a stable id, kind, state, the verbatim \
             user span it was declared from, and the acceptance check the model associated with \
             it. The runtime never re-derives this set from prose, so this is the exact set the \
-            completion gate reads. Read-only; it never registers or changes a goal."
+            completion gate reads. For `tests_executed`, satisfied requires a positive host-observed test count. Read-only; it never registers or changes a goal."
             .to_string(),
         input_schema: serde_json::json!({
             "type": "object",
@@ -675,8 +675,12 @@ fn requirement_target_contract() -> String {
         .collect::<Vec<_>>();
     format!(
         "{} need `target` (path, file or exact command). Kind: behavior the user wants \
-         working is `tests`, with ONE exact runnable command (split suites; `cargo test and \
-         pnpm test` is a sentence, not a command); a one-time action is `effect`; a judged \
+         working is `tests`, with ONE exact runnable command per suite (split `cargo test and pnpm test`). `tests` and `command` \
+         check exit 0 only. If the user requires actual non-skipped tests to run, choose \
+         `tests_executed`: set target to the exact standalone command, e.g. `go test -json -count=1 ./...`. \
+         On Unix only `go test -json -count=1` with no suffix, `.` or `./...` currently supplies a trusted \
+         count. Zero, all skipped or missing reports cannot pass. Keep the requested toolchain \
+         and report blocked if unsupported. A one-time action is `effect`; a judged \
          deliverable is `named`. A `command`/`tests` target must be \
          a FINITE command that exits 0; a resident service never exits, so prove it with a \
          finite probe (`curl -sf .../health`, an e2e suite) or a `named` registered check. \
@@ -821,21 +825,10 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
     );
     let kind_enum = requirement_kind_enum();
     let target_contract = requirement_target_contract();
-    let mechanical_kinds = serde_json::json!([
-        "artifact",
-        "artifact_absent",
-        "command",
-        "effect",
-        "content",
-        "tests"
-    ]);
-    let non_mechanical_kinds = serde_json::json!([
-        "named",
-        "forbidden",
-        "baseline",
-        "preparation",
-        "constraint"
-    ]);
+    let (mechanical_kinds, non_mechanical_kinds): (Vec<_>, Vec<_>) =
+        leveler_coding_workflow::RequirementKind::ALL
+            .into_iter()
+            .partition(|kind| kind.requires_target());
     // One of the two source forms is required. Providers do not always
     // enforce nested conditionals, so the parser still checks this.
     let source_rule = serde_json::json!([
@@ -853,7 +846,7 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                      command = exact command that checks the current state; effect = one-time \
                      action the user asked to perform; named = outcome with an optional \
                      registered verification; content = literal line in `target`; tests = suite \
-                     run by `target`; others not owed. {target_contract}"
+                     run by `target`; tests_executed = prove non-skipped tests ran; others not owed. {target_contract}"
                 )
             },
             "text": {
@@ -862,11 +855,11 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
             },
             "target": {
                 "type": "string",
-                "description": "The path, file or exact command named by `kind`; required for artifact, artifact_absent, command, effect, content and tests."
+                "description": "The path, file or exact command named by `kind`; required for artifact, artifact_absent, command, effect, content, tests and tests_executed."
             },
             "cwd": {
                 "type": "string",
-                "description": "Workspace-relative directory for a `tests`/`command` target; omit for the root. Part of the check identity."
+                "description": "Workspace-relative directory for a `tests`/`tests_executed`/`command` target; omit for the root. Part of the check identity. For tests_executed, directory names cannot start or end with whitespace."
             },
             "check": {
                 "type": "string",
@@ -993,6 +986,13 @@ pub(crate) fn declare_scope_tool_definition() -> ToolDefinition {
                     "required": ["op", "requirement_id", "source_quote"],
                     "properties": {"op": {"const": "restore"}}
                 }
+            ]
+        }, {
+            // Amend may omit kind and keep the current check. Naming a
+            // mechanical kind requires its target, just as in an add.
+            "oneOf": [
+                {"properties": {"kind": {"enum": non_mechanical_kinds}}},
+                {"required": ["kind", "target"], "properties": {"kind": {"enum": mechanical_kinds}}}
             ]
         }],
         "additionalProperties": false
@@ -2766,7 +2766,7 @@ mod tests {
     fn requirement_schemas_state_the_runtime_target_contract() {
         use leveler_coding_workflow::RequirementKind;
 
-        const ALL_KINDS: [&str; 11] = [
+        const ALL_KINDS: [&str; 12] = [
             "artifact",
             "artifact_absent",
             "command",
@@ -2774,6 +2774,7 @@ mod tests {
             "named",
             "content",
             "tests",
+            "tests_executed",
             "forbidden",
             "baseline",
             "preparation",
@@ -2826,6 +2827,39 @@ mod tests {
                 "the operations kind points at the one target contract: {operations_kind}"
             );
         }
+    }
+
+    #[test]
+    fn tests_executed_target_is_required_in_both_scope_shapes() {
+        let def = declare_scope_tool_definition();
+        let properties = &def.input_schema["properties"];
+        for (field, branch) in [("requirements", 0), ("operations", 1)] {
+            let variants = properties[field]["items"]["allOf"][branch]["oneOf"]
+                .as_array()
+                .unwrap();
+            let variant = variants
+                .iter()
+                .find(|v| {
+                    v["properties"]["kind"]["enum"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|k| k == "tests_executed")
+                })
+                .unwrap();
+            assert!(
+                variant["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|key| key == "target")
+            );
+        }
+        let description = properties["requirements"]["items"]["properties"]["kind"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("go test -json -count=1 ./..."));
+        assert!(description.contains("report blocked if unsupported"));
     }
 
     /// Every declaration entry that needs provenance advertises both forms:

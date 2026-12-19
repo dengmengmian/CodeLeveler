@@ -167,21 +167,26 @@ impl EvidenceStatus {
 /// The host's current evidence view for one requirement.
 pub(crate) fn evidence_status(facts: &ScopeFacts<'_>, item: &RequirementItem) -> EvidenceStatus {
     if let Some(check) = &item.verification {
+        if item.kind == RequirementKind::TestsExecuted {
+            return EvidenceStatus::Failed;
+        }
         return registered_status(check, facts);
     }
     match item.kind {
-        RequirementKind::Tests | RequirementKind::Command => match successful_run(facts, item) {
-            RunCheck::Found(_) => EvidenceStatus::Satisfied,
-            RunCheck::Stale(_) | RunCheck::Inconsistent(_) | RunCheck::UnknownVersion(_) => {
-                EvidenceStatus::Stale
+        RequirementKind::Tests | RequirementKind::TestsExecuted | RequirementKind::Command => {
+            match successful_run(facts, item) {
+                RunCheck::Found(_) => EvidenceStatus::Satisfied,
+                RunCheck::Stale(_) | RunCheck::Inconsistent(_) | RunCheck::UnknownVersion(_) => {
+                    EvidenceStatus::Stale
+                }
+                RunCheck::Failed(_)
+                | RunCheck::WrongDirectory(_)
+                | RunCheck::UnprovenOrder(_)
+                | RunCheck::Ambiguous { .. } => EvidenceStatus::Failed,
+                RunCheck::Pending(_) => EvidenceStatus::Pending,
+                RunCheck::Missing => EvidenceStatus::Missing,
             }
-            RunCheck::Failed(_)
-            | RunCheck::WrongDirectory(_)
-            | RunCheck::UnprovenOrder(_)
-            | RunCheck::Ambiguous { .. } => EvidenceStatus::Failed,
-            RunCheck::Pending(_) => EvidenceStatus::Pending,
-            RunCheck::Missing => EvidenceStatus::Missing,
-        },
+        }
         RequirementKind::Effect => match effect_execution(facts, item) {
             RunCheck::Found(_) => EvidenceStatus::Satisfied,
             RunCheck::Failed(_) | RunCheck::Ambiguous { .. } => EvidenceStatus::Failed,
@@ -689,6 +694,12 @@ pub(crate) fn decide(facts: &ScopeFacts<'_>) -> ScopeDecision {
                 Mechanical::Failed(refusal) => refusals.push(refusal),
                 Mechanical::Satisfied(run) => {
                     let detail = match run {
+                        Some(run) if item.kind == RequirementKind::TestsExecuted => format!(
+                            "`{}` exited 0 with {} non-skipped tests passed at workspace version {}",
+                            run.label,
+                            run.executed_tests.expect("positive count checked"),
+                            run.mutation_ops
+                        ),
                         Some(run) if item.verification.is_some() => format!(
                             "the registered acceptance command reported exit 0 at workspace version {}",
                             run.mutation_ops
@@ -854,6 +865,12 @@ fn check_mechanical<'a>(
     claim: &str,
 ) -> Mechanical<'a> {
     if let Some(check) = &item.verification {
+        if item.kind == RequirementKind::TestsExecuted {
+            return Mechanical::Failed(format!(
+                "requirement `{}` [tests_executed] cannot use a registered check",
+                item.id
+            ));
+        }
         // A cited id must be the newest matching execution. When the model
         // omits the id, the registration's own identity and the execution
         // record already determine the answer; the model does not have to
@@ -1073,13 +1090,14 @@ fn check_mechanical<'a>(
                 )),
             }
         }
-        RequirementKind::Tests => {
+        RequirementKind::Tests | RequirementKind::TestsExecuted => {
+            let kind = item.kind.label();
             // A requirement persisted before `tests` required a `target`
             // cannot be matched to a run. It is not a pass: the model must
             // amend the declaration with the exact command (or report blocked).
             let Some(target) = item.target.as_deref() else {
                 return Mechanical::Failed(format!(
-                    "requirement `{}` [tests] `{}` was recorded without a declared test \
+                    "requirement `{}` [{kind}] `{}` was recorded without a declared test \
                      command, so no recorded run can be matched to it. Amend the declaration \
                      with the exact command, or report blocked.",
                     item.id,
@@ -1087,16 +1105,14 @@ fn check_mechanical<'a>(
                 ));
             };
             match successful_run(facts, item) {
-                // The runtime recorded the declared command and it exited 0.
-                // That execution is this requirement's evidence contract; the
-                // requirement's target is the exact command the model declared,
-                // so no runner name is classified.
+                // The execution proof, including any required count, is
+                // shared with get_goal_scope via successful_run.
                 RunCheck::Found(run) => Mechanical::Satisfied(Some(run)),
                 RunCheck::Pending(started) => {
                     Mechanical::Failed(pending_refusal(item, target, started))
                 }
                 RunCheck::Stale(run) => Mechanical::Failed(format!(
-                    "`{}` [tests] `{target}` last passed at workspace version {}; the \
+                    "`{}` [{kind}] `{target}` last passed at workspace version {}; the \
                      workspace is now at version {} (step {}). Run the declared test command \
                      against the current workspace",
                     item.id, run.mutation_ops, facts.mutation_ops, run.model_step
@@ -1105,8 +1121,19 @@ fn check_mechanical<'a>(
                     "the execution record for this requirement is ambiguous; rerun the "
                         .to_string(),
                 ),
+                RunCheck::Failed(run)
+                    if item.kind == RequirementKind::TestsExecuted
+                        && run.ok
+                        && run.exit_code == Some(0)
+                        && run.executed_tests == Some(0) =>
+                {
+                    Mechanical::Failed(format!(
+                        "`{}` [{kind}] `{target}` has zero non-skipped tests passed. Run the declared suite with real tests or report blocked.",
+                        item.id
+                    ))
+                }
                 RunCheck::Failed(run) => Mechanical::Failed(format!(
-                    "`{}` [tests] `{target}` was accounted {claim}, but its last recorded run \
+                    "`{}` [{kind}] `{target}` was accounted {claim}, but its last recorded run \
                      failed (step {})",
                     item.id, run.model_step
                 )),
@@ -1128,8 +1155,14 @@ fn check_mechanical<'a>(
                 RunCheck::UnprovenOrder(run) => {
                     Mechanical::Failed(unproven_order_message(item, target, run))
                 }
+                RunCheck::Missing if item.kind == RequirementKind::TestsExecuted => {
+                    Mechanical::Failed(format!(
+                        "`{}` [{kind}] requires a successful standalone `{target}` with a trusted positive count of non-skipped tests. Exit 0 alone is insufficient. Run the exact declared command or report blocked if the runner cannot supply this evidence.",
+                        item.id
+                    ))
+                }
                 RunCheck::Missing => Mechanical::Failed(format!(
-                    "`{}` [tests] is accounted {claim}, but no passing run of the declared test \
+                    "`{}` [{kind}] is accounted {claim}, but no passing run of the declared test \
                      command `{target}` was recorded after the last change. Run the declared \
                      command exactly as written, or as a member of a successful top-level `&&` \
                      chain, against the current workspace; a different command or a weaker shell \
@@ -1319,6 +1352,18 @@ fn cwd_matches(required: Option<&str>, recorded: Option<&str>) -> bool {
     normalized_directory(required) == normalized_directory(recorded)
 }
 
+/// A structured test report belongs to the standalone invocation that
+/// produced it. Never transfer a count to a mentioned shell segment.
+fn matches_target(item: &RequirementItem, label: &str, argv: Option<&[String]>) -> bool {
+    let Some(target) = item.target.as_deref() else {
+        return false;
+    };
+    if item.kind == RequirementKind::TestsExecuted {
+        return !target.is_empty() && label == target;
+    }
+    crate::executor::goal_verification::run_matches_command(label, argv, target)
+}
+
 /// The current state of the command the requirement names.
 ///
 /// The newest exact execution or structurally proven member is the command's
@@ -1329,14 +1374,22 @@ fn cwd_matches(required: Option<&str>, recorded: Option<&str>) -> bool {
 /// same command from the workspace root.
 fn successful_run<'a>(facts: &ScopeFacts<'a>, item: &RequirementItem) -> RunCheck<'a> {
     let command = item.target.as_deref().unwrap_or("");
+    let strict = item.kind == RequirementKind::TestsExecuted;
+    let matching = |started: &PendingCommand| {
+        cwd_matches(item.cwd.as_deref(), started.cwd.as_deref())
+            && matches_target(item, &started.label, started.argv.as_deref())
+    };
+    if strict && let Some(started) = facts.pending.iter().rev().find(|started| matching(started)) {
+        return RunCheck::Pending(started);
+    }
     let mut wrong_directory = None;
     for run in facts.runs.iter().rev() {
-        let exact = crate::executor::goal_verification::run_matches_command(
-            &run.label,
-            run.argv.as_deref(),
-            command,
-        );
-        let member = crate::executor::goal_verification::member_proof(run, command);
+        let exact = matches_target(item, &run.label, run.argv.as_deref());
+        let member = if strict {
+            None
+        } else {
+            crate::executor::goal_verification::member_proof(run, command)
+        };
         if !exact && member.is_none() {
             continue;
         }
@@ -1347,23 +1400,25 @@ fn successful_run<'a>(facts: &ScopeFacts<'a>, item: &RequirementItem) -> RunChec
             wrong_directory.get_or_insert(run);
             continue;
         }
-        return classify_run(run, member, facts.mutation_ops);
+        let checked = classify_run(run, member, facts.mutation_ops);
+        if strict && matches!(checked, RunCheck::Found(_)) {
+            // Counts are host observations. Neither an exit-only receipt nor
+            // model-supplied accounting can establish that any test ran.
+            if run.mutation_ops != facts.mutation_ops {
+                return RunCheck::Stale(run);
+            }
+            if run.exit_code != Some(0) || run.executed_tests == Some(0) {
+                return RunCheck::Failed(run);
+            }
+            if run.executed_tests.is_none() {
+                return RunCheck::Missing;
+            }
+        }
+        return checked;
     }
     if let Some(run) = wrong_directory {
         return RunCheck::WrongDirectory(run);
     }
-    // A start is not evidence. The exact command identity is what the model
-    // declared; a segment of a still-running compound line has not been
-    // proven to start, so it must not be reported as running. A start in
-    // another directory cannot become this requirement's check either.
-    let matching = |started: &PendingCommand| {
-        cwd_matches(item.cwd.as_deref(), started.cwd.as_deref())
-            && crate::executor::goal_verification::run_matches_command(
-                &started.label,
-                started.argv.as_deref(),
-                command,
-            )
-    };
     if let Some(started) = facts.pending.iter().rev().find(|started| matching(started)) {
         return RunCheck::Pending(started);
     }
@@ -1513,22 +1568,16 @@ pub(crate) fn requirement_has_evidence(
     let command_evidence = |run: &VerificationRun| {
         run.ok
             && cwd_matches(item.cwd.as_deref(), run.cwd.as_deref())
-            && (crate::executor::goal_verification::run_matches_command(
-                &run.label,
-                run.argv.as_deref(),
-                target,
-            ) || crate::executor::goal_verification::member_proof(run, target).is_some())
+            && (matches_target(item, &run.label, run.argv.as_deref())
+                || (item.kind != RequirementKind::TestsExecuted
+                    && crate::executor::goal_verification::member_proof(run, target).is_some()))
     };
     let start_evidence = |started: &PendingCommand| {
         cwd_matches(item.cwd.as_deref(), started.cwd.as_deref())
-            && crate::executor::goal_verification::run_matches_command(
-                &started.label,
-                started.argv.as_deref(),
-                target,
-            )
+            && matches_target(item, &started.label, started.argv.as_deref())
     };
     match item.kind {
-        RequirementKind::Command | RequirementKind::Tests => {
+        RequirementKind::Command | RequirementKind::Tests | RequirementKind::TestsExecuted => {
             runs.iter().any(command_evidence) || pending.iter().any(start_evidence)
         }
         RequirementKind::Effect => {
@@ -1584,11 +1633,9 @@ fn observed_execution<'a>(
     let command = item.target.as_deref()?;
     facts.runs.iter().rev().find(|run| {
         cwd_matches(item.cwd.as_deref(), run.cwd.as_deref())
-            && (crate::executor::goal_verification::run_matches_command(
-                &run.label,
-                run.argv.as_deref(),
-                command,
-            ) || crate::executor::goal_verification::member_proof(run, command).is_some())
+            && (matches_target(item, &run.label, run.argv.as_deref())
+                || (item.kind != RequirementKind::TestsExecuted
+                    && crate::executor::goal_verification::member_proof(run, command).is_some()))
     })
 }
 
@@ -1619,7 +1666,9 @@ fn unverifiable_execution<'a>(
 ) -> Option<&'a VerificationRun> {
     item.target.as_ref()?;
     match item.kind {
-        RequirementKind::Command | RequirementKind::Tests => observed_execution(facts, item),
+        RequirementKind::Command | RequirementKind::Tests | RequirementKind::TestsExecuted => {
+            observed_execution(facts, item)
+        }
         RequirementKind::Effect => observed_effect_execution(facts, item),
         _ => None,
     }
@@ -1685,6 +1734,7 @@ mod tests {
             cwd: None,
             ok,
             exit_code: Some(if ok { 0 } else { 1 }),
+            executed_tests: None,
             model_step: 1,
             mutation_ops,
             started_mutation_ops: Some(mutation_ops),
@@ -2286,6 +2336,139 @@ mod tests {
         assert!(
             matches!(decision, ScopeDecision::Refuse(message) if message.contains("does not appear"))
         );
+    }
+
+    #[test]
+    fn tests_executed_needs_positive_host_evidence_even_for_implicit_accounting() {
+        let target = "go test -json -count=1 ./...";
+        let mut strict = item(
+            "R1",
+            RequirementKind::TestsExecuted,
+            "run actual tests",
+            Some(target),
+        );
+        let mut passing = run(target, true, 4, "pass");
+        passing.executed_tests = Some(2);
+        let done = [account("R1", AccountStatus::Done, "all tests passed")];
+        let check = |item: &RequirementItem, runs: &[VerificationRun], expected: EvidenceStatus| {
+            let mut facts = ScopeFacts {
+                requirements: std::slice::from_ref(item),
+                accounting: None,
+                runs,
+                pending: &[],
+                mutation_ops: 4,
+                artifact: &absent,
+                literal: &unknown_literal,
+            };
+            assert_eq!(evidence_status(&facts, item), expected);
+            for accounting in [None, Some(done.as_slice())] {
+                facts.accounting = accounting;
+                let decision = decide(&facts);
+                if expected == EvidenceStatus::Satisfied {
+                    let records = accept_verified(decision);
+                    assert_eq!(records[0].call_id.as_deref(), Some("pass"));
+                    if item.kind == RequirementKind::TestsExecuted {
+                        assert!(records[0].detail.contains("2 non-skipped"));
+                    }
+                } else {
+                    assert!(matches!(decision, ScopeDecision::Refuse(_)), "{decision:?}");
+                }
+            }
+        };
+        let mut missing = passing.clone();
+        missing.executed_tests = None;
+        check(
+            &strict,
+            &[passing.clone(), missing.clone()],
+            EvidenceStatus::Missing,
+        );
+        let mut zero = passing.clone();
+        zero.executed_tests = Some(0);
+        check(
+            &strict,
+            &[passing.clone(), zero.clone()],
+            EvidenceStatus::Failed,
+        );
+        check(
+            &strict,
+            &[zero.clone(), passing.clone()],
+            EvidenceStatus::Satisfied,
+        );
+        for kind in [RequirementKind::Tests, RequirementKind::Command] {
+            let ordinary = item("R1", kind, "command must pass", Some(target));
+            check(
+                &ordinary,
+                std::slice::from_ref(&missing),
+                EvidenceStatus::Satisfied,
+            );
+            check(
+                &ordinary,
+                std::slice::from_ref(&zero),
+                EvidenceStatus::Satisfied,
+            );
+        }
+        let mut compound = shell_run(&format!("true && {target}"), true, 4, "chain");
+        compound.executed_tests = Some(2);
+        check(&strict, &[compound], EvidenceStatus::Missing);
+        let mut failed = passing.clone();
+        failed.ok = false;
+        failed.exit_code = Some(1);
+        check(&strict, &[passing.clone(), failed], EvidenceStatus::Failed);
+        let mut stale = passing.clone();
+        stale.mutation_ops = 3;
+        check(&strict, &[stale], EvidenceStatus::Stale);
+        let mut changed = passing.clone();
+        changed.started_mutation_ops = Some(3);
+        check(&strict, &[changed], EvidenceStatus::Stale);
+        let mut unknown = passing.clone();
+        unknown.started_mutation_ops = None;
+        check(&strict, &[unknown], EvidenceStatus::Stale);
+        strict.cwd = Some("service".into());
+        check(
+            &strict,
+            std::slice::from_ref(&passing),
+            EvidenceStatus::Failed,
+        );
+        passing.cwd = Some("./service".into());
+        check(&strict, &[passing], EvidenceStatus::Satisfied);
+    }
+
+    #[test]
+    fn tests_executed_cannot_be_bypassed_by_a_registered_check_or_prose() {
+        let mut strict = item(
+            "R1",
+            RequirementKind::TestsExecuted,
+            "exercise tests",
+            Some("python3 -m unittest"),
+        );
+        let mut attempt = run("python3 -m unittest", true, 4, "registered");
+        attempt.check_start = Some(crate::executor::goal_verification::RegisteredCheckStart {
+            fingerprint: "v1:abc".into(),
+            registrations: vec!["reg-1".into()],
+            order: 1,
+            mutation_ops: 4,
+        });
+        let claims = [account("R1", AccountStatus::Done, "Ran 10 tests OK")];
+        for verification in [
+            None,
+            Some(leveler_coding_workflow::RequirementVerification {
+                fingerprint: "v1:abc".into(),
+                registered_by: "reg-1".into(),
+            }),
+        ] {
+            strict.verification = verification;
+            let facts = ScopeFacts {
+                requirements: std::slice::from_ref(&strict),
+                accounting: Some(&claims),
+                runs: std::slice::from_ref(&attempt),
+                pending: &[],
+                mutation_ops: 4,
+                artifact: &absent,
+                literal: &unknown_literal,
+            };
+            assert_ne!(evidence_status(&facts, &strict), EvidenceStatus::Satisfied);
+            assert!(matches!(decide(&facts), ScopeDecision::Refuse(_)));
+        }
     }
 
     #[test]

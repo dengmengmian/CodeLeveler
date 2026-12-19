@@ -2024,7 +2024,11 @@ impl Executor {
         let plan = extract_plan(&metadata);
         let executed = extract_executed_commands(&metadata);
         let applied_diff = extract_applied_diff(&metadata);
-        let command = super::dispatch::extract_command_facts(&metadata);
+        let tool = admitted
+            .registry
+            .get(&admitted.call.name)
+            .map(|tool| std::any::Any::type_id(tool.as_ref()));
+        let command = super::dispatch::dispatched_command_facts(&metadata, tool, is_error);
         Ok((
             content,
             is_error,
