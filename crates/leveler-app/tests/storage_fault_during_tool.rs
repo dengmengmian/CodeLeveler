@@ -253,7 +253,8 @@ fn a_storage_failure_during_a_real_tool_recovers_without_replaying_it() {
                                 eprintln!("observed storage failure: {error}");
                                 assert!(
                                     error.to_lowercase().contains("database")
-                                        && error.contains("during append the event batch"),
+                                        // The operation ledger settles before the event batch.
+                                        && error.contains("during tool operation settlement"),
                                     "the failure must name the storage operation: {error}"
                                 );
                                 break;

@@ -1889,12 +1889,19 @@ impl Executor {
         let pending = scope
             .prepare(&command, actor, call, &resource, admission)
             .await
-            .map_err(operation_error)?;
+            .map_err(operation_error("tool operation preparation"))?;
         if cancellation.is_cancelled() {
-            pending.refuse(true).await.map_err(operation_error)?;
+            pending
+                .refuse(true)
+                .await
+                .map_err(operation_error("tool operation settlement"))?;
             return Err(AgentError::Cancelled);
         }
-        pending.claim().await.map(Some).map_err(operation_error)
+        pending
+            .claim()
+            .await
+            .map(Some)
+            .map_err(operation_error("tool dispatch claim"))
     }
 
     /// Execute one admitted call, returning `(content, is_error, images,
@@ -2011,6 +2018,33 @@ impl Executor {
         network_trace: Option<&Arc<leveler_tools::NetworkTrace>>,
     ) -> Result<(String, bool, serde_json::Value), AgentError> {
         let call = &admitted.call;
+        let outcome = self
+            .invoke_admitted(admitted, cancellation, output, network_trace)
+            .await?;
+        // Close a delegated call's canonical record here, not in `dispatch`:
+        // read-only tools run in the concurrent batch, which calls this
+        // directly, so recording upstream would leave every parallel child
+        // call looking permanently dangling.
+        if let (Some(barrier), Some(agent_id)) = (&self.event_barrier, &self.agent_id) {
+            barrier.record_child_tool_event(super::ChildToolEvent::Finished {
+                agent_id: agent_id.clone(),
+                call_id: call.id.as_str().to_string(),
+                name: call.name.clone(),
+                is_error: outcome.1,
+                preview: super::dispatch::preview(&outcome.0),
+            });
+        }
+        Ok(outcome)
+    }
+
+    async fn invoke_admitted(
+        &self,
+        admitted: &AdmittedCall,
+        cancellation: &CancellationToken,
+        output: Option<tokio::sync::mpsc::Sender<leveler_execution::OutputChunk>>,
+        network_trace: Option<&Arc<leveler_tools::NetworkTrace>>,
+    ) -> Result<(String, bool, serde_json::Value), AgentError> {
+        let call = &admitted.call;
         let current = self.registry_for(&call.name);
         if !Arc::ptr_eq(&current, &admitted.registry) {
             return Ok((
@@ -2020,7 +2054,6 @@ impl Executor {
             ));
         }
         let started = std::time::Instant::now();
-        let permit = self.claim_dispatch(admitted, cancellation).await?;
         // The tool runs under the policy admission froze — the one place the
         // decision and the execution are tied together (PR 5).
         let resolved = admitted.resolved();
@@ -2041,6 +2074,32 @@ impl Executor {
         if let Some(host) = &self.steering {
             host.tool_call_started(call.id.as_str(), call_cancel.clone(), yield_now.clone());
         }
+        // A start event is already visible. Cancellation during admission must
+        // still deliver a paired result, or a later turn will see a phantom call.
+        let permit = match self.claim_dispatch(admitted, &call_cancel).await {
+            Ok(permit) if !call_cancel.is_cancelled() => permit,
+            result => {
+                if let Some(host) = &self.steering {
+                    host.tool_call_ended(call.id.as_str());
+                }
+                match result {
+                    Ok(Some(permit)) => permit
+                        .no_effect("host.cancelled")
+                        .await
+                        .map_err(operation_error("tool operation settlement"))?,
+                    Err(AgentError::Cancelled) | Ok(None) => {}
+                    Err(error) => return Err(error),
+                }
+                return Ok((
+                    "cancelled before dispatch".into(),
+                    true,
+                    serde_json::json!({
+                        "execution_status":leveler_execution::ToolExecutionStatus::Cancelled,
+                        "stop":leveler_execution::CommandStop::Confirmed
+                    }),
+                ));
+            }
+        };
         let mut ctx = admitted.execution_context().clone();
         ctx.tool_call_scope = Some(call.id.as_str().into());
         if let Some(trace) = network_trace {
@@ -2056,6 +2115,7 @@ impl Executor {
         }
         let execution = WebPhase::begin("tool_execution");
         let observed_cancellation = execution.as_ref().map(|_| call_cancel.clone());
+        let invocation = permit.map(|permit| (permit, ctx.track_invocation()));
         let executed = admitted
             .registry
             .execute(&call.name, call.arguments.clone(), ctx, call_cancel)
@@ -2071,16 +2131,15 @@ impl Executor {
         if let Some(host) = &self.steering {
             host.tool_call_ended(call.id.as_str());
         }
-        if let Some(permit) = permit {
-            settle_dispatch(
-                permit,
-                admitted
-                    .registry
-                    .get(&call.name)
-                    .map(|tool| std::any::Any::type_id(tool.as_ref())),
-                &executed,
-            )
-            .await?;
+        if let Some((permit, witness)) = invocation {
+            if let Some(tool) = witness.get() {
+                settle_dispatch(permit, *tool, &executed).await?;
+            } else {
+                permit
+                    .no_effect("registry.refused")
+                    .await
+                    .map_err(operation_error("tool operation settlement"))?;
+            }
         }
         if let Some(barrier) = &self.event_barrier {
             barrier.record_tool_timing(call.id.as_str(), self.agent_id.as_deref(), started, true);
@@ -2163,30 +2222,26 @@ impl Executor {
             (content, is_error, metadata)
         };
 
-        // Close a delegated call's canonical record here, not in `dispatch`:
-        // read-only tools run in the concurrent batch, which calls this
-        // directly, so recording upstream would leave every parallel child
-        // call looking permanently dangling.
-        if let (Some(barrier), Some(agent_id)) = (&self.event_barrier, &self.agent_id) {
-            barrier.record_child_tool_event(super::ChildToolEvent::Finished {
-                agent_id: agent_id.clone(),
-                call_id: call.id.as_str().to_string(),
-                name: call.name.clone(),
-                is_error: outcome.1,
-                preview: super::dispatch::preview(&outcome.0),
-            });
-        }
         Ok(outcome)
     }
 }
 
-fn operation_error(error: leveler_agent_core::ToolRuntimeError) -> AgentError {
-    AgentError::Persistence(error.message)
+fn operation_error(
+    operation: &'static str,
+) -> impl FnOnce(leveler_storage::operation::OperationError) -> AgentError {
+    use leveler_storage::operation::OperationError;
+    move |error| match error {
+        OperationError::Cancelled => AgentError::Cancelled,
+        OperationError::Storage(_) => {
+            AgentError::Persistence(format!("database error during {operation}"))
+        }
+        other => AgentError::Persistence(other.to_string()),
+    }
 }
 
 async fn settle_dispatch(
     permit: DispatchPermit,
-    tool: Option<std::any::TypeId>,
+    tool: std::any::TypeId,
     result: &Result<leveler_tools::tool::ToolOutput, ToolError>,
 ) -> Result<(), AgentError> {
     use leveler_execution::ToolExecutionStatus;
@@ -2194,8 +2249,8 @@ async fn settle_dispatch(
     use std::any::TypeId;
     // Extensions can return the same JSON as a built-in. Only the concrete
     // authority can attest to its process or workspace effects.
-    let command = tool == Some(TypeId::of::<CommandTool>());
-    let edit = tool == Some(TypeId::of::<EditTool>()) || tool == Some(TypeId::of::<WriteTool>());
+    let command = tool == TypeId::of::<CommandTool>();
+    let edit = tool == TypeId::of::<EditTool>() || tool == TypeId::of::<WriteTool>();
     let status = match result {
         Ok(output) if command => {
             super::dispatch::extract_command_facts(&output.metadata).execution_status
@@ -2207,16 +2262,9 @@ async fn settle_dispatch(
     // In particular a timeout, interrupted write or transport failure can
     // leave an externally visible change without an acknowledgement.
     match (status, result) {
-        (Some(ToolExecutionStatus::SpawnFailed | ToolExecutionStatus::SandboxPolicy), _)
-        | (
-            _,
-            Err(
-                ToolError::WorkspaceUnavailable
-                | ToolError::NotFound(_)
-                | ToolError::InvalidArguments { .. }
-                | ToolError::NotPermitted { .. },
-            ),
-        ) => permit.no_effect("host.not_started").await,
+        (Some(ToolExecutionStatus::SpawnFailed | ToolExecutionStatus::SandboxPolicy), _) => {
+            permit.no_effect("host.not_started").await
+        }
         (Some(ToolExecutionStatus::Completed), _) => permit.executed("process.exit").await,
         (None, Ok(output)) if !output.is_error => {
             if edit
@@ -2232,7 +2280,7 @@ async fn settle_dispatch(
         }
         _ => permit.unknown().await,
     }
-    .map_err(operation_error)
+    .map_err(operation_error("tool operation settlement"))
 }
 
 /// Tool output often arrives as a JSON document. Parse it first so a

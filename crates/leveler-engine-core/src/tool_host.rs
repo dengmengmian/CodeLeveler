@@ -144,7 +144,7 @@ impl OperationScope {
         call: &ToolCall,
         action: &ResourceAction,
         admission: &str,
-    ) -> Result<PendingOperation, ToolRuntimeError> {
+    ) -> Result<PendingOperation, OperationError> {
         let resource_hash = digest(action);
         let key = OperationKey {
             id: Self::operation_id(&self.session, command_id),
@@ -172,10 +172,7 @@ impl OperationScope {
             )),
             resource_hash,
         };
-        self.store
-            .prepare(&self.token, &key)
-            .await
-            .map_err(operation_fault)?;
+        self.store.prepare(&self.token, &key).await?;
         Ok(PendingOperation {
             scope: self.clone(),
             key,
@@ -201,7 +198,7 @@ pub struct PendingOperation {
 pub struct DispatchPermit(PendingOperation);
 
 impl PendingOperation {
-    pub async fn refuse(self, cancelled: bool) -> Result<(), ToolRuntimeError> {
+    pub async fn refuse(self, cancelled: bool) -> Result<(), OperationError> {
         let outcome = if cancelled {
             OperationOutcome::CancelledBeforeDispatch
         } else {
@@ -210,11 +207,7 @@ impl PendingOperation {
         self.settle(outcome, "not_dispatched").await
     }
 
-    async fn settle(
-        self,
-        outcome: OperationOutcome,
-        evidence: &str,
-    ) -> Result<(), ToolRuntimeError> {
+    async fn settle(self, outcome: OperationOutcome, evidence: &str) -> Result<(), OperationError> {
         self.scope
             .store
             .settle(
@@ -225,45 +218,42 @@ impl PendingOperation {
                     evidence: evidence.into(),
                 },
             )
-            .await
-            .map_err(operation_fault)?;
+            .await?;
         Ok(())
     }
 
-    pub async fn claim(self) -> Result<DispatchPermit, ToolRuntimeError> {
+    pub async fn claim(self) -> Result<DispatchPermit, OperationError> {
         match self
             .scope
             .store
             .begin_dispatch(&self.scope.token, &self.key)
-            .await
-            .map_err(operation_fault)?
+            .await?
         {
             DispatchClaim::Acquired => Ok(DispatchPermit(self)),
-            DispatchClaim::Existing(_) => Err(fault("operation already dispatched")),
+            DispatchClaim::Existing(_) => Err(OperationError::AlreadyPrepared),
         }
     }
 }
 
 impl DispatchPermit {
-    pub async fn executed(self, evidence: &str) -> Result<(), ToolRuntimeError> {
+    pub async fn executed(self, evidence: &str) -> Result<(), OperationError> {
         self.0.settle(OperationOutcome::Executed, evidence).await
     }
     pub fn id(&self) -> &str {
         &self.0.key.id
     }
-    pub async fn applied(self, evidence: &str) -> Result<(), ToolRuntimeError> {
+    pub async fn applied(self, evidence: &str) -> Result<(), OperationError> {
         self.0.settle(OperationOutcome::Applied, evidence).await
     }
-    pub async fn no_effect(self, evidence: &str) -> Result<(), ToolRuntimeError> {
+    pub async fn no_effect(self, evidence: &str) -> Result<(), OperationError> {
         self.0.settle(OperationOutcome::NoEffect, evidence).await
     }
-    pub async fn unknown(self) -> Result<(), ToolRuntimeError> {
+    pub async fn unknown(self) -> Result<(), OperationError> {
         self.0
             .scope
             .store
             .mark_unknown(&self.0.scope.token, &self.0.key)
-            .await
-            .map_err(operation_fault)?;
+            .await?;
         Ok(())
     }
 }
@@ -365,7 +355,8 @@ impl<'a> SecureToolHost<'a> {
             .turn
             .operations()
             .prepare(command_id, "main", &call, &resource, admission)
-            .await?;
+            .await
+            .map_err(operation_fault)?;
         let authorize = async {
             if ask {
                 let request = Proposal {
@@ -402,15 +393,15 @@ impl<'a> SecureToolHost<'a> {
         match decision {
             Ok(true) => {}
             Ok(false) => {
-                pending.refuse(false).await?;
+                pending.refuse(false).await.map_err(operation_fault)?;
                 return Ok(ToolOutcome::error("approval denied or resource changed"));
             }
             Err(error) => {
-                pending.refuse(true).await?;
+                pending.refuse(true).await.map_err(operation_fault)?;
                 return Err(error);
             }
         }
-        let permit = pending.claim().await?;
+        let permit = pending.claim().await.map_err(operation_fault)?;
         let admitted = AdmittedCall {
             call: &call,
             resource: &resource,
@@ -426,15 +417,18 @@ impl<'a> SecureToolHost<'a> {
         };
         let outcome = match result {
             ToolExecution::Applied { content, evidence } => {
-                permit.applied(&evidence).await?;
+                permit.applied(&evidence).await.map_err(operation_fault)?;
                 ToolOutcome::ok(content)
             }
             ToolExecution::NoEffect { content } => {
-                permit.no_effect("authority.no_effect").await?;
+                permit
+                    .no_effect("authority.no_effect")
+                    .await
+                    .map_err(operation_fault)?;
                 ToolOutcome::error(content)
             }
             ToolExecution::Unknown => {
-                permit.unknown().await?;
+                permit.unknown().await.map_err(operation_fault)?;
                 return Err(fault(
                     "operation outcome unknown; reconcile before retrying",
                 ));

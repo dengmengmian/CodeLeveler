@@ -67,6 +67,7 @@ pub struct ToolContext {
     /// recorder per web call; tools only record timing into it. `None` on
     /// paths that do not report budget attribution.
     pub network_trace: Option<Arc<crate::NetworkTrace>>,
+    pub(crate) invocation: Option<Arc<std::sync::OnceLock<std::any::TypeId>>>,
 }
 
 /// Process-wide execution and write-safety infrastructure. Every handle is an
@@ -498,6 +499,13 @@ impl ToolPolicy {
 }
 
 impl ToolContext {
+    /// Observe entry into the concrete implementation independently of its result.
+    pub fn track_invocation(&mut self) -> Arc<std::sync::OnceLock<std::any::TypeId>> {
+        let witness = Arc::default();
+        self.invocation = Some(Arc::clone(&witness));
+        witness
+    }
+
     pub fn new(workspace: Workspace, mode: PermissionProfile) -> Self {
         let env = std::sync::Arc::new(leveler_core::EnvSnapshot::new(
             std::env::vars_os(),
@@ -578,6 +586,7 @@ impl ToolContext {
             output: None,
             yield_now: None,
             network_trace: None,
+            invocation: None,
         }
     }
 

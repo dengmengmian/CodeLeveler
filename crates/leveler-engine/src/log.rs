@@ -125,6 +125,10 @@ pub struct EventLog<'a> {
 }
 
 impl<'a> EventLog<'a> {
+    pub fn session_id(&self) -> &SessionId {
+        &self.session_id
+    }
+
     /// Load only the typed restore markers; normal replay readers can apply
     /// their ranges without decoding the tool and model payloads in between.
     pub async fn conversation_cuts(&self) -> Result<ConversationCuts, EngineError> {
@@ -485,9 +489,7 @@ impl<'a> EventLog<'a> {
                     parallel: _,
                     risk,
                     agent_id,
-                    // Crash recovery pairs calls by id; the round a call
-                    // belonged to is not part of a dangling-call record.
-                    model_step: _,
+                    model_step,
                 } => open.push(DanglingCall {
                     turn_id: row.turn_id.clone(),
                     call_id,
@@ -495,18 +497,13 @@ impl<'a> EventLog<'a> {
                     arguments,
                     risk,
                     agent_id,
+                    model_step,
                     pending_approval: false,
                 }),
                 EngineEvent::ToolCallFinished {
                     call_id, agent_id, ..
                 } => {
-                    // Pair on (agent, call), not call alone. Call ids are
-                    // local to the agent that made them, so two concurrent
-                    // sub-agents can easily produce the same one — and a
-                    // call-id-only match would let one child's finish close
-                    // the other child's dangling record, hiding a side effect
-                    // recovery must reconcile.
-                    open.retain(|c| !(c.call_id == call_id && c.agent_id == agent_id));
+                    take_started(&mut open, &row.turn_id, &call_id, &agent_id);
                 }
                 // An approval attaches to the call it was raised for. Pairing
                 // on (agent, call) matters for the same reason as above: with
@@ -514,10 +511,10 @@ impl<'a> EventLog<'a> {
                 // routinely somebody else's.
                 EngineEvent::ApprovalRequested {
                     call_id, agent_id, ..
-                } => set_pending(&mut open, &call_id, &agent_id, true),
+                } => set_pending(&mut open, &row.turn_id, &call_id, &agent_id, true),
                 EngineEvent::ApprovalResolved {
                     call_id, agent_id, ..
-                } => set_pending(&mut open, &call_id, &agent_id, false),
+                } => set_pending(&mut open, &row.turn_id, &call_id, &agent_id, false),
                 _ => {}
             }
         }
@@ -944,18 +941,36 @@ impl<'a> EventLog<'a> {
 /// sessions they come from actually mean. Dropping the marker instead would
 /// silently turn "crashed while blocked in approval, so the side effect never
 /// ran" into "may have run" — the more dangerous of the two readings.
+// A finish closes the earliest unmatched occurrence for this turn and actor.
+fn take_started(
+    open: &mut Vec<DanglingCall>,
+    turn_id: &Option<String>,
+    call_id: &str,
+    agent_id: &Option<String>,
+) -> Option<DanglingCall> {
+    let index = open.iter().position(|call| {
+        call.turn_id == *turn_id && call.agent_id == *agent_id && call.call_id == call_id
+    })?;
+    Some(open.remove(index))
+}
+
 fn set_pending(
     open: &mut [DanglingCall],
+    turn_id: &Option<String>,
     call_id: &Option<String>,
     agent_id: &Option<String>,
     pending: bool,
 ) {
     let target = match call_id {
-        Some(call_id) => open
+        Some(call_id) => open.iter_mut().rev().find(|c| {
+            c.call_id == *call_id
+                && c.agent_id == *agent_id
+                && (turn_id.is_none() || c.turn_id == *turn_id)
+        }),
+        None => open
             .iter_mut()
             .rev()
-            .find(|c| c.call_id == *call_id && c.agent_id == *agent_id),
-        None => open.last_mut(),
+            .find(|c| turn_id.is_none() || c.turn_id == *turn_id),
     };
     if let Some(call) = target {
         call.pending_approval = pending;
@@ -1050,6 +1065,8 @@ pub struct DanglingCall {
     /// The delegated agent that made this call, when it was not the top-level
     /// one. Recovery reports it so a human裁决 knows whose side effect it is.
     pub agent_id: Option<String>,
+    /// Provider round of this occurrence. Legacy rows may omit it.
+    pub model_step: Option<u32>,
     /// Crashed while blocked in approval (`ApprovalRequested` with no resolution):
     /// dispatch never ran, so there is no side effect to recover.
     pub pending_approval: bool,

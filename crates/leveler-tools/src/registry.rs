@@ -393,6 +393,12 @@ impl ToolRegistry {
             return Err(schema_error);
         }
 
+        let mut context = context;
+        if let Some(witness) = context.invocation.take() {
+            witness
+                .set(std::any::Any::type_id(tool.as_ref()))
+                .expect("one registry dispatch per witness");
+        }
         let budget = context.policy.tool_output_budget;
         let mut output = tool.execute(input, context, cancellation).await?;
         // The ONE model-facing result bound: no single tool result may flood

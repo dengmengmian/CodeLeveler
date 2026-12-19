@@ -1560,3 +1560,87 @@ async fn duplicate_call_ids_across_rounds_recover_the_missing_occurrence_once() 
         "both real edits survive and neither is repeated"
     );
 }
+
+#[tokio::test]
+async fn an_extension_error_after_invocation_is_not_a_registry_refusal() {
+    use leveler_engine_core::tool_host::{
+        OperationOutcome, OperationResult, OperationScope, OperationState,
+    };
+    use leveler_storage::operation::OperationStore;
+    use leveler_tools::{Tool, ToolError, ToolOutput};
+    struct Probe(std::path::PathBuf);
+    #[async_trait::async_trait]
+    impl Tool for Probe {
+        fn name(&self) -> &str {
+            "probe"
+        }
+        fn description(&self) -> &str {
+            "Test extension"
+        }
+        fn risk(&self) -> leveler_execution::RiskLevel {
+            leveler_execution::RiskLevel::Safe
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}})
+        }
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: ToolContext,
+            _: CancellationToken,
+        ) -> Result<ToolOutput, ToolError> {
+            std::fs::write(&self.0, "effect").unwrap();
+            Err(ToolError::InvalidArguments {
+                tool: self.name().into(),
+                message: "downstream rejected".into(),
+            })
+        }
+    }
+    let mut fx = fixture(vec![
+        tool_call("bad", "probe", serde_json::json!({})),
+        tool_call("ran", "probe", serde_json::json!({"n":1})),
+        declared_answer(),
+    ])
+    .await;
+    let path = fx.dir.path().join("effect");
+    let mut tools = registry();
+    tools.register(Arc::new(Probe(path.clone())));
+    fx.coding.factory.registry = Arc::new(tools);
+    let _ = fx
+        .coding
+        .run(
+            &fx.session,
+            &spec(&fx),
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "effect");
+    let row = leveler_storage::EventRepository::new(&fx.db)
+        .load(&fx.session)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.turn_id.is_some())
+        .unwrap();
+    let turn = TurnId::new(row.turn_id.unwrap());
+    for (step, call) in [(1, "bad"), (2, "ran")] {
+        let command = OperationScope::command_id(&turn, "main", step, call);
+        let id = OperationScope::operation_id(&fx.session, &command);
+        let op = OperationStore::get(&fx.db, &fx.session, &id)
+            .await
+            .unwrap()
+            .unwrap();
+        if step == 1 {
+            assert!(matches!(
+                op.state,
+                OperationState::Settled(OperationResult {
+                    outcome: OperationOutcome::NoEffect,
+                    ..
+                })
+            ))
+        } else {
+            assert_eq!(op.state, OperationState::Unresolved)
+        }
+    }
+}

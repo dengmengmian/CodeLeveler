@@ -15,9 +15,10 @@ use tokio_util::sync::CancellationToken;
 use leveler_coding_workflow::{AgentState, PlanState, ProgressLedger, VerificationReport};
 use leveler_core::{SessionId, ToolCallId, TurnId};
 use leveler_engine::{
-    EngineError, EngineEvent, EventLog, ExecutionKind, TaskEngine, TaskOutcome, TurnKind,
-    TurnOutcome, TurnRunner,
+    DanglingCall, EngineError, EngineEvent, EventLog, ExecutionKind, TaskEngine, TaskOutcome,
+    TurnKind, TurnOutcome, TurnRunner,
 };
+use leveler_engine_core::tool_host::{OperationOutcome, OperationScope, OperationState};
 use leveler_execution::{Approver, Clarifier, PermissionProfile};
 use leveler_lifecycle::{SessionStatus, StopReason};
 use leveler_model::{
@@ -36,6 +37,44 @@ const FINALIZATION_REVIEW: &str = "review";
 const FINALIZATION_RESOLVING_OUTCOME: &str = "resolving_outcome";
 const FINALIZATION_CONTINUATION_CHECKPOINT: &str = "continuation_checkpoint";
 const FINALIZATION_PUBLISHING_TERMINAL: &str = "publishing_terminal";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveredEffect {
+    Applied,
+    NoEffect,
+    CancelledBeforeDispatch,
+}
+
+impl RecoveredEffect {
+    fn from_outcome(outcome: Option<OperationOutcome>) -> Option<Self> {
+        match outcome {
+            Some(OperationOutcome::Applied) => Some(Self::Applied),
+            Some(OperationOutcome::NoEffect) => Some(Self::NoEffect),
+            Some(OperationOutcome::CancelledBeforeDispatch) => Some(Self::CancelledBeforeDispatch),
+            _ => None,
+        }
+    }
+
+    fn notice(self) -> &'static str {
+        match self {
+            Self::Applied => {
+                "Authority confirmed the external effect was applied. The original output is unavailable. The call was not replayed; do not repeat the applied effect."
+            }
+            Self::NoEffect => {
+                "Authority confirmed there was no external effect. The original output is unavailable. The call was not replayed."
+            }
+            Self::CancelledBeforeDispatch => {
+                "The operation was cancelled before dispatch and was not replayed."
+            }
+        }
+    }
+}
+
+enum CrashCallRecovery {
+    Confirmed(RecoveredEffect),
+    InterruptedObservation,
+    ManualConfirmation,
+}
 
 /// The runtime's own reason for continuing an owed goal after a transient
 /// provider failure.
@@ -2845,8 +2884,7 @@ impl CodingRuntime {
         // the user has not seen. Nothing is replayed: every call the runtime
         // cannot close as a pure observation stops for explicit
         // acknowledgement.
-        self.recover_crash_window(&log, observer, &cancellation)
-            .await?;
+        let recovered = self.recover_crash_window(&log, observer).await?;
         let raw = self.load_request_transcript(session_id, None, None).await?;
         // Long-goal P3: over the fold threshold the continuation runs from a
         // durable checkpoint (fresh existing one, or one cut right here)
@@ -2941,7 +2979,7 @@ impl CodingRuntime {
                         // tell the model what the user acknowledged before it
                         // re-drives the request blind.
                         if let Some(note) = self
-                            .crash_recovery_notice(&log)
+                            .crash_recovery_notice(&log, &recovered)
                             .await
                             .map_err(crate::coding::turn::seed_failure)?
                         {
@@ -4059,15 +4097,14 @@ impl CodingRuntime {
         // never finished (the process died mid-execution) is closed as an
         // interrupted observation or stops the turn for explicit
         // acknowledgement. Nothing is replayed.
-        self.recover_crash_window(&log, observer, &cancellation)
-            .await?;
+        let recovered = self.recover_crash_window(&log, observer).await?;
 
         let mut prior = prior;
         // An acknowledged call's result was never persisted. The model
         // re-drives from the last clean turn boundary, so without this notice
         // it would repeat the request blind — possibly repeating the side
         // effect the crash already performed.
-        if let Some(note) = self.crash_recovery_notice(&log).await? {
+        if let Some(note) = self.crash_recovery_notice(&log, &recovered).await? {
             prior.push(note);
         }
         if let Some(context) = recovery {
@@ -4114,6 +4151,73 @@ impl CodingRuntime {
         result
     }
 
+    async fn ledger_outcome(
+        &self,
+        session: &SessionId,
+        turn: &TurnId,
+        actor: Option<&str>,
+        step: u32,
+        call_id: &str,
+        tool: &str,
+    ) -> Result<Option<OperationOutcome>, EngineError> {
+        let Some(store) = &self.engine.stores.operations else {
+            return Ok(None);
+        };
+        let actor = actor.unwrap_or("main");
+        let command = OperationScope::command_id(turn, actor, step, call_id);
+        let id = OperationScope::operation_id(session, &command);
+        let Some(operation) = store.get(session, &id).await? else {
+            return Ok(None);
+        };
+        let key = &operation.key;
+        if key.session_id != *session
+            || key.turn_id != *turn
+            || key.actor != actor
+            || key.call_id != call_id
+            || key.command_id != command
+            || key.action != tool
+        {
+            return Ok(None);
+        }
+        Ok(match operation.state {
+            OperationState::Settled(result) => Some(result.outcome),
+            _ => None,
+        })
+    }
+
+    async fn crash_call_recovery(
+        &self,
+        session: &SessionId,
+        call: &DanglingCall,
+    ) -> Result<CrashCallRecovery, EngineError> {
+        if call.pending_approval {
+            return Ok(CrashCallRecovery::ManualConfirmation);
+        }
+        if let (Some(turn), Some(step)) = (&call.turn_id, call.model_step) {
+            let outcome = self
+                .ledger_outcome(
+                    session,
+                    &TurnId::new(turn.clone()),
+                    call.agent_id.as_deref(),
+                    step,
+                    &call.call_id,
+                    &call.name,
+                )
+                .await?;
+            if let Some(effect) = RecoveredEffect::from_outcome(outcome) {
+                return Ok(CrashCallRecovery::Confirmed(effect));
+            }
+            if outcome == Some(OperationOutcome::Executed) {
+                return Ok(CrashCallRecovery::ManualConfirmation);
+            }
+        }
+        Ok(if self.factory.registry.recovery_is_skippable(&call.name) {
+            CrashCallRecovery::InterruptedObservation
+        } else {
+            CrashCallRecovery::ManualConfirmation
+        })
+    }
+
     /// Refuse a submission whose session carries a dangling call the crash
     /// window would block, BEFORE any ownership or status write.
     ///
@@ -4155,7 +4259,10 @@ impl CodingRuntime {
                     continue;
                 }
             }
-            if call.pending_approval || !self.factory.registry.recovery_is_skippable(&call.name) {
+            if matches!(
+                self.crash_call_recovery(session_id, &call).await?,
+                CrashCallRecovery::ManualConfirmation
+            ) {
                 return Err(EngineError::RecoveryConfirmationRequired {
                     call_id: call.call_id,
                     tool: call.name,
@@ -4267,24 +4374,29 @@ impl CodingRuntime {
         )))
     }
 
-    /// The recovery context the model gets on the first turn after the user
-    /// acknowledged a crash window: which calls were interrupted, that their
-    /// outcome is unknown, and that they were not replayed. `None` when no
-    /// acknowledged window is still awaiting its first post-recovery turn.
+    /// The recovery facts needed by the first completed continuation.
     async fn crash_recovery_notice(
         &self,
         log: &EventLog<'_>,
+        confirmed: &[(DanglingCall, RecoveredEffect)],
     ) -> Result<Option<Message>, EngineError> {
         let calls = log.acknowledged_crash_calls().await?;
-        if calls.is_empty() {
-            return Ok(None);
+        Ok(Self::recovery_notice(&calls, confirmed))
+    }
+
+    fn recovery_notice(
+        calls: &[leveler_engine::AcknowledgedCall],
+        confirmed: &[(DanglingCall, RecoveredEffect)],
+    ) -> Option<Message> {
+        if calls.is_empty() && confirmed.is_empty() {
+            return None;
         }
         let mut text = String::from(
             "## Recovered after an interruption\n\
              The runtime stopped while these tool calls were running. Their results are not in \
              the conversation above:\n",
         );
-        for call in &calls {
+        for call in calls {
             let arguments = leveler_core::truncate_head_bytes(&call.arguments, 200, "…");
             let target = if arguments.is_empty() {
                 format!("(call {})", call.call_id)
@@ -4297,74 +4409,56 @@ impl CodingRuntime {
                 call.name
             ));
         }
+        for (call, effect) in confirmed {
+            let arguments = leveler_core::truncate_head_bytes(&call.arguments, 200, "…");
+            text.push_str(&format!(
+                "- {} {arguments} (call {}) — {}\n",
+                call.name,
+                call.call_id,
+                effect.notice()
+            ));
+        }
         text.push_str("Check the actual state before repeating a side-effecting action.\n");
-        Ok(Some(Message::user(
+        Some(Message::user(
             text,
             TranscriptOrigin::RuntimeNotice {
                 notice: RuntimeNoticeKind::CrashRecovery,
             },
-        )))
+        ))
     }
 
     /// Reconcile the crash window before resume or chat.
     ///
-    /// Nothing is replayed. The process died while these calls were running,
-    /// so their real outcome is unknown; running one again would record a
-    /// fresh result as if it were the interrupted call's answer, and could
-    /// repeat a side effect. A pure runtime observation whose answer the crash
-    /// destroyed (`recovery_is_skippable`) is closed as explicitly interrupted;
-    /// every other call stops the turn until the user acknowledges the crash
-    /// window. The reconciling `ToolCallFinished` goes to the event log only —
-    /// the model re-drives from the last clean turn boundary (tool-call results
-    /// are not injected into the transcript; see the M5 crash-window notes).
+    /// Close a call only when its ledger proves the effect or it was a
+    /// skippable observation. Otherwise retain the manual confirmation gate.
     async fn recover_crash_window(
         &self,
         log: &EventLog<'_>,
         observer: &mut (dyn FnMut(EngineEvent) + Send),
-        _cancellation: &CancellationToken,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<(DanglingCall, RecoveredEffect)>, EngineError> {
+        let mut recovered = Vec::new();
         for call in log.dangling_tool_calls().await? {
             let turn_id = call.turn_id.as_ref().map(|t| TurnId::new(t.clone()));
-            let turn_ref = turn_id.as_ref();
-
-            // Seeing ApprovalRequested without a persisted ApprovalResolved does
-            // NOT prove dispatch never ran: the approval recorder queues the
-            // resolution for persistence, then the executor may start the tool
-            // before the event-log pump flushes it. A crash in that window looks
-            // pending even though the side effect may have happened. Stop before
-            // any model re-drive; the explicit reconciliation flow resolves the
-            // dangling call after the user inspects the workspace.
-            if call.pending_approval {
-                return Err(EngineError::RecoveryConfirmationRequired {
-                    call_id: call.call_id,
-                    tool: call.name,
-                });
+            let (preview, effect) = match self.crash_call_recovery(log.session_id(), &call).await? {
+                CrashCallRecovery::Confirmed(effect) => (effect.notice(), Some(effect)),
+                CrashCallRecovery::InterruptedObservation => {
+                    ("interrupted observation; not replayed", None)
+                }
+                CrashCallRecovery::ManualConfirmation => {
+                    return Err(EngineError::RecoveryConfirmationRequired {
+                        call_id: call.call_id,
+                        tool: call.name,
+                    });
+                }
+            };
+            self.engine
+                .record_recovery_skip(log, &call, turn_id.as_ref(), preview, observer)
+                .await?;
+            if let Some(effect) = effect {
+                recovered.push((call, effect));
             }
-
-            // An observation the runtime can simply read again is not an
-            // unresolved side effect: the crash destroyed its answer, not the
-            // state it would have returned. Say exactly that and let the model
-            // re-drive. Halting here made a whole session unusable after an
-            // interrupted `wait_task`.
-            if self.factory.registry.recovery_is_skippable(&call.name) {
-                self.engine
-                    .record_recovery_skip(
-                        log,
-                        &call,
-                        turn_ref,
-                        "interrupted observation; not replayed",
-                        observer,
-                    )
-                    .await?;
-                continue;
-            }
-
-            return Err(EngineError::RecoveryConfirmationRequired {
-                call_id: call.call_id,
-                tool: call.name,
-            });
         }
-        Ok(())
+        Ok(recovered)
     }
 
     /// Reconcile the event plane with the transcript plane before a resume
@@ -4522,25 +4616,52 @@ impl CodingRuntime {
         for (call_id, _, _) in &actual {
             *actual_counts.entry(call_id.as_str()).or_default() += 1;
         }
+        let mut finished_counts = HashMap::new();
+        for (_, call) in &paired {
+            *finished_counts.entry(call.call_id.as_str()).or_insert(0) += 1;
+        }
         let mut expected_counts: HashMap<&str, usize> = HashMap::new();
-        let mut missing: Vec<(usize, &Finished)> = Vec::new();
+        let mut missing = Vec::new();
         for (index, call) in &paired {
-            let seen = expected_counts.entry(call.call_id.as_str()).or_default();
-            *seen += 1;
-            if actual_counts
+            let actual_count = actual_counts
                 .get(call.call_id.as_str())
                 .copied()
-                .unwrap_or(0)
-                < *seen
-            {
-                missing.push((*index, call));
+                .unwrap_or(0);
+            if actual_count >= finished_counts[call.call_id.as_str()] {
+                continue;
+            }
+            let start = &started[*index];
+            // Bind only calls with a real recorded round. Legacy rows keep
+            // their previous interpretation and never invent a ledger key.
+            let recovered = if start.model_step > 0 {
+                RecoveredEffect::from_outcome(
+                    self.ledger_outcome(
+                        session_id,
+                        &turn_id,
+                        None,
+                        start.model_step,
+                        &start.call_id,
+                        &start.name,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            if recovered == Some(RecoveredEffect::CancelledBeforeDispatch) {
+                continue;
+            }
+            let seen = expected_counts.entry(call.call_id.as_str()).or_default();
+            *seen += 1;
+            if actual_count < *seen {
+                missing.push((*index, *call, recovered));
             }
         }
         // Reconstruct each missing call in its own round, in call order. Only
         // the missing calls are written, so an already-persisted round is
         // never duplicated.
-        missing.sort_by_key(|(index, _)| (started[*index].model_step, started[*index].sequence));
-        let mut groups: Vec<Vec<(usize, &Finished)>> = Vec::new();
+        missing.sort_by_key(|(index, _, _)| (started[*index].model_step, started[*index].sequence));
+        let mut groups: Vec<Vec<(usize, &Finished, Option<RecoveredEffect>)>> = Vec::new();
         for item in missing {
             match groups.last_mut() {
                 Some(group) if started[group[0].0].model_step == started[item.0].model_step => {
@@ -4554,7 +4675,7 @@ impl CodingRuntime {
                 role: Role::Assistant,
                 content: group
                     .iter()
-                    .map(|(index, _)| ContentPart::ToolCall {
+                    .map(|(index, _, _)| ContentPart::ToolCall {
                         call: ToolCall {
                             id: ToolCallId::new(started[*index].call_id.clone()),
                             name: started[*index].name.clone(),
@@ -4566,7 +4687,7 @@ impl CodingRuntime {
                 route: None,
             };
             let mut tool_content = Vec::with_capacity(group.len());
-            for (index, call) in &group {
+            for (index, call, recovered) in &group {
                 let has_output = !call.preview.trim().is_empty();
                 let is_question = crate::injected_tools::is_user_input_tool(&started[*index].name);
                 // A question's result IS the user's decision, and that
@@ -4574,7 +4695,9 @@ impl CodingRuntime {
                 // Wrapping it as a lost side effect would tell the
                 // model the answer may not have taken effect — the one
                 // thing a durable answer proves.
-                let content = if is_question && has_output {
+                let content = if let Some(effect) = recovered {
+                    format!("[recovery] {}", effect.notice())
+                } else if is_question && has_output {
                     call.preview.clone()
                 } else if has_output {
                     format!(
@@ -4859,8 +4982,7 @@ impl CodingRuntime {
         // paths use; a turn with nothing to reconcile is a no-op.
         self.reconcile_event_transcript(&runner.token, &runner.session_id, log, observer)
             .await?;
-        self.recover_crash_window(log, observer, &cancellation)
-            .await?;
+        let recovered = self.recover_crash_window(log, observer).await?;
         // Multi-turn Goal: inject bounded session history so follow-ups can
         // resolve deictic references ("刚才那个超时"). The objective is the
         // goal RECORD's: a recovered declaration and the turn's instruction
@@ -4881,6 +5003,9 @@ impl CodingRuntime {
                 observer,
             )
             .await?;
+        if let Some(note) = Self::recovery_notice(&[], &recovered) {
+            prior.push(note);
+        }
         // The user's message and the goal's objective can differ when a lost
         // declaration is recovered: the turn is `继续`, the goal is the
         // objective the crash swallowed. The model must be told that

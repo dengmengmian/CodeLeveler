@@ -1609,3 +1609,292 @@ async fn a_refused_crash_window_does_not_publish_running_or_advance_ownership() 
         "a refused attempt must not leave the session Running"
     );
 }
+
+async fn seed_ledger_recovery(
+    db: &Database,
+    session: &SessionId,
+    outcome: leveler_storage::operation::OperationOutcome,
+    recorded_step: u32,
+    operation_step: u32,
+    recorded_actor: Option<&str>,
+    operation_actor: &str,
+) {
+    use leveler_engine_core::tool_host::OperationScope;
+    use leveler_storage::operation::{
+        DispatchClaim, OperationKey, OperationResult, OperationStore,
+    };
+
+    let stores = leveler_storage::EngineStores::from_database(db);
+    let dead = TaskEngine {
+        stores: stores.clone(),
+        runtime_id: leveler_core::RuntimeId::new("rt-test"),
+        boot: leveler_engine::EngineBoot {
+            id: leveler_core::BootId::generate(),
+            liveness: Arc::new(leveler_test_support::TestBoots::new()),
+        },
+    };
+    let token = dead.acquire_ownership(session).await.unwrap();
+    let row = stores
+        .turns
+        .start_owned(&token, session, "user", None, leveler_core::now())
+        .await
+        .unwrap();
+    let turn = TurnId::new(row.id);
+    let log = EventLog::new_owned(db, session.clone(), token.clone());
+    log.append(
+        Some(&turn),
+        EngineEvent::ToolCallStarted {
+            call_id: "ledger-c1".into(),
+            name: "command".into(),
+            arguments: r#"{"program":"touch","args":["should-not-be-replayed"]}"#.into(),
+            parallel: false,
+            risk: None,
+            agent_id: recorded_actor.map(str::to_owned),
+            model_step: Some(recorded_step),
+        },
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    let command = OperationScope::command_id(&turn, operation_actor, operation_step, "ledger-c1");
+    let key = OperationKey {
+        id: OperationScope::operation_id(session, &command),
+        session_id: session.clone(),
+        turn_id: turn.clone(),
+        command_id: command,
+        call_id: "ledger-c1".into(),
+        actor: operation_actor.into(),
+        run_id: turn.to_string(),
+        action: "command".into(),
+        admission: "fixture.authority".into(),
+        resource_hash: "1".repeat(64),
+        fingerprint: "2".repeat(64),
+        generation: 1,
+        attempt: 1,
+    };
+    db.prepare(&token, &key).await.unwrap();
+    if outcome != leveler_storage::operation::OperationOutcome::CancelledBeforeDispatch {
+        assert_eq!(
+            db.begin_dispatch(&token, &key).await.unwrap(),
+            DispatchClaim::Acquired
+        );
+    }
+    db.settle(
+        &token,
+        &key,
+        &OperationResult {
+            outcome,
+            evidence: "fixture.direct-evidence".into(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn ledger_confirmed_outcomes_reach_the_model_without_tool_replay() {
+    use leveler_storage::operation::OperationOutcome;
+    for (outcome, details) in [
+        (
+            OperationOutcome::Applied,
+            "Authority confirmed the external effect was applied",
+        ),
+        (
+            OperationOutcome::NoEffect,
+            "Authority confirmed there was no external effect",
+        ),
+    ] {
+        let (engine, db, dir, requests) = harness_captured(
+            Arc::new(PanickingApprover),
+            vec![text("I kept the recorded fact.")],
+        )
+        .await;
+        let spec = direct_spec(dir.path());
+        let session = engine.create_task(&spec).await.unwrap();
+        seed_transcript(&db, &session).await;
+        seed_ledger_recovery(&db, &session, outcome, 8, 8, None, "main").await;
+        engine
+            .chat(
+                &session,
+                &spec,
+                vec![ContentPart::Text {
+                    text: "Continue from existing facts.".into(),
+                }],
+                &mut |_| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!dir.path().join("should-not-be-replayed").exists());
+        let actual = requests.lock().unwrap();
+        let context = actual[0]
+            .messages
+            .iter()
+            .map(Message::text_content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(context.contains(details), "{context}");
+        assert!(context.contains("not replayed"), "{context}");
+    }
+}
+
+#[tokio::test]
+async fn ledger_does_not_bypass_manual_confirmation_without_matching_confirmed_effect() {
+    use leveler_storage::operation::OperationOutcome;
+    for (outcome, step, recorded_actor, operation_actor) in [
+        (OperationOutcome::Executed, 8, None, "main"),
+        (OperationOutcome::Applied, 7, None, "main"),
+        (OperationOutcome::Applied, 8, Some("child-a"), "main"),
+    ] {
+        let (engine, db, dir, requests) =
+            harness_captured(Arc::new(PanickingApprover), vec![]).await;
+        let spec = direct_spec(dir.path());
+        let session = engine.create_task(&spec).await.unwrap();
+        seed_transcript(&db, &session).await;
+        seed_ledger_recovery(
+            &db,
+            &session,
+            outcome,
+            8,
+            step,
+            recorded_actor,
+            operation_actor,
+        )
+        .await;
+        let error = engine
+            .chat(
+                &session,
+                &spec,
+                vec![ContentPart::Text {
+                    text: "Continue from existing facts.".into(),
+                }],
+                &mut |_| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, EngineError::RecoveryConfirmationRequired { call_id, .. } if call_id == "ledger-c1")
+        );
+        assert!(requests.lock().unwrap().is_empty());
+        assert!(!dir.path().join("should-not-be-replayed").exists());
+    }
+}
+
+#[tokio::test]
+async fn ledger_recovery_does_not_use_notice_wording_to_classify_an_event() {
+    use leveler_storage::operation::OperationOutcome;
+
+    let (engine, db, dir, requests) = harness_captured(
+        Arc::new(PanickingApprover),
+        vec![text("Read the recorded facts.")],
+    )
+    .await;
+    let spec = direct_spec(dir.path());
+    let session = engine.create_task(&spec).await.unwrap();
+    seed_transcript(&db, &session).await;
+    seed_ledger_recovery(&db, &session, OperationOutcome::Applied, 8, 8, None, "main").await;
+    let turn = leveler_storage::TurnRepository::new(&db)
+        .list(&session)
+        .await
+        .unwrap()
+        .remove(0);
+    EventLog::new(&db, session.clone())
+        .append(Some(&TurnId::new(turn.id)), EngineEvent::ToolCallFinished {
+            call_id: "ledger-c1".into(),
+            name: "command".into(),
+            is_error: true,
+            preview: "Authority confirmed the external effect was applied. The original output is unavailable. The call was not replayed; do not repeat the applied effect.".into(),
+            agent_id: None,
+            applied_diff: None,
+            exit_code: None,
+            stop: None,
+        }, &mut |_| {}).await.unwrap();
+    engine
+        .chat(
+            &session,
+            &spec,
+            vec![ContentPart::Text {
+                text: "Continue.".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let actual = requests.lock().unwrap();
+    assert!(actual[0].messages.iter().all(|message| !matches!(
+        message.origin,
+        Some(leveler_model::TranscriptOrigin::RuntimeNotice {
+            notice: leveler_model::RuntimeNoticeKind::CrashRecovery
+        })
+    )));
+}
+
+#[tokio::test]
+async fn cancelled_ledger_operation_is_not_replayed_or_synthesized() {
+    use leveler_storage::operation::OperationOutcome;
+
+    let (engine, db, dir, requests) = harness_captured(
+        Arc::new(PanickingApprover),
+        vec![text("Read the recorded facts."), text("Still proceeding.")],
+    )
+    .await;
+    let spec = direct_spec(dir.path());
+    let session = engine.create_task(&spec).await.unwrap();
+    seed_transcript(&db, &session).await;
+    seed_ledger_recovery(
+        &db,
+        &session,
+        OperationOutcome::CancelledBeforeDispatch,
+        8,
+        8,
+        None,
+        "main",
+    )
+    .await;
+    engine
+        .chat(
+            &session,
+            &spec,
+            vec![ContentPart::Text {
+                text: "Continue.".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    engine
+        .chat(
+            &session,
+            &spec,
+            vec![ContentPart::Text {
+                text: "Review what was carried into the following turn.".into(),
+            }],
+            &mut |_| {},
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!dir.path().join("should-not-be-replayed").exists());
+    let actual = requests.lock().unwrap();
+    assert_eq!(actual.len(), 2);
+    assert!(
+        actual[0]
+            .messages
+            .iter()
+            .any(|message| message.text_content().contains("cancelled before dispatch"))
+    );
+    assert!(
+        actual
+            .iter()
+            .flat_map(|request| &request.messages)
+            .flat_map(|message| &message.content)
+            .all(|part| match part {
+                ContentPart::ToolCall { call } => call.id.as_str() != "ledger-c1",
+                ContentPart::ToolResult { result } => result.call_id.as_str() != "ledger-c1",
+                _ => true,
+            })
+    );
+}
