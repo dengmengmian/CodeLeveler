@@ -519,8 +519,7 @@ fn shared_core_cannot_restore_or_reexport_coding_grant_types() {
 
 #[test]
 fn standalone_persistent_engine_excludes_product_features() {
-    // Workspace resolution unifies the product's explicit SQLite adapter
-    // features. Resolve the standalone engine by itself as well.
+    // Resolve the engine alone so workspace feature unification cannot hide product dependencies.
     let tree = std::process::Command::new("cargo")
         .args([
             "tree",
@@ -557,7 +556,7 @@ fn standalone_persistent_engine_excludes_product_features() {
             "leveler-engine-core",
             "leveler-lifecycle",
             "leveler-model",
-            "leveler-storage"
+            "leveler-runtime-storage"
         ]
         .into_iter()
         .collect()
