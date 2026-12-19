@@ -4,6 +4,11 @@ export async function provider(){
  const requests=[],errors=[],held=new Set();
  const server=createServer(async(request,response)=>{
   try{
+   if(request.method==='GET'&&request.url==='/models'){
+    response.writeHead(200,{'content-type':'application/json'});
+    response.end(JSON.stringify({object:'list',data:[]}));
+    return;
+   }
    let text='';for await(const part of request)text+=part;const body=JSON.parse(text);
    const names=(body.tools??[]).map(tool=>tool.function?.name);const userText=(body.messages??[]).filter(m=>m.role==='user').map(m=>typeof m.content==='string'?m.content:JSON.stringify(m.content)).join('\n');requests.push({names,roles:(body.messages??[]).map(m=>m.role),user_text:userText});
    if(names.length===0){response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({id:'fixture-auxiliary',object:'chat.completion',created:1,model:'fixture-model',choices:[{index:0,message:{role:'assistant',content:'Fixture auxiliary response.'},finish_reason:'stop'}]}));return;}
