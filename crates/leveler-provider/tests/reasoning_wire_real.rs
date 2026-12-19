@@ -186,14 +186,7 @@ fn registry() -> ProviderRegistry {
         ],
         models: models
             .into_iter()
-            .map(
-                |(id, provider_id, wire, style)| leveler_provider::catalog::ModelConfigFile {
-                    profile: profile(id, provider_id, wire, style, true),
-                    evidence: None,
-                    aliases: Vec::new(),
-                    policy: None,
-                },
-            )
+            .map(|(id, provider_id, wire, style)| profile(id, provider_id, wire, style, true))
             .collect(),
     })
     .expect("the acceptance registry builds")

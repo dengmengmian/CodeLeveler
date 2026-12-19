@@ -13,9 +13,7 @@ use tokio_util::sync::CancellationToken;
 use leveler_agent::{Executor, NoopSink, StopReason};
 use leveler_execution::{PermissionProfile, Workspace};
 use leveler_model::{ModelCapabilities, ModelLimits, ModelProfile, ModelRef, ProtocolKind};
-use leveler_provider::{
-    ModelConfigFile, ProviderConfig, ProviderRegistry, RegistryInputs, Timeouts,
-};
+use leveler_provider::{ProviderConfig, ProviderRegistry, RegistryInputs, Timeouts};
 use leveler_test_support::{MockResponse, MockServer};
 use leveler_tools::ToolContext;
 
@@ -40,40 +38,35 @@ fn provider_config(base_url: String) -> ProviderConfig {
     }
 }
 
-fn model_config() -> ModelConfigFile {
-    ModelConfigFile {
-        profile: ModelProfile {
-            id: "m".into(),
-            provider: "mock".into(),
-            model_id: "wire-capture-model".into(),
-            protocol: ProtocolKind::OpenAiChat,
-            capabilities: ModelCapabilities {
-                streaming: true,
-                tool_calling: true,
-                parallel_tool_calls: false,
-                structured_output: false,
-                reasoning: false,
-                vision: false,
-            },
-            limits: ModelLimits {
-                context_window: 131_072,
-                max_input_tokens: None,
-                reliable_context: 65_536,
-                max_output_tokens: 4_096,
-                max_tool_schema_bytes: 65_536,
-                max_parallel_tool_calls: 1,
-                max_tool_output_bytes: None,
-                limits_source: Default::default(),
-            },
-            context_quality: None,
-            reasoning: Default::default(),
-            compatibility: Default::default(),
-            pricing: None,
-            thinking: None,
+fn model_config() -> ModelProfile {
+    ModelProfile {
+        id: "m".into(),
+        provider: "mock".into(),
+        model_id: "wire-capture-model".into(),
+        protocol: ProtocolKind::OpenAiChat,
+        capabilities: ModelCapabilities {
+            streaming: true,
+            tool_calling: true,
+            parallel_tool_calls: false,
+            structured_output: false,
+            reasoning: false,
+            vision: false,
         },
-        evidence: None,
-        aliases: Vec::new(),
-        policy: None,
+        limits: ModelLimits {
+            context_window: 131_072,
+            max_input_tokens: None,
+            reliable_context: 65_536,
+            max_output_tokens: 4_096,
+            max_tool_schema_bytes: 65_536,
+            max_parallel_tool_calls: 1,
+            max_tool_output_bytes: None,
+            limits_source: Default::default(),
+        },
+        context_quality: None,
+        reasoning: Default::default(),
+        compatibility: Default::default(),
+        pricing: None,
+        thinking: None,
     }
 }
 

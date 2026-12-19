@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use leveler_model::{ModelProfile, ProtocolKind};
 
-use crate::config::{ConfigError, ProviderConfig, Timeouts, expand_env_with};
+use leveler_provider::config::{ConfigError, ProviderConfig, Timeouts, expand_env_with};
 
 /// Curated evidence behind a model preset. This records what is actually
 /// known, by which source, and what remains unverified — it is never used as a
@@ -143,109 +143,106 @@ fn validate_model_config(
 }
 
 /// Embedded model preset sources. The shipped binary must resolve these with
-/// no source checkout, no `configs/` directory and no network; the packaging
+/// no source checkout, no repository configs directory and no network; the packaging
 /// test below fails if a file under `configs/models/` is not listed here.
 const MODEL_SOURCES: &[(&str, &str)] = &[
     (
         "gpt-6.3-astra.yaml",
-        include_str!("../../../configs/models/gpt-6.3-astra.yaml"),
+        include_str!("../assets/models/gpt-6.3-astra.yaml"),
     ),
     (
         "gpt-6.2-sol.yaml",
-        include_str!("../../../configs/models/gpt-6.2-sol.yaml"),
+        include_str!("../assets/models/gpt-6.2-sol.yaml"),
     ),
     (
         "gpt-6.1-terra.yaml",
-        include_str!("../../../configs/models/gpt-6.1-terra.yaml"),
+        include_str!("../assets/models/gpt-6.1-terra.yaml"),
     ),
     (
         "gpt-6-luna.yaml",
-        include_str!("../../../configs/models/gpt-6-luna.yaml"),
+        include_str!("../assets/models/gpt-6-luna.yaml"),
     ),
     (
         "claude-fable-5-2.yaml",
-        include_str!("../../../configs/models/claude-fable-5-2.yaml"),
+        include_str!("../assets/models/claude-fable-5-2.yaml"),
     ),
     (
         "claude-opus-5-5.yaml",
-        include_str!("../../../configs/models/claude-opus-5-5.yaml"),
+        include_str!("../assets/models/claude-opus-5-5.yaml"),
     ),
     (
         "claude-sonnet-5-5.yaml",
-        include_str!("../../../configs/models/claude-sonnet-5-5.yaml"),
+        include_str!("../assets/models/claude-sonnet-5-5.yaml"),
     ),
     (
         "claude-haiku-5-5.yaml",
-        include_str!("../../../configs/models/claude-haiku-5-5.yaml"),
+        include_str!("../assets/models/claude-haiku-5-5.yaml"),
     ),
     (
         "glm-5.4.yaml",
-        include_str!("../../../configs/models/glm-5.4.yaml"),
+        include_str!("../assets/models/glm-5.4.yaml"),
     ),
     (
         "kimi-k3.1-pro.yaml",
-        include_str!("../../../configs/models/kimi-k3.1-pro.yaml"),
+        include_str!("../assets/models/kimi-k3.1-pro.yaml"),
     ),
     (
         "gpt-5.5.yaml",
-        include_str!("../../../configs/models/gpt-5.5.yaml"),
+        include_str!("../assets/models/gpt-5.5.yaml"),
     ),
     (
         "gpt-5.4.yaml",
-        include_str!("../../../configs/models/gpt-5.4.yaml"),
+        include_str!("../assets/models/gpt-5.4.yaml"),
     ),
     (
         "claude-sonnet-4-6.yaml",
-        include_str!("../../../configs/models/claude-sonnet-4-6.yaml"),
+        include_str!("../assets/models/claude-sonnet-4-6.yaml"),
     ),
     (
         "claude-sonnet-4-5.yaml",
-        include_str!("../../../configs/models/claude-sonnet-4-5.yaml"),
+        include_str!("../assets/models/claude-sonnet-4-5.yaml"),
     ),
     (
         "deepseek-flash.yaml",
-        include_str!("../../../configs/models/deepseek-flash.yaml"),
+        include_str!("../assets/models/deepseek-flash.yaml"),
     ),
     (
         "deepseek-v4-pro.yaml",
-        include_str!("../../../configs/models/deepseek-v4-pro.yaml"),
+        include_str!("../assets/models/deepseek-v4-pro.yaml"),
     ),
     (
         "glm-5.3-flash.yaml",
-        include_str!("../../../configs/models/glm-5.3-flash.yaml"),
+        include_str!("../assets/models/glm-5.3-flash.yaml"),
     ),
     (
         "glm-5.3.yaml",
-        include_str!("../../../configs/models/glm-5.3.yaml"),
+        include_str!("../assets/models/glm-5.3.yaml"),
     ),
-    (
-        "gpt-4o.yaml",
-        include_str!("../../../configs/models/gpt-4o.yaml"),
-    ),
+    ("gpt-4o.yaml", include_str!("../assets/models/gpt-4o.yaml")),
     (
         "k3-256k.yaml",
-        include_str!("../../../configs/models/k3-256k.yaml"),
+        include_str!("../assets/models/k3-256k.yaml"),
     ),
     (
         "k3.1-pro-highspeed.yaml",
-        include_str!("../../../configs/models/k3.1-pro-highspeed.yaml"),
+        include_str!("../assets/models/k3.1-pro-highspeed.yaml"),
     ),
     (
         "k3.1-pro.yaml",
-        include_str!("../../../configs/models/k3.1-pro.yaml"),
+        include_str!("../assets/models/k3.1-pro.yaml"),
     ),
-    ("k3.yaml", include_str!("../../../configs/models/k3.yaml")),
+    ("k3.yaml", include_str!("../assets/models/k3.yaml")),
     (
         "kimi-k2.7-code.yaml",
-        include_str!("../../../configs/models/kimi-k2.7-code.yaml"),
+        include_str!("../assets/models/kimi-k2.7-code.yaml"),
     ),
     (
         "kimi-for-coding-highspeed.yaml",
-        include_str!("../../../configs/models/kimi-for-coding-highspeed.yaml"),
+        include_str!("../assets/models/kimi-for-coding-highspeed.yaml"),
     ),
     (
         "kimi-for-coding.yaml",
-        include_str!("../../../configs/models/kimi-for-coding.yaml"),
+        include_str!("../assets/models/kimi-for-coding.yaml"),
     ),
 ];
 
@@ -253,27 +250,24 @@ const MODEL_SOURCES: &[(&str, &str)] = &[
 const PROVIDER_SOURCES: &[(&str, &str)] = &[
     (
         "anthropic.yaml",
-        include_str!("../../../configs/providers/anthropic.yaml"),
+        include_str!("../assets/providers/anthropic.yaml"),
     ),
     (
         "bigmodel.yaml",
-        include_str!("../../../configs/providers/bigmodel.yaml"),
+        include_str!("../assets/providers/bigmodel.yaml"),
     ),
     (
         "deepseek.yaml",
-        include_str!("../../../configs/providers/deepseek.yaml"),
+        include_str!("../assets/providers/deepseek.yaml"),
     ),
-    (
-        "kimi.yaml",
-        include_str!("../../../configs/providers/kimi.yaml"),
-    ),
+    ("kimi.yaml", include_str!("../assets/providers/kimi.yaml")),
     (
         "moonshot.yaml",
-        include_str!("../../../configs/providers/moonshot.yaml"),
+        include_str!("../assets/providers/moonshot.yaml"),
     ),
     (
         "openai.yaml",
-        include_str!("../../../configs/providers/openai.yaml"),
+        include_str!("../assets/providers/openai.yaml"),
     ),
 ];
 
@@ -615,7 +609,7 @@ limits:
     fn builtin_reasoning_models_declare_supported_and_default() {
         use leveler_model::{ReasoningStyle, resolve_reasoning_effort};
 
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/models");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models");
         let mut seen = 0usize;
         let mut reasoning = 0usize;
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -704,7 +698,7 @@ limits:
     fn builtin_glm_profiles_match_the_published_contract() {
         use leveler_model::{ReasoningEffort, ReasoningStyle};
 
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/models");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models");
         for (file, expects_vision) in [
             ("glm-5.3.yaml", false),
             ("glm-5.3-flash.yaml", true),
@@ -805,7 +799,7 @@ limits:
     fn bundled_kimi_profiles_follow_the_k27_and_k3_protocol() {
         use leveler_model::{MissingReasoningReplay, ReasoningReplayScope, ReasoningStyle};
 
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/models");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models");
         let mut seen = 0usize;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -970,7 +964,7 @@ limits:
     /// dev checkout and silently disappear from an installed binary.
     #[test]
     fn every_repo_model_preset_is_embedded_in_the_binary() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/models");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/models");
         let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|entry| {
@@ -991,7 +985,7 @@ limits:
         embedded.sort();
         assert_eq!(
             on_disk, embedded,
-            "configs/models must be embedded exactly once: add new YAML files to MODEL_SOURCES"
+            "canonical catalog assets/models must be embedded exactly once: add new YAML files to MODEL_SOURCES"
         );
         // And the embedded set must parse and validate without the filesystem.
         for cfg in builtin_models() {
@@ -1008,7 +1002,7 @@ limits:
     /// Same packaging gate for provider presets.
     #[test]
     fn every_repo_provider_preset_is_embedded_in_the_binary() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../configs/providers");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/providers");
         let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|entry| {
@@ -1029,7 +1023,7 @@ limits:
         embedded.sort();
         assert_eq!(
             on_disk, embedded,
-            "configs/providers must be embedded exactly once: add new YAML files to PROVIDER_SOURCES"
+            "canonical catalog assets/providers must be embedded exactly once: add new YAML files to PROVIDER_SOURCES"
         );
         for provider in builtin_providers() {
             assert!(

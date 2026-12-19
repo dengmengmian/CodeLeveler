@@ -8,9 +8,7 @@ use leveler_model::{
     ModelCapabilities, ModelEvent, ModelLimits, ModelProfile, ModelRef, ModelRequest, ModelRuntime,
     ProtocolKind, Role,
 };
-use leveler_provider::{
-    ModelConfigFile, ProviderConfig, ProviderRegistry, RegistryInputs, Timeouts,
-};
+use leveler_provider::{ProviderConfig, ProviderRegistry, RegistryInputs, Timeouts};
 use leveler_test_support::{MockResponse, MockServer};
 
 fn provider_config(base_url: String) -> ProviderConfig {
@@ -29,40 +27,35 @@ fn provider_config(base_url: String) -> ProviderConfig {
     }
 }
 
-fn model_config() -> ModelConfigFile {
-    ModelConfigFile {
-        profile: ModelProfile {
-            id: "m".into(),
-            provider: "mock".into(),
-            model_id: "mock-model".into(),
-            protocol: ProtocolKind::OpenAiChat,
-            capabilities: ModelCapabilities {
-                streaming: true,
-                tool_calling: true,
-                parallel_tool_calls: false,
-                structured_output: true,
-                reasoning: false,
-                vision: false,
-            },
-            limits: ModelLimits {
-                context_window: 8192,
-                max_input_tokens: None,
-                reliable_context: 4096,
-                max_output_tokens: 1024,
-                max_tool_schema_bytes: 8192,
-                max_parallel_tool_calls: 1,
-                max_tool_output_bytes: None,
-                limits_source: Default::default(),
-            },
-            context_quality: None,
-            reasoning: Default::default(),
-            compatibility: Default::default(),
-            pricing: None,
-            thinking: None,
+fn model_config() -> ModelProfile {
+    ModelProfile {
+        id: "m".into(),
+        provider: "mock".into(),
+        model_id: "mock-model".into(),
+        protocol: ProtocolKind::OpenAiChat,
+        capabilities: ModelCapabilities {
+            streaming: true,
+            tool_calling: true,
+            parallel_tool_calls: false,
+            structured_output: true,
+            reasoning: false,
+            vision: false,
         },
-        evidence: None,
-        aliases: Vec::new(),
-        policy: None,
+        limits: ModelLimits {
+            context_window: 8192,
+            max_input_tokens: None,
+            reliable_context: 4096,
+            max_output_tokens: 1024,
+            max_tool_schema_bytes: 8192,
+            max_parallel_tool_calls: 1,
+            max_tool_output_bytes: None,
+            limits_source: Default::default(),
+        },
+        context_quality: None,
+        reasoning: Default::default(),
+        compatibility: Default::default(),
+        pricing: None,
+        thinking: None,
     }
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "sales-agent-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Standalone non-Coding consumer fixture over the generic Agent Runtime (no Git, workspace, coding tools, or CodeLeveler app)."
+
+# This is a real independent consumer, not a member of the CodeLeveler workspace.
+[workspace]
+
+[dependencies]
+leveler-agent-core = { path = "../../crates/leveler-agent-core" }
+leveler-core = { path = "../../crates/leveler-core" }
+leveler-model = { path = "../../crates/leveler-model" }
+leveler-provider = { path = "../../crates/leveler-provider" }
+async-trait = "0.1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
+tokio = { version = "1.44", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }

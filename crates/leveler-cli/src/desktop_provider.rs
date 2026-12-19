@@ -187,7 +187,7 @@ pub(crate) async fn save(
                     Some(stored) => stored,
                     // A minimal official provider inherits its base URL from the
                     // embedded preset; an unchanged edit keeps that inheritance.
-                    None => leveler_provider::builtin_provider(&draft.id)
+                    None => leveler_model_catalog::builtin_provider(&draft.id)
                         .map(|provider| provider.config.base_url.clone())
                         .ok_or_else(|| {
                             provider_config::ProviderConfigError::Invalid(format!(
@@ -462,7 +462,7 @@ pub(crate) async fn test(layout: &Layout, params: &Value) -> anyhow::Result<Valu
     };
     let registry = ProviderRegistry::build(RegistryInputs {
         providers: vec![(provider, key)],
-        models: vec![entry],
+        models: vec![entry.profile],
     })
     .map_err(|error| anyhow::anyhow!("配置无法被运行时加载：{error}"))?;
     let started = std::time::Instant::now();

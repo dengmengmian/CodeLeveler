@@ -19,7 +19,6 @@ use leveler_model::{
 };
 use leveler_protocol::{AnthropicMessagesAdapter, OpenAiChatAdapter};
 
-use crate::catalog::ModelConfigFile;
 use crate::config::ProviderConfig;
 use crate::transport::{RequestBudget, response_to_byte_stream, send_once};
 
@@ -89,7 +88,7 @@ pub enum RegistryError {
 /// composition root) so this crate stays free of stray env reads.
 pub struct RegistryInputs {
     pub providers: Vec<(ProviderConfig, Option<String>)>,
-    pub models: Vec<ModelConfigFile>,
+    pub models: Vec<ModelProfile>,
 }
 
 /// The model-agnostic runtime the rest of the system depends on.
@@ -127,8 +126,7 @@ impl ProviderRegistry {
         }
 
         let mut models = HashMap::new();
-        for model in inputs.models {
-            let profile = model.profile;
+        for profile in inputs.models {
             // The no-overflow guarantee relies on the compaction threshold sitting
             // below the hard window (auto-compaction fires at reliable_context, but
             // only after a request is sent). Make that invariant explicit so a
@@ -684,145 +682,6 @@ mod adapter_tests {
             );
         }
     }
-}
-
-#[cfg(test)]
-mod capability_tests {
-    use super::*;
-    use crate::catalog::builtin_model_profile;
-
-    fn registry_for(provider: &str, model: &str) -> ProviderRegistry {
-        let profile = builtin_model_profile(provider, model)
-            .unwrap()
-            .unwrap_or_else(|| panic!("{provider}/{model} must be embedded"));
-        let config = ProviderConfig {
-            id: provider.to_string(),
-            protocol: profile.protocol,
-            base_url: "http://127.0.0.1:1/v1".into(),
-            api_key_env: String::new(),
-            api_key: None,
-            headers: Default::default(),
-            timeouts: Default::default(),
-        };
-        ProviderRegistry::build(RegistryInputs {
-            providers: vec![(config, None)],
-            models: vec![ModelConfigFile {
-                profile,
-                aliases: Vec::new(),
-                evidence: None,
-                policy: None,
-            }],
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn auxiliary_callers_see_route_forced_choice_and_thinking_off_capabilities() {
-        // (provider, model, forced tool choice usable, thinking off accepted)
-        for (provider, model, forced, off) in [
-            ("openai", "gpt-6.2-sol", false, false),
-            ("openai", "gpt-6.1-terra", false, true),
-            ("openai", "gpt-5.5", true, true),
-            ("anthropic", "claude-opus-5-5", false, false),
-            ("anthropic", "claude-fable-5-2", false, false),
-            ("anthropic", "claude-sonnet-5-5", false, true),
-            ("anthropic", "claude-haiku-5-5", true, true),
-            ("anthropic", "claude-sonnet-4-6", true, true),
-            ("deepseek", "deepseek-flash", true, true),
-            ("bigmodel", "glm-5.4", true, false),
-        ] {
-            let registry = registry_for(provider, model);
-            let route = ModelRef::new(provider, model);
-            assert_eq!(
-                registry.supports_forced_tool_choice(&route),
-                forced,
-                "{provider}/{model} forced tool choice"
-            );
-            assert_eq!(
-                registry.supports_thinking_off(&route),
-                off,
-                "{provider}/{model} thinking off"
-            );
-        }
-        // An explicit Chat Completions override for GPT-6.2 Sol: the route
-        // constraint makes tool calling impossible, so no caller may force it.
-        let mut chat_sol = builtin_model_profile("openai", "gpt-6.2-sol")
-            .unwrap()
-            .unwrap();
-        chat_sol.protocol = ProtocolKind::OpenAiChat;
-        let chat_registry = ProviderRegistry::build(RegistryInputs {
-            providers: vec![(
-                ProviderConfig {
-                    id: "openai".into(),
-                    protocol: ProtocolKind::OpenAiChat,
-                    base_url: "http://127.0.0.1:1/v1".into(),
-                    api_key_env: String::new(),
-                    api_key: None,
-                    headers: Default::default(),
-                    timeouts: Default::default(),
-                },
-                None,
-            )],
-            models: vec![ModelConfigFile {
-                profile: chat_sol,
-                aliases: Vec::new(),
-                evidence: None,
-                policy: None,
-            }],
-        })
-        .unwrap();
-        assert!(
-            !chat_registry.supports_forced_tool_choice(&ModelRef::new("openai", "gpt-6.2-sol"))
-        );
-
-        let unknown = ModelRef::new("custom", "mystery");
-        let empty = ProviderRegistry::build(RegistryInputs {
-            providers: Vec::new(),
-            models: Vec::new(),
-        })
-        .unwrap();
-        assert!(empty.supports_forced_tool_choice(&unknown));
-        assert!(!empty.supports_thinking_off(&unknown));
-    }
-}
-
-#[test]
-fn a_tool_request_is_refused_when_the_effective_route_cannot_call_tools() {
-    use crate::catalog::builtin_model_profile;
-    use leveler_model::{Message, ModelRequest, Role, ToolChoice, ToolDefinition};
-    let sol = builtin_model_profile("openai", "gpt-6.2-sol")
-        .unwrap()
-        .unwrap();
-    let mut request = ModelRequest::new(
-        ModelRef::new("openai", "gpt-6.2-sol"),
-        vec![Message::text(Role::User, "hi")],
-    );
-    request.tools = vec![ToolDefinition {
-        name: "read".into(),
-        description: "r".into(),
-        input_schema: serde_json::json!({"type": "object"}),
-    }];
-    request.tool_choice = ToolChoice::Auto;
-    let error = refuse_unsupported_tool_request(&request, &sol).unwrap_err();
-    assert_eq!(error.kind, leveler_model::ModelErrorKind::InvalidRequest);
-    assert_eq!(error.delivery_state, leveler_model::DeliveryState::NotSent);
-    assert!(error.message.contains("cannot call tools"), "{error}");
-
-    // GPT-6 Luna on Chat Completions is conditional: tools are refused
-    // with reasoning on, and accepted when the request turns it off.
-    let mut luna = builtin_model_profile("openai", "gpt-6-luna")
-        .unwrap()
-        .unwrap();
-    luna.protocol = leveler_model::ProtocolKind::OpenAiChat;
-    let mut luna_request = request.clone();
-    luna_request.model = ModelRef::new("openai", "gpt-6-luna");
-    let error = refuse_unsupported_tool_request(&luna_request, &luna).unwrap_err();
-    assert!(
-        error.message.contains("requires reasoning to be off"),
-        "{error}"
-    );
-    luna_request.thinking_disabled = true;
-    assert!(refuse_unsupported_tool_request(&luna_request, &luna).is_ok());
 }
 
 #[cfg(test)]

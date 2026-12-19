@@ -75,7 +75,8 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, value};
 
 use leveler_model::{ModelProfile, ProtocolKind, ReasoningEffort, ReasoningStyle, ThinkingLevel};
-use leveler_provider::{ModelConfigFile, ProviderConfig};
+use leveler_model_catalog::ModelConfigFile;
+use leveler_provider::ProviderConfig;
 use leveler_tools::mcp::McpServerConfig;
 use leveler_tools::search::SearchProviderKind;
 
@@ -1025,7 +1026,8 @@ impl GlobalConfig {
     /// preset.
     fn validate_providers(&self) -> Result<(), GlobalConfigError> {
         for (id, provider) in &self.providers {
-            if provider.base_url.is_none() && leveler_provider::builtin_provider(id).is_none() {
+            if provider.base_url.is_none() && leveler_model_catalog::builtin_provider(id).is_none()
+            {
                 return Err(GlobalConfigError::Parse(format!(
                     "provider `{id}` is not a built-in provider and has no base_url; \
                      set base_url in [providers.{id}]"
@@ -1060,8 +1062,8 @@ impl GlobalConfig {
                             .then(|| reference.provider.clone())
                     });
                     let from_preset = || {
-                        leveler_provider::builtin_model_by_id(id)
-                            .or_else(|| leveler_provider::builtin_model_by_id(wire))
+                        leveler_model_catalog::builtin_model_by_id(id)
+                            .or_else(|| leveler_model_catalog::builtin_model_by_id(wire))
                             .map(|cfg| cfg.profile.provider.clone())
                             .filter(|provider| self.providers.contains_key(provider))
                     };
@@ -1163,7 +1165,7 @@ impl GlobalConfig {
         if let Some(window) = self.models.get(id).and_then(|entry| entry.context_window) {
             return Some(window);
         }
-        leveler_provider::builtin_model_by_id(id).map(|cfg| cfg.profile.limits.context_window)
+        leveler_model_catalog::builtin_model_by_id(id).map(|cfg| cfg.profile.limits.context_window)
     }
 
     /// `[update].auto_update` — whether start-up checks and installs by itself.
@@ -2485,7 +2487,7 @@ mod tests {
     #[test]
     fn profile_rendering_preserves_builtin_glm_facts() {
         for model in ["glm-5.3", "glm-5.3-flash"] {
-            let expected = leveler_provider::builtin_model_profile("bigmodel", model)
+            let expected = leveler_model_catalog::builtin_model_profile("bigmodel", model)
                 .unwrap()
                 .unwrap();
             let text = render_init_config_with_profile(
@@ -2550,7 +2552,7 @@ reasoning_effort = "max"
         // Login renders model facts only. It must not write the resolved
         // protocol requirement, or a generated config would be a second copy
         // of the family table and the two could drift.
-        let builtin = leveler_provider::builtin_model_profile("deepseek", "deepseek-flash")
+        let builtin = leveler_model_catalog::builtin_model_profile("deepseek", "deepseek-flash")
             .unwrap()
             .unwrap();
         let rendered = render_init_config_with_profile(
@@ -2597,7 +2599,11 @@ reasoning_replay_scope = "never"
         let bundle = GlobalConfig::from_toml_str(text).unwrap().into_bundle();
         let error = leveler_provider::ProviderRegistry::build(leveler_provider::RegistryInputs {
             providers: Vec::new(),
-            models: bundle.models,
+            models: bundle
+                .models
+                .iter()
+                .map(|model| model.profile.clone())
+                .collect(),
         })
         .err()
         .expect("the illegal declaration is refused");
@@ -2636,7 +2642,11 @@ passback_reasoning_content = false
         let bundle = GlobalConfig::from_toml_str(text).unwrap().into_bundle();
         let error = leveler_provider::ProviderRegistry::build(leveler_provider::RegistryInputs {
             providers: Vec::new(),
-            models: bundle.models,
+            models: bundle
+                .models
+                .iter()
+                .map(|model| model.profile.clone())
+                .collect(),
         })
         .err()
         .expect("preserved thinking without replay is refused");
@@ -2651,7 +2661,11 @@ passback_reasoning_content = false
         let profile = bundle.models[0].profile.clone();
         leveler_provider::ProviderRegistry::build(leveler_provider::RegistryInputs {
             providers: Vec::new(),
-            models: bundle.models,
+            models: bundle
+                .models
+                .iter()
+                .map(|model| model.profile.clone())
+                .collect(),
         })
         .expect("a cleared mode may stop replaying");
         let contract = leveler_model::ReasoningReplayContract::for_route(&profile);
@@ -2662,7 +2676,7 @@ passback_reasoning_content = false
     /// historical-reasoning channel never receives fields it never asked for.
     #[test]
     fn a_non_replay_route_keeps_writing_no_replay_fields() {
-        let profile = leveler_provider::builtin_model_profile("bigmodel", "glm-5.3")
+        let profile = leveler_model_catalog::builtin_model_profile("bigmodel", "glm-5.3")
             .unwrap()
             .unwrap();
         let text = render_init_config_with_profile(
@@ -2718,9 +2732,10 @@ passback_reasoning_content = false
 
     #[test]
     fn profile_rendering_preserves_explicit_anthropic_thinking_modes() {
-        let mut profile = leveler_provider::builtin_model_profile("deepseek", "deepseek-flash")
-            .unwrap()
-            .unwrap();
+        let mut profile =
+            leveler_model_catalog::builtin_model_profile("deepseek", "deepseek-flash")
+                .unwrap()
+                .unwrap();
         profile.protocol = ProtocolKind::AnthropicMessages;
         for style in [
             ReasoningStyle::AdaptiveThinking,
@@ -2742,7 +2757,7 @@ passback_reasoning_content = false
 
     #[test]
     fn first_run_config_explains_every_setting_in_chinese_and_english() {
-        let profile = leveler_provider::builtin_model_profile("deepseek", "deepseek-flash")
+        let profile = leveler_model_catalog::builtin_model_profile("deepseek", "deepseek-flash")
             .unwrap()
             .unwrap();
         let text = render_init_config_with_profile(

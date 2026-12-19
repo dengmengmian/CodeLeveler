@@ -423,9 +423,9 @@ pub(crate) async fn cmd_models_show(
     // embedded evidence.
     let evidence_cfg = provenance
         .and_then(|provenance| provenance.preset.as_deref())
-        .and_then(leveler_provider::builtin_model_by_id)
-        .or_else(|| leveler_provider::builtin_model_by_id(&profile.id))
-        .or_else(|| leveler_provider::builtin_model_by_id(&profile.model_id));
+        .and_then(leveler_model_catalog::builtin_model_by_id)
+        .or_else(|| leveler_model_catalog::builtin_model_by_id(&profile.id))
+        .or_else(|| leveler_model_catalog::builtin_model_by_id(&profile.model_id));
     if let Some(cfg) = evidence_cfg
         && let Some(evidence) = &cfg.evidence
     {

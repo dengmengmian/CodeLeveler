@@ -22,8 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use leveler_model::ModelRef;
+use leveler_model_catalog::presets::presets;
 use leveler_provider::ProviderConfig;
-use leveler_provider::presets::presets;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::LoadedConfig;
@@ -142,7 +142,7 @@ pub fn apply_upsert(
     let table = entry.as_table_mut().ok_or_else(|| {
         ProviderConfigError::Invalid(format!("providers.{provider_id} must be a table"))
     })?;
-    let preset = leveler_provider::builtin_provider(provider_id);
+    let preset = leveler_model_catalog::builtin_provider(provider_id);
     let preset_protocol = preset.map(|provider| provider.config.protocol);
     let preset_base_url = preset.map(|provider| provider.config.base_url.trim());
     let preset_key_env = preset
@@ -426,7 +426,7 @@ pub fn project_models(
 ) -> Result<Vec<(String, String)>, ProviderConfigError> {
     let mut models = Vec::new();
     for path in leveler_project::layout::yaml_files(&layout.models_dir()) {
-        let model = leveler_provider::load_model_config(&path)
+        let model = leveler_model_catalog::load_model_config(&path)
             .map_err(|error| ProviderConfigError::Rejected(error.to_string()))?;
         models.push((model.profile.id, model.profile.provider));
     }
@@ -977,7 +977,7 @@ fn write_new_model(
     // A model with an embedded preset inherits its facts from the catalog; the
     // user config only records the binding (plus any explicit override the
     // form supplied). Copying the whole preset here would freeze stale facts.
-    if leveler_provider::builtin_model_by_id(model_id).is_some() {
+    if leveler_model_catalog::builtin_model_by_id(model_id).is_some() {
         if let Some(window) = model.context_window {
             table["context_window"] = value(i64::from(window));
         }

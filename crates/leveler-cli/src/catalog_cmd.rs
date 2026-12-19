@@ -5,7 +5,7 @@
 //! `leveler catalog check` fetches available model listings through the same
 //! discovery stack the runtime uses and reports NEW / CHANGED / UNLISTED
 //! candidates. `leveler catalog refresh` writes reviewable candidate YAML files
-//! under `.dev/catalog/candidates/`; it never modifies `configs/`. No API key
+//! under `.dev/catalog/candidates/`; it never modifies the canonical catalog assets. No API key
 //! is ever printed or written to a report.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use leveler_model::ProtocolKind;
+use leveler_model_catalog::ModelEvidence;
 use leveler_provider::ProviderConfig;
-use leveler_provider::catalog::ModelEvidence;
 use leveler_provider::discovery::{
     DiscoveredCapabilities, DiscoveredModel, DiscoveryError, fetch_remote_models,
 };
@@ -232,8 +232,8 @@ fn repo_root(layout: &leveler_project::Layout) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn configs_dir(repo: &Path) -> PathBuf {
-    repo.join("configs")
+fn catalog_assets_dir(repo: &Path) -> PathBuf {
+    repo.join("crates/leveler-model-catalog/assets")
 }
 
 fn yaml_files(dir: &Path) -> Vec<PathBuf> {
@@ -301,8 +301,8 @@ fn safe_endpoint(endpoint: &str) -> String {
 
 fn builtin_model_files() -> BTreeMap<String, ModelFile> {
     // Used by validation to prove packaging: every compiled preset comes from
-    // a source file that exists in configs/models.
-    leveler_provider::builtin_models()
+    // a source file that exists in crates/leveler-model-catalog/assets/models.
+    leveler_model_catalog::builtin_models()
         .iter()
         .map(|cfg| {
             (
@@ -379,14 +379,14 @@ fn official_facts_conflicts(
 ) -> Vec<String> {
     let mut blocks = Vec::new();
     for (provider, model_id) in recommended {
-        if leveler_provider::official_model_facts(model_id).is_none() {
+        if leveler_model_catalog::official_model_facts(model_id).is_none() {
             blocks.push(format!(
                 "recommended model `{provider}/{model_id}` has no pinned official facts; add its official evidence to the facts table"
             ));
         }
     }
     for cfg in models.values() {
-        let Some(facts) = leveler_provider::official_model_facts(&cfg.id) else {
+        let Some(facts) = leveler_model_catalog::official_model_facts(&cfg.id) else {
             continue;
         };
         let id = &cfg.id;
@@ -527,9 +527,9 @@ fn validate_repo(repo: &Path) -> Validation {
 
 fn validate_repo_at(repo: &Path, now: DateTime<Utc>) -> Validation {
     let mut out = Validation::default();
-    let configs = configs_dir(repo);
-    let provider_dir = configs.join("providers");
-    let model_dir = configs.join("models");
+    let assets = catalog_assets_dir(repo);
+    let provider_dir = assets.join("providers");
+    let model_dir = assets.join("models");
 
     let mut providers = BTreeMap::new();
     for path in yaml_files(&provider_dir) {
@@ -599,7 +599,7 @@ fn validate_repo_at(repo: &Path, now: DateTime<Utc>) -> Validation {
     let mut models = BTreeMap::new();
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     for path in yaml_files(&model_dir) {
-        let cfg = match leveler_provider::load_model_config(&path) {
+        let cfg = match leveler_model_catalog::load_model_config(&path) {
             Ok(cfg) => cfg,
             Err(error) => {
                 out.blocks
@@ -879,17 +879,17 @@ fn validate_repo_at(repo: &Path, now: DateTime<Utc>) -> Validation {
             .cloned()
             .collect();
         out.blocks.push(format!(
-            "embedded model presets do not match configs/models (missing in binary: {missing:?}; extra in binary: {extra:?})"
+            "embedded model presets do not match crates/leveler-model-catalog/assets/models (missing in binary: {missing:?}; extra in binary: {extra:?})"
         ));
     }
-    let builtin_provider_ids: BTreeSet<String> = leveler_provider::builtin_providers()
+    let builtin_provider_ids: BTreeSet<String> = leveler_model_catalog::builtin_providers()
         .iter()
         .map(|provider| provider.config.id.clone())
         .collect();
     let disk_provider_ids: BTreeSet<String> = providers.keys().cloned().collect();
     if builtin_provider_ids != disk_provider_ids {
         out.blocks.push(format!(
-            "embedded provider presets do not match configs/providers (binary: {builtin_provider_ids:?}; disk: {disk_provider_ids:?})"
+            "embedded provider presets do not match crates/leveler-model-catalog/assets/providers (binary: {builtin_provider_ids:?}; disk: {disk_provider_ids:?})"
         ));
     }
 
@@ -1299,7 +1299,7 @@ fn classify_changed_paths(validation: &Validation, paths: &[String]) -> ChangeSc
             scope.request_encoding_changed = true;
             continue;
         }
-        if let Some(rest) = path.strip_prefix("configs/models/") {
+        if let Some(rest) = path.strip_prefix("crates/leveler-model-catalog/assets/models/") {
             let Some(file_name) = rest.split('/').next_back() else {
                 scope.unknown = true;
                 continue;
@@ -1316,7 +1316,7 @@ fn classify_changed_paths(validation: &Validation, paths: &[String]) -> ChangeSc
             }
             continue;
         }
-        if let Some(rest) = path.strip_prefix("configs/providers/") {
+        if let Some(rest) = path.strip_prefix("crates/leveler-model-catalog/assets/providers/") {
             let id = rest
                 .split('/')
                 .next_back()
@@ -1445,7 +1445,7 @@ fn contract_fingerprint(repo: &Path, provider: &ProviderFile, model: &ModelFile)
     hasher.update(provider.suggested_model.as_deref().unwrap_or("").as_bytes());
     hasher.update(b"\0");
     hasher.update(
-        leveler_provider::builtin_provider_official_endpoint(&provider.id)
+        leveler_model_catalog::builtin_provider_official_endpoint(&provider.id)
             .unwrap_or_default()
             .as_bytes(),
     );
@@ -1843,12 +1843,7 @@ fn build_probe_registry(
     probe_config.timeouts.idle_stream_seconds = 30;
     leveler_provider::ProviderRegistry::build(leveler_provider::RegistryInputs {
         providers: vec![(probe_config, Some(api_key.to_string()))],
-        models: vec![leveler_provider::ModelConfigFile {
-            profile: model.profile.clone(),
-            aliases: model.aliases.clone(),
-            evidence: None,
-            policy: None,
-        }],
+        models: vec![model.profile.clone()],
     })
     .map_err(|error| format!("could not build provider registry: {error}"))
 }
@@ -2264,7 +2259,7 @@ async fn run_check_with(repo: &Path, offline: bool, options: CheckOptions) -> Ca
                 targets.insert(provider.id.clone(), provider);
             }
         }
-        for preset in leveler_provider::builtin_providers() {
+        for preset in leveler_model_catalog::builtin_providers() {
             if targets.contains_key(&preset.config.id) {
                 continue;
             }
@@ -2325,7 +2320,7 @@ async fn run_check_with(repo: &Path, offline: bool, options: CheckOptions) -> Ca
             .only_provider
             .as_deref()
             .is_none_or(|only| only == provider.id);
-        let official_base = leveler_provider::builtin_provider_official_endpoint(&provider.id);
+        let official_base = leveler_model_catalog::builtin_provider_official_endpoint(&provider.id);
         let target = targets.get(&provider.id);
         // An ambient ${VAR:-default} override must not turn a non-official
         // host into "official evidence": compare against the preset's declared
@@ -3307,7 +3302,7 @@ pub(crate) async fn cmd_catalog_refresh(
         }
         let header = format!(
             "# CANDIDATE generated by `leveler catalog refresh` at unix {now} from live listing.\n\
-             # Review before merging into configs/models/{model_id}.yaml; never auto-merged.\n\
+             # Review before merging into crates/leveler-model-catalog/assets/models/{model_id}.yaml; never auto-merged.\n\
              # Source: {}\n{}{}",
             changes
                 .first()
@@ -3331,10 +3326,11 @@ pub(crate) async fn cmd_catalog_refresh(
     // New models: only from an official provider endpoint (a compatible
     // gateway listing covers many vendors and cannot assign an owner safely).
     for model in run.new_models.values() {
-        let official = leveler_provider::builtin_provider(&model.provider).is_some_and(|preset| {
-            leveler_provider::capability_cache::canonical_endpoint(&preset.config.base_url)
-                == leveler_provider::capability_cache::canonical_endpoint(&model.endpoint)
-        });
+        let official =
+            leveler_model_catalog::builtin_provider(&model.provider).is_some_and(|preset| {
+                leveler_provider::capability_cache::canonical_endpoint(&preset.config.base_url)
+                    == leveler_provider::capability_cache::canonical_endpoint(&model.endpoint)
+            });
         if !official {
             continue;
         }
@@ -3436,7 +3432,7 @@ pub(crate) async fn cmd_catalog_refresh(
         let path = dir.join(format!("{}.yaml", model.id));
         let header = format!(
             "# CANDIDATE generated by `leveler catalog refresh` at unix {now} from {}\n\
-             # New model discovered; review and validate before merging into configs/models/.\n",
+             # New model discovered; review and validate before merging into crates/leveler-model-catalog/assets/models/.\n",
             model.endpoint
         );
         if std::fs::write(&path, format!("{header}{rendered}")).is_ok() {
@@ -3451,7 +3447,7 @@ pub(crate) async fn cmd_catalog_refresh(
             "generated_at_unix": now,
             "candidates": written.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
             "notes": steering_notes(&run),
-            "unchanged_guarantee": "configs/ was not modified; reliable_context and compatibility/replay contracts are never auto-updated",
+            "unchanged_guarantee": "canonical catalog assets were not modified; reliable_context and compatibility/replay contracts are never auto-updated",
         }))
         .unwrap_or_default(),
     );
@@ -3479,8 +3475,11 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let temp = tempfile::tempdir().unwrap();
         for dir in ["providers", "models"] {
-            let from = root.join("configs").join(dir);
-            let to = temp.path().join("configs").join(dir);
+            let from = root.join("crates/leveler-model-catalog/assets").join(dir);
+            let to = temp
+                .path()
+                .join("crates/leveler-model-catalog/assets")
+                .join(dir);
             std::fs::create_dir_all(&to).unwrap();
             for entry in std::fs::read_dir(from).unwrap() {
                 let path = entry.unwrap().path();
@@ -3669,7 +3668,9 @@ mod tests {
     async fn modifying_a_recommended_model_requires_official_qualification_and_blocks_without_credentials()
      {
         let repo = git_fixture_repo();
-        let path = repo.path().join("configs/models/gpt-6.2-sol.yaml");
+        let path = repo
+            .path()
+            .join("crates/leveler-model-catalog/assets/models/gpt-6.2-sol.yaml");
         let raw = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, format!("{raw}\n# release edit\n")).unwrap();
         let run = run_check(repo.path(), true).await;
@@ -3843,7 +3844,9 @@ mod tests {
         // A modified provider cannot reuse listing-only evidence as runtime
         // or product qualification: low-level evidence cannot impersonate
         // higher-level certification.
-        let path = repo.path().join("configs/models/gpt-6.2-sol.yaml");
+        let path = repo
+            .path()
+            .join("crates/leveler-model-catalog/assets/models/gpt-6.2-sol.yaml");
         let raw = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, format!("{raw}\n# release edit\n")).unwrap();
         let run = run_check(repo.path(), true).await;
@@ -3983,7 +3986,9 @@ mod tests {
         let repo = git_fixture_repo();
         let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
         // Put the model file in the changed scope without changing its facts.
-        let model_path = repo.path().join("configs/models/gpt-6.2-sol.yaml");
+        let model_path = repo
+            .path()
+            .join("crates/leveler-model-catalog/assets/models/gpt-6.2-sol.yaml");
         let raw = std::fs::read_to_string(&model_path).unwrap();
         std::fs::write(&model_path, format!("{raw}\n# release edit\n")).unwrap();
         let fingerprint = fixture_fingerprint(repo.path(), "openai", "gpt-6.2-sol");
@@ -4063,7 +4068,9 @@ mod tests {
         let repo = git_fixture_repo();
         let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
         // Changed scope: the provider requires all qualification dimensions.
-        let model_path = repo.path().join("configs/models/gpt-6.2-sol.yaml");
+        let model_path = repo
+            .path()
+            .join("crates/leveler-model-catalog/assets/models/gpt-6.2-sol.yaml");
         let raw = std::fs::read_to_string(&model_path).unwrap();
         std::fs::write(&model_path, format!("{raw}\n# release edit\n")).unwrap();
         let fingerprint = fixture_fingerprint(repo.path(), "openai", "gpt-6.2-sol");
@@ -4327,7 +4334,7 @@ mod tests {
         let validation = validate_repo(fixture_repo().path());
         let model_edit = classify_changed_paths(
             &validation,
-            &["configs/models/gpt-6.2-sol.yaml".to_string()],
+            &["crates/leveler-model-catalog/assets/models/gpt-6.2-sol.yaml".to_string()],
         );
         assert!(!model_edit.request_encoding_changed);
         assert!(model_edit.providers.contains("openai"));
@@ -4340,8 +4347,10 @@ mod tests {
         assert!(adapter_edit.request_encoding_changed);
         assert!(!adapter_edit.unknown);
 
-        let provider_edit =
-            classify_changed_paths(&validation, &["configs/providers/kimi.yaml".to_string()]);
+        let provider_edit = classify_changed_paths(
+            &validation,
+            &["crates/leveler-model-catalog/assets/providers/kimi.yaml".to_string()],
+        );
         assert!(!provider_edit.request_encoding_changed);
         assert!(provider_edit.providers.contains("kimi"));
 
@@ -4352,7 +4361,7 @@ mod tests {
 
         let unknown = classify_changed_paths(
             &validation,
-            &["configs/models/not-a-catalog-file.yaml".to_string()],
+            &["crates/leveler-model-catalog/assets/models/not-a-catalog-file.yaml".to_string()],
         );
         assert!(unknown.unknown);
     }
@@ -4361,12 +4370,16 @@ mod tests {
     fn validate_rejects_deprecated_and_retired_recommendations() {
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/k3-256k.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/k3-256k.yaml"),
             "lifecycle: \"retired\"",
             "lifecycle: \"deprecated\"",
         );
         edit_file(
-            &repo.path().join("configs/providers/kimi.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/providers/kimi.yaml"),
             "suggested_model: k3.1-pro",
             "suggested_model: k3-256k",
         );
@@ -4382,7 +4395,9 @@ mod tests {
 
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/glm-5.4.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/glm-5.4.yaml"),
             "lifecycle: \"active\"",
             "lifecycle: \"retired\"",
         );
@@ -4429,7 +4444,10 @@ mod tests {
         let repo = fixture_repo();
         for file in ["k3.yaml", "k3-256k.yaml"] {
             edit_file(
-                &repo.path().join("configs/models").join(file),
+                &repo
+                    .path()
+                    .join("crates/leveler-model-catalog/assets/models")
+                    .join(file),
                 "lifecycle: \"retired\"",
                 "lifecycle: \"deprecated\"",
             );
@@ -4460,7 +4478,9 @@ mod tests {
         // Malformed retirement timestamps never pass.
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/k3.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/k3.yaml"),
             "retires_at: \"2026-12-18T20:00:00+08:00\"",
             "retires_at: \"2026-12-18 20:00\"",
         );
@@ -4479,7 +4499,9 @@ mod tests {
     fn validate_flags_stale_evidence_and_protocol_contract_violations() {
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/deepseek-flash.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/deepseek-flash.yaml"),
             "verified_at: \"2026-12-18\"",
             "verified_at: \"2000-01-01\"",
         );
@@ -4495,7 +4517,9 @@ mod tests {
 
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/deepseek-flash.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/deepseek-flash.yaml"),
             "protocol: openai_chat",
             "protocol: openai_responses",
         );
@@ -4514,7 +4538,9 @@ mod tests {
     fn validate_blocks_official_fact_conflicts_and_provisional_recommended_fields() {
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/gpt-6.2-sol.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/gpt-6.2-sol.yaml"),
             "context_window: 1050000",
             "context_window: 1000000",
         );
@@ -4529,7 +4555,9 @@ mod tests {
 
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/gpt-5.5.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/gpt-5.5.yaml"),
             "provider_default_effort: medium",
             "provider_default_effort: high",
         );
@@ -4544,7 +4572,9 @@ mod tests {
 
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/claude-sonnet-5-5.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/claude-sonnet-5-5.yaml"),
             "  verified_at: \"2026-12-18\"",
             "  provisional_fields: [max_output_tokens]\n  verified_at: \"2026-12-18\"",
         );
@@ -4563,8 +4593,10 @@ mod tests {
         // Duplicate provider id.
         let repo = fixture_repo();
         std::fs::copy(
-            repo.path().join("configs/providers/kimi.yaml"),
-            repo.path().join("configs/providers/kimi-copy.yaml"),
+            repo.path()
+                .join("crates/leveler-model-catalog/assets/providers/kimi.yaml"),
+            repo.path()
+                .join("crates/leveler-model-catalog/assets/providers/kimi-copy.yaml"),
         )
         .unwrap();
         let validation = validate_repo(repo.path());
@@ -4580,8 +4612,10 @@ mod tests {
         // Duplicate model id.
         let repo = fixture_repo();
         std::fs::copy(
-            repo.path().join("configs/models/deepseek-flash.yaml"),
-            repo.path().join("configs/models/deepseek-flash-copy.yaml"),
+            repo.path()
+                .join("crates/leveler-model-catalog/assets/models/deepseek-flash.yaml"),
+            repo.path()
+                .join("crates/leveler-model-catalog/assets/models/deepseek-flash-copy.yaml"),
         )
         .unwrap();
         let validation = validate_repo(repo.path());
@@ -4597,7 +4631,9 @@ mod tests {
         // Missing lifecycle.
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/glm-5.4.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/glm-5.4.yaml"),
             "  lifecycle: \"active\"\n",
             "",
         );
@@ -4614,7 +4650,9 @@ mod tests {
         // Unknown lifecycle state.
         let repo = fixture_repo();
         edit_file(
-            &repo.path().join("configs/models/glm-5.4.yaml"),
+            &repo
+                .path()
+                .join("crates/leveler-model-catalog/assets/models/glm-5.4.yaml"),
             "lifecycle: \"active\"",
             "lifecycle: \"zombie\"",
         );
@@ -4660,7 +4698,7 @@ mod tests {
         // Every recommended model must carry pinned official facts.
         for (provider, model) in &validation.recommended {
             assert!(
-                leveler_provider::official_model_facts(model).is_some(),
+                leveler_model_catalog::official_model_facts(model).is_some(),
                 "recommended {provider}/{model} lacks pinned official facts"
             );
         }

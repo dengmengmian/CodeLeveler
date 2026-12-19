@@ -21,6 +21,7 @@ leveler-definition-trust = { workspace = true }
 leveler-core = { workspace = true }
 leveler-model = { workspace = true }
 leveler-provider = { workspace = true }
+leveler-model-catalog = { workspace = true }
 leveler-storage = { workspace = true }
 leveler-project = { workspace = true }
 leveler-schedule = { workspace = true }

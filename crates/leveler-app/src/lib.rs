@@ -87,10 +87,9 @@ use std::sync::{Arc, OnceLock};
 use leveler_agent::CollaborationMode;
 use leveler_execution::{PermissionProfile, Workspace};
 use leveler_model::{ModelRef, ModelRuntime};
+use leveler_model_catalog::{ModelConfigFile, load_model_config};
 use leveler_project::{Layout, layout::yaml_files};
-use leveler_provider::{
-    ModelConfigFile, ProviderConfig, ProviderRegistry, load_model_config, load_provider_config,
-};
+use leveler_provider::{ProviderConfig, ProviderRegistry, load_provider_config};
 use leveler_storage::{Database, ForeignSessionOriginRepository, SessionRepository};
 use leveler_tools::search::{
     DeepSeekSearchProvider, SearchProvider, SearchProviderKind, TavilySearchProvider,
@@ -1692,7 +1691,7 @@ impl Application {
                 .global_provider_ids
                 .iter()
                 .any(|id| id == &provider.id)
-                || leveler_provider::builtin_provider(&provider.id).is_some();
+                || leveler_model_catalog::builtin_provider(&provider.id).is_some();
             if !discoverable {
                 return;
             }

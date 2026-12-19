@@ -621,7 +621,11 @@ pub(crate) fn assemble_registry(
     let (providers, _) = registry_inputs(loaded);
     ProviderRegistry::build(RegistryInputs {
         providers,
-        models: loaded.models.clone(),
+        models: loaded
+            .models
+            .iter()
+            .map(|model| model.profile.clone())
+            .collect(),
     })
     .map(|registry| registry.with_retry_budget(loaded.retry))
 }
@@ -744,7 +748,7 @@ fn redact(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use leveler_provider::ModelConfigFile;
+    use leveler_model_catalog::ModelConfigFile;
 
     fn config(default_model: &str, model: (&str, &str)) -> LoadedConfig {
         LoadedConfig {

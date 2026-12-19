@@ -1,6 +1,6 @@
 //! Built-in provider presets, derived from the embedded provider registry.
 //!
-//! There is ONE source for a first-party provider: `configs/providers/<id>.yaml`
+//! There is ONE source for a first-party provider: `crates/leveler-model-catalog/assets/providers/<id>.yaml`
 //! compiled into the binary. The login picker, the desktop provider form and
 //! the runtime loader all read the same embedded entry, so the endpoint,
 //! protocol, key variable and recommended model cannot drift between surfaces.

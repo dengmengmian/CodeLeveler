@@ -1642,7 +1642,10 @@ fn build_inputs_hash(repo: &Path) -> String {
     }
     // Model catalog presets are release inputs: changing them invalidates the
     // candidate identity and forces the catalog gate to be re-run.
-    for dir in ["configs/models", "configs/providers"] {
+    for dir in [
+        "crates/leveler-model-catalog/assets/models",
+        "crates/leveler-model-catalog/assets/providers",
+    ] {
         let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(repo.join(dir))
             .ok()
             .into_iter()

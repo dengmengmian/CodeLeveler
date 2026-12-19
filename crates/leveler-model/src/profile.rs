@@ -720,7 +720,7 @@ impl Default for CompatibilityConfig {
     }
 }
 
-/// The full description of a model, loaded from `configs/models/*.yaml`.
+/// The full description of a model, loaded from catalog preset YAML.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelProfile {
     pub id: String,

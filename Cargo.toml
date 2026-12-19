@@ -6,6 +6,7 @@ members = [
     "crates/leveler-model",
     "crates/leveler-protocol",
     "crates/leveler-provider",
+    "crates/leveler-model-catalog",
     "crates/leveler-storage",
     "crates/leveler-project",
     "crates/leveler-execution",
@@ -56,6 +57,7 @@ leveler-lifecycle = { version = "1.0.30", path = "crates/leveler-lifecycle" }
 leveler-model = { version = "1.0.30", path = "crates/leveler-model" }
 leveler-protocol = { version = "1.0.30", path = "crates/leveler-protocol" }
 leveler-provider = { version = "1.0.30", path = "crates/leveler-provider" }
+leveler-model-catalog = { version = "1.0.30", path = "crates/leveler-model-catalog" }
 leveler-storage = { version = "1.0.30", path = "crates/leveler-storage" }
 leveler-project = { version = "1.0.30", path = "crates/leveler-project" }
 leveler-execution = { version = "1.0.30", path = "crates/leveler-execution" }

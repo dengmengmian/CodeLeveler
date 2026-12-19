@@ -41,6 +41,15 @@
       ]
     },
     {
+      "package": "leveler-model-catalog",
+      "allowed_internal": [
+        "leveler-core",
+        "leveler-model",
+        "leveler-protocol",
+        "leveler-provider"
+      ]
+    },
+    {
       "package": "leveler-cua",
       "allowed_internal": []
     },
@@ -201,6 +210,7 @@
   ],
   "external_assets": {
     "packages": [
+      "leveler-model-catalog",
       "leveler-agent-core",
       "leveler-model",
       "leveler-protocol",
@@ -307,19 +317,6 @@
       "r1_id": "C-21/C-22",
       "reason": "Schedule dispatch speaks product client protocol; generic connector in P7+",
       "close_phase": "P7+"
-    },
-    {
-      "id": "R2-C15-provider-catalog-files",
-      "kind": "forbidden_file",
-      "package": "leveler-provider",
-      "files": [
-        "src/catalog.rs",
-        "src/presets.rs",
-        "src/official_facts.rs"
-      ],
-      "r1_id": "C-15",
-      "reason": "Product catalog/presets/official facts live in generic provider; moved to optional leveler-model-catalog in R2 P1",
-      "close_phase": "R2 P1"
     },
     {
       "id": "R2-C04-lifecycle-workflow-files",
@@ -477,9 +474,25 @@
       "r1_id": "C-07",
       "reason": "Request projection embeds Coding PromptAuthority variant; extension/alias migration in P4/R3",
       "close_phase": "P4"
+    }
+  ],
+  "closed_exceptions": [
+    {
+      "id": "R2-C15-provider-catalog-files-closed",
+      "kind": "forbidden_file",
+      "package": "leveler-provider",
+      "files": [
+        "src/catalog.rs",
+        "src/presets.rs",
+        "src/official_facts.rs"
+      ],
+      "r1_id": "C-15",
+      "reason": "Product catalog/presets/official facts live in generic provider; moved to optional leveler-model-catalog in R2 P1",
+      "close_phase": "R2 P1",
+      "closed_in": "R2 P1"
     },
     {
-      "id": "R2-C15-provider-assets",
+      "id": "R2-C15-provider-assets-closed",
       "kind": "external_asset",
       "package": "leveler-provider",
       "file": "src/catalog.rs",
@@ -519,8 +532,8 @@
       ],
       "r1_id": "C-15",
       "reason": "Catalog YAML embedded with repo-relative include_str!; moved into leveler-model-catalog assets in R2 P1",
-      "close_phase": "R2 P1"
+      "close_phase": "R2 P1",
+      "closed_in": "R2 P1"
     }
-  ],
-  "closed_exceptions": []
+  ]
 }

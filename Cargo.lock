@@ -2096,6 +2096,7 @@ dependencies = [
  "leveler-media",
  "leveler-memory",
  "leveler-model",
+ "leveler-model-catalog",
  "leveler-native",
  "leveler-project",
  "leveler-provider",
@@ -2163,6 +2164,7 @@ dependencies = [
  "leveler-local-transport",
  "leveler-lsp",
  "leveler-model",
+ "leveler-model-catalog",
  "leveler-native",
  "leveler-project",
  "leveler-provider",
@@ -2435,6 +2437,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+ "tokio-util",
+]
+
+[[package]]
+name = "leveler-model-catalog"
+version = "1.0.30"
+dependencies = [
+ "leveler-core",
+ "leveler-model",
+ "leveler-provider",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
  "tokio-util",
 ]
 

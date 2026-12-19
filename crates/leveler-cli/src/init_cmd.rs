@@ -93,7 +93,7 @@ fn render_config(
     // embedded preset, and an explicit context window only when the user chose
     // one different from the preset (or the model has no preset). Inherited
     // facts are never copied into the file.
-    let preset = leveler_provider::builtin_provider(provider);
+    let preset = leveler_model_catalog::builtin_provider(provider);
     let write_base_url = preset.is_none_or(|preset| preset.config.base_url != base_url);
     let write_key_env = !key_env.trim().is_empty()
         && preset.is_none_or(|preset| preset.config.api_key_env != key_env);
@@ -113,7 +113,7 @@ fn render_config(
         providers[provider] = toml_edit::Item::Table(provider_table);
         doc["providers"] = toml_edit::Item::Table(providers);
     }
-    let builtin_model = leveler_provider::builtin_model_by_id(model);
+    let builtin_model = leveler_model_catalog::builtin_model_by_id(model);
     match builtin_model {
         Some(cfg) if u64::from(cfg.profile.limits.context_window) == context_window => {}
         Some(_) => {

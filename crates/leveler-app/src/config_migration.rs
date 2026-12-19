@@ -251,8 +251,8 @@ fn analyze(text: &str) -> Result<(Vec<RawModel>, Option<String>), String> {
             .get("model_id")
             .and_then(|item| item.as_str())
             .unwrap_or(id);
-        let Some(preset) = leveler_provider::builtin_model_by_id(lookup_id)
-            .or_else(|| leveler_provider::builtin_model_by_id(id))
+        let Some(preset) = leveler_model_catalog::builtin_model_by_id(lookup_id)
+            .or_else(|| leveler_model_catalog::builtin_model_by_id(id))
         else {
             continue;
         };
@@ -308,7 +308,7 @@ fn analyze(text: &str) -> Result<(Vec<RawModel>, Option<String>), String> {
 }
 
 fn enrich_without_layout(raw: &RawModel) -> ModelMigration {
-    let preset = leveler_provider::builtin_model_by_id(&raw.preset_id);
+    let preset = leveler_model_catalog::builtin_model_by_id(&raw.preset_id);
     let expected = preset
         .map(|cfg| profile_facts(&cfg.profile))
         .unwrap_or(toml::Value::Table(Default::default()));
@@ -571,7 +571,7 @@ mod tests {
     use super::*;
 
     fn old_login_config(model: &str, provider: &str) -> String {
-        let profile = leveler_provider::builtin_model_profile(provider, model)
+        let profile = leveler_model_catalog::builtin_model_profile(provider, model)
             .unwrap()
             .unwrap();
         let mut text = format!(
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn bilingual_generator_comments_confirm_generated_origin() {
-        let profile = leveler_provider::builtin_model_profile("deepseek", "deepseek-flash")
+        let profile = leveler_model_catalog::builtin_model_profile("deepseek", "deepseek-flash")
             .unwrap()
             .unwrap();
         let text = crate::global_config::render_init_config_with_profile(

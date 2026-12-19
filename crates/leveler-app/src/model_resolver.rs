@@ -30,10 +30,10 @@ use leveler_model::{
     CompatibilityConfig, ContextLimitSource, ModelCapabilities, ModelLimits, ModelProfile,
     ModelRef, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningStyle, ThinkingLevel,
 };
-use leveler_provider::{
-    CacheIdentity, CapabilityCache, ModelConfigFile, ProviderConfig, builtin_model_by_id,
-    builtin_models, builtin_provider,
+use leveler_model_catalog::{
+    ModelConfigFile, builtin_model_by_id, builtin_models, builtin_provider,
 };
+use leveler_provider::{CacheIdentity, CapabilityCache, ProviderConfig};
 
 use crate::global_config::parse_protocol;
 
@@ -650,7 +650,7 @@ fn resolve_one_with_builtin(
     provider_keys: &BTreeMap<String, Option<String>>,
     cache: &CapabilityCache,
     default_thinking: ThinkingLevel,
-    builtin: Option<&leveler_provider::ModelConfigFile>,
+    builtin: Option<&leveler_model_catalog::ModelConfigFile>,
 ) -> Result<(ModelProfile, ModelProvenance), String> {
     let wire_model_id = overlay
         .model_id

@@ -1223,9 +1223,9 @@ mod tests {
         assert!(retired_model_instruction_warnings(&clean).is_empty());
     }
 
-    fn sample_model(provider: &str, id: &str) -> leveler_provider::ModelConfigFile {
+    fn sample_model(provider: &str, id: &str) -> leveler_model_catalog::ModelConfigFile {
         use leveler_model::{ModelCapabilities, ModelLimits, ModelProfile, ProtocolKind};
-        leveler_provider::ModelConfigFile {
+        leveler_model_catalog::ModelConfigFile {
             profile: ModelProfile {
                 id: id.into(),
                 provider: provider.into(),

@@ -286,7 +286,7 @@ async fn first_run_setup(
     provider: Option<&str>,
     after: AfterFirstRun,
 ) -> anyhow::Result<std::process::ExitCode> {
-    use leveler_provider::presets::{preset, presets};
+    use leveler_model_catalog::presets::{preset, presets};
 
     // This is deliberately the first user-facing output. No locale exists yet,
     // so the language question itself is always in English.
@@ -294,7 +294,7 @@ async fn first_run_setup(
     let cache_file = cache_file_for_config(path);
 
     let custom = provider.is_some_and(|id| id == "custom");
-    let chosen: Option<&leveler_provider::presets::ProviderPreset> = if custom {
+    let chosen: Option<&leveler_model_catalog::presets::ProviderPreset> = if custom {
         None
     } else {
         match provider {
@@ -570,7 +570,7 @@ fn cache_file_for_config(config_path: &std::path::Path) -> std::path::PathBuf {
 /// is inserted by the same locked edit every login uses).
 #[cfg(test)]
 fn starter_config(
-    preset: &leveler_provider::presets::ProviderPreset,
+    preset: &leveler_model_catalog::presets::ProviderPreset,
     model_id: &str,
 ) -> anyhow::Result<String> {
     Ok(leveler_app::global_config::render_minimal_provider_config(
@@ -596,7 +596,7 @@ fn prompt_required(label: &str, language: FirstRunLanguage) -> anyhow::Result<St
 /// known built-in model for the provider is offered, and only otherwise is the
 /// user asked to pick — the first listing entry is never silently selected.
 async fn choose_model(
-    preset: &leveler_provider::presets::ProviderPreset,
+    preset: &leveler_model_catalog::presets::ProviderPreset,
     api_key: &str,
     language: FirstRunLanguage,
     cache_file: &std::path::Path,
@@ -685,7 +685,7 @@ fn listing_choice(provider_id: &str, suggested: &str, available: &[&str]) -> Lis
             fallback: None,
         };
     }
-    let fallback = leveler_provider::builtin_models()
+    let fallback = leveler_model_catalog::builtin_models()
         .iter()
         .filter(|cfg| {
             cfg.profile.provider == provider_id
@@ -827,7 +827,7 @@ fn choose_from_listing(
 }
 
 fn provider_label(
-    preset: &'static leveler_provider::presets::ProviderPreset,
+    preset: &'static leveler_model_catalog::presets::ProviderPreset,
     language: FirstRunLanguage,
 ) -> &'static str {
     if preset.id == "bigmodel" {
@@ -855,7 +855,7 @@ fn read_first_run_secret(provider: &str, language: FirstRunLanguage) -> anyhow::
 }
 
 fn preset_ids() -> Vec<&'static str> {
-    leveler_provider::presets::presets()
+    leveler_model_catalog::presets::presets()
         .iter()
         .map(|p| p.id.as_str())
         .collect()
@@ -1086,7 +1086,7 @@ context_window = 131072
     /// protocol and full model facts are inherited from the embedded preset.
     #[test]
     fn every_preset_writes_a_minimal_config_that_resolves_its_protocol_and_facts() {
-        use leveler_provider::presets::presets;
+        use leveler_model_catalog::presets::presets;
         for p in presets() {
             let template = starter_config(p, &p.suggested_model).unwrap();
             let out = upsert_api_key(&template, &p.id, "sk-test").unwrap();
@@ -1142,7 +1142,7 @@ context_window = 131072
 
     #[test]
     fn login_resolves_inherited_model_facts_without_writing_them() {
-        use leveler_provider::presets::preset;
+        use leveler_model_catalog::presets::preset;
 
         for (provider, model, vision, context, max_output, reasoning) in [
             ("bigmodel", "glm-5.3", false, 1_000_000, 131_072, true),
@@ -1183,7 +1183,7 @@ context_window = 131072
     /// Whatever login writes must resolve exactly what the wire family requires.
     #[test]
     fn login_output_resolves_the_family_replay_contract() {
-        use leveler_provider::presets::preset;
+        use leveler_model_catalog::presets::preset;
 
         // GLM's bundled facts declare preserved thinking; the minimal config
         // inherits it, so the generated route asks the endpoint to keep prior
