@@ -600,6 +600,17 @@ async fn sigkill_mid_turn_recovers_interrupted_without_replaying_model_call() {
         Duration::from_secs(10),
     )
     .await;
+    // The session snapshot can report "running" before the provider loop has
+    // issued its first HTTP request. Wait for that request (the mock gates its
+    // response, so the count stays exactly one) instead of assuming the
+    // scheduler already reached the provider.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while server.request_count() < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("provider request issued before crash");
     assert_eq!(server.request_count(), 1);
     signal(child.pid(), "KILL");
     let _ = wait_exit(&mut child, Duration::from_secs(5)).await;
@@ -824,7 +835,14 @@ reasoning = false
     let mut saw_sandbox_refusal = false;
     for body in &bodies {
         let lower = body.to_ascii_lowercase();
-        if lower.contains("operation not permitted") || lower.contains("permission denied") {
+        // Seatbelt answers an unreadable protected path with EPERM; Linux
+        // bubblewrap hides it with an empty tmpfs (ENOENT/ENOTDIR) or a
+        // `/dev/null` bind. Both are refusals that expose no secret.
+        if lower.contains("operation not permitted")
+            || lower.contains("permission denied")
+            || lower.contains("no such file or directory")
+            || lower.contains("not a directory")
+        {
             saw_sandbox_refusal = true;
         }
         assert!(

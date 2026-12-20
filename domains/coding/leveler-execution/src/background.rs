@@ -2160,11 +2160,12 @@ impl BackgroundTaskRegistry {
         // background command is confined exactly like a foreground one and
         // fails closed in exactly the same place. This registry adds no policy
         // of its own.
-        let process = self
+        let mut process = self
             .runner
             .spawn(&request)
             .await
             .map_err(|error| format!("spawn background {}: {error}", request.program))?;
+        let background_exit = process.take_background_exit();
         reservation.attach(process);
         #[cfg(test)]
         if let Some(hook) = self
@@ -2292,32 +2293,73 @@ impl BackgroundTaskRegistry {
             // share its process group are still this task's workload, and
             // dropping the identity here is what used to make them
             // unstoppable (and the task immortal).
-            let (code, signal, identity) = {
+            let (mut child, identity) = {
                 let mut st = reg.lock().await;
                 let Some(task) = st.tasks.get_mut(&tid) else {
                     return;
                 };
-                let Some(mut child) = task.child.take() else {
+                let Some(child) = task.child.take() else {
                     return;
                 };
-                let identity = task.identity;
-                drop(st);
-                let status = child.wait().await.ok();
-                (
-                    status.and_then(|s| s.code()),
-                    exit_signal(status.as_ref()),
-                    identity,
-                )
+                (child, task.identity)
             };
+            // The Linux background wrapper reports the requested command's own
+            // exit while it keeps the sandbox PID namespace alive for leftover
+            // descendants. Without that report (other platforms or an
+            // unwrapped spawn) the direct child's exit is the only signal.
+            let mut announced = false;
+            let mut launcher_left_descendants: Option<bool> = None;
+            let status = if let Some(report) = background_exit {
+                let child_wait = child.wait();
+                tokio::pin!(child_wait);
+                tokio::select! {
+                    biased;
+                    reported = report => {
+                        if let Ok(exit) = reported {
+                            launcher_left_descendants = Some(exit.left_descendants);
+                            if exit.left_descendants {
+                                let mut st = reg.lock().await;
+                                if let Some(task) = st.tasks.get_mut(&tid) {
+                                    task.process_done = true;
+                                    task.exit_code = Some(exit.exit_code);
+                                    if task.status == BackgroundTaskStatus::Running
+                                        && exit.exit_code != 0
+                                    {
+                                        announced = true;
+                                        task.done.notify_waiters();
+                                    }
+                                }
+                            }
+                        }
+                        Some(child_wait.await)
+                    }
+                    waited = &mut child_wait => Some(waited),
+                }
+            } else {
+                Some(child.wait().await)
+            };
+            let status = status.and_then(|result| result.ok());
+            let direct_code = status.as_ref().and_then(|status| status.code());
+            let direct_signal = exit_signal(status.as_ref());
             let failed_launcher = {
                 let mut st = reg.lock().await;
                 let Some(task) = st.tasks.get_mut(&tid) else {
                     return;
                 };
                 task.process_done = true;
-                task.exit_code = code;
-                task.signal = signal;
-                task.status == BackgroundTaskStatus::Running && code.is_some_and(|c| c != 0)
+                // A report without descendants is held until the namespace
+                // exits, so its code reaches the task only through the direct
+                // child's own wait here. A report with descendants may already
+                // have recorded the launcher's exit; preserve it if a stop
+                // later kills the keeper, and add a signal if one arrived.
+                if task.exit_code.is_none() {
+                    task.exit_code = direct_code;
+                }
+                if direct_signal.is_some() {
+                    task.signal = direct_signal;
+                }
+                task.status == BackgroundTaskStatus::Running
+                    && task.exit_code.is_some_and(|code| code != 0)
             };
             // The process group, not its launcher, owns the write lifetime.
             // Keep the baseline and prohibit terminal publication until every
@@ -2326,7 +2368,6 @@ impl BackgroundTaskRegistry {
             // still has members, wake waiters now so the turn can handle the
             // failure; the task stays running and stoppable until the group ends.
             if let Some(identity) = identity {
-                let mut announced = false;
                 // A zombie grandchild left in the group keeps `killpg` from
                 // reporting ESRCH until its new parent reaps it; a container
                 // whose PID 1 does not reap would otherwise hold the task
@@ -2335,7 +2376,10 @@ impl BackgroundTaskRegistry {
                 // member.
                 let group_deadline = tokio::time::Instant::now() + GROUP_TERMINAL_WAIT;
                 while !identity.group_gone().await {
-                    if !announced && failed_launcher {
+                    // A launcher report with no descendants is a soon-terminal
+                    // command (the keeper exits at once), so the transient
+                    // namespace teardown must not publish a running failure.
+                    if !announced && failed_launcher && launcher_left_descendants != Some(false) {
                         announced = true;
                         let st = reg.lock().await;
                         if let Some(task) = st.tasks.get(&tid)
