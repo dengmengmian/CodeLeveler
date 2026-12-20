@@ -1638,8 +1638,9 @@ fn linux_sandbox_command(
 
 /// Assemble the `bwrap` argument vector for the given writable roots. Pure so it
 /// can be tested on any platform. `/` is bound read-only, each writable root is
-/// re-bound read-write, protected paths (e.g. `.git`) re-bound read-only, and
-/// the real command is appended last.
+/// re-bound read-write, then `/dev` and `/proc` are mounted inside the new
+/// namespace, protected paths (e.g. `.git`) are re-bound read-only, and the real
+/// command is appended last.
 #[cfg(any(target_os = "linux", test))]
 fn bwrap_args(
     program: &str,
@@ -1649,21 +1650,22 @@ fn bwrap_args(
     protected: &[PathBuf],
     runtime_control_roots: &[PathBuf],
 ) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "--ro-bind".to_string(),
-        "/".to_string(),
-        "/".to_string(),
-        "--dev".to_string(),
-        "/dev".to_string(),
-        "--proc".to_string(),
-        "/proc".to_string(),
-    ];
+    let mut a: Vec<String> = vec!["--ro-bind".to_string(), "/".to_string(), "/".to_string()];
     for r in roots {
         let p = r.display().to_string();
         a.push("--bind".to_string());
         a.push(p.clone());
         a.push(p);
     }
+    // Mount these after the writable root binds: EffectAuto re-binds `/`
+    // read-write, and mounting before that would replace the fresh PID-
+    // namespace `/proc` (and `/dev`) with the outer host's mounts.
+    a.extend([
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+    ]);
     // After writable binds, re-lock .git and every policy/definition path as
     // read-only. bwrap can mount only an existing destination; a missing path
     // is left absent rather than materialized. Creating it here would change
@@ -3058,6 +3060,7 @@ impl CommandRunner {
                 match crate::linux_fence::prepare(
                     &request.write_scope,
                     &roots,
+                    &runtime_control_roots,
                     self.environment.var_os("PATH"),
                 ) {
                     Ok(Some(spec)) => Some(
@@ -4980,6 +4983,36 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(4),
             "cancel must complete within 4s (term + post-kill wait), took {elapsed:?}"
+        );
+    }
+
+    /// The PID namespace must own `/proc`: a writable `/` bind (EffectAuto)
+    /// otherwise shadows the fresh `--proc /proc` mount with the outer
+    /// process table, exposing host PIDs and their command lines to the
+    /// bounded command. `/dev` has the same requirement for the device mount.
+    #[test]
+    fn bwrap_pseudo_mounts_survive_writable_root_binds() {
+        let roots = vec![PathBuf::from("/")];
+        let a = bwrap_args("sh", &[], false, &roots, &[], &[]);
+        let bind_at = a
+            .windows(3)
+            .position(|w| w[0] == "--bind" && w[1] == "/" && w[2] == "/")
+            .expect("writable root bind present");
+        let proc_at = a
+            .windows(2)
+            .position(|w| w[0] == "--proc" && w[1] == "/proc")
+            .expect("proc mount present");
+        let dev_at = a
+            .windows(2)
+            .position(|w| w[0] == "--dev" && w[1] == "/dev")
+            .expect("dev mount present");
+        assert!(
+            proc_at > bind_at,
+            "proc must be mounted after writable root binds: {a:?}"
+        );
+        assert!(
+            dev_at > bind_at,
+            "dev must be mounted after writable root binds: {a:?}"
         );
     }
 

@@ -1,0 +1,6 @@
+# Keep the container build context to the staged release binary and image
+# definition. Source trees, build output, local runtime state and secrets are
+# never sent to the Docker daemon.
+*
+!Dockerfile
+!leveler

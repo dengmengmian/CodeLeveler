@@ -1,0 +1,122 @@
+# Multi-instance CodeLeveler Server (Server Mode): three independent instances.
+#
+# Each instance has its own container, HTTP port, /data directory, /workspace
+# directory, API token set and Provider credential. There is no shared volume,
+# database, registry, gateway or scheduler between them; an external system
+# routes requests to the chosen instance. Adding capacity means starting
+# another container (copy one service block for D) with fresh directories and
+# port/token/credential values; existing instances are never restarted.
+#
+# NEVER share a writable data directory or workspace directory between two
+# instances. Separate LEVELER_HOME/config/token isolation does NOT protect a
+# shared writable workspace. Pointing two services at the same host directory
+# is a deployment violation, not a supported configuration.
+#
+# Prerequisites on the Linux host:
+#   - Docker Engine with Compose v2 (`docker compose version`).
+#   - Load the AppArmor profile once per host boot:
+#       sudo apparmor_parser -r -W deploy/security/leveler-apparmor
+#   - For each instance prepare its own directories owned by 10001:10001:
+#       LEVELER_A_DATA_DIR / LEVELER_A_WORKSPACE_DIR
+#       LEVELER_A_PROVIDER_KEY   (real Provider key for instance A)
+#     and the same for B and C. `data/config.toml` uses `api_key_env`, and
+#     `data/secrets/server-tokens.json` is a separate 0600 token file per instance.
+#
+#   docker compose -f deploy/compose/multi-instance.yml up -d
+#
+# See docs/DEPLOYMENT.md and docs/DEPLOYMENT.zh-CN.md for the full multi-instance
+# contract and scale-out / scale-down / recovery procedure.
+
+services:
+  leveler-a:
+    image: ${LEVELER_IMAGE:-codeleveler-server:local}
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=${LEVELER_APPARMOR_PROFILE:-leveler-container}
+      - seccomp=${LEVELER_SECCOMP_PROFILE:-../security/leveler-seccomp.json}
+      - systempaths=unconfined
+    ports:
+      - "${LEVELER_A_BIND:-127.0.0.1}:${LEVELER_A_PORT:-18081}:8080"
+    environment:
+      LEVELER_HOME: /data
+      HOME: /home/leveler
+      TMPDIR: /tmp
+      LEVELER_SERVER_LISTEN: 0.0.0.0:8080
+      LEVELER_SERVER_TOKEN_FILE: /data/secrets/server-tokens.json
+      LEVELER_LANG: ${LEVELER_LANG:-zh}
+      DEEPSEEK_API_KEY: ${LEVELER_A_PROVIDER_KEY:?set LEVELER_A_PROVIDER_KEY}
+    volumes:
+      - ${LEVELER_A_DATA_DIR:-./run/a/data}:/data
+      - ${LEVELER_A_WORKSPACE_DIR:-./run/a/workspace}:/workspace
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+
+  leveler-b:
+    image: ${LEVELER_IMAGE:-codeleveler-server:local}
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=${LEVELER_APPARMOR_PROFILE:-leveler-container}
+      - seccomp=${LEVELER_SECCOMP_PROFILE:-../security/leveler-seccomp.json}
+      - systempaths=unconfined
+    ports:
+      - "${LEVELER_B_BIND:-127.0.0.1}:${LEVELER_B_PORT:-18082}:8080"
+    environment:
+      LEVELER_HOME: /data
+      HOME: /home/leveler
+      TMPDIR: /tmp
+      LEVELER_SERVER_LISTEN: 0.0.0.0:8080
+      LEVELER_SERVER_TOKEN_FILE: /data/secrets/server-tokens.json
+      LEVELER_LANG: ${LEVELER_LANG:-zh}
+      DEEPSEEK_API_KEY: ${LEVELER_B_PROVIDER_KEY:?set LEVELER_B_PROVIDER_KEY}
+    volumes:
+      - ${LEVELER_B_DATA_DIR:-./run/b/data}:/data
+      - ${LEVELER_B_WORKSPACE_DIR:-./run/b/workspace}:/workspace
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+
+  leveler-c:
+    image: ${LEVELER_IMAGE:-codeleveler-server:local}
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=${LEVELER_APPARMOR_PROFILE:-leveler-container}
+      - seccomp=${LEVELER_SECCOMP_PROFILE:-../security/leveler-seccomp.json}
+      - systempaths=unconfined
+    ports:
+      - "${LEVELER_C_BIND:-127.0.0.1}:${LEVELER_C_PORT:-18083}:8080"
+    environment:
+      LEVELER_HOME: /data
+      HOME: /home/leveler
+      TMPDIR: /tmp
+      LEVELER_SERVER_LISTEN: 0.0.0.0:8080
+      LEVELER_SERVER_TOKEN_FILE: /data/secrets/server-tokens.json
+      LEVELER_LANG: ${LEVELER_LANG:-zh}
+      DEEPSEEK_API_KEY: ${LEVELER_C_PROVIDER_KEY:?set LEVELER_C_PROVIDER_KEY}
+    volumes:
+      - ${LEVELER_C_DATA_DIR:-./run/c/data}:/data
+      - ${LEVELER_C_WORKSPACE_DIR:-./run/c/workspace}:/workspace
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3

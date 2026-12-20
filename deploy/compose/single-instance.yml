@@ -1,0 +1,54 @@
+# Single-instance CodeLeveler Server (Server Mode).
+#
+# Prerequisites on the Linux host:
+#   1. Docker Engine with the Compose v2 plugin (`docker compose version`).
+#      The plugin is required for `systempaths=unconfined` and relative seccomp paths.
+#   2. Load the container AppArmor profile once per host boot:
+#        sudo apparmor_parser -r -W deploy/security/leveler-apparmor
+#   3. Prepare one host data directory and one writable workspace for this instance:
+#        data/config.toml                  api_key_env = "DEEPSEEK_API_KEY" (no plaintext key)
+#        data/secrets/server-tokens.json   0600, owned by 10001:10001
+#        workspace/                        a Git repository owned by 10001:10001
+#        chown -R 10001:10001 data workspace
+#      Never share these directories with another instance.
+#   4. Inject the Provider key from the host environment at container start; it
+#      is never copied into the image or the data directory:
+#        export DEEPSEEK_API_KEY=...
+#        docker compose -f deploy/compose/single-instance.yml up -d
+#
+# The custom seccomp profile + AppArmor profile + `systempaths=unconfined` let
+# non-root, non-privileged bubblewrap build its user/mount/PID namespaces inside
+# the container. Do not replace them with `--privileged` or added capabilities.
+# See docs/DEPLOYMENT.md and docs/DEPLOYMENT.zh-CN.md for the full contract.
+
+services:
+  leveler:
+    image: ${LEVELER_IMAGE:-codeleveler-server:local}
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - apparmor=${LEVELER_APPARMOR_PROFILE:-leveler-container}
+      - seccomp=${LEVELER_SECCOMP_PROFILE:-../security/leveler-seccomp.json}
+      - systempaths=unconfined
+    ports:
+      - "${LEVELER_BIND:-127.0.0.1}:${LEVELER_PORT:-18080}:8080"
+    environment:
+      LEVELER_HOME: /data
+      HOME: /home/leveler
+      TMPDIR: /tmp
+      LEVELER_SERVER_LISTEN: 0.0.0.0:8080
+      LEVELER_SERVER_TOKEN_FILE: /data/secrets/server-tokens.json
+      LEVELER_LANG: ${LEVELER_LANG:-zh}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY in the environment}
+    volumes:
+      - ${LEVELER_DATA_DIR:-./run/single/data}:/data
+      - ${LEVELER_WORKSPACE_DIR:-./run/single/workspace}:/workspace
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3

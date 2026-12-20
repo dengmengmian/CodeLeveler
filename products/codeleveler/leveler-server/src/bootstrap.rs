@@ -87,6 +87,37 @@ pub fn resolve_defaults(
     Ok(ResolvedDefaults { mode, contract })
 }
 
+/// Refuse plaintext credentials in the effective configuration. The Server's
+/// non-Full sandbox can read `config.toml` (it protects secrets/control paths,
+/// not ordinary configuration), so a plaintext key would be reachable from an
+/// Agent command. `api_key_env` + an environment-injected secret is the only
+/// supported deployment configuration; the local CLI keeps its existing
+/// plaintext-config behavior.
+pub fn refuse_plaintext_credentials(config: &leveler_app::LoadedConfig) -> Result<(), String> {
+    for provider in &config.providers {
+        if provider
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty())
+        {
+            return Err(format!(
+                "server refuses to start with plaintext credentials: provider `{}` sets `api_key`; remove it from config and use `api_key_env` with the secret injected at runtime",
+                provider.id
+            ));
+        }
+    }
+    if config
+        .web_search
+        .as_ref()
+        .is_some_and(leveler_app::WebSearchSettings::has_configured_api_key)
+    {
+        return Err(
+            "server refuses to start with plaintext credentials: `[web.search]` sets `api_key`; remove it from config and use `api_key_env` with the secret injected at runtime".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Refuse a route whose provider declares an API key environment variable that
 /// is unset (or otherwise has no usable key), before any model request.
 pub fn ensure_provider_key(providers: &[ProviderConfig], model: &ModelRef) -> Result<(), String> {

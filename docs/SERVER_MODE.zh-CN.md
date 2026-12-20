@@ -208,7 +208,7 @@
 - 新 home 锁拒绝同 home 的第二个 Server（即使 workspace 不同）；每 workspace Unix socket 锁继续防止同一 runtime 源被两个 daemon 占用。
 - **已知边界**：现有文件写 advisory 锁位于各自 home 的 `run/locks`，不跨 home 协调；两个不同 home 挂载同一可写 workspace 时 home 锁无法防止并发写。外部编排系统必须保证每个可写 workspace 只挂给一个实例；共享 workspace 的另一个实例不受保护，不得标记为隔离通过。
 - 多实例独立运行通过部署更多进程/容器实现；不实现跨实例 session 迁移、服务发现、分布式锁或网关。
-- 非 Full Agent 沙箱遮蔽 `<home>/secrets/`、`<home>/run/sockets/` 等控制面路径；token 必须放 secrets 目录；Provider 凭据应通过环境变量 + `api_key_env` 注入（明文 `api_key` 启动告警）。
+- 非 Full Agent 沙箱遮蔽 `<home>/secrets/`、`<home>/run/sockets/` 等控制面路径；token 必须放 secrets 目录；Provider 凭据通过环境变量 + `api_key_env` 注入。Server 启动时拒绝 `config.toml` 中非空的明文 Provider 或 `[web.search]` `api_key` 且不回显密钥；本地 CLI/TUI 配置行为不变。容器部署见[容器部署](DEPLOYMENT.zh-CN.md)。
 - 生产 HTTP 明文仅在私网或 TLS 终止入口网关之后使用；SSE 代理需关闭响应缓冲。
 
 ## 10. 定时任务承载（评估结论，R3 验收事项）
@@ -219,7 +219,7 @@
   2. 调度 Agent 运行会按 unattended grant 创建 `AutoApprove` 会话；与 Server 默认禁止进程级 AutoApprove 的策略冲突，需先定义明确授权模型，不能借进程内连接绕过部署策略。
   3. 调度定义可指定任意 workspace，而 Server 绑定单 workspace；进程内连接必须拒绝/阻塞非绑定 workspace 的调度，或明确报错。
   4. 生命周期需与 drain 耦合：排空开始后停止 claim 新到期项；Linux 无 OS wakeup 后端（`wakeup::backend_name()=="unsupported"`），必须由常驻循环覆盖。
-- R2 不另建调度系统；`/v1/capabilities` 报告 `schedule: {backend, resident_dispatch: false}`。R3 容器验收需在共享产品层复用/下沉适配器，提供 Server 进程内循环与 connector（绑定 workspace、尊重 drain），并完成 unattended AutoApprove 策略评审后真实验证。
+- R3 继续复用现有 Dispatcher，但不在 Server 容器内启动常驻派发循环：`/v1/capabilities` 报告 `schedule: {backend, resident_dispatch: false}`。安全复用仍需共享适配器、绑定 workspace 且尊重 drain 的 connector、unattended AutoApprove 授权模型，且 Linux 无 OS 唤醒后端。外部业务系统通过 HTTP API 触发普通任务；进程内派发留待独立任务评审。详见[部署能力矩阵](DEPLOYMENT_CAPABILITY_MATRIX.zh-CN.md)。
 
 ## 11. 兼容策略
 
@@ -235,5 +235,5 @@
 - `ClientError` 未新增结构化版本/幂等冲突枚举；这类拒绝映射为 `422 runtime_rejected` + message（未做脆弱文本匹配制造伪精确错误码）。
 - 未实现内置 TLS 与 Token 热重载（需重启）；未实现认证失败限流（依赖 token 强度与入口网关）；SSE 上限固定 64。
 - 附件 MIME 由运行时媒体库按内容检测并保留既有扩展名回退；消息与回答只接受会话拥有的 image 附件，跨 session 下载统一 404。
-- 明文 Provider `api_key` 存于 `config.toml` 仍可被受限 Agent 读取（启动仅告警）；部署必须使用环境变量注入。
-- 定时任务进程内派发、容器化、多实例并行验证与全量发布门禁属于 R3/R4。
+- Server 已在启动阶段拒绝 Provider 或 `[web.search]` 的明文凭据；部署通过环境变量与 `api_key_env` 注入，本地 CLI/TUI 行为不变。
+- 定时任务进程内派发保持关闭（`resident_dispatch=false`）；容器化与多实例行为见[容器部署](DEPLOYMENT.zh-CN.md)和[部署能力矩阵](DEPLOYMENT_CAPABILITY_MATRIX.zh-CN.md)；限定 Linux 容器环境之外仍需自行验证。

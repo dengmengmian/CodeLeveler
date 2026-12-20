@@ -294,8 +294,8 @@ leveler server \
 - 默认策略：`FullAccess` 与进程级 `AutoApprove` 关闭；只有部署者显式 `--allow-full-access` / `--auto-approve` 才允许。HTTP 不暴露直连 shell/终端、`Quit`/`ShutdownWhenIdle`、`SetDefaultModel`、诊断/设置/原始工具输出、MCP/定时任务管理、按宿主路径导入附件或明文凭据捕获；`approve_always`/`approve_project` 与 `trust_current_version` 需要 `admin` 作用域。
 - 端点、错误码、幂等与版本语义、SSE 重连、drain 行为和兼容策略见 [Server Mode 契约](SERVER_MODE.zh-CN.md)。`GET /healthz` 与 `GET /readyz` 无需认证；其余全部需要 `Authorization: Bearer <token>`，写请求必须携带 `Idempotency-Key`。
 - 生命周期：启动先取得 home 锁与单 daemon Unix socket 所有权，完成既有的重启结算、媒体清扫并启动异步 startup recovery，再绑定 HTTP 并原子写 ready 文件（不含 token）。不启用空闲回收。SIGTERM/SIGINT 进入 drain：`/readyz` 立即 503，拒绝创建 Session 与启动新任务（503 `draining`），但继续允许已有任务的审批、澄清、取消、状态查询与 SSE 重连；超过 `--shutdown-grace-secs`（默认 25）后强制 `Quit` 并以非零退出码退出，下一次启动按既有恢复契约收敛，不重放未知外部副作用。
-- 定时任务：现有 `leveler-schedule` Dispatcher 的进程内复用评估见 [Server Mode 契约](SERVER_MODE.zh-CN.md) 的「定时任务承载」一节；R2 不在 Server Host 内新建调度系统，`/v1/capabilities` 如实报告 `schedule.resident_dispatch=false`，容器内常驻派发列入 R3 验收。
-- 明文 Provider `api_key` 写在 `config.toml` 时启动会告警；部署应使用 `api_key_env` + 环境变量注入。HTTP 明文仅用于私网或入口网关终止 TLS 的后端，不提供内建 TLS。
+- 定时任务：现有 `leveler-schedule` Dispatcher 的进程内复用评估见 [Server Mode 契约](SERVER_MODE.zh-CN.md) 的「定时任务承载」一节；`/v1/capabilities` 如实报告 `schedule.resident_dispatch=false`，容器内不启动常驻派发，外部系统通过 HTTP API 触发普通任务。详见[容器部署](DEPLOYMENT.zh-CN.md)与[部署能力矩阵](DEPLOYMENT_CAPABILITY_MATRIX.zh-CN.md)。
+- Server 启动时拒绝 `config.toml` 中非空的 Provider 或 `[web.search]` 明文 `api_key` 且不回显密钥；部署必须使用 `api_key_env` + 环境变量注入（本地 CLI/TUI 配置行为不变）。HTTP 明文仅用于私网或入口网关终止 TLS 的后端，不提供内建 TLS。
 
 ## 排查问题
 

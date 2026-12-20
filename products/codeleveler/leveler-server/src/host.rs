@@ -114,18 +114,8 @@ impl ServerHost {
         })?;
 
         let app = Arc::new(Application::assemble_for_home(layout.clone())?);
-        for provider in &app.effective_config().providers {
-            if provider
-                .api_key
-                .as_deref()
-                .is_some_and(|key| !key.trim().is_empty())
-            {
-                tracing::warn!(
-                    provider = %provider.id,
-                    "provider config stores a plaintext api_key; prefer api_key_env so the sandboxed agent cannot read it"
-                );
-            }
-        }
+        bootstrap::refuse_plaintext_credentials(&app.effective_config())
+            .map_err(anyhow::Error::msg)?;
         let (model_ref, model_notice) =
             bootstrap::resolve_optional_model_with_notice(app.as_ref(), config.model.clone())?;
         if let Some(notice) = model_notice {

@@ -352,6 +352,42 @@ async fn unrestricted_execution_can_write_the_policy_file() {
     );
 }
 
+/// An existing `.git` is read-only in the mount view, but the Linux fence
+/// supervisor performs allowed creation syscalls in its own mount namespace.
+/// Every existing protected path must stay in the fence policy or those
+/// creations would bypass the read-only bind.
+#[tokio::test]
+async fn a_confined_shell_cannot_write_existing_git_metadata() {
+    let (home, _root, ws) = workspace();
+    std::fs::create_dir_all(ws.join(".git")).expect("git dir");
+    std::fs::write(ws.join(".git/config"), "ORIGINAL").unwrap();
+    std::fs::write(ws.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let runner = runner(home.path());
+
+    let out = confined(
+        &runner,
+        &ws,
+        "printf PWNED > .git/config; printf NEW > .git/created; mkdir .git/newdir",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".git/config")).unwrap(),
+        "ORIGINAL",
+        "existing .git file must stay unwritable: {}",
+        detail(&out)
+    );
+    assert!(
+        !ws.join(".git/created").exists(),
+        "a new file below existing .git must not be created: {}",
+        detail(&out)
+    );
+    assert!(
+        !ws.join(".git/newdir").exists(),
+        "a new directory below existing .git must not be created: {}",
+        detail(&out)
+    );
+}
+
 /// The fence covers Git metadata as well: a missing `.git` is not creatable
 /// from a confined shell, matching the read-only bind of an existing one.
 #[tokio::test]

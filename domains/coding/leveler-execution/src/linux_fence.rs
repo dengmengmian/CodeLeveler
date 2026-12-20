@@ -33,23 +33,27 @@ pub(crate) type LinuxFence = leveler_linux_confine::Fence;
 pub(crate) fn prepare(
     scope: &WriteScope,
     writable_roots: &[PathBuf],
+    runtime_control_roots: &[PathBuf],
     environment_path: Option<OsString>,
 ) -> Result<Option<FenceSpec>, String> {
     if scope.root().is_none() {
         return Ok(None);
     }
-    let mut missing = Vec::new();
+    let mut protected = Vec::new();
+    let mut needs_fence = false;
     for path in protected_write_paths(scope) {
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) => {
-                // An existing path is re-bound read-only. A symlink is not:
-                // the bind would cover its target, not the name the sandbox
-                // resolves, so keep it in the fence.
-                if !metadata.file_type().is_symlink() {
-                    continue;
+                // An existing regular path is re-bound read-only by bwrap. A
+                // symlink is not: the bind would cover its target, not the
+                // name the sandbox resolves, so it stays in the fence.
+                if metadata.file_type().is_symlink() {
+                    needs_fence = true;
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                needs_fence = true;
+            }
             Err(error) => {
                 return Err(format!(
                     "cannot inspect protected path {}: {error}",
@@ -57,10 +61,26 @@ pub(crate) fn prepare(
                 ));
             }
         }
-        missing.push(canonicalize_with_missing_tail(&path)?);
+        // Existing protected paths still belong in the fence policy: while
+        // the fence is active it performs allowed creation syscalls itself
+        // in the supervisor's mount namespace, outside the bwrap read-only
+        // bind. Omitting an existing `.git` here let creations bypass it.
+        let canonical = canonicalize_with_missing_tail(&path)?;
+        if !protected.contains(&canonical) {
+            protected.push(canonical);
+        }
     }
-    if missing.is_empty() {
+    if !needs_fence {
         return Ok(None);
+    }
+    // The supervisor also performs creation syscalls for paths that bwrap
+    // hides behind an empty tmpfs or `/dev/null` bind; protect those control
+    // paths from the same supervisor-side bypass.
+    for path in runtime_control_roots {
+        let canonical = canonicalize_with_missing_tail(path)?;
+        if !protected.contains(&canonical) {
+            protected.push(canonical);
+        }
     }
     let roots = writable_roots
         .iter()
@@ -71,7 +91,7 @@ pub(crate) fn prepare(
         .ok_or_else(|| "the Linux sandbox launcher `bwrap` was not found on PATH".to_string())?;
     Ok(Some(FenceSpec {
         policy: leveler_linux_confine::FencePolicy {
-            protected: missing,
+            protected,
             writable_roots: roots,
             launcher,
         },
@@ -133,4 +153,59 @@ pub(crate) fn install(
     spec: FenceSpec,
 ) -> io::Result<leveler_linux_confine::FenceLauncher> {
     leveler_linux_confine::install(cmd, spec.policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fence_policy_covers_existing_protected_paths_and_runtime_controls() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join(".git")).expect("git dir");
+        std::fs::write(ws.join(".git/config"), "ORIGINAL").expect("git config");
+        let sockets = ws.join("runtime/sockets");
+        std::fs::create_dir_all(&sockets).expect("sockets");
+        let hooks = ws.join("runtime/hooks.yaml");
+        std::fs::write(&hooks, "ORIGINAL").expect("hooks");
+        let path = std::env::var_os("PATH");
+        if resolve_launcher(path.clone()).is_none() {
+            eprintln!("skipping: bwrap is not installed");
+            return;
+        }
+        let scope = WriteScope::Workspace { root: ws.clone() };
+        let spec = prepare(
+            &scope,
+            std::slice::from_ref(&ws),
+            &[sockets.clone(), hooks.clone()],
+            path,
+        )
+        .expect("prepare")
+        .expect("missing AGENTS.md requires the fence");
+        let protected = spec.policy.protected;
+        let canonical_ws = ws.canonicalize().expect("canonical ws");
+        assert!(
+            protected
+                .iter()
+                .any(|path| path == &canonical_ws.join(".git")),
+            "existing protected .git must stay in the fence policy: {protected:?}"
+        );
+        assert!(
+            protected
+                .iter()
+                .any(|path| path == &canonical_ws.join("runtime/sockets")),
+            "runtime control directory must stay protected: {protected:?}"
+        );
+        assert!(
+            protected
+                .iter()
+                .any(|path| path == &canonical_ws.join("runtime/hooks.yaml")),
+            "runtime control file must stay protected: {protected:?}"
+        );
+        assert!(
+            protected.iter().any(|path| path.ends_with("AGENTS.md")),
+            "missing protected path must stay in the policy: {protected:?}"
+        );
+    }
 }

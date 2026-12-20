@@ -204,7 +204,7 @@ History/context/usage/budget/observability queries, `ManageSteer` queue editing 
 - The new home lock rejects a second Server on the same home even with a different workspace; the per-workspace Unix-socket lock continues to prevent two daemons owning one runtime source.
 - **Known boundary**: file-write advisory locks live under each home's `run/locks` and do not coordinate across homes. Two different homes mounting one writable workspace are not protected by the home lock; external orchestration must ensure a writable workspace is mounted into at most one instance. Such a layout must not be claimed as isolated.
 - Horizontal scaling comes from deploying more processes/containers; no cross-instance session migration, discovery, distributed locks or gateway.
-- The non-Full agent sandbox masks `<home>/secrets/`, `<home>/run/sockets/` and other control paths; tokens must live in `secrets/`; provider credentials should use environment variables + `api_key_env` (a plaintext `api_key` logs a startup warning).
+- The non-Full agent sandbox masks `<home>/secrets/`, `<home>/run/sockets/` and other control paths; tokens must live in `secrets/`; provider credentials use environment variables + `api_key_env`. Server startup refuses a non-blank plaintext Provider or `[web.search]` `api_key` in `config.toml` without echoing it; local CLI/TUI config behavior is unchanged. Container deployment is documented in [Deployment](DEPLOYMENT.md).
 - Plaintext HTTP belongs behind a private network or a TLS-terminating ingress gateway; SSE proxies must disable response buffering.
 
 ## 10. Scheduled automation hosting (evaluation, R3 acceptance item)
@@ -215,7 +215,7 @@ History/context/usage/budget/observability queries, `ManageSteer` queue editing 
   2. Dispatched Agent runs create `AutoApprove` sessions under unattended grants, conflicting with the Server default that forbids process-wide AutoApprove; an authorization model must be decided rather than bypassing deployment policy through the in-process connection.
   3. Schedule definitions may name any workspace, while Server binds one workspace; an in-process connector must reject/block schedules for other workspaces or report them explicitly.
   4. Lifecycle must couple to drain (stop claiming new occurrences once draining); Linux has no OS wakeup backend (`wakeup::backend_name()=="unsupported"`), so a resident loop is required.
-- R2 adds no second scheduler; `/v1/capabilities` reports `schedule: {backend, resident_dispatch: false}`. R3 container acceptance must share/sink the adapters, provide a Server in-process loop/connector (workspace-bound, drain-aware), and complete the unattended AutoApprove policy review with real verification.
+- R3 keeps the existing Dispatcher and does not start a resident loop in Server containers: `/v1/capabilities` reports `schedule: {backend, resident_dispatch: false}`. Reusing it safely would still require shared adapters, a workspace-bound drain-aware connector, an unattended AutoApprove authorization model, and Linux has no OS wakeup backend. External business systems trigger ordinary tasks through the HTTP API; a separate future task may revisit in-process dispatch. See the [deployment capability matrix](DEPLOYMENT_CAPABILITY_MATRIX.md).
 
 ## 11. Compatibility policy
 
@@ -231,5 +231,5 @@ History/context/usage/budget/observability queries, `ManageSteer` queue editing 
 - `ClientError` has no new structured version/idempotency conflict variants; those refusals map to `422 runtime_rejected` + message (no fragile text matching to fabricate precise codes).
 - No built-in TLS or hot token reload (restart required); no auth-failure rate limiting (relies on token entropy and the ingress gateway); SSE cap is fixed at 64.
 - Attachment MIME detection is owned by the runtime media store (content detection with the existing extension fallback); messages/answers accept only session-owned image attachments and cross-session downloads uniformly return 404.
-- A plaintext provider `api_key` in `config.toml` remains readable by confined agent commands (startup only warns); deployment must inject keys through environment variables.
-- In-process schedule dispatch, containerization, multi-instance parallel validation and full release gates belong to R3/R4.
+- Server refuses plaintext Provider or `[web.search]` credentials at startup; deployments inject keys through environment variables and `api_key_env`. Local CLI/TUI behavior is unchanged.
+- In-process schedule dispatch remains disabled (`resident_dispatch=false`); containerization and multi-instance behavior follow [Deployment](DEPLOYMENT.md) and the [deployment capability matrix](DEPLOYMENT_CAPABILITY_MATRIX.md); activity outside the qualified Linux container environment requires its own verification.

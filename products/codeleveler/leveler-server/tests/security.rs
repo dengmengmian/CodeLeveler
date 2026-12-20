@@ -7,8 +7,8 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    ADMIN_TOKEN, READ_TOKEN, WRITE_TOKEN, create_session, fixture, start_fixture, wait_snapshot,
-    write_mock_config,
+    ADMIN_TOKEN, READ_TOKEN, WRITE_TOKEN, config_for, create_session, fixture, start_fixture,
+    wait_snapshot, write_mock_config, write_tokens,
 };
 use leveler_server::config::{ServerConfig, ServerOptions};
 use leveler_server::host::ServerHost;
@@ -546,4 +546,98 @@ async fn approval_without_any_subscriber_is_auto_denied_and_never_executed() {
         server.request_count() >= 2,
         "turn should continue after auto-deny"
     );
+}
+
+#[tokio::test]
+async fn startup_refuses_plaintext_provider_and_search_api_keys_without_echoing_them() {
+    const CANARY: &str = "sk-canary-r3-plaintext-0123456789";
+    let config = format!(
+        r#"default_model = "mock/m"
+
+[providers.mock]
+base_url = "http://127.0.0.1:1"
+api_key = "{CANARY}"
+api_key_env = "MOCK_API_KEY"
+
+[models."m"]
+provider = "mock"
+model_id = "mock-model"
+context_window = 131072
+reliable_context = 65536
+max_output_tokens = 2048
+streaming = true
+tool_calling = true
+parallel_tool_calls = false
+structured_output = true
+vision = false
+reasoning = false
+"#
+    );
+    let fx = fixture();
+    std::fs::create_dir_all(&fx.home_path).unwrap();
+    std::fs::write(fx.home_path.join("config.toml"), &config).unwrap();
+    write_tokens(&fx.home_path);
+    let error = match ServerHost::start(
+        fx.layout.clone(),
+        config_for(&fx, &common::free_addr()),
+        fx.env.clone(),
+    )
+    .await
+    {
+        Ok(_) => panic!("plaintext provider api_key must refuse startup"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("plaintext")
+            && error.contains("provider `mock`")
+            && error.contains("api_key_env"),
+        "unexpected error: {error}"
+    );
+    assert!(!error.contains(CANARY), "error leaked the key: {error}");
+
+    let search_config = format!(
+        r#"default_model = "mock/m"
+
+[providers.mock]
+base_url = "http://127.0.0.1:1"
+
+[models."m"]
+provider = "mock"
+model_id = "mock-model"
+context_window = 131072
+reliable_context = 65536
+max_output_tokens = 2048
+streaming = true
+tool_calling = true
+parallel_tool_calls = false
+structured_output = true
+vision = false
+reasoning = false
+
+[web.search]
+provider = "deepseek"
+api_key = "{CANARY}"
+"#
+    );
+    let fx = fixture();
+    std::fs::create_dir_all(&fx.home_path).unwrap();
+    std::fs::write(fx.home_path.join("config.toml"), &search_config).unwrap();
+    write_tokens(&fx.home_path);
+    let error = match ServerHost::start(
+        fx.layout.clone(),
+        config_for(&fx, &common::free_addr()),
+        fx.env.clone(),
+    )
+    .await
+    {
+        Ok(_) => panic!("plaintext web search api_key must refuse startup"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("plaintext")
+            && error.contains("web.search")
+            && error.contains("api_key_env"),
+        "unexpected error: {error}"
+    );
+    assert!(!error.contains(CANARY), "error leaked the key: {error}");
 }
