@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { mergeRestoredConversation, projectSnapshot } from '../src/state.mjs';
+import { applyEvent, mergeRestoredConversation, projectSnapshot } from '../src/state.mjs';
 
 const snapshot = {
   id: 's',
@@ -61,4 +61,58 @@ test('a pending history state adopted by live events is cleared when the replay 
   const merged = mergeRestoredConversation(restored, { ...pending, nextSeq: 3 });
   assert.equal(merged.historyPending, false);
   assert.ok(merged.messages.every(message => !message.snapshotContext));
+});
+test('a live suffix received after reopening a running turn merges into the durable full reply', () => {
+  // The client reopened an active stream but had missed the earlier chunk;
+  // the next delta completed "PARTIALFINISH" while only "FINISH" was live.
+  const replayed = projectSnapshot(
+    { id: 's', task_status: 'answered', messages: [] },
+    [
+      { event: { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'Stream.' } } },
+      { event: { type: 'assistant_message_started', message_id: 'durable-m' } },
+      { event: { type: 'assistant_text_delta', message_id: 'durable-m', delta: 'PARTIALFINISH' } },
+      { event: { type: 'assistant_message_completed', message_id: 'durable-m' } },
+      { event: { type: 'turn_answered' } },
+    ],
+  );
+  let live = projectSnapshot({ id: 's', task_status: 'running', messages: [] }, []);
+  live = applyEvent(live, { type: 'user_message_added', message: { id: 'u1', role: 'user', text: 'Stream.' } });
+  live = applyEvent(live, { type: 'assistant_message_started', message_id: 'live-m' });
+  live = applyEvent(live, { type: 'assistant_text_delta', message_id: 'live-m', delta: 'FINISH' });
+  live = applyEvent(live, { type: 'assistant_message_completed', message_id: 'live-m' });
+  live = applyEvent(live, { type: 'delivery_committed', text: 'PARTIALFINISH' });
+  const merged = mergeRestoredConversation(replayed, live);
+  assert.deepEqual(merged.messages.map(message => message.text), ['Stream.', 'PARTIALFINISH']);
+});
+
+test('a suspended running projection survives reopening and merges into the settled history', () => {
+  // While the turn streams, the snapshot history has only the user row. The
+  // client's already-received live partial row must survive the reopen, take
+  // the next delta, and merge into the terminal durable reply without a copy.
+  const runningSnapshot = { id: 's', task_status: 'running', messages: [], history: {
+    entries: [{ event: { type: 'user_message_added', message: { id: 'h-u1', role: 'user', text: 'Stream.' } } }],
+  } };
+  const replayed = projectSnapshot(runningSnapshot);
+  let suspended = projectSnapshot({ id: 's', task_status: 'running', messages: [] }, []);
+  suspended = applyEvent(suspended, { type: 'user_message_added', message: { id: 'l-u1', role: 'user', text: 'Stream.' } });
+  suspended = applyEvent(suspended, { type: 'assistant_message_started', message_id: 'live-m' });
+  suspended = applyEvent(suspended, { type: 'assistant_text_delta', message_id: 'live-m', delta: 'PARTIAL' });
+  let merged = mergeRestoredConversation(replayed, suspended);
+  assert.deepEqual(merged.messages.map(message => message.text), ['Stream.', 'PARTIAL']);
+  merged = applyEvent(merged, { type: 'assistant_text_delta', message_id: 'live-m', delta: 'FINISH' });
+  merged = applyEvent(merged, { type: 'assistant_message_completed', message_id: 'live-m' });
+  merged = applyEvent(merged, { type: 'delivery_committed', text: 'PARTIALFINISH' });
+  assert.deepEqual(merged.messages.map(message => message.text), ['Stream.', 'PARTIALFINISH']);
+  const settled = projectSnapshot(
+    { id: 's', task_status: 'answered', messages: [] },
+    [
+      { event: { type: 'user_message_added', message: { id: 'h-u1', role: 'user', text: 'Stream.' } } },
+      { event: { type: 'assistant_message_started', message_id: 'durable-m' } },
+      { event: { type: 'assistant_text_delta', message_id: 'durable-m', delta: 'PARTIALFINISH' } },
+      { event: { type: 'assistant_message_completed', message_id: 'durable-m' } },
+      { event: { type: 'turn_answered' } },
+    ],
+  );
+  const final = mergeRestoredConversation(settled, merged);
+  assert.deepEqual(final.messages.map(message => message.text), ['Stream.', 'PARTIALFINISH']);
 });

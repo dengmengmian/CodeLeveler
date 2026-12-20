@@ -237,7 +237,8 @@ export function mergeRestoredConversation(restored, live) {
     const restoredText = String(message.text ?? '');
     const sameText = liveText === restoredText
       || (message.role === 'assistant' && liveText !== '' && restoredText !== ''
-        && (liveText.startsWith(restoredText) || restoredText.startsWith(liveText)));
+        && (liveText.startsWith(restoredText) || restoredText.startsWith(liveText)
+          || restoredText.endsWith(liveText)));
     if (sameKind && sameText) { matched.add(candidate.id); cursor += 1; }
   }
   const messages = restored.messages.map(message => {

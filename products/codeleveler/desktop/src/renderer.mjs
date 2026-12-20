@@ -111,6 +111,16 @@ let history = [];
 // False while an opened session's durable history query is in flight; until
 // it answers, the snapshot's raw context rows are not a transcript projection.
 let historyLoaded = true;
+// Display continuity for still-running sessions after an in-app switch. Only
+// deltas this window already received are kept; durable history remains the
+// authority and replaces them once a session settles.
+const suspendedSessions = new Map();
+function suspendRunningState(state) {
+  if (!state?.session?.id || state.historyPending) return;
+  if (!['running', 'waiting_user'].includes(state.status)) return;
+  suspendedSessions.set(state.session.id, state);
+  while (suspendedSessions.size > 4) suspendedSessions.delete(suspendedSessions.keys().next().value);
+}
 let loading = false;
 let busy = 0;
 let opening = 0;
@@ -7571,6 +7581,7 @@ async function openTask(task) {
   closeFind();
   stashDraft();
   const version = ++opening;
+  const priorSession = current;
   openingTask = task;
   activeView = 'chat';
   renderHeader();
@@ -7589,7 +7600,18 @@ async function openTask(task) {
     pendingSubmit = false;
     revealSidebarProject(task.primary_workspace);
     currentSource = result.source_id ?? task.source_id;
-    current = attachExtras(projectSnapshot(result.session, history, { awaitingHistory: !historyLoaded }), result.session);
+    if (priorSession && priorSession.session?.id !== result.session.id) suspendRunningState(priorSession);
+    const replayed = projectSnapshot(result.session, history, { awaitingHistory: !historyLoaded });
+    const suspended = suspendedSessions.get(result.session.id);
+    suspendedSessions.delete(result.session.id);
+    current = attachExtras(suspended && !replayed.historyPending
+      ? mergeRestoredConversation(replayed, suspended) : replayed, result.session);
+    current.session = replayed.session;
+    current.status = replayed.status;
+    current.plan = replayed.plan ?? current.plan;
+    current.approvals = replayed.approvals;
+    current.clarifications = replayed.clarifications;
+    current.definitionTrust = replayed.definitionTrust;
     resetScheduleProjection();
     resetMcpForSessionChange();
     resetMemoryForSessionChange();
@@ -16078,6 +16100,17 @@ api.onEvent(frame => {
       uploadingKey = null;
       renderAttachments();
     }
+  }
+  if (frame.event === 'runtime' && frame.session_id !== current?.session.id) {
+    // A suspended running session keeps only its already-received live
+    // projection for display continuity. A terminal event discards it; the
+    // durable history query owns the settled transcript.
+    const cached = suspendedSessions.get(frame.session_id);
+    if (cached && frame.data?.type) {
+      if (terminalEvents.has(frame.data.type)) suspendedSessions.delete(frame.session_id);
+      else suspendedSessions.set(frame.session_id, applyEvent(cached, frame.data));
+    }
+    return;
   }
   if (frame.session_id !== current?.session.id) return;
   if (frame.event === 'snapshot') {
