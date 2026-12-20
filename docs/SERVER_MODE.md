@@ -1,6 +1,6 @@
 # Server Mode contract (v1)
 
-Status: R2 implementation complete, with local quality gates and real acceptance evidence recorded in the internal `docs/dev/server-mode-r2/` report (not tracked in Git). This contract defines the public HTTP API v1, authentication/authorization, lifecycle, instance isolation and boundaries of `leveler server`. It introduces no second runtime or state machine.
+Status: R3 builds on R2 with the standard container image, Linux execution/security qualification and multi-instance real acceptance (details in the internal `docs/dev/server-mode-r3/` report, not tracked in Git); container and security deployment are documented in [Container deployment](DEPLOYMENT.md) and the [deployment capability matrix](DEPLOYMENT_CAPABILITY_MATRIX.md). This contract defines the public HTTP API v1, authentication/authorization, lifecycle, instance isolation and boundaries of `leveler server`. It introduces no second runtime or state machine.
 
 ## 1. Architectural position and reuse
 
@@ -56,7 +56,7 @@ Validation (any failure aborts startup; errors never include token values):
 | --- | --- |
 | `read` | all GET routes, SSE subscriptions, attachment downloads, models/workspace/capabilities/info |
 | `write` | `read` + session creation, messages/goals/resume, steer/cancel/interrupt/task cancel, approvals (`approve_once`/`approve_session`/`deny`), clarifications, definition trust (`allow_once`/`deny`), model/thinking/permission (within policy)/collaboration, plan confirm, compaction, recovery acknowledgement, rename/archive/fork/delete, checkpoint restore, cancel child/tool call/background task, attachment upload |
-| `admin` | `write` + persistent approvals (`approve_always`/`approve_project`) + persistent definition trust (`trust_current_version`) + future admin management surfaces (not exposed in R2) |
+| `admin` | `write` + persistent approvals (`approve_always`/`approve_project`) + persistent definition trust (`trust_current_version`) + future admin management surfaces (not exposed yet) |
 
 ## 4. Deployment policy and command allowlist
 
@@ -152,7 +152,7 @@ Known home/workspace/config/state absolute paths in messages are replaced with p
 | `POST /v1/sessions/{id}/attachments` | write | multipart `name` + `file`; `201 AttachmentRef` (local paths removed), or `202` command ack on timeout/lag/closed (never faked success); duplicate key returns cached `201` |
 | `GET /v1/sessions/{id}/attachments/{sha256}` | read | `fetch_session_attachment`; 64 lowercase hex required (`400` otherwise); unauthorized/missing uniformly `404 attachment_not_found` |
 
-### 6.3 Optional control endpoints implemented in R2
+### 6.3 Optional control endpoints implemented
 
 | Method/path | Scope | Command |
 | --- | --- | --- |
@@ -165,7 +165,7 @@ Known home/workspace/config/state absolute paths in messages are replaced with p
 | `POST /v1/sessions/{id}/tool-calls/{call_id}/cancel` | write | `CancelToolCall` |
 | `POST /v1/sessions/{id}/background/{task_id}/cancel` | write | `CancelBackgroundTask` |
 
-### 6.4 Not exposed in R2
+### 6.4 Not exposed
 
 History/context/usage/budget/observability queries, `ManageSteer` queue editing endpoints, Reviews, Agent/Skill/Memory discovery and management, schedule/MCP/settings/diagnostics admin, direct shell/terminal, process lifecycle control, global tasks/raw tool output and arbitrary ClientCommand passthrough are not exposed over HTTP. They may be added later under the compatibility rules.
 
@@ -207,7 +207,7 @@ History/context/usage/budget/observability queries, `ManageSteer` queue editing 
 - The non-Full agent sandbox masks `<home>/secrets/`, `<home>/run/sockets/` and other control paths; tokens must live in `secrets/`; provider credentials use environment variables + `api_key_env`. Server startup refuses a non-blank plaintext Provider or `[web.search]` `api_key` in `config.toml` without echoing it; local CLI/TUI config behavior is unchanged. Container deployment is documented in [Deployment](DEPLOYMENT.md).
 - Plaintext HTTP belongs behind a private network or a TLS-terminating ingress gateway; SSE proxies must disable response buffering.
 
-## 10. Scheduled automation hosting (evaluation, R3 acceptance item)
+## 10. Scheduled automation hosting (R3 conclusion: no resident dispatch in containers)
 
 - The existing `leveler-schedule::Dispatcher` can be built in-process: `ScheduleStore::open`, `Dispatcher::new(store, Arc<dyn RuntimeConnector>)`, plus `NativeActionExecutor`, `UsageReader` and `NotificationGateway` traits. `RuntimeConnector` returns `Arc<dyn LocalRuntimeService>`, which Server Host's `InProcessRuntimeClient` already implements; Server Host also serves the local Unix socket, so the existing local `schedule serve` / dispatcher can connect to the Server as an ordinary local client.
 - **Evidence that safe in-process reuse is not ready**:

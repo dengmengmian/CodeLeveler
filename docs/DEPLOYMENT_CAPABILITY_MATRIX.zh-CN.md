@@ -14,7 +14,7 @@
 | Goal（目标驱动、完成声明、真实测试） | **PASS** | 真实 Provider Goal 任务修改代码并通过容器内测试 |
 | Plan（计划展示/确认） | **NOT_TESTED** | 本轮容器业务验收未单独触发 Plan；不计 PASS |
 | Context Compaction（上下文压缩） | **NOT_TESTED** | 本轮未在 Linux 容器内单独验收压缩；不计 PASS |
-| Memory（跨会话记忆/自动捕获/持久化） | **PASS** | 容器内捕获流程被调用且 `/data/memory` 持久化文件生成；跨容器重建保留；未对观察质量做评分 |
+| Memory（跨会话记忆/自动捕获/持久化） | **PASS** | 容器探针捕获模型调用被触发（2 次）且 `/data/memory` 持久化文件生成；P3 真实 Provider 运行期 `/data/memory` 持久化目录存在并在容器重建保留；未对观察质量做评分 |
 | Tools（read/write/edit/command） | **PASS** | 文件读写/编辑与 shell 命令在真实编码任务中执行；`.git`/`AGENTS.md`/`.leveler` 保护在受限模式验证 |
 | 内建编译/测试工具链 | **OPTIONAL** | 标准镜像精简、不内置且不自动下载；显式工具链变体（build-essential + python3）完成真实构建/测试验收 |
 | MCP（stdio/Streamable HTTP 工具） | **NOT_TESTED** | 本轮 Linux 容器未执行 MCP 真实会话验收；不计 PASS |
@@ -24,8 +24,8 @@
 | Linux 执行隔离（bwrap、用户/挂载/PID 命名空间、seccomp、控制面隐藏、子进程环境清理） | **PASS** | 非特权容器内 bwrap 工作；PID 不暴露外部进程；secrets/sockets 隐藏；环境无 Provider 凭据；明文 key 启动拒绝 |
 | Provider / Model（真实 Provider 请求、模型列表/配置） | **PASS** | 真实 Provider 在容器内完成多轮编码任务；`/v1/models` 列出真实模型；Provider key 仅存于容器环境变量/请求头 |
 | 运行中模型切换 | **NOT_TESTED** | 已验 `/v1/models` 与配置模型；运行中切换接口本轮未单独验收；不计 PASS |
-| Execution Host（命令执行宿主、取消、子进程回收、tini PID 1） | **PASS** | 命令工具经 Execution Host 执行；工具取消与非运行终态；PID 1 为 tini；容器停止回收进程 |
-| 后台任务（Background Task/PTY 后台） | **NOT_TESTED** | 本轮容器业务验收未单独创建/恢复后台任务；不计 PASS |
+| Execution Host（命令执行宿主、取消、子进程回收、tini PID 1） | **PASS** | 命令工具与 background=true 后台任务经 Execution Host 执行；HTTP cancel 后台任务后快照状态 cancelled 且无副作用；前台工具取消到达非运行终态；PID 1 为 tini；容器停止回收进程 |
+| 后台任务（Background Task/PTY 后台） | **PASS** | 容器探针：background=true 经 Execution Host 并发启动并写工作区；HTTP `POST /v1/sessions/{id}/background/{task_id}/cancel` 两个任务均 202，快照转 cancelled，取消任务副作用未发生；前台命令取消见 P3；PTY 后台交互未在容器单独验收 |
 | Browser Use | **OPTIONAL** | 标准镜像不含浏览器；`/v1/capabilities` 如实报告 browser unavailable；显式浏览器变体/依赖未在 R3 内验收 |
 | Computer Use | **UNSUPPORTED** | Linux 平台不支持模型工具（`/v1/capabilities` 报告 `supported:false, platform unsupported (linux)`）；不以桌面/外部 CLI 冒充 |
 | Schedule（定时自动化） | **OPTIONAL** | 容器内 `schedule.resident_dispatch=false`，`/v1/capabilities` 报告 backend unsupported；Linux 无 OS wakeup；unattended AutoApprove 与 Server 策略冲突；外部系统通过 HTTP 触发普通任务为 **PASS** 的外部调度路径；进程内常驻派发留待独立任务 |

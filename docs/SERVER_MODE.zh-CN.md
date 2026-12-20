@@ -1,6 +1,6 @@
 # Server Mode 契约（v1）
 
-状态：R2 工程实现完成并已通过本地质量门禁与真实验收（详见 `docs/dev/server-mode-r2/` 内部报告，未进入 Git）。本契约描述 `leveler server` 的对外 HTTP API v1、认证授权、生命周期、实例隔离与边界；不引入第二套 Runtime/状态机。
+状态：R3 在 R2 实现基础上完成标准容器镜像、Linux 执行/安全实测与多实例真实验收（详见 `docs/dev/server-mode-r3/` 内部报告，未进入 Git）；容器与安全部署见[容器部署](DEPLOYMENT.zh-CN.md)与[部署能力矩阵](DEPLOYMENT_CAPABILITY_MATRIX.zh-CN.md)。本契约描述 `leveler server` 的对外 HTTP API v1、认证授权、生命周期、实例隔离与边界；不引入第二套 Runtime/状态机。
 
 ## 1. 架构位置与复用
 
@@ -58,7 +58,7 @@
 | --- | --- |
 | `read` | 所有 GET、SSE 订阅、读取附件、模型/工作区/能力/信息 |
 | `write` | `read` + 会话创建、消息/Goal/Resume、steer/取消/中断/任务取消、审批与澄清（`approve_once`/`approve_session`/`deny`）、定义信任（`allow_once`/`deny`）、模型/思考/权限（策略内）/协作轴、计划确认、Compaction、恢复确认、重命名/归档/分叉/删除、检查点恢复、取消子 Agent/工具调用/后台任务、附件上传 |
-| `admin` | `write` + 持久化审批决定（`approve_always`/`approve_project`）+ 持久化定义信任（`trust_current_version`）+ 后续 admin 管理面（R2 未开放） |
+| `admin` | `write` + 持久化审批决定（`approve_always`/`approve_project`）+ 持久化定义信任（`trust_current_version`）+ 后续 admin 管理面（当前未开放） |
 
 ## 4. 部署策略与命令 allowlist
 
@@ -156,7 +156,7 @@
 | `POST /v1/sessions/{id}/attachments` | write | multipart `name` + `file`；`201 AttachmentRef`（去除本地路径）或超时/lag/closed 时 `202` command ack（绝不伪造成功）；同 key 重试返回缓存 `201` |
 | `GET /v1/sessions/{id}/attachments/{sha256}` | read | `fetch_session_attachment`；需 64 位小写 hex（否则 `400`）；无权/不存在统一 `404 attachment_not_found` |
 
-### 6.3 R2 已实现的可选控制端点
+### 6.3 已实现的可选控制端点
 
 | 方法/路径 | 作用域 | 命令 |
 | --- | --- | --- |
@@ -169,7 +169,7 @@
 | `POST /v1/sessions/{id}/tool-calls/{call_id}/cancel` | write | `CancelToolCall` |
 | `POST /v1/sessions/{id}/background/{task_id}/cancel` | write | `CancelBackgroundTask` |
 
-### 6.4 R2 未暴露能力
+### 6.4 未暴露能力
 
 历史/上下文/用量/预算/可观测性查询、`ManageSteer` 队列编辑接口、Review 系列、Agent/Skill/Memory 发现与管理、调度/MCP/设置/诊断管理面、直连 shell/终端、进程生命周期控制、全局任务/原始工具输出、任意 ClientCommand 透传均未在 HTTP 暴露。需要时按兼容规则在后续版本新增。
 
@@ -211,7 +211,7 @@
 - 非 Full Agent 沙箱遮蔽 `<home>/secrets/`、`<home>/run/sockets/` 等控制面路径；token 必须放 secrets 目录；Provider 凭据通过环境变量 + `api_key_env` 注入。Server 启动时拒绝 `config.toml` 中非空的明文 Provider 或 `[web.search]` `api_key` 且不回显密钥；本地 CLI/TUI 配置行为不变。容器部署见[容器部署](DEPLOYMENT.zh-CN.md)。
 - 生产 HTTP 明文仅在私网或 TLS 终止入口网关之后使用；SSE 代理需关闭响应缓冲。
 
-## 10. 定时任务承载（评估结论，R3 验收事项）
+## 10. 定时任务承载（R3 结论：不在容器内常驻派发）
 
 - 现有 `leveler-schedule::Dispatcher` 可进程内构造：`ScheduleStore::open`、`Dispatcher::new(store, Arc<dyn RuntimeConnector>)`，并接收 `NativeActionExecutor`、`UsageReader`、`NotificationGateway` traits；`RuntimeConnector` 返回 `Arc<dyn LocalRuntimeService>`。Server Host 已持有的 `InProcessRuntimeClient` 实现了该 trait，且 Server 仍绑定并服务本地 Unix socket，因此现有本地 `schedule serve` / dispatcher 可以作为普通本地客户端连接 Server。
 - **尚未支持安全进程内复用的证据**：
